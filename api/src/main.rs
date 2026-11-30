@@ -7,7 +7,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use openhome_api::auth;
 use openhome_api::routes;
 use openhome_api::services::{
-    adguard, backlight, docker, ecb, exchange_rates, feed, ir, map, noop_push,
+    adguard, backlight, departures, docker, ecb, exchange_rates, feed, ir, map, noop_push,
     nutrition::food_database, price_refresh, route_loop, switchbot, weather,
 };
 
@@ -64,6 +64,11 @@ async fn main() -> anyhow::Result<()> {
         )
     })
     .transpose()?;
+
+    let departures_service = departures::DeparturesService::configure(
+        non_empty_env("MOVIA_API_URL").as_deref(),
+        non_empty_env("MOVIA_STOP_ID").as_deref(),
+    )?;
 
     let photo_service = openhome_api::services::photos::PhotoService::configure(
         non_empty_env("IMMICH_URL").as_deref(),
@@ -207,6 +212,7 @@ async fn main() -> anyhow::Result<()> {
         ))
         .merge(routes::important_dates::router())
         .merge(routes::weather::router(weather_service))
+        .merge(routes::departures::router(departures_service))
         .merge(routes::backlight::router(backlight_service))
         .merge(routes::photos::router(photo_service))
         .merge(routes::nutrition::router(

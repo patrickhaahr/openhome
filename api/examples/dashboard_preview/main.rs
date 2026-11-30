@@ -3,6 +3,7 @@ use std::sync::Arc;
 use openhome_api::{
     AppState, DockerCache, auth, routes,
     services::{
+        departures::DeparturesService,
         exchange_rates,
         ir::IrService,
         map::MapOrigin,
@@ -60,6 +61,7 @@ async fn main() -> anyhow::Result<()> {
             .ok_or_else(|| anyhow::anyhow!("demo location is required"))?,
         stubs::open_meteo().await?,
     )?;
+    let departures = DeparturesService::configure(Some(&stubs::movia().await?), Some("1000"))?;
     let photos = PhotoService::new(
         photos::immich().await?,
         "synthetic-photo-key",
@@ -106,6 +108,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(routes::route_loop::router(planner))
         .merge(routes::photos::router(Some(photos)))
         .merge(routes::weather::router(Some(weather)))
+        .merge(routes::departures::router(departures))
         .merge(routes::ir::router())
         .merge(routes::switchbot::router())
         .merge(routes::fitness::router())

@@ -1,10 +1,10 @@
 ---
 name: openhome
-description: 'Control OpenHome (the smart home) through the first-party `openhome` CLI. Use for any natural-language OpenHome request: checking health, turning lights on or off, IR remote commands for the Edifier speaker or LG TV, opening TV apps, managing AdGuard Protection (status, enable, disable, timed pause), or setting the TV Backlight (TV Sync, red, any RGB color, off). Examples: "turn off my lights", "make the backlight blue", "pause AdGuard for 30 minutes", "mute the speaker", "open YouTube on the TV".'
+description: 'Control OpenHome (the smart home) through the first-party `openhome` CLI. Use for any natural-language OpenHome request: checking health, turning lights on or off, IR remote commands for the Edifier speaker or LG TV, opening TV apps, managing AdGuard Protection (status, enable, disable, timed pause), setting the TV Backlight (TV Sync, red, any RGB color, off), or reading the next bus departures. Examples: "turn off my lights", "make the backlight blue", "pause AdGuard for 30 minutes", "mute the speaker", "open YouTube on the TV".'
 metadata:
   hermes:
     category: smart-home
-    tags: [openhome, lights, ir, adguard, backlight, smart-home]
+    tags: [openhome, lights, ir, adguard, backlight, departures, smart-home]
     requires_toolsets: [terminal]
 ---
 
@@ -59,6 +59,10 @@ openhome backlight red [--brightness <0-100>]
 openhome backlight color <rgb> [--brightness <0-100>]
 openhome backlight off
 openhome backlight automatic   # drop manual overrides, follow Bedtime
+
+# Bus departures, soonest first: the first departure is the next bus.
+openhome departures
+openhome departures --stop <stop number>   # a stop other than the household's
 ```
 
 For `<rgb>`, pass the color the user named as bare hex (`0080ff`) or as
@@ -75,6 +79,12 @@ A selection is saved before the Bluetooth write, so the command can succeed
 while the device write fails. Before reporting that the Backlight changed, check
 `command`, `recovery` and `observed` in the JSON and report a failure if they
 show one.
+
+`departures` reads a cache the API refreshes from Movia about hourly. Times are
+UTC (RFC 3339): answer in Copenhagen time, with `expected_at` as when the bus
+leaves and `expected_at` after `planned_at` meaning it is late. `available` with
+an empty `departures` list means no upcoming buses; `unavailable` carries the
+`reason`.
 
 `<command>`, `<minutes>` and `<rgb>` come from the user request; the API decides which
 commands are valid (`openhome ir status` lists what is available).

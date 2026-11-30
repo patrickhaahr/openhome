@@ -1,6 +1,7 @@
 pub mod adguard;
 pub mod binder;
 pub mod cards;
+pub mod departures;
 pub mod docker;
 pub mod feeds;
 pub mod fitness;

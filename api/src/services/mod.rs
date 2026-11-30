@@ -3,6 +3,7 @@ pub mod avif_encoder;
 pub mod binder;
 pub mod card_value;
 pub mod cards;
+pub mod departures;
 pub mod docker;
 pub mod ecb;
 pub mod exchange_rates;
