@@ -1,4 +1,4 @@
-import { getRouteApi, useRouter } from "@tanstack/react-router"
+import { getRouteApi, useRouter, type AnyRouter } from "@tanstack/react-router"
 import { useState } from "react"
 import { Segments } from "@/components/list-parts"
 import { remember } from "@/components/nav-layout"
@@ -11,6 +11,12 @@ const options = [
 
 const rootRoute = getRouteApi("__root__")
 
+export function switchDataMode(router: AnyRouter): Promise<void> {
+  router.clearCache()
+
+  return router.invalidate()
+}
+
 export function DataModeSwitch(): React.JSX.Element {
   const router = useRouter()
   const [mode, setMode] = useState(rootRoute.useLoaderData().dataMode)
@@ -18,7 +24,7 @@ export function DataModeSwitch(): React.JSX.Element {
   function choose(next: DataMode): void {
     remember(dataModeCookie(next))
     setMode(next)
-    void router.invalidate()
+    void switchDataMode(router)
   }
 
   return (

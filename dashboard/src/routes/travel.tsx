@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react"
-import { createFileRoute } from "@tanstack/react-router"
+import { createFileRoute, getRouteApi } from "@tanstack/react-router"
 import { MapTrifoldIcon } from "@phosphor-icons/react/dist/csr/MapTrifold"
 import { CheckAgainButton } from "@/components/check-again-button"
+import { DepartureBoard } from "@/components/departure-board"
 import { SharedMap } from "@/components/shared-map"
 import { LoopPlanner } from "@/components/loop-planner"
 import { useMapTheme } from "@/components/daylight"
@@ -15,6 +16,8 @@ import {
 } from "@/lib/map"
 import { activeRouteMap, type ActiveRouteRead } from "@/lib/route-loop"
 import { getMapOrigin } from "@/lib/map.functions"
+import { unavailableDepartures, type DeparturesRead } from "@/lib/departures"
+import { getDepartures } from "@/lib/departures.functions"
 import {
   loadActiveRoute,
   requestRouteSelection,
@@ -37,19 +40,23 @@ export const Route = createFileRoute("/travel")({
     ],
   }),
   loader: async () => {
+    const departures = getDepartures().catch(() => unavailableDepartures)
+
     const [map, active] = await Promise.all([
       getMapOrigin().catch(() => unavailableMapOrigin),
       loadActiveRoute(),
     ])
 
-    return { map, active }
+    return { map, active, departures }
   },
   headers: () => ({ "Cache-Control": "no-store" }),
   component: TravelPage,
 })
 
+const rootRoute = getRouteApi("__root__")
+
 function TravelPage(): React.JSX.Element {
-  const { map, active } = Route.useLoaderData()
+  const { map, active, departures } = Route.useLoaderData()
 
   return (
     <TravelContent
@@ -60,6 +67,7 @@ function TravelPage(): React.JSX.Element {
       }
       map={map}
       active={active}
+      departures={departures}
     />
   )
 }
@@ -67,28 +75,36 @@ function TravelPage(): React.JSX.Element {
 function TravelContent({
   map: read,
   active,
+  departures,
 }: {
   map: MapOriginRead
   active: ActiveRouteRead
+  departures: Promise<DeparturesRead>
 }): React.JSX.Element {
+  const { openedAt } = rootRoute.useLoaderData()
   const [routes, setRoutes] = useState<MapRoutes | undefined>(undefined)
+  const [tools, setTools] = useState(false)
   const theme = useMapTheme()
-  const travelRef = useRef<HTMLElement>(null)
+  const stageRef = useRef<HTMLElement>(null)
 
-  useDockHeight(travelRef)
+  useDockHeight(stageRef)
 
   const displayedRoutes =
     routes ??
     (active.state === "selected" ? activeRouteMap(active.route) : undefined)
 
+  const configured = read.state === "configured"
+
   return (
-    <section>
+    <section
+      ref={stageRef}
+      className={configured ? "relative travel-stage" : undefined}
+    >
       <PageHead title={travel.title} />
       {read.state === "configured" ? (
         <figure
           data-slot="travel"
           className="relative travel-frame min-h-96 overflow-hidden"
-          ref={travelRef}
         >
           <SharedMap
             key={`${read.origin.latitude},${read.origin.longitude}`}
@@ -96,6 +112,7 @@ function TravelContent({
             routes={displayedRoutes}
             theme={theme}
             credit={ROUTES_CREDIT}
+            controls={tools}
           />
           {read.origin.source === "demo" ? (
             <p className="absolute top-travel-inset left-travel-inset z-3 rounded-full bg-ground px-4 py-2 text-small font-medium max-phone:top-auto max-phone:bottom-travel-above-dock">
@@ -116,11 +133,18 @@ function TravelContent({
             select={requestRouteSelection}
             reloadActive={loadActiveRoute}
             onRoutesChange={setRoutes}
+            open={tools}
+            onOpenChange={setTools}
           />
         </figure>
       ) : (
         <MapSetup reason={read.reason} />
       )}
+      <DepartureBoard
+        departures={departures}
+        openedAt={openedAt}
+        placement={configured ? "beside-map" : "page"}
+      />
     </section>
   )
 }
@@ -149,10 +173,12 @@ function MapSetup({
   )
 }
 
-function useDockHeight(travel: React.RefObject<HTMLElement | null>): void {
+function useDockHeight(stage: React.RefObject<HTMLElement | null>): void {
   useEffect(() => {
-    const element = travel.current
+    const element = stage.current
     const dock = element?.querySelector('[data-slot="loop-dock"]')
+    const bar = dock?.querySelector('[data-slot="loop-bar"]')
+    const form = bar?.querySelector("form")
 
     if (element === null || dock === null || dock === undefined) return
 
@@ -160,10 +186,18 @@ function useDockHeight(travel: React.RefObject<HTMLElement | null>): void {
 
     const observer = new ResizeObserver(() => {
       element.style.setProperty("--dock-height", `${dock.clientHeight}px`)
+
+      if (bar !== null && bar !== undefined)
+        element.style.setProperty(
+          "--dock-bar-height",
+          `${(form?.clientHeight ?? 0) > 0 ? bar.clientHeight : 0}px`
+        )
     })
 
     observer.observe(dock)
 
+    if (bar !== null && bar !== undefined) observer.observe(bar)
+
     return () => observer.disconnect()
-  }, [travel])
+  }, [stage])
 }

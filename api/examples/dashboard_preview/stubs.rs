@@ -171,3 +171,43 @@ fn forecast(seed: &WeatherSeed) -> Value {
         },
     })
 }
+
+pub async fn movia() -> anyhow::Result<String> {
+    serve(Router::new().route(
+        "/api/departures/stop/{stop}",
+        get(|| async {
+            Json(departures(
+                Utc::now().with_timezone(&Copenhagen).naive_local(),
+            ))
+        }),
+    ))
+    .await
+}
+
+fn departures(now: chrono::NaiveDateTime) -> Value {
+    let rows = [
+        ("34", "Vestamager", 3, 2),
+        ("32", "Kastrup St.", 9, 0),
+        ("34", "Vestamager", 16, 2),
+        ("32", "Kastrup St.", 19, 0),
+        ("34", "Vestamager", 23, -1),
+    ];
+    let stamp = |time: chrono::NaiveDateTime| time.format("%Y-%m-%dT%H:%M:00").to_string();
+    Value::Array(
+        rows.iter()
+            .map(|(line, destination, minutes, late)| {
+                let planned = now + chrono::Duration::minutes(minutes - late);
+                let expected = now + chrono::Duration::minutes(*minutes);
+                json!({
+                    "plannedTime": stamp(planned),
+                    "time": stamp(expected),
+                    "line": line,
+                    "destination": destination,
+                    "stopNr": 1000,
+                    "stopName": "Amagerhallen",
+                    "lines": null,
+                })
+            })
+            .collect(),
+    )
+}

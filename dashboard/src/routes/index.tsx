@@ -11,6 +11,7 @@ import { SunDay } from "@/components/daylight"
 import { WeatherNow } from "@/components/weather-now"
 import { LightControls } from "@/components/light-controls"
 import { LiveClock } from "@/components/live-clock"
+import { NextBus } from "@/components/next-bus"
 import { actionLink, PageTitle } from "@/components/page-tools"
 import { SpeakerRemote } from "@/components/speaker-remote"
 import { RecoveryRings } from "@/components/training-summaries"
@@ -21,6 +22,8 @@ import { loadGlance, type Glance, type ProgressGlance } from "@/lib/glance"
 import { sendLightCommand } from "@/lib/lights.functions"
 import { sendSpeakerCommand, sendTvCommand } from "@/lib/ir.functions"
 import { getWeather } from "@/lib/weather.functions"
+import { getDepartures } from "@/lib/departures.functions"
+import { unavailableDepartures } from "@/lib/departures"
 import { percent } from "@/components/weather-figures"
 import { unavailableWeather } from "@/lib/weather"
 
@@ -28,9 +31,10 @@ export const Route = createFileRoute("/")({
   head: () => ({ meta: [{ title: "Home · OpenHome" }] }),
   loader: async () => {
     const weather = getWeather().catch(() => unavailableWeather)
+    const departures = getDepartures().catch(() => unavailableDepartures)
     const glance = loadGlance()
 
-    return { ...(await loadControls()), weather, glance }
+    return { ...(await loadControls()), weather, departures, glance }
   },
   headers: () => ({ "Cache-Control": "no-store" }),
   component: HomePage,
@@ -42,7 +46,7 @@ const rootRoute = getRouteApi("__root__")
 function HomePage(): React.JSX.Element {
   const { openedAt } = rootRoute.useLoaderData()
 
-  const { health, tvRemote, speakerRemote, weather, glance } =
+  const { health, tvRemote, speakerRemote, weather, departures, glance } =
     Route.useLoaderData()
 
   return (
@@ -61,13 +65,16 @@ function HomePage(): React.JSX.Element {
         <WeatherNow weather={weather} />
         <SunDay />
       </section>
-      <section
-        className="grid grid-rows-home-body gap-home-body-gap max-home-narrow:col-start-1"
-        aria-label="Training"
-      >
-        <RecoveryGlance glance={glance} />
-        <ProgressGlanceCard glance={glance} />
-      </section>
+      <div className="grid grid-rows-home-column gap-home-body-gap max-home-narrow:col-start-1">
+        <section
+          className="grid grid-rows-home-body gap-home-body-gap"
+          aria-label="Training"
+        >
+          <RecoveryGlance glance={glance} />
+          <ProgressGlanceCard glance={glance} />
+        </section>
+        <NextBus departures={departures} openedAt={openedAt} />
+      </div>
       <section
         className="flex flex-col items-center justify-between gap-3 max-home-narrow:col-start-2 max-home-narrow:row-start-1 max-home-narrow:row-end-3 max-home-narrow:justify-start max-phone:col-start-1 max-phone:row-auto max-phone:flex-row max-phone:flex-wrap max-phone:justify-center"
         aria-label="Controls"

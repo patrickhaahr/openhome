@@ -104,8 +104,14 @@ function locate(page: Page, target: Target): Locator {
 
 async function perform(page: Page, step: Step): Promise<void> {
   switch (step.kind) {
-    case "click":
-      return locate(page, step.target).click()
+    case "click": {
+      const target = locate(page, step.target)
+
+      if (step.optional === true && (await target.count()) === 0) return
+
+      return target.click()
+    }
+
     case "press":
       return page.keyboard.press(step.key)
     case "hold-drag": {

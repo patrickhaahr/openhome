@@ -85,7 +85,7 @@ export function MapNotices({
 }): React.JSX.Element {
   return (
     <div
-      className="pointer-events-none absolute top-travel-inset right-travel-inset left-travel-inset mt-12 mr-20 grid justify-items-start gap-2 max-phone:mt-20"
+      className="pointer-events-none absolute top-travel-inset right-travel-controls left-travel-inset mt-12 mr-20 grid justify-items-start gap-2 max-phone:mt-20"
       role="status"
     >
       {children}

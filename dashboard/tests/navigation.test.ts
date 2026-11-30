@@ -14,6 +14,7 @@ import { Route as ListsRoute } from "@/routes/lists"
 import { Route as RecoveryRoute } from "@/routes/recovery"
 import { Route as WorkoutRoute } from "@/routes/workout"
 import { unavailableWeather } from "@/lib/weather"
+import { unavailableDepartures } from "@/lib/departures"
 import { routeTree } from "@/routeTree.gen"
 
 test("opens focused views through persistent navigation, restores browser history and moves focus to the page", async () => {
@@ -64,6 +65,7 @@ test("opens focused views through persistent navigation, restores browser histor
 
   HomeRoute.options.loader = () => ({
     weather: Promise.resolve(unavailableWeather),
+    departures: Promise.resolve(unavailableDepartures),
     health: { state: "connected", checkedAt: "2026-10-11T10:00:00.000Z" },
     tvRemote: Promise.resolve({ state: "available", commands: ["power"] }),
     speakerRemote: Promise.resolve({ state: "available", commands: ["power"] }),

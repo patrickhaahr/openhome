@@ -2,6 +2,8 @@ import { useId, useRef, useState } from "react"
 import { PersonSimpleRunIcon } from "@phosphor-icons/react/dist/csr/PersonSimpleRun"
 import { PersonSimpleWalkIcon } from "@phosphor-icons/react/dist/csr/PersonSimpleWalk"
 import { FootprintsIcon } from "@phosphor-icons/react/dist/csr/Footprints"
+import { SlidersHorizontalIcon } from "@phosphor-icons/react/dist/csr/SlidersHorizontal"
+import { XIcon } from "@phosphor-icons/react/dist/csr/X"
 import { useIdleBlock } from "@/components/idle-block"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -47,12 +49,16 @@ export function LoopPlanner({
   select,
   reloadActive,
   onRoutesChange,
+  open,
+  onOpenChange,
 }: {
   plan: (request: LoopRequest) => Promise<LoopRead>
   initialActive: ActiveRouteRead
   select: (routeId: string) => Promise<RouteSelectionRead>
   reloadActive: () => Promise<ActiveRouteRead>
   onRoutesChange: (routes: MapRoutes) => void
+  open: boolean
+  onOpenChange: (open: boolean) => void
 }): React.JSX.Element {
   const id = useId()
   const [active, setActive] = useState(initialActive)
@@ -160,6 +166,8 @@ export function LoopPlanner({
     active.state === "selected" && active.route.id === candidate?.id
 
   const problemId = `${id}-problem`
+  const toolsId = `${id}-tools`
+  const toggle = useRef<HTMLButtonElement>(null)
 
   function problemFor(
     field: Field,
@@ -188,10 +196,17 @@ export function LoopPlanner({
       data-slot="loop-dock"
       className="pointer-events-none absolute bottom-travel-inset left-travel-inset z-3 flex max-w-travel-dock flex-col items-start gap-3 *:pointer-events-auto max-tablet:right-travel-inset max-tablet:max-w-none"
       aria-busy={busy}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open) return
+
+        onOpenChange(false)
+        toggle.current?.focus()
+      }}
     >
       <h2 className="sr-only">Walk or run from here</h2>
       <div
         key={`${plateShown}:${shown !== undefined}`}
+        hidden={!open}
         className={plateShown ? plate : "sr-only"}
       >
         <ActiveSelection
@@ -231,133 +246,157 @@ export function LoopPlanner({
           </>
         )}
       </div>
-      <form
-        className="flex max-w-full flex-wrap items-center gap-2 rounded-travel-bar bg-ground p-2 max-tablet:w-full"
-        onSubmit={(event) => {
-          event.preventDefault()
-          void planLoops()
-        }}
+      <div
+        data-slot="loop-bar"
+        className="flex max-w-full items-start gap-2 rounded-travel-bar bg-ground p-2 has-[form:not([hidden])]:max-tablet:w-full"
       >
-        <fieldset disabled={busy} className={fieldset}>
-          <legend className="sr-only">Activity</legend>
-          <ToggleGroup
-            variant="plate"
-            size="plate-icon"
-            value={[form.activity]}
-            onValueChange={([next]) => {
-              if (next === "walking" || next === "running")
-                setForm({ ...form, activity: next })
-            }}
-          >
-            <ToggleGroupItem value="walking">
-              <span className="sr-only">Walk</span>
-              <PersonSimpleWalkIcon size={24} aria-hidden="true" />
-            </ToggleGroupItem>
-            <ToggleGroupItem value="running">
-              <span className="sr-only">Run</span>
-              <PersonSimpleRunIcon size={24} aria-hidden="true" />
-            </ToggleGroupItem>
-          </ToggleGroup>
-        </fieldset>
-        <fieldset disabled={busy} className={fieldset}>
-          <legend className="sr-only">Target</legend>
-          <ToggleGroup
-            variant="plate"
-            size="plate"
-            value={[form.target]}
-            onValueChange={([next]) => {
-              if (isTargetChoice(next)) setForm({ ...form, target: next })
-            }}
-          >
-            <ToggleGroupItem value="5k">5 km</ToggleGroupItem>
-            <ToggleGroupItem value="10k">10 km</ToggleGroupItem>
-            <ToggleGroupItem value="distance">Custom</ToggleGroupItem>
-            <ToggleGroupItem value="steps">Steps</ToggleGroupItem>
-          </ToggleGroup>
-          {form.target === "distance" ? (
-            <div className={field}>
-              <label htmlFor={`${id}-kilometers`} className="sr-only">
-                Distance in km
-              </label>
-              <Input
-                id={`${id}-kilometers`}
-                variant="bare"
-                inputMode="decimal"
-                autoComplete="off"
-                {...problemFor("kilometers")}
-                value={form.kilometers}
-                onChange={(event) =>
-                  setForm({ ...form, kilometers: event.target.value })
-                }
-              />
-              <span className="text-control" aria-hidden="true">
-                km
-              </span>
-            </div>
-          ) : null}
-          {form.target === "steps" ? (
-            <div className={field}>
-              <label htmlFor={`${id}-steps`} className="sr-only">
-                Steps
-              </label>
-              <Input
-                id={`${id}-steps`}
-                variant="bare"
-                inputMode="numeric"
-                autoComplete="off"
-                {...problemFor("steps")}
-                value={form.steps}
-                onChange={(event) =>
-                  setForm({ ...form, steps: event.target.value })
-                }
-              />
-              <span className="text-control" aria-hidden="true">
-                steps
-              </span>
-            </div>
-          ) : null}
-        </fieldset>
-        <div className={field}>
-          <label htmlFor={`${id}-step-length`} className="sr-only">
-            {form.activity === "running" ? "Running" : "Walking"} step length in
-            cm
-          </label>
-          <FootprintsIcon size={22} aria-hidden="true" />
-          <Input
-            id={`${id}-step-length`}
-            variant="bare"
-            inputMode="numeric"
-            autoComplete="off"
-            disabled={busy}
-            {...problemFor("step-length", `${id}-step-length-hint`)}
-            value={form.stepLength[form.activity]}
-            onChange={(event) =>
-              setForm({
-                ...form,
-                stepLength: {
-                  ...form.stepLength,
-                  [form.activity]: event.target.value,
-                },
-              })
-            }
-          />
-          <span className="text-control" aria-hidden="true">
-            cm
-          </span>
-          <p id={`${id}-step-length-hint`} className="sr-only">
-            Converts steps to distance. Step counts are estimates.
-          </p>
-        </div>
         <Button
-          type="submit"
-          variant="ink"
-          size="plate-lg"
-          className="max-tablet:ml-auto"
-          disabled={busy}
+          ref={toggle}
+          type="button"
+          variant="tone"
+          size="map-key"
+          className="shrink-0"
+          aria-label="Map tools"
+          aria-expanded={open}
+          aria-controls={toolsId}
+          onClick={() => onOpenChange(!open)}
         >
-          {status.state === "planning" ? "Planning…" : "Plan loops"}
+          {open ? (
+            <XIcon size={22} aria-hidden="true" />
+          ) : (
+            <SlidersHorizontalIcon size={22} aria-hidden="true" />
+          )}
         </Button>
-      </form>
+        <form
+          id={toolsId}
+          hidden={!open}
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void planLoops()
+          }}
+        >
+          <fieldset disabled={busy} className={fieldset}>
+            <legend className="sr-only">Activity</legend>
+            <ToggleGroup
+              variant="plate"
+              size="plate-icon"
+              value={[form.activity]}
+              onValueChange={([next]) => {
+                if (next === "walking" || next === "running")
+                  setForm({ ...form, activity: next })
+              }}
+            >
+              <ToggleGroupItem value="walking">
+                <span className="sr-only">Walk</span>
+                <PersonSimpleWalkIcon size={24} aria-hidden="true" />
+              </ToggleGroupItem>
+              <ToggleGroupItem value="running">
+                <span className="sr-only">Run</span>
+                <PersonSimpleRunIcon size={24} aria-hidden="true" />
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </fieldset>
+          <fieldset disabled={busy} className={fieldset}>
+            <legend className="sr-only">Target</legend>
+            <ToggleGroup
+              variant="plate"
+              size="plate"
+              value={[form.target]}
+              onValueChange={([next]) => {
+                if (isTargetChoice(next)) setForm({ ...form, target: next })
+              }}
+            >
+              <ToggleGroupItem value="5k">5 km</ToggleGroupItem>
+              <ToggleGroupItem value="10k">10 km</ToggleGroupItem>
+              <ToggleGroupItem value="distance">Custom</ToggleGroupItem>
+              <ToggleGroupItem value="steps">Steps</ToggleGroupItem>
+            </ToggleGroup>
+            {form.target === "distance" ? (
+              <div className={field}>
+                <label htmlFor={`${id}-kilometers`} className="sr-only">
+                  Distance in km
+                </label>
+                <Input
+                  id={`${id}-kilometers`}
+                  variant="bare"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  {...problemFor("kilometers")}
+                  value={form.kilometers}
+                  onChange={(event) =>
+                    setForm({ ...form, kilometers: event.target.value })
+                  }
+                />
+                <span className="text-control" aria-hidden="true">
+                  km
+                </span>
+              </div>
+            ) : null}
+            {form.target === "steps" ? (
+              <div className={field}>
+                <label htmlFor={`${id}-steps`} className="sr-only">
+                  Steps
+                </label>
+                <Input
+                  id={`${id}-steps`}
+                  variant="bare"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  {...problemFor("steps")}
+                  value={form.steps}
+                  onChange={(event) =>
+                    setForm({ ...form, steps: event.target.value })
+                  }
+                />
+                <span className="text-control" aria-hidden="true">
+                  steps
+                </span>
+              </div>
+            ) : null}
+          </fieldset>
+          <div className={field}>
+            <label htmlFor={`${id}-step-length`} className="sr-only">
+              {form.activity === "running" ? "Running" : "Walking"} step length
+              in cm
+            </label>
+            <FootprintsIcon size={22} aria-hidden="true" />
+            <Input
+              id={`${id}-step-length`}
+              variant="bare"
+              inputMode="numeric"
+              autoComplete="off"
+              disabled={busy}
+              {...problemFor("step-length", `${id}-step-length-hint`)}
+              value={form.stepLength[form.activity]}
+              onChange={(event) =>
+                setForm({
+                  ...form,
+                  stepLength: {
+                    ...form.stepLength,
+                    [form.activity]: event.target.value,
+                  },
+                })
+              }
+            />
+            <span className="text-control" aria-hidden="true">
+              cm
+            </span>
+            <p id={`${id}-step-length-hint`} className="sr-only">
+              Converts steps to distance. Step counts are estimates.
+            </p>
+          </div>
+          <Button
+            type="submit"
+            variant="ink"
+            size="plate-lg"
+            className="max-tablet:ml-auto"
+            disabled={busy}
+          >
+            {status.state === "planning" ? "Planning…" : "Plan loops"}
+          </Button>
+        </form>
+      </div>
     </div>
   )
 }

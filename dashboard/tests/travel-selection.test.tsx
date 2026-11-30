@@ -12,6 +12,7 @@ import { expect, test, vi } from "vitest"
 import { Route as TravelRoute } from "@/routes/travel"
 import { routeTree } from "@/routeTree.gen"
 import { readMapOrigin } from "@/lib/map.server"
+import { unavailableDepartures } from "@/lib/departures"
 import {
   generateLoops,
   readActiveRoute,
@@ -30,6 +31,7 @@ test("a refreshed Travel selection resets the displayed map alongside its summar
   TravelRoute.options.loader = async () => ({
     map: await readMapOrigin(),
     active: await readActiveRoute(),
+    departures: Promise.resolve(unavailableDepartures),
   })
 
   const router = createRouter({

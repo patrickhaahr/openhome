@@ -26,6 +26,16 @@ struct Cli {
 enum Command {
     /// Verify access to the `OpenHome` API.
     Health,
+    #[command(
+        about = "Show the upcoming bus departures, soonest first, so the first one is the next bus"
+    )]
+    Departures {
+        #[arg(
+            long,
+            help = "Stop number to read instead of the household's default stop"
+        )]
+        stop: Option<u32>,
+    },
     /// Switch the lights on or off.
     Lights {
         /// The light state to switch to.
@@ -178,14 +188,14 @@ enum Adguard {
 
 struct Request {
     method: Method,
-    path: &'static str,
+    path: String,
     body: Option<Value>,
 }
 
 fn selection(body: Value) -> Request {
     Request {
         method: Method::PUT,
-        path: "/api/backlight/selection",
+        path: "/api/backlight/selection".into(),
         body: Some(body),
     }
 }
@@ -195,13 +205,13 @@ fn request(command: &Command) -> Request {
         Command::Backlight { action } => match action {
             Backlight::Status => Request {
                 method: Method::GET,
-                path: "/api/backlight",
+                path: "/api/backlight".into(),
                 body: None,
             },
             Backlight::Off => selection(json!({"mode": "off"})),
             Backlight::Automatic => Request {
                 method: Method::POST,
-                path: "/api/backlight/automatic",
+                path: "/api/backlight/automatic".into(),
                 body: Some(json!({})),
             },
             Backlight::Tv { brightness } => selection(match brightness {
@@ -216,13 +226,21 @@ fn request(command: &Command) -> Request {
                 } else {
                     Method::GET
                 },
-                path: "/api/backlight/inactivity",
+                path: "/api/backlight/inactivity".into(),
                 body: seconds.map(|seconds| json!({"seconds":seconds})),
             },
         },
+        Command::Departures { stop } => Request {
+            method: Method::GET,
+            path: match stop {
+                Some(stop) => format!("/api/departures?stop={stop}"),
+                None => "/api/departures".into(),
+            },
+            body: None,
+        },
         Command::Health => Request {
             method: Method::GET,
-            path: "/api/health",
+            path: "/api/health".into(),
             body: None,
         },
         Command::Lights { state } => Request {
@@ -230,45 +248,46 @@ fn request(command: &Command) -> Request {
             path: match state {
                 LightState::On => "/api/lights/on",
                 LightState::Off => "/api/lights/off",
-            },
+            }
+            .into(),
             body: Some(json!({})),
         },
         Command::Ir { action } => match action {
             Ir::Status => Request {
                 method: Method::GET,
-                path: "/api/ir",
+                path: "/api/ir".into(),
                 body: None,
             },
             Ir::Edifier { command } => Request {
                 method: Method::POST,
-                path: "/api/ir/edifier",
+                path: "/api/ir/edifier".into(),
                 body: Some(json!({ "command": command })),
             },
             Ir::LgTv { command } => Request {
                 method: Method::POST,
-                path: "/api/ir/lgtv",
+                path: "/api/ir/lgtv".into(),
                 body: Some(json!({ "command": command })),
             },
         },
         Command::Adguard { action } => match action {
             Adguard::Status => Request {
                 method: Method::GET,
-                path: "/api/adguard/status",
+                path: "/api/adguard/status".into(),
                 body: None,
             },
             Adguard::Enable => Request {
                 method: Method::POST,
-                path: "/api/adguard/enable",
+                path: "/api/adguard/enable".into(),
                 body: Some(json!({})),
             },
             Adguard::Disable => Request {
                 method: Method::POST,
-                path: "/api/adguard/disable",
+                path: "/api/adguard/disable".into(),
                 body: Some(json!({})),
             },
             Adguard::Pause { minutes } => Request {
                 method: Method::POST,
-                path: "/api/adguard/pause",
+                path: "/api/adguard/pause".into(),
                 body: Some(json!({ "minutes": minutes })),
             },
         },
