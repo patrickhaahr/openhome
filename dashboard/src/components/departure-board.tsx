@@ -54,9 +54,9 @@ export function DepartureBoard({
       data-placement={placement}
       aria-labelledby={headingId}
       className={cn(
-        "grid max-w-360 scroll-mt-bar gap-6 pt-page-block",
+        "grid max-w-360 scroll-mt-bar pt-page-block",
         beside &&
-          "mx-auto px-margin pb-16 max-phone:pb-tabbar-room tablet:absolute tablet:top-travel-inset tablet:right-travel-inset tablet:z-3 tablet:mx-0 tablet:max-h-travel-board-room tablet:w-travel-board tablet:content-start tablet:gap-4 tablet:overflow-y-auto tablet:overscroll-contain tablet:rounded-panel tablet:bg-ground tablet:p-5"
+          "mx-auto px-margin pb-16 max-phone:pb-tabbar-room tablet:absolute tablet:top-travel-inset tablet:right-travel-inset tablet:z-3 tablet:mx-0 tablet:max-h-travel-board-room tablet:w-travel-board tablet:content-start tablet:overflow-y-auto tablet:overscroll-contain tablet:rounded-panel tablet:bg-ground tablet:px-5 tablet:py-2"
       )}
     >
       <Suspense
@@ -103,33 +103,13 @@ export function DepartureBoard({
 
 function Heading({
   children,
-  asOf,
 }: {
   children: React.ReactNode
-  asOf?: string
 }): React.JSX.Element {
   return (
-    <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
-      <div className="grid gap-1">
-        <p
-          className="text-label font-medium tracking-caption text-muted-ink uppercase"
-          aria-hidden="true"
-        >
-          Next buses
-        </p>
-        <h2
-          id={headingId}
-          className="text-title leading-heading font-medium tracking-title"
-        >
-          {children}
-        </h2>
-      </div>
-      {asOf === undefined ? null : (
-        <p className="text-small text-muted-ink tabular-nums">
-          As of <time dateTime={asOf}>{clockTime(asOf)}</time>
-        </p>
-      )}
-    </header>
+    <h2 id={headingId} className="sr-only">
+      {children}
+    </h2>
   )
 }
 
@@ -159,7 +139,7 @@ function Rows({
 
   return (
     <>
-      <Heading asOf={board.fetched_at}>
+      <Heading>
         {board.stop.name === null ? null : (
           <span className="sr-only">Departures from </span>
         )}
@@ -171,7 +151,7 @@ function Rows({
         <ol
           className={cn(
             "grid divide-y divide-line border-y border-line",
-            beside && "tablet:border-b-0"
+            beside && "tablet:border-y-0"
           )}
         >
           {rows.map((departure) => (

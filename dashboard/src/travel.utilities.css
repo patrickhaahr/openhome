@@ -1,7 +1,7 @@
 @utility travel-stage {
   --travel-inset: clamp(1rem, 2vw, 1.5rem);
   --dock-height: 0px;
-  --dock-bar-height: 4.5rem;
+  --dock-bar-height: 0px;
   @media (min-width: 901px) {
     --travel-controls: calc(
       var(--travel-inset) + --theme(--spacing-travel-board) + 0.75rem

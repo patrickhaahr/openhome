@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { once } from "node:events"
 import { createServer, type Server } from "node:http"
 import { resolve } from "node:path"
-import { act } from "react"
+import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import {
   afterAll,
@@ -117,32 +117,71 @@ async function render(
     selectActiveRoute({ route_id: id })
 ): Promise<void> {
   await act(async () => {
-    root.render(
-      <LoopPlanner
-        initialActive={initialActive}
-        select={(id) => {
-          const work = select(id)
-          planning = work
-
-          return work
-        }}
-        reloadActive={() => {
-          const work = readActiveRoute()
-          planning = work
-
-          return work
-        }}
-        plan={(request) => {
-          requests.push(request)
-          const work = generateLoops(request)
-          planning = work
-
-          return work
-        }}
-        onRoutesChange={(next) => routes.push(next)}
-      />
-    )
+    root.render(<Planner initialActive={initialActive} select={select} />)
   })
+  await toggleTools()
+}
+
+function Planner({
+  initialActive,
+  select,
+}: {
+  initialActive: ActiveRouteRead
+  select: (id: string) => Promise<RouteSelectionRead>
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <LoopPlanner
+      open={open}
+      onOpenChange={setOpen}
+      initialActive={initialActive}
+      select={(id) => {
+        const work = select(id)
+        planning = work
+
+        return work
+      }}
+      reloadActive={() => {
+        const work = readActiveRoute()
+        planning = work
+
+        return work
+      }}
+      plan={(request) => {
+        requests.push(request)
+        const work = generateLoops(request)
+        planning = work
+
+        return work
+      }}
+      onRoutesChange={(next) => routes.push(next)}
+    />
+  )
+}
+
+function toolsToggle(): HTMLButtonElement {
+  const toggle = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Map tools"]'
+  )
+
+  if (toggle === null) throw new Error("Missing Map tools toggle")
+
+  return toggle
+}
+
+function toolsForm(): HTMLFormElement {
+  const form = document.getElementById(
+    toolsToggle().getAttribute("aria-controls") ?? ""
+  )
+
+  if (!(form instanceof HTMLFormElement)) throw new Error("Missing loop form")
+
+  return form
+}
+
+async function toggleTools(): Promise<void> {
+  await act(async () => toolsToggle().click())
 }
 
 async function click(label: string): Promise<void> {
@@ -248,6 +287,33 @@ test("compares three measured 5 km walking loops from authenticated Axum on the 
   expect(first?.getAttribute("aria-pressed")).toBe("false")
   expect(routes.at(-1)).toMatchObject({ lines: drawn?.lines, focused: 1 })
   expect(container.innerHTML).not.toContain(apiKey)
+})
+
+test("keeps the loop planner behind a collapsed Map tools toggle", async () => {
+  await render()
+  await toggleTools()
+
+  expect(toolsToggle().getAttribute("aria-expanded")).toBe("false")
+  expect(toolsForm().hidden).toBe(true)
+
+  await toggleTools()
+
+  expect(toolsToggle().getAttribute("aria-expanded")).toBe("true")
+  expect(toolsForm().hidden).toBe(false)
+
+  await click("Plan loops")
+  expect(alternatives()).toHaveLength(3)
+
+  await act(async () => {
+    alternatives()[0]?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+    )
+  })
+
+  expect(toolsToggle().getAttribute("aria-expanded")).toBe("false")
+  expect(toolsForm().hidden).toBe(true)
+  expect(document.activeElement).toBe(toolsToggle())
+  expect(routes).toHaveLength(1)
 })
 
 test("plans running loops from a step target and a running step length", async () => {

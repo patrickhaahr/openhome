@@ -83,6 +83,7 @@ function TravelContent({
 }): React.JSX.Element {
   const { openedAt } = rootRoute.useLoaderData()
   const [routes, setRoutes] = useState<MapRoutes | undefined>(undefined)
+  const [tools, setTools] = useState(false)
   const theme = useMapTheme()
   const stageRef = useRef<HTMLElement>(null)
 
@@ -111,6 +112,7 @@ function TravelContent({
             routes={displayedRoutes}
             theme={theme}
             credit={ROUTES_CREDIT}
+            controls={tools}
           />
           {read.origin.source === "demo" ? (
             <p className="absolute top-travel-inset left-travel-inset z-3 rounded-full bg-ground px-4 py-2 text-small font-medium max-phone:top-auto max-phone:bottom-travel-above-dock">
@@ -131,6 +133,8 @@ function TravelContent({
             select={requestRouteSelection}
             reloadActive={loadActiveRoute}
             onRoutesChange={setRoutes}
+            open={tools}
+            onOpenChange={setTools}
           />
         </figure>
       ) : (
@@ -173,7 +177,8 @@ function useDockHeight(stage: React.RefObject<HTMLElement | null>): void {
   useEffect(() => {
     const element = stage.current
     const dock = element?.querySelector('[data-slot="loop-dock"]')
-    const bar = dock?.querySelector(":scope > form")
+    const bar = dock?.querySelector('[data-slot="loop-bar"]')
+    const form = bar?.querySelector("form")
 
     if (element === null || dock === null || dock === undefined) return
 
@@ -183,7 +188,10 @@ function useDockHeight(stage: React.RefObject<HTMLElement | null>): void {
       element.style.setProperty("--dock-height", `${dock.clientHeight}px`)
 
       if (bar !== null && bar !== undefined)
-        element.style.setProperty("--dock-bar-height", `${bar.clientHeight}px`)
+        element.style.setProperty(
+          "--dock-bar-height",
+          `${(form?.clientHeight ?? 0) > 0 ? bar.clientHeight : 0}px`
+        )
     })
 
     observer.observe(dock)

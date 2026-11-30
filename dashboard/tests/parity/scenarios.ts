@@ -35,7 +35,11 @@ export type Target =
   | { readonly text: string }
 
 export type Step =
-  | { readonly kind: "click"; readonly target: Target }
+  | {
+      readonly kind: "click"
+      readonly target: Target
+      readonly optional?: boolean
+    }
   | { readonly kind: "press"; readonly key: string }
   | {
       readonly kind: "hold-drag"
@@ -83,6 +87,12 @@ const dialog = (name: string): Target => ({ role: "dialog", name })
 
 const click = (target: Target): Step => ({ kind: "click", target })
 
+const clickIfShown = (target: Target): Step => ({
+  kind: "click",
+  target,
+  optional: true,
+})
+
 const firstPage: Target = { role: "list", name: "Page 1", exact: true }
 
 const rightPage: Target = { role: "list", name: "Page 2", exact: true }
@@ -116,13 +126,13 @@ export const scenarios: readonly Scenario[] = [
     id: "travel",
     path: "/travel",
     viewports: every,
-    expect: button("Plan loops"),
+    expect: { text: "Demo origin" },
   },
   {
     id: "travel-loops",
     path: "/travel",
     viewports: states,
-    steps: [click(button("Plan loops"))],
+    steps: [clickIfShown(button("Map tools")), click(button("Plan loops"))],
     expect: button("Select Loop A"),
   },
   {
