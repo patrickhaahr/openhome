@@ -8,7 +8,7 @@ use url::Url;
 
 mod provider;
 
-const MIN_REFRESH: chrono::Duration = chrono::Duration::minutes(15);
+const MIN_REFRESH: chrono::Duration = chrono::Duration::minutes(10);
 const MAX_REFRESH: chrono::Duration = chrono::Duration::minutes(60);
 const BACKOFF: chrono::Duration = chrono::Duration::minutes(5);
 const MAX_STOPS: usize = 8;
@@ -91,13 +91,7 @@ impl Board {
     fn next_refresh(&self) -> DateTime<Utc> {
         let earliest = self.fetched_at + MIN_REFRESH;
         let latest = self.fetched_at + MAX_REFRESH;
-        match self
-            .departures
-            .iter()
-            .rev()
-            .nth(1)
-            .or(self.departures.last())
-        {
+        match self.departures.last() {
             Some(departure) => departure.expected_at.clamp(earliest, latest),
             None => latest,
         }

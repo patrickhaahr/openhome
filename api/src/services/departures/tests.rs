@@ -92,17 +92,16 @@ fn unavailable() -> Value {
 }
 
 #[test]
-fn refresh_waits_until_one_departure_remains_or_the_last_leaves_clamped_to_fifteen_and_sixty_minutes()
- {
+fn refresh_waits_until_the_last_departure_leaves_clamped_to_ten_and_sixty_minutes() {
     let cases: [(&[i64], i64); 8] = [
-        (&[2, 4, 6, 8, 10], 15),
-        (&[10, 20, 30, 40, 50], 40),
+        (&[2, 4, 6, 8, 10], 10),
+        (&[10, 20, 30, 40, 50], 50),
         (&[30, 90, 150, 200, 300], 60),
-        (&[5, 400], 15),
-        (&[5], 15),
+        (&[5, 400], 60),
+        (&[5], 10),
         (&[40], 40),
         (&[], 60),
-        (&[10, 15, 20, 25, 30], 25),
+        (&[3, 5, 7, 9, 12], 12),
     ];
     for (offsets, expected) in cases {
         assert_eq!(
@@ -179,6 +178,16 @@ fn nonexistent_local_times_are_dropped_and_ambiguous_ones_take_the_earliest_inst
     let board = provider::parse_board(body.to_string().as_bytes(), STOP, now()).unwrap();
     assert_eq!(board.departures.len(), 1);
     assert_eq!(board.departures[0].expected_at, at("2026-10-25T00:30:00Z"));
+}
+
+#[test]
+fn a_payload_whose_every_row_is_malformed_is_a_provider_failure() {
+    let body = json!([
+        row("34", "Vestamager", "not a time", "not a time"),
+        json!({ "line": 34 }),
+    ]);
+    assert!(provider::parse_board(body.to_string().as_bytes(), StopId(1000), now()).is_err());
+    assert!(provider::parse_board(b"[]", StopId(1000), now()).is_ok());
 }
 
 #[test]
@@ -292,7 +301,7 @@ async fn serves_one_fetch_filtered_to_upcoming_departures_soonest_first() {
 }
 
 #[tokio::test]
-async fn refetches_when_the_board_runs_down_to_one_departure() {
+async fn refetches_when_the_last_departure_leaves() {
     let server = MockServer::start().await;
     serve(
         &server,
@@ -301,9 +310,9 @@ async fn refetches_when_the_board_runs_down_to_one_departure() {
     .await;
     let service = service(&server);
     service.read_at(None, now()).await;
-    service.read_at(None, now() + minutes(20)).await;
+    service.read_at(None, now() + minutes(39)).await;
     assert_eq!(request_count(&server).await, 1);
-    service.read_at(None, now() + minutes(21)).await;
+    service.read_at(None, now() + minutes(40)).await;
     assert_eq!(request_count(&server).await, 2);
 }
 

@@ -47,6 +47,7 @@ pub(super) fn parse_board(
     fetched_at: DateTime<Utc>,
 ) -> Result<Board, ()> {
     let rows: Vec<Value> = serde_json::from_slice(body).map_err(|_| ())?;
+    let row_count = rows.len();
     let mut name = None;
     let mut departures = Vec::new();
     for row in rows {
@@ -63,6 +64,9 @@ pub(super) fn parse_board(
                 .filter(|name| !name.is_empty());
         }
         departures.push(departure);
+    }
+    if row_count > 0 && departures.is_empty() {
+        return Err(());
     }
     departures.sort_by_key(|departure| departure.expected_at);
     Ok(Board {

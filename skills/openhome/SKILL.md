@@ -80,7 +80,8 @@ while the device write fails. Before reporting that the Backlight changed, check
 `command`, `recovery` and `observed` in the JSON and report a failure if they
 show one.
 
-`departures` reads a cache the API refreshes from Movia about hourly. Times are
+`departures` reads a cache the API refreshes from Movia when the last listed bus
+leaves, 10 to 60 minutes after the previous fetch. Times are
 UTC (RFC 3339): answer in Copenhagen time, with `expected_at` as when the bus
 leaves and `expected_at` after `planned_at` meaning it is late. `available` with
 an empty `departures` list means no upcoming buses; `unavailable` carries the
