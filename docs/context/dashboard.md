@@ -18,8 +18,18 @@ _Avoid_: Home Tab, permanent widget grid
 A per-device Dashboard mode, chosen on the Connection page or with `?demo=on` and
 `?demo=off`, that answers health and workout reads from a recorded synthetic
 snapshot shifted to today. Photos, weather, lists and controls stay real, saves
-are refused, and the household database is never read or written.
+are refused, and the household database is never read or written. The Departure
+Board stays live but reads public stop 1000 (Amagerhallen) instead of the
+household's stop.
 _Avoid_: Test mode, fake account
+
+**Departure Board**:
+The next buses from one Movia stop, at most five, as Axum reports them: line,
+destination and expected time, with the delay against the planned time and when
+the board was fetched. Dashboard Home shows only the next bus; Travel shows the
+whole board. Buses that have left drop off as the Dashboard re-reads each minute,
+and an unavailable or empty board leaves Home quiet.
+_Avoid_: Timetable, journey planner, live vehicle map
 
 **Dashboard Remote**:
 A Dashboard control surface for one IR Remote. It shows only the Remote Buttons

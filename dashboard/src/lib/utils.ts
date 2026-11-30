@@ -254,6 +254,7 @@ export const cn = createCn({
         "travel-above-dock",
         "travel-dock",
         "travel-plate",
+        "travel-line",
         "idle-plate-x",
         "idle-plate-y",
         "idle-dates",

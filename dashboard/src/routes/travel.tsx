@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react"
-import { createFileRoute } from "@tanstack/react-router"
+import { createFileRoute, getRouteApi } from "@tanstack/react-router"
 import { MapTrifoldIcon } from "@phosphor-icons/react/dist/csr/MapTrifold"
 import { CheckAgainButton } from "@/components/check-again-button"
+import { DepartureBoard } from "@/components/departure-board"
 import { SharedMap } from "@/components/shared-map"
 import { LoopPlanner } from "@/components/loop-planner"
 import { useMapTheme } from "@/components/daylight"
@@ -15,6 +16,8 @@ import {
 } from "@/lib/map"
 import { activeRouteMap, type ActiveRouteRead } from "@/lib/route-loop"
 import { getMapOrigin } from "@/lib/map.functions"
+import { unavailableDepartures, type DeparturesRead } from "@/lib/departures"
+import { getDepartures } from "@/lib/departures.functions"
 import {
   loadActiveRoute,
   requestRouteSelection,
@@ -37,19 +40,23 @@ export const Route = createFileRoute("/travel")({
     ],
   }),
   loader: async () => {
+    const departures = getDepartures().catch(() => unavailableDepartures)
+
     const [map, active] = await Promise.all([
       getMapOrigin().catch(() => unavailableMapOrigin),
       loadActiveRoute(),
     ])
 
-    return { map, active }
+    return { map, active, departures }
   },
   headers: () => ({ "Cache-Control": "no-store" }),
   component: TravelPage,
 })
 
+const rootRoute = getRouteApi("__root__")
+
 function TravelPage(): React.JSX.Element {
-  const { map, active } = Route.useLoaderData()
+  const { map, active, departures } = Route.useLoaderData()
 
   return (
     <TravelContent
@@ -60,6 +67,7 @@ function TravelPage(): React.JSX.Element {
       }
       map={map}
       active={active}
+      departures={departures}
     />
   )
 }
@@ -67,10 +75,13 @@ function TravelPage(): React.JSX.Element {
 function TravelContent({
   map: read,
   active,
+  departures,
 }: {
   map: MapOriginRead
   active: ActiveRouteRead
+  departures: Promise<DeparturesRead>
 }): React.JSX.Element {
+  const { openedAt } = rootRoute.useLoaderData()
   const [routes, setRoutes] = useState<MapRoutes | undefined>(undefined)
   const theme = useMapTheme()
   const travelRef = useRef<HTMLElement>(null)
@@ -121,6 +132,11 @@ function TravelContent({
       ) : (
         <MapSetup reason={read.reason} />
       )}
+      <DepartureBoard
+        departures={departures}
+        openedAt={openedAt}
+        inset={read.state === "configured"}
+      />
     </section>
   )
 }

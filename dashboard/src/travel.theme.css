@@ -5,6 +5,8 @@
   );
   --spacing-travel-dock: calc(100% - 2 * var(--travel-inset) - 20rem);
   --spacing-travel-plate: min(23rem, 100%);
+  --spacing-travel-line: 2.75rem;
+  --grid-template-columns-travel-departure: auto minmax(0, 1fr) auto 4.5rem;
   --radius-travel-bar: 2.25rem;
   --font-weight-travel-heading: 650;
 }
