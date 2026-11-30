@@ -34,23 +34,29 @@ function LandOnHash(): null {
   return null
 }
 
+type Placement = "beside-map" | "page"
+
 export function DepartureBoard({
   departures,
   openedAt,
-  inset,
+  placement,
 }: {
   departures: Promise<DeparturesRead>
   openedAt: string
-  inset: boolean
+  placement: Placement
 }): React.JSX.Element {
+  const beside = placement === "beside-map"
+
   return (
     <section
       id={boardId}
       data-slot="departure-board"
+      data-placement={placement}
       aria-labelledby={headingId}
       className={cn(
         "grid max-w-360 scroll-mt-bar gap-6 pt-page-block",
-        inset && "mx-auto px-margin pb-16 max-phone:pb-tabbar-room"
+        beside &&
+          "mx-auto px-margin pb-16 max-phone:pb-tabbar-room tablet:absolute tablet:top-travel-inset tablet:right-travel-inset tablet:z-3 tablet:mx-0 tablet:max-h-travel-board-room tablet:w-travel-board tablet:content-start tablet:gap-4 tablet:overflow-y-auto tablet:overscroll-contain tablet:rounded-panel tablet:bg-ground tablet:p-5"
       )}
     >
       <Suspense
@@ -74,7 +80,7 @@ export function DepartureBoard({
               >
                 {(read, now) =>
                   read.state === "available" ? (
-                    <Rows board={read.board} now={now} />
+                    <Rows board={read.board} now={now} beside={beside} />
                   ) : (
                     <>
                       <Heading>Departures</Heading>
@@ -139,7 +145,15 @@ function Note({ children }: { children: React.ReactNode }): React.JSX.Element {
   )
 }
 
-function Rows({ board, now }: { board: Board; now: Date }): React.JSX.Element {
+function Rows({
+  board,
+  now,
+  beside,
+}: {
+  board: Board
+  now: Date
+  beside: boolean
+}): React.JSX.Element {
   const rows = upcomingDepartures(board, now)
   const name = board.stop.name ?? "Departures"
 
@@ -154,12 +168,18 @@ function Rows({ board, now }: { board: Board; now: Date }): React.JSX.Element {
       {rows.length === 0 ? (
         <Note>No buses due right now.</Note>
       ) : (
-        <ol className="grid divide-y divide-line border-y border-line">
+        <ol
+          className={cn(
+            "grid divide-y divide-line border-y border-line",
+            beside && "tablet:border-b-0"
+          )}
+        >
           {rows.map((departure) => (
             <Row
               key={`${departure.line}-${departure.planned_at}-${departure.destination}`}
               departure={departure}
               now={now}
+              beside={beside}
             />
           ))}
         </ol>
@@ -171,9 +191,11 @@ function Rows({ board, now }: { board: Board; now: Date }): React.JSX.Element {
 function Row({
   departure,
   now,
+  beside,
 }: {
   departure: Departure
   now: Date
+  beside: boolean
 }): React.JSX.Element {
   const minutes = minutesUntil(departure, now)
   const delay = delayMinutes(departure)
@@ -182,19 +204,38 @@ function Row({
   return (
     <li
       data-slot="departure"
-      className="grid grid-cols-travel-departure items-center gap-x-5 py-4 max-phone:gap-x-3"
+      className={cn(
+        "grid grid-cols-travel-departure items-center gap-x-5 py-4 max-phone:gap-x-3",
+        beside &&
+          "tablet:grid-cols-travel-departure-beside tablet:gap-x-3 tablet:gap-y-0.5 tablet:py-3"
+      )}
     >
-      <LinePill line={departure.line} className="h-9 text-body-lg" />
-      <span className="min-w-0 truncate text-lead font-medium">
+      <LinePill
+        line={departure.line}
+        className={cn("h-9 text-body-lg", beside && "tablet:row-span-2")}
+      />
+      <span
+        className={cn(
+          "min-w-0 truncate text-lead font-medium",
+          beside && "tablet:row-span-2"
+        )}
+      >
         <span className="sr-only">to </span>
         {departure.destination}
       </span>
-      <span className="flex items-baseline gap-2 justify-self-end max-phone:flex-col-reverse max-phone:items-end max-phone:gap-0">
+      <span
+        className={cn(
+          "flex items-baseline gap-2 justify-self-end max-phone:flex-col-reverse max-phone:items-end max-phone:gap-0",
+          beside && "tablet:contents"
+        )}
+      >
         {late === undefined ? null : (
           <span
             className={cn(
               "text-small font-medium tabular-nums",
-              delay > 0 ? "text-danger" : "text-muted-ink"
+              delay > 0 ? "text-danger" : "text-muted-ink",
+              beside &&
+                "tablet:col-start-3 tablet:row-start-2 tablet:justify-self-end tablet:leading-none"
             )}
             aria-hidden="true"
           >
@@ -203,7 +244,11 @@ function Row({
         )}
         <time
           dateTime={departure.expected_at}
-          className="text-lead font-medium tabular-nums"
+          className={cn(
+            "text-lead font-medium tabular-nums",
+            beside &&
+              "tablet:col-span-2 tablet:col-start-3 tablet:row-start-1 tablet:justify-self-end"
+          )}
         >
           <span className="sr-only">at </span>
           {clockTime(departure.expected_at)}
@@ -212,7 +257,13 @@ function Row({
           , {spokenDelay(delay, departure.planned_at)}
         </span>
       </span>
-      <span className="text-right text-body-lg text-muted-ink tabular-nums">
+      <span
+        className={cn(
+          "text-right text-body-lg text-muted-ink tabular-nums",
+          beside &&
+            "tablet:col-start-4 tablet:row-start-2 tablet:text-small tablet:leading-none"
+        )}
+      >
         <span aria-hidden="true">{minutesLabel(minutes)}</span>
         <span className="sr-only">, {spokenMinutes(minutes)}</span>
       </span>

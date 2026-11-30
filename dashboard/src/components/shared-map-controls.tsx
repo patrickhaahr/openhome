@@ -19,7 +19,7 @@ export function MapControls({
   readonly recenter: () => void
 }): React.JSX.Element {
   return (
-    <div className="absolute top-1/2 right-travel-inset z-2 grid -translate-y-1/2 justify-items-center gap-2 rounded-panel bg-ground p-2 max-tablet:top-travel-inset max-tablet:translate-none">
+    <div className="absolute top-travel-controls-top right-travel-controls z-2 grid -translate-y-travel-controls-lift justify-items-center gap-2 rounded-panel bg-ground p-2 max-tablet:top-travel-inset max-tablet:translate-none">
       {perspective === undefined ? null : (
         <ToggleGroup
           aria-label="Map perspective"

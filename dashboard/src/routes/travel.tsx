@@ -84,22 +84,26 @@ function TravelContent({
   const { openedAt } = rootRoute.useLoaderData()
   const [routes, setRoutes] = useState<MapRoutes | undefined>(undefined)
   const theme = useMapTheme()
-  const travelRef = useRef<HTMLElement>(null)
+  const stageRef = useRef<HTMLElement>(null)
 
-  useDockHeight(travelRef)
+  useDockHeight(stageRef)
 
   const displayedRoutes =
     routes ??
     (active.state === "selected" ? activeRouteMap(active.route) : undefined)
 
+  const configured = read.state === "configured"
+
   return (
-    <section>
+    <section
+      ref={stageRef}
+      className={configured ? "relative travel-stage" : undefined}
+    >
       <PageHead title={travel.title} />
       {read.state === "configured" ? (
         <figure
           data-slot="travel"
           className="relative travel-frame min-h-96 overflow-hidden"
-          ref={travelRef}
         >
           <SharedMap
             key={`${read.origin.latitude},${read.origin.longitude}`}
@@ -135,7 +139,7 @@ function TravelContent({
       <DepartureBoard
         departures={departures}
         openedAt={openedAt}
-        inset={read.state === "configured"}
+        placement={configured ? "beside-map" : "page"}
       />
     </section>
   )
@@ -165,10 +169,11 @@ function MapSetup({
   )
 }
 
-function useDockHeight(travel: React.RefObject<HTMLElement | null>): void {
+function useDockHeight(stage: React.RefObject<HTMLElement | null>): void {
   useEffect(() => {
-    const element = travel.current
+    const element = stage.current
     const dock = element?.querySelector('[data-slot="loop-dock"]')
+    const bar = dock?.querySelector(":scope > form")
 
     if (element === null || dock === null || dock === undefined) return
 
@@ -176,10 +181,15 @@ function useDockHeight(travel: React.RefObject<HTMLElement | null>): void {
 
     const observer = new ResizeObserver(() => {
       element.style.setProperty("--dock-height", `${dock.clientHeight}px`)
+
+      if (bar !== null && bar !== undefined)
+        element.style.setProperty("--dock-bar-height", `${bar.clientHeight}px`)
     })
 
     observer.observe(dock)
 
+    if (bar !== null && bar !== undefined) observer.observe(bar)
+
     return () => observer.disconnect()
-  }, [travel])
+  }, [stage])
 }
