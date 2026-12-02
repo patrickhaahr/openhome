@@ -4,13 +4,13 @@
   <img src="assets/app-icon.png" alt="OpenHome app icon" width="150">
 </p>
 
-<p align="center">
-  <video src="https://github.com/user-attachments/assets/25ce8bea-82d3-4cae-b538-9f3aac0b24c0"></video>
-</p>
 
-<p align="center">
-  <video src="https://github.com/user-attachments/assets/b9dff174-448f-4b85-b109-6cc2e2b53ebe"></video>
-</p>
+<table>
+  <tr>
+    <td><video src="https://github.com/user-attachments/assets/25ce8bea-82d3-4cae-b538-9f3aac0b24c0" controls width="360"></video></td>
+    <td><video src="https://github.com/user-attachments/assets/b9dff174-448f-4b85-b109-6cc2e2b53ebe" controls width="360"></video></td>
+  </tr>
+</table>
 
 OpenHome is a self-hosted home control system with a native Kotlin Android app, a household dashboard and a native LG webOS TV launcher. Mobile clients communicate exclusively with a Rust Axum API. The supported Android app lives in [`mobile/`](mobile/README.md).
 
