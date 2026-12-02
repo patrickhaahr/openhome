@@ -5,6 +5,10 @@
 </p>
 
 <p align="center">
+  <video src="https://github.com/user-attachments/assets/25ce8bea-82d3-4cae-b538-9f3aac0b24c0"></video>
+</p>
+
+<p align="center">
   <video src="https://github.com/user-attachments/assets/b9dff174-448f-4b85-b109-6cc2e2b53ebe"></video>
 </p>
 
@@ -16,12 +20,6 @@ The API authenticates the client and forwards HTTP requests to two ESP32 devices
 - **ESP32 SwitchBot controller:** drives a servo that physically turns a light switch on or off.
 
 The native app focuses on offline-first Workouts and Home controls. Home geofencing is not available in the native app.
-
-## Native Android
-
-![Native Workout home with invented acceptance data](assets/native/redesign/workout.png)
-
-Repeat and resume Workouts, confirm sets, correct History and record Profile/Body Weight offline. Fitness synchronizes on Wi-Fi; Home commands run immediately without a replay queue. See [installation and support](mobile/README.md) and [acceptance limits](docs/native-android-acceptance.md).
 
 ## Hardware Demo
 
@@ -49,10 +47,6 @@ OpenHome TV replaces LG Home on a rooted LG webOS TV using PearWebOS and a nativ
 | :---: | :---: |
 | ![LG Home before replacement](tv/screenshots/before.jpg) | ![OpenHome TV launcher with app icons, weather and home controls](tv/screenshots/after.jpg) |
 
-| App drawer | Agent speaking concept |
-| :---: | :---: |
-| ![OpenHome TV app drawer](tv/screenshots/openhome-apps.jpg) | ![Fullscreen circular agent speaking concept](tv/screenshots/ember-speaking.jpg) |
-
 - Large app icons, a full app drawer, pointer navigation and LG's app reordering.
 - A 24-hour clock, Danish date, today's weather and Charge, Rest and Effort rings.
 - Lights on/off and speaker Bluetooth/optical controls through the OpenHome API.
@@ -62,6 +56,13 @@ OpenHome TV replaces LG Home on a rooted LG webOS TV using PearWebOS and a nativ
 - A fullscreen circular agent with a speaking animation demo. Voice input, speech models and Hermes integration remain future work.
 
 See the [TV guide](tv/README.md) for setup, architecture and rollback, and the [annotated Magic Remote](tv/assets/remote-keymap.png) for all shortcuts.
+
+## Native Android
+
+<p align="center">
+  <img src="assets/native/redesign/workout.png" alt="Native Workout home with invented acceptance data" width="300">
+</p>
+Repeat and resume Workouts, confirm sets, correct History and record Profile/Body Weight offline. Fitness synchronizes on Wi-Fi; Home commands run immediately without a replay queue. See [installation and support](mobile/README.md) and [acceptance limits](docs/native-android-acceptance.md).
 
 ## Architecture
 
