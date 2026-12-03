@@ -14,16 +14,20 @@
       ];
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       packagesFor = pkgs: import ./nix/packages { inherit pkgs; };
+      supportedPackagesFor =
+        pkgs: lib.filterAttrs (_: lib.meta.availableOn pkgs.stdenv.hostPlatform) (packagesFor pkgs);
     in
     {
       packages = forAllSystems (
         pkgs:
         let
-          packages = packagesFor pkgs;
+          packages = supportedPackagesFor pkgs;
         in
         packages // { default = packages.openhome; }
       );
 
-      checks = forAllSystems packagesFor;
+      overlays.default = final: _: packagesFor final;
+
+      checks = forAllSystems supportedPackagesFor;
     };
 }
