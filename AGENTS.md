@@ -8,4 +8,4 @@
 - After changes, run the modified areas' `just <area>-check` gates and fix all errors; `just check` runs every area.
 - Deploy: read [the deployment skill](.agents/skills/deploy/SKILL.md) when asked to deploy or release this repository to the Pi, including a bare "deploy" request.
 - Verify: read [the verification skill](.agents/skills/verify-openhome/SKILL.md) when proving an API, MCP or Dashboard change works on a running stack.
-- Nix: read [ADR 0037](docs/adr/0037-native-nixos-packaging.md) before changing `flake.nix`, `flake.lock` or `nix/`, and run `just nix-dashboard-hashes` after changing `dashboard/bun.lock` or `flake.lock`.
+- Nix: read [ADR 0037](docs/adr/0037-native-nixos-packaging.md) before changing `flake.nix`, `flake.lock` or `nix/`, and run `just nix-dashboard-hashes` after changing `dashboard/bun.lock` or `flake.lock`. `just check` leaves out `just nix-check` because it needs KVM and takes minutes. Run it after changing those files or what the api, mcp or dashboard package builds from (manifests, lockfiles, migrations), and before a release.

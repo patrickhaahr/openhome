@@ -2,7 +2,7 @@ default:
     @just --list
 
 # Full gate across repos
-check: file-size-check comment-check check-api check-mcp check-mobile check-firmware check-cli check-dashboard deployment-check nix-check
+check: file-size-check comment-check check-api check-mcp check-mobile check-firmware check-cli check-dashboard deployment-check
 
 # Apply the commit hook's file-size rules to the whole working tree, optionally under the given paths
 [positional-arguments]
