@@ -1,31 +1,29 @@
 {
-  description = "OpenHome package builds";
+  description = "OpenHome packages";
 
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    flake-utils.url = "github:numtide/flake-utils";
-  };
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  outputs = { self, nixpkgs, flake-utils }:
-    flake-utils.lib.eachDefaultSystem (system:
-      let
-        pkgs = import nixpkgs {
-          inherit system;
-        };
+  outputs =
+    { self, nixpkgs }:
+    let
+      inherit (nixpkgs) lib;
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+      forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      packagesFor = pkgs: import ./nix/packages { inherit pkgs; };
+    in
+    {
+      packages = forAllSystems (
+        pkgs:
+        let
+          packages = packagesFor pkgs;
+        in
+        packages // { default = packages.openhome; }
+      );
 
-        openhome = pkgs.rustPlatform.buildRustPackage {
-          pname = "openhome";
-          version = "0.1.0";
-          src = ./cli;
-          # nixpkgs' cargo-setup-hook exports AWS_LC_SYS_USE_SYSTEM=1, so aws-lc-sys links nixpkgs' aws-lc instead of building it.
-          nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = [ pkgs.aws-lc ];
-          cargoHash = "sha256-K1dwtDDPgax+txLfOIl1i1wQQ6aIuw9s/Dam0NjN7kI=";
-          doCheck = false; # Process tests need loopback sockets, which the Nix sandbox blocks.
-        };
-      in {
-        packages.openhome = openhome;
-        packages.default = openhome;
-        checks.openhome = openhome;
-      });
+      checks = forAllSystems packagesFor;
+    };
 }
