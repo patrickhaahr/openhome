@@ -86,23 +86,20 @@ async fn main() -> anyhow::Result<()> {
         route_loop::ProviderEndpoint::parse(non_empty_env("OPENROUTESERVICE_URL").as_deref())?,
     )?;
 
-    let docker_service = if std::path::Path::new("/var/run/docker.sock").exists() {
-        match docker::DockerService::new() {
-            Ok(service) => {
-                tracing::info!("Docker service initialized successfully");
+    let docker_service =
+        match docker::DockerIntegration::parse(non_empty_env("DOCKER_ENABLED").as_deref())? {
+            docker::DockerIntegration::Enabled => {
+                let service = docker::DockerService::new().map_err(|err| {
+                    anyhow::anyhow!("Docker integration is enabled but unusable: {err}")
+                })?;
+                tracing::info!("Docker integration enabled");
                 Some(service)
             }
-            Err(e) => {
-                tracing::warn!(error = %e, "Failed to initialize Docker service");
+            docker::DockerIntegration::Disabled => {
+                tracing::info!("DOCKER_ENABLED is not true, Docker integration disabled");
                 None
             }
-        }
-    } else {
-        tracing::warn!(
-            "Docker socket not found at /var/run/docker.sock, Docker integration disabled"
-        );
-        None
-    };
+        };
 
     let adguard_service = if adguard_host.is_empty() {
         tracing::warn!("ADGUARD_HOST not set, AdGuard integration disabled");
@@ -241,7 +238,11 @@ async fn main() -> anyhow::Result<()> {
         )?,
     ));
 
-    let listener = TcpListener::bind("0.0.0.0:8000").await?;
+    let bind_addr: std::net::SocketAddr = non_empty_env("API_BIND_ADDR")
+        .unwrap_or_else(|| "0.0.0.0:8000".to_string())
+        .parse()
+        .map_err(|err| anyhow::anyhow!("API_BIND_ADDR is not a socket address: {err}"))?;
+    let listener = TcpListener::bind(bind_addr).await?;
     tracing::info!("Listening on {}", listener.local_addr()?);
 
     axum::serve(listener, app)

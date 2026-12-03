@@ -19,7 +19,7 @@ use openhome_api::routes::{
     switchbot::router as switchbot_router, timeline::router as timeline_router,
     training::router as training_router,
 };
-use openhome_api::services::docker::DockerService;
+use openhome_api::services::docker::{DockerIntegration, DockerService};
 use serde_json::json;
 use sqlx::SqlitePool;
 
@@ -309,5 +309,25 @@ async fn test_stop_container_response_structure() {
         assert!(body["message"].is_string());
         assert!(body["stopped"].is_boolean());
         assert_eq!(body["success"], true);
+    }
+}
+
+#[test]
+fn docker_integration_is_off_unless_explicitly_enabled() {
+    let cases = [
+        (None, Some(DockerIntegration::Disabled)),
+        (Some("false"), Some(DockerIntegration::Disabled)),
+        (Some("true"), Some(DockerIntegration::Enabled)),
+        (Some("1"), None),
+        (Some("TRUE"), None),
+        (Some("yes"), None),
+    ];
+
+    for (value, expected) in cases {
+        assert_eq!(
+            DockerIntegration::parse(value).ok(),
+            expected,
+            "DOCKER_ENABLED={value:?}"
+        );
     }
 }
