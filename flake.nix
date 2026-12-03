@@ -1,5 +1,5 @@
 {
-  description = "OpenHome packages";
+  description = "OpenHome packages and NixOS module";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -28,6 +28,14 @@
 
       overlays.default = final: _: packagesFor final;
 
-      checks = forAllSystems supportedPackagesFor;
+      nixosModules.default = import ./nix/module self;
+
+      checks = forAllSystems (
+        pkgs:
+        supportedPackagesFor pkgs
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          module = import ./nix/tests/module.nix { inherit self pkgs; };
+        }
+      );
     };
 }

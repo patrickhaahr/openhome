@@ -1,0 +1,25 @@
+{ config, lib, ... }:
+let
+  cfg = config.services.openhome;
+in
+{
+  config = lib.mkIf cfg.mcp.enable {
+    systemd.services.openhome-mcp = {
+      description = "OpenHome MCP adapter";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "openhome-api.service" ];
+      after = [ "openhome-api.service" ];
+      environment = {
+        OPENHOME_API_URL = cfg.mcp.apiUrl;
+        MCP_BIND_ADDR = "${cfg.mcp.listenAddress}:${toString cfg.mcp.port}";
+      }
+      // lib.optionalAttrs (cfg.mcp.allowedHosts != [ ]) {
+        MCP_ALLOWED_HOSTS = lib.concatStringsSep "," cfg.mcp.allowedHosts;
+      };
+      serviceConfig = import ./shared-service-config.nix cfg // {
+        ExecStart = lib.getExe cfg.mcp.package;
+        MemoryDenyWriteExecute = true;
+      };
+    };
+  };
+}

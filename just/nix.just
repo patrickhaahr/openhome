@@ -1,4 +1,4 @@
-# Build every flake package for this machine's system
+# Build every flake package and run the NixOS module VM test for this machine's system
 [group('nix')]
 nix-check:
     nix flake check --print-build-logs
