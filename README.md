@@ -101,3 +101,33 @@ release, check, build them locally for amd64 and arm64, publish, deploy them to 
 verify the release. See the
 [deployment skill](.agents/skills/deploy/SKILL.md) for agent operation and the
 [deployment guide](dashboard/README.md#docker-deployment) for setup and recovery.
+
+## NixOS
+
+The flake exports `openhome-api`, `openhome-mcp` and `openhome-dashboard` for
+x86_64-linux and aarch64-linux, an overlay, and a NixOS module that runs the
+three as sandboxed systemd units on loopback. The host supplies one environment
+file, such as a sops-nix secret, with `API_KEY`, `NOOP_PUSH_TOKEN` and the other
+private values from [`api/.env.example`](api/.env.example).
+
+```nix
+{
+  imports = [ inputs.openhome.nixosModules.default ];
+
+  services.openhome = {
+    environmentFile = config.sops.secrets.openhome_env.path;
+    api.enable = true;
+    mcp.enable = true;
+    mcp.allowedHosts = [ "openhome.example.org" ];
+    dashboard.enable = true;
+  };
+}
+```
+
+State lives in `/var/lib/openhome`. To move from Compose, stop the stack and
+copy its `./data` directory to that path with `cp -a`. The API unit takes
+ownership of the whole directory at its next start, because the copy still
+belongs to the container's user. The host also supplies the reverse proxy, with
+the routes shown in [`dashboard/Caddyfile.example`](dashboard/Caddyfile.example).
+[`nix/module/default.nix`](nix/module/default.nix) describes every option and
+[ADR 0037](docs/adr/0037-native-nixos-packaging.md) records the choices.
