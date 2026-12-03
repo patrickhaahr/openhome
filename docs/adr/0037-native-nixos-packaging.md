@@ -40,6 +40,13 @@ explain the choices below.
   the least to manage. The cost is that the MCP adapter and the Dashboard also
   receive `NOOP_PUSH_TOKEN` and the upstream credentials that only the API
   uses.
+- **What the configuration sets wins over the environment file.** systemd
+  lets an `EnvironmentFile` override `Environment=`, so the `.env` of a
+  Compose deployment, with its `DATABASE_URL=sqlite:./data/app.db`, would
+  break the native API. Each unit therefore loads a second, generated file
+  after the host's, holding the unit's `environment`, and systemd lets the
+  later file win. The variables stay in `environment` as well, where NixOS
+  rejects two conflicting definitions and other modules can read them.
 - **The state directory is fixed at `/var/lib/openhome`.** It is the API
   unit's `StateDirectory`, so systemd creates it, makes it the only writable
   path under `ProtectSystem=strict`, and changes the owner of a directory

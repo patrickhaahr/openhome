@@ -1,4 +1,9 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.services.openhome;
 in
@@ -16,7 +21,7 @@ in
       // lib.optionalAttrs (cfg.mcp.allowedHosts != [ ]) {
         MCP_ALLOWED_HOSTS = lib.concatStringsSep "," cfg.mcp.allowedHosts;
       };
-      serviceConfig = import ./shared-service-config.nix cfg // {
+      serviceConfig = import ./shared-service-config.nix { inherit config lib pkgs; } "openhome-mcp" // {
         ExecStart = lib.getExe cfg.mcp.package;
         MemoryDenyWriteExecute = true;
       };

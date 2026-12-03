@@ -1,4 +1,9 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.services.openhome;
   inherit (cfg.api) backlight;
@@ -32,7 +37,7 @@ in
           }
         ))
       ];
-      serviceConfig = import ./shared-service-config.nix cfg // {
+      serviceConfig = import ./shared-service-config.nix { inherit config lib pkgs; } "openhome-api" // {
         ExecStart = lib.getExe cfg.api.package;
         StateDirectory = baseNameOf cfg.stateDir;
         StateDirectoryMode = "0750";

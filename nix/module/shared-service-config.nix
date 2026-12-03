@@ -1,7 +1,23 @@
-cfg: {
+{
+  config,
+  lib,
+  pkgs,
+}:
+unit:
+let
+  environment = lib.filterAttrs (_: value: value != null) config.systemd.services.${unit}.environment;
+  quoted = value: ''"${lib.escape [ "\\" "\"" "$" "`" ] (toString value)}"'';
+  environmentOutrankingTheSecretsFile = pkgs.writeText "${unit}.env" (
+    lib.concatStrings (lib.mapAttrsToList (name: value: "${name}=${quoted value}\n") environment)
+  );
+in
+{
   User = "openhome";
   Group = "openhome";
-  EnvironmentFile = cfg.environmentFile;
+  EnvironmentFile = [
+    config.services.openhome.environmentFile
+    environmentOutrankingTheSecretsFile
+  ];
   Restart = "on-failure";
 
   NoNewPrivileges = true;

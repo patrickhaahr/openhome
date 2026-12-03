@@ -42,8 +42,9 @@ in
         works. It must set `API_KEY` and `NOOP_PUSH_TOKEN`, and holds every
         other secret or private value the API reads, such as
         `ADGUARD_PASSWORD`, `IMMICH_API_KEY`, `TMDB_READ_ACCESS_TOKEN`,
-        `WEATHER_LATITUDE` or `BACKLIGHT_BLUETOOTH_ADDRESS`. A value here wins
-        over the same variable set through an option.
+        `WEATHER_LATITUDE` or `BACKLIGHT_BLUETOOTH_ADDRESS`. A variable that
+        an option or a unit's `environment` sets wins over the same variable
+        here, so the `.env` of a Compose deployment works unchanged.
       '';
     };
 

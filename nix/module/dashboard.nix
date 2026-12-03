@@ -1,4 +1,9 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.services.openhome;
 in
@@ -15,9 +20,11 @@ in
         NITRO_PORT = toString cfg.dashboard.port;
         IDLE_TIMEOUT_SECONDS = toString cfg.dashboard.idleTimeoutSeconds;
       };
-      serviceConfig = import ./shared-service-config.nix cfg // {
-        ExecStart = lib.getExe cfg.dashboard.package;
-      };
+      serviceConfig =
+        import ./shared-service-config.nix { inherit config lib pkgs; } "openhome-dashboard"
+        // {
+          ExecStart = lib.getExe cfg.dashboard.package;
+        };
     };
   };
 }

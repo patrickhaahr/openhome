@@ -2,20 +2,24 @@
 let
   inherit (pkgs) lib;
   apiKey = "test-api-key";
-  systemdValue =
-    value:
-    if lib.isBool value then
-      lib.boolToString value
-    else if lib.isList value then
-      lib.concatStringsSep " " value
-    else
-      toString value;
+  adguardUsername = ''it's "quoted" $HOME `id` \ #1'';
+  systemdValue = value: if lib.isBool value then lib.boolToString value else toString value;
   sandboxOf =
     serviceConfig:
     lib.concatStringsSep " " (
-      lib.mapAttrsToList (
-        name: value: "--property=${lib.escapeShellArg "${name}=${systemdValue value}"}"
-      ) (removeAttrs serviceConfig [ "ExecStart" "Restart" ])
+      lib.concatLists (
+        lib.mapAttrsToList
+          (
+            name: value:
+            map (each: "--property=${lib.escapeShellArg "${name}=${systemdValue each}"}") (lib.toList value)
+          )
+          (
+            removeAttrs serviceConfig [
+              "ExecStart"
+              "Restart"
+            ]
+          )
+      )
     );
 in
 pkgs.testers.runNixOSTest {
@@ -30,8 +34,16 @@ pkgs.testers.runNixOSTest {
       environmentFile = pkgs.writeText "openhome-env" ''
         API_KEY=${apiKey}
         NOOP_PUSH_TOKEN=test-noop-token
+        DATABASE_URL=sqlite:./data/app.db
+        API_BIND_ADDR=0.0.0.0:9000
+        ADGUARD_USERNAME=from-the-environment-file
+        OPENHOME_API_URL=http://openhome-api:8000
+        MCP_BIND_ADDR=0.0.0.0:9001
+        NITRO_HOST=0.0.0.0
+        NITRO_PORT=9002
       '';
       api.enable = true;
+      api.settings.ADGUARD_USERNAME = adguardUsername;
       api.backlight.enable = true;
       mcp.enable = true;
       dashboard.enable = true;
@@ -57,10 +69,28 @@ pkgs.testers.runNixOSTest {
           return machine.succeed(f"stat -c %U {state_dir}/{state_file}").strip()
 
 
+      def environment_of(unit: str) -> dict[str, str]:
+          pid = machine.succeed(f"systemctl show --property MainPID --value openhome-{unit}.service").strip()
+          entries = machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ").splitlines()
+          return dict(entry.split("=", 1) for entry in entries)
+
+
       machine.wait_for_unit("multi-user.target")
       for unit, port in (("api", 8000), ("mcp", 8001), ("dashboard", 3000)):
           machine.wait_for_unit(f"openhome-{unit}.service")
           machine.wait_for_open_port(port, "127.0.0.1")
+
+      with subtest("options win over the same variables in the environment file"):
+          api = environment_of("api")
+          assert api["DATABASE_URL"] == "sqlite:/var/lib/openhome/app.db", api
+          assert api["API_BIND_ADDR"] == "127.0.0.1:8000", api
+          assert api["ADGUARD_USERNAME"] == ${builtins.toJSON adguardUsername}, api
+          mcp = environment_of("mcp")
+          assert mcp["OPENHOME_API_URL"] == "http://127.0.0.1:8000", mcp
+          assert mcp["MCP_BIND_ADDR"] == "127.0.0.1:8001", mcp
+          dashboard = environment_of("dashboard")
+          assert dashboard["OPENHOME_API_URL"] == "http://127.0.0.1:8000", dashboard
+          assert (dashboard["NITRO_HOST"], dashboard["NITRO_PORT"]) == ("127.0.0.1", "3000"), dashboard
 
       with subtest("the API answers health only to the bearer"):
           assert status("http://127.0.0.1:8000/api/health", bearer) == "200"

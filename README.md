@@ -108,7 +108,9 @@ The flake exports `openhome-api`, `openhome-mcp` and `openhome-dashboard` for
 x86_64-linux and aarch64-linux, an overlay, and a NixOS module that runs the
 three as sandboxed systemd units on loopback. The host supplies one environment
 file, such as a sops-nix secret, with `API_KEY`, `NOOP_PUSH_TOKEN` and the other
-private values from [`api/.env.example`](api/.env.example).
+private values from [`api/.env.example`](api/.env.example). The `.env` of a
+Compose deployment works as it is, because a variable that an option sets, such
+as `DATABASE_URL`, wins over the same variable in the file.
 
 ```nix
 {
