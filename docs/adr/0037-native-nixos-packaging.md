@@ -14,12 +14,15 @@ explain the choices below.
   `just nix-dashboard-hashes` rewrites that file. We rejected bun2nix because
   it adds a flake input and a generated lock translation for the same result.
 - **The dependency derivation's name carries the bun version and a digest of
-  `bun.lock`.** Nix reuses a fixed-output path whose name and hash it already
-  has, without running the build. With a constant name, a machine that had the
-  old modules kept building the Dashboard from them after `bun.lock` changed,
-  and the stale hash went unnoticed. A new name forces a new download, so a
-  stale hash fails the build. Changing `dashboard/bun.lock` or the flake's bun
-  therefore requires `just nix-dashboard-hashes`.
+  `bun.lock` and `package.json`.** Nix reuses a fixed-output path whose name
+  and hash it already has, without running the build. With a constant name, a
+  machine that had the old modules kept building the Dashboard from them after
+  `bun.lock` changed, and the stale hash went unnoticed. A new name forces a
+  new download, so a stale hash fails the build, and a manifest that no longer
+  matches the lock fails `bun install --frozen-lockfile`. The digest leaves
+  out the manifest's `version`, which every Dashboard release bumps and which
+  does not change what bun installs. Changing `dashboard/bun.lock` or the
+  flake's bun therefore requires `just nix-dashboard-hashes`.
 - **The flake's nixpkgs is pinned to the revision the homelab configuration
   uses.** The homelab makes this flake's nixpkgs follow its own, so its bun
   decides what `bun install` produces there. Keeping the two pins on the same

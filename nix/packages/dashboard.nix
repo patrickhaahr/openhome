@@ -5,9 +5,14 @@
   makeBinaryWrapper,
 }:
 let
-  lockDigest = builtins.substring 0 12 (builtins.hashFile "sha256" ../../dashboard/bun.lock);
+  manifest = lib.importJSON ../../dashboard/package.json;
+  installInputsDigest = builtins.substring 0 12 (
+    builtins.hashString "sha256" (
+      builtins.toJSON (removeAttrs manifest [ "version" ]) + builtins.readFile ../../dashboard/bun.lock
+    )
+  );
   deps = stdenvNoCC.mkDerivation {
-    name = "openhome-dashboard-deps-bun-${bun.version}-lock-${lockDigest}";
+    name = "openhome-dashboard-deps-bun-${bun.version}-${installInputsDigest}";
     src = lib.fileset.toSource {
       root = ../../dashboard;
       fileset = lib.fileset.unions [
@@ -38,7 +43,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "openhome-dashboard";
-  inherit ((lib.importJSON ../../dashboard/package.json)) version;
+  inherit (manifest) version;
   src = lib.fileset.toSource {
     root = ../../dashboard;
     fileset = lib.fileset.unions [
