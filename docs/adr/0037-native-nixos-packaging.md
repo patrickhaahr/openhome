@@ -47,11 +47,13 @@ explain the choices below.
   after the host's, holding the unit's `environment`, and systemd lets the
   later file win. The variables stay in `environment` as well, where NixOS
   rejects two conflicting definitions and other modules can read them.
-- **The state directory is fixed at `/var/lib/openhome`.** It is the API
-  unit's `StateDirectory`, so systemd creates it and makes it the only
-  writable path under `ProtectSystem=strict`. A settable path
-  would need tmpfiles rules and `ReadWritePaths` for no present use.
-  `services.openhome.stateDir` is read-only so backups can refer to it.
+- **The state directory is fixed at `/var/lib/openhome`, where #362 lists
+  `stateDir` as an option with that default.** It is the API unit's
+  `StateDirectory`, so systemd creates it and makes it the only writable path
+  under `ProtectSystem=strict`. A settable path would need tmpfiles rules and
+  `ReadWritePaths`, a second code path with no present use.
+  `services.openhome.stateDir` stays as a read-only option so backups can
+  refer to it.
 - **The module ships no reverse proxy and applies no overlay.** All three
   services listen on loopback by default (ADR 0003 keeps the API key on the
   servers). The host owns TLS, names and routing, as
