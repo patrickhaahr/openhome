@@ -7,6 +7,7 @@
 let
   cfg = config.services.openhome;
   inherit (cfg.api) backlight;
+  addresses = import ./addresses.nix lib;
   renderSetting = value: if lib.isBool value then lib.boolToString value else toString value;
 in
 {
@@ -22,7 +23,7 @@ in
         (lib.mapAttrs (_: renderSetting) cfg.api.settings)
         {
           DATABASE_URL = "sqlite:${cfg.stateDir}/app.db";
-          API_BIND_ADDR = "${cfg.api.listenAddress}:${toString cfg.api.port}";
+          API_BIND_ADDR = addresses.socketAddress cfg.api.listenAddress cfg.api.port;
           DOCKER_ENABLED = lib.boolToString cfg.api.docker.enable;
         }
         (lib.mkIf backlight.enable (

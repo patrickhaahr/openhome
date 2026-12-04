@@ -6,6 +6,7 @@
 }:
 let
   cfg = config.services.openhome;
+  addresses = import ./addresses.nix lib;
 in
 {
   config = lib.mkIf cfg.mcp.enable {
@@ -16,7 +17,7 @@ in
       after = [ "openhome-api.service" ];
       environment = {
         OPENHOME_API_URL = cfg.mcp.apiUrl;
-        MCP_BIND_ADDR = "${cfg.mcp.listenAddress}:${toString cfg.mcp.port}";
+        MCP_BIND_ADDR = addresses.socketAddress cfg.mcp.listenAddress cfg.mcp.port;
       }
       // lib.optionalAttrs (cfg.mcp.allowedHosts != [ ]) {
         MCP_ALLOWED_HOSTS = lib.concatStringsSep "," cfg.mcp.allowedHosts;
