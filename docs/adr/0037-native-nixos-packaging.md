@@ -48,9 +48,8 @@ explain the choices below.
   later file win. The variables stay in `environment` as well, where NixOS
   rejects two conflicting definitions and other modules can read them.
 - **The state directory is fixed at `/var/lib/openhome`.** It is the API
-  unit's `StateDirectory`, so systemd creates it, makes it the only writable
-  path under `ProtectSystem=strict`, and changes the owner of a directory
-  copied from the Compose `./data` volume on first start. A settable path
+  unit's `StateDirectory`, so systemd creates it and makes it the only
+  writable path under `ProtectSystem=strict`. A settable path
   would need tmpfiles rules and `ReadWritePaths` for no present use.
   `services.openhome.stateDir` is read-only so backups can refer to it.
 - **The module ships no reverse proxy and applies no overlay.** All three
@@ -68,6 +67,9 @@ explain the choices below.
   `nix/module/shared-service-config.nix`.
 
 The module test (`nix/tests/module.nix`, run by `just nix-check`) boots a host
-that sets only the environment file and the enable flags. It cannot cover the
-databases copied from the Pi, a real Bluetooth adapter, or outbound network
-calls, because the test machine has no network and no adapter.
+that sets the enable flags and an environment file shaped like a Compose
+`.env`. It then moves a database written by an API running as the container's
+user into the state directory with the README's commands and reads the record
+back. It cannot cover the databases on the Pi, a real Bluetooth adapter, or
+outbound network calls, because the test machine has no network and no
+adapter.

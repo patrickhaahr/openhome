@@ -2,6 +2,16 @@
 let
   inherit (pkgs) lib;
   apiKey = "test-api-key";
+  noopPushToken = "test-noop-token";
+  composeDate = {
+    title = "Moved from Compose";
+    date = "2020-01-02";
+    kind = "since";
+    person_ids = [ ];
+    request_id = "module-test";
+  };
+  composeContainerUid = 10001;
+  addComposeDate = "--json ${lib.escapeShellArg (builtins.toJSON composeDate)}";
   adguardUsername = ''it's "quoted" $HOME `id` \ #1'';
   systemdValue = value: if lib.isBool value then lib.boolToString value else toString value;
   sandboxOf =
@@ -30,10 +40,17 @@ pkgs.testers.runNixOSTest {
 
     boot.kernelModules = [ "bluetooth" ];
 
+    users.users.compose-container = {
+      uid = composeContainerUid;
+      isSystemUser = true;
+      group = "compose-container";
+    };
+    users.groups.compose-container.gid = composeContainerUid;
+
     services.openhome = {
       environmentFile = pkgs.writeText "openhome-env" ''
         API_KEY=${apiKey}
-        NOOP_PUSH_TOKEN=test-noop-token
+        NOOP_PUSH_TOKEN=${noopPushToken}
         DATABASE_URL=sqlite:./data/app.db
         API_BIND_ADDR=0.0.0.0:9000
         ADGUARD_USERNAME=from-the-environment-file
@@ -53,10 +70,14 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     ''
+      import json
+
       bearer = "-H 'Authorization: Bearer ${apiKey}'"
       api_sandbox = "${sandboxOf nodes.machine.systemd.services.openhome-api.serviceConfig}"
       state_dir = "${nodes.machine.services.openhome.stateDir}"
-      compose_container_uid = 10001
+      compose_container_uid = ${toString composeContainerUid}
+      compose_dir = "/srv/compose"
+      services = "openhome-api.service openhome-mcp.service openhome-dashboard.service"
 
 
       def status(url: str, options: str = "") -> str:
@@ -75,10 +96,14 @@ pkgs.testers.runNixOSTest {
           return dict(entry.split("=", 1) for entry in entries)
 
 
+      def wait_for_services() -> None:
+          for unit, port in (("api", 8000), ("mcp", 8001), ("dashboard", 3000)):
+              machine.wait_for_unit(f"openhome-{unit}.service")
+              machine.wait_for_open_port(port, "127.0.0.1")
+
+
       machine.wait_for_unit("multi-user.target")
-      for unit, port in (("api", 8000), ("mcp", 8001), ("dashboard", 3000)):
-          machine.wait_for_unit(f"openhome-{unit}.service")
-          machine.wait_for_open_port(port, "127.0.0.1")
+      wait_for_services()
 
       with subtest("options win over the same variables in the environment file"):
           api = environment_of("api")
@@ -118,15 +143,30 @@ pkgs.testers.runNixOSTest {
           for database in ("app.db", "noop.db", "food.db"):
               assert owner_of(database) == "openhome", database
 
-      with subtest("the API takes over state copied from the Compose volume"):
+      with subtest("the API serves the database moved from the Compose volume"):
           machine.succeed(
-              "systemctl stop openhome-api.service",
-              f"chown -R {compose_container_uid}:{compose_container_uid} {state_dir}",
-              "systemctl start openhome-api.service",
+              f"install -d -o {compose_container_uid} -g {compose_container_uid} {compose_dir}/data",
+              f"systemd-run --unit compose-api --uid {compose_container_uid} --gid {compose_container_uid} "
+              f"--working-directory {compose_dir} --setenv DATABASE_URL=sqlite:./data/app.db "
+              "--setenv API_BIND_ADDR=127.0.0.1:8100 --setenv API_KEY=${apiKey} "
+              "--setenv NOOP_PUSH_TOKEN=${noopPushToken} ${lib.getExe nodes.machine.services.openhome.api.package}",
           )
-          machine.wait_for_open_port(8000, "127.0.0.1")
-          assert owner_of("app.db") == "openhome"
-          assert status("http://127.0.0.1:8000/api/health", bearer) == "200"
+          machine.wait_for_open_port(8100, "127.0.0.1")
+          add_date = ${builtins.toJSON addComposeDate}
+          assert status("http://127.0.0.1:8100/api/important-dates", f"{bearer} {add_date}") == "201"
+          machine.succeed(
+              "systemctl stop compose-api.service",
+              f"systemctl stop {services}",
+              f"cp -a {compose_dir}/data/. {state_dir}/",
+              f"chown -R openhome:openhome {state_dir}",
+              f"systemctl start {services}",
+          )
+          wait_for_services()
+          moved = json.loads(
+              machine.succeed(f"curl --silent --fail {bearer} http://127.0.0.1:8000/api/important-dates")
+          )
+          assert [date["title"] for date in moved["dates"]] == ["${composeDate.title}"], moved
+          assert machine.succeed(f"find {state_dir} ! -user openhome").strip() == ""
 
       with subtest("every listener is on loopback only"):
           bound = [line.split()[3] for line in machine.succeed("ss -Hltn").splitlines()]

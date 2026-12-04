@@ -126,10 +126,22 @@ as `DATABASE_URL`, wins over the same variable in the file.
 }
 ```
 
-State lives in `/var/lib/openhome`. To move from Compose, stop the stack and
-copy its `./data` directory to that path with `cp -a`. The API unit takes
-ownership of the whole directory at its next start, because the copy still
-belongs to the container's user. The host also supplies the reverse proxy, with
-the routes shown in [`dashboard/Caddyfile.example`](dashboard/Caddyfile.example).
+State lives in `/var/lib/openhome`, which the API unit creates at its first
+start. To move from Compose, stop both stacks, copy the contents of the Compose
+`./data` directory into it and give them to the service user:
+
+```sh
+docker compose down
+systemctl stop openhome-api openhome-mcp openhome-dashboard
+cp -a ./data/. /var/lib/openhome/
+chown -R openhome:openhome /var/lib/openhome
+systemctl start openhome-api openhome-mcp openhome-dashboard
+```
+
+`./data/.` copies what the directory holds, where `./data` would nest a `data`
+directory inside the state directory. The copy still belongs to the
+container's user, hence the `chown`. The host also supplies the reverse proxy,
+with the routes shown in
+[`dashboard/Caddyfile.example`](dashboard/Caddyfile.example).
 [`nix/module/default.nix`](nix/module/default.nix) describes every option and
 [ADR 0037](docs/adr/0037-native-nixos-packaging.md) records the choices.
