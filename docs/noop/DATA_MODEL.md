@@ -15,6 +15,5 @@ and the migration history that produced the current schema.
 
 The tables are split across three pages.
 
-- [NOOP data model: storage and migrations](DATA_MODEL_STORAGE.md) covers where the database lives, the schema overview and the migration history.
 - [NOOP data model: devices, streams and outbox](DATA_MODEL_STREAMS.md) covers the device registry, the decoded streams and the raw outbox.
 - [NOOP data model: bookkeeping and caches](DATA_MODEL_CACHES.md) covers cursors, metric caches, the Oura archive, the index summary and provenance.

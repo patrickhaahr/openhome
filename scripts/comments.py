@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "scripts" / "comment-baseline.json"
 
-EXCLUDED = ("/vendor/", "dashboard/.intent/", "routeTree.gen.ts")
+EXCLUDED = ("/vendor/", "dashboard/.intent/", "routeTree.gen.ts", "migrations/")
 C_LIKE = {".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".kt", ".kts", ".css", ".qml", ".cpp", ".c", ".h", ".java"}
 HASH = {".py", ".sh"}
 SQL = {".sql"}
@@ -356,7 +356,13 @@ def main(argv: list[str]) -> int:
         strip(rest)
         return 0
     if cmd == "update":
-        BASELINE.write_text(json.dumps(counts(tracked_files([])), indent=1, sort_keys=True) + "\n")
+        current = counts(tracked_files([]))
+        grown = verdict(json.loads(BASELINE.read_text()), current).grown
+        for path, (k, allowed) in grown.items():
+            print(f"{path}: {k} comments, baseline allows {allowed}; the baseline only shrinks")
+        if grown:
+            return 1
+        BASELINE.write_text(json.dumps(current, indent=1, sort_keys=True) + "\n")
         return 0
     if cmd == "check":
         result = verdict(json.loads(BASELINE.read_text()), counts(tracked_files([])))

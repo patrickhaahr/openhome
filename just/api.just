@@ -73,7 +73,27 @@ api-sqlx-prepare:
 # Format, lint, and test the API in one pass
 [group('api')]
 [working-directory: 'api']
-api-check: api-fmt api-lint api-test
+api-check: api-fmt api-lint api-migrations-check api-sqlx-check api-test
+
+# Fail when api/.sqlx no longer matches the checked queries; the SQLX_OFFLINE Docker build reads it
+[group('api')]
+[working-directory: 'api']
+api-sqlx-check:
+    sqlx migrate run
+    cargo sqlx prepare --check -- --all-targets
+
+# Fail when a migration that exists on origin/master was edited, renamed or deleted; sqlx checksums applied migrations
+[group('api')]
+api-migrations-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base=$(git merge-base origin/master HEAD 2>/dev/null || git rev-parse HEAD)
+    changed=$(git diff --name-status --no-renames "$base" -- api/migrations api/noop_migrations api/food_migrations | grep -v '^A' || true)
+    if [ -n "$changed" ]; then
+        echo "$changed"
+        echo "Applied migrations are immutable: add a new migration instead."
+        exit 1
+    fi
 
 # Create a reversible NOOP push migration (just api-noop-migration-add receiver_state)
 [group('api')]

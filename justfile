@@ -2,7 +2,7 @@ default:
     @just --list
 
 # Full gate across repos
-check: file-size-check comment-check check-api check-mcp check-mobile check-firmware check-cli check-dashboard deployment-check
+check: file-size-check comment-check docs-check check-api check-mcp check-mobile check-firmware check-cli check-dashboard deployment-check
 
 # Apply the commit hook's file-size rules to the whole working tree, optionally under the given paths
 [positional-arguments]
@@ -12,6 +12,10 @@ file-size-check *paths:
 # Fail when a file holds more comments than scripts/comment-baseline.json allows (ADR 0018)
 comment-check:
     @python3 scripts/comments.py check
+
+# Fail on Markdown links to files that do not exist
+docs-check:
+    @python3 scripts/doc_links.py
 
 # Lock in comment deletions by rewriting scripts/comment-baseline.json to the current counts
 comment-baseline:
@@ -118,7 +122,7 @@ mcp-check: mcp-format mcp-lint mcp-test
 [working-directory: 'cli']
 cli-check: cli-format cli-lint cli-test
 
-check-api: api-fmt api-lint api-test
+check-api: api-check
 check-mcp: mcp-check
 check-mobile: mobile-check
 check-firmware: firmware-check

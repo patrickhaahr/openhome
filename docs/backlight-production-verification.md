@@ -1,8 +1,7 @@
 # Backlight production verification
 
 Production acceptance for [#211](https://github.com/patrickhaahr/openhome/issues/211),
-following the development-host verification in `backlight-local-verification.md`
-and the native scenes in `backlight-effects.md`.
+following the native scenes in `backlight-effects.md`.
 
 ## Release and container boundary
 
