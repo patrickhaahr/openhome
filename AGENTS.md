@@ -1,6 +1,6 @@
 # Repository guidance
 
-- Read `CONTEXT.md` and the `docs/context/` area files it links before changing product behavior or domain terminology. Area rules live in `api/AGENTS.md`, `mcp/AGENTS.md` and `dashboard/AGENTS.md`.
+- Read `CONTEXT.md` and the `docs/context/` area files it links before changing product behavior or domain terminology. Area rules live in `dashboard/AGENTS.md`.
 - Run project commands through `devenv shell -- <command>` and prefer `just` recipes (`just` lists them); add a recipe when a needed command is missing.
 - After changes, run the modified areas' `just <area>-check` gates and fix every error; `just check` runs all of them and is the commit hook.
 - When `just file-size-check` fails, split the file by responsibility; `.gitattributes` exemptions are only for generated output and plain data.

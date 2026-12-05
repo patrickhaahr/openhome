@@ -206,7 +206,7 @@ dashboard-check-css:
 # Format, lint, typecheck, check CSS, test, and build the dashboard in one pass
 [group('dashboard')]
 [working-directory: 'dashboard']
-dashboard-check: dashboard-format dashboard-lint dashboard-typecheck dashboard-check-css dashboard-test dashboard-build
+dashboard-check: comment-check dashboard-format dashboard-lint dashboard-typecheck dashboard-check-css dashboard-test dashboard-build
 
 # Smoke-test resized photos and serve approved albums on loopback; requires IMMICH_PUBLIC_DEMO=true
 [group('dashboard')]

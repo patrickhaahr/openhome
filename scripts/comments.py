@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "scripts" / "comment-baseline.json"
 
-EXCLUDED = ("/vendor/", "dashboard/.intent/", "routeTree.gen.ts", "migrations/")
+EXCLUDED = ("/vendor/", "dashboard/.intent/", "routeTree.gen.ts")
 C_LIKE = {".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".kt", ".kts", ".css", ".qml", ".cpp", ".c", ".h", ".java"}
 HASH = {".py", ".sh"}
 SQL = {".sql"}
@@ -308,6 +308,9 @@ def strip(locations: list[str]) -> None:
     for location in locations:
         path, line = location.rsplit(":", 1)
         by_file.setdefault(path, set()).add(int(line))
+    applied = [p for p in by_file if "migrations/" in p]
+    if applied:
+        sys.exit(f"refusing to edit applied migrations (sqlx checksums them): {', '.join(applied)}")
     for path, lines in by_file.items():
         file = ROOT / path
         file.write_text(strip_source(file.read_text(), file.suffix, lines))
@@ -370,6 +373,7 @@ def main(argv: list[str]) -> int:
             print(f"{path}: {k} comments, baseline allows {allowed}")
         if result.grown:
             print("Comments are banned (docs/adr/0018-no-code-comments.md): put the why in names, types or tests.")
+            print("Doc comments on schemars or clap types are runtime text: move them into #[schemars(description = ...)] or #[arg(help = ...)].")
             print("Record decisions in docs/adr/ and hacks as GitHub issues; see .agents/skills/delete-comment/SKILL.md.")
             return 1
         if result.shrunk:

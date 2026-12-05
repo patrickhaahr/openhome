@@ -72,7 +72,7 @@ cli-lint:
 mcp-build:
     cargo build
 
-# Run the MCP adapter (needs OPENHOME_API_URL and API_KEY; see mcp/AGENTS.md)
+# Run the MCP adapter (needs OPENHOME_API_URL and API_KEY)
 [group('mcp')]
 [working-directory: 'mcp']
 mcp-run:
@@ -115,12 +115,12 @@ mcp-docker-push version: docker-builder
 # Test, format, and lint the MCP adapter in one pass
 [group('mcp')]
 [working-directory: 'mcp']
-mcp-check: mcp-format mcp-lint mcp-test
+mcp-check: comment-check mcp-format mcp-lint mcp-test
 
 # Format, lint, and test the OpenHome CLI in one pass
 [group('cli')]
 [working-directory: 'cli']
-cli-check: cli-format cli-lint cli-test
+cli-check: comment-check cli-format cli-lint cli-test
 
 check-api: api-check
 check-mcp: mcp-check

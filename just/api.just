@@ -73,7 +73,7 @@ api-sqlx-prepare:
 # Format, lint, and test the API in one pass
 [group('api')]
 [working-directory: 'api']
-api-check: api-fmt api-lint api-migrations-check api-sqlx-check api-test
+api-check: comment-check api-fmt api-lint api-migrations-check api-sqlx-check api-test
 
 # Fail when api/.sqlx no longer matches the checked queries; the SQLX_OFFLINE Docker build reads it
 [group('api')]
