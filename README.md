@@ -101,3 +101,47 @@ release, check, build them locally for amd64 and arm64, publish, deploy them to 
 verify the release. See the
 [deployment skill](.agents/skills/deploy/SKILL.md) for agent operation and the
 [deployment guide](dashboard/README.md#docker-deployment) for setup and recovery.
+
+## NixOS
+
+The flake exports `openhome-api`, `openhome-mcp` and `openhome-dashboard` for
+x86_64-linux and aarch64-linux, an overlay, and a NixOS module that runs the
+three as sandboxed systemd units on loopback. The host supplies one environment
+file, such as a sops-nix secret, with `API_KEY`, `NOOP_PUSH_TOKEN` and the other
+private values from [`api/.env.example`](api/.env.example). The `.env` of a
+Compose deployment works as it is, because a variable that an option sets, such
+as `DATABASE_URL`, wins over the same variable in the file.
+
+```nix
+{
+  imports = [ inputs.openhome.nixosModules.default ];
+
+  services.openhome = {
+    environmentFile = config.sops.secrets.openhome_env.path;
+    api.enable = true;
+    mcp.enable = true;
+    mcp.allowedHosts = [ "openhome.example.org" ];
+    dashboard.enable = true;
+  };
+}
+```
+
+State lives in `/var/lib/openhome`, which the API unit creates at its first
+start. To move from Compose, stop both stacks, copy the contents of the Compose
+`./data` directory into it and give them to the service user:
+
+```sh
+docker compose down
+systemctl stop openhome-api openhome-mcp openhome-dashboard
+cp -a ./data/. /var/lib/openhome/
+chown -R openhome:openhome /var/lib/openhome
+systemctl start openhome-api openhome-mcp openhome-dashboard
+```
+
+`./data/.` copies what the directory holds, where `./data` would nest a `data`
+directory inside the state directory. The copy still belongs to the
+container's user, hence the `chown`. The host also supplies the reverse proxy,
+with the routes shown in
+[`dashboard/Caddyfile.example`](dashboard/Caddyfile.example).
+[`nix/module/default.nix`](nix/module/default.nix) describes every option and
+[ADR 0037](docs/adr/0037-native-nixos-packaging.md) records the choices.

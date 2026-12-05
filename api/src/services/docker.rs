@@ -9,6 +9,22 @@ use bollard::query_parameters::{
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::stream::TryStreamExt;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockerIntegration {
+    Disabled,
+    Enabled,
+}
+
+impl DockerIntegration {
+    pub fn parse(enabled: Option<&str>) -> anyhow::Result<Self> {
+        match enabled {
+            None | Some("false") => Ok(Self::Disabled),
+            Some("true") => Ok(Self::Enabled),
+            Some(_) => anyhow::bail!("DOCKER_ENABLED must be true or false"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DockerService {
     client: bollard::Docker,
@@ -16,7 +32,7 @@ pub struct DockerService {
 
 impl DockerService {
     pub fn new() -> Result<Self, Error> {
-        let client = bollard::Docker::connect_with_local_defaults()?;
+        let client = bollard::Docker::connect_with_defaults()?;
         Ok(Self { client })
     }
 
