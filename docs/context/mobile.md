@@ -1,6 +1,6 @@
-# Native OpenHome Mobile
+# Mobile
 
-Terms specific to the replacement mobile experience. Shared household and fitness terms remain defined in [CONTEXT.md](CONTEXT.md).
+Part of the OpenHome domain language; see [CONTEXT.md](../../CONTEXT.md).
 
 ## Navigation
 

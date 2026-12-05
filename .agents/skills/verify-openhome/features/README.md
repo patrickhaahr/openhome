@@ -26,7 +26,6 @@ Each feature file has an H1, one paragraph, then exactly four H2s in order: `Sub
 
 ## Features
 
-- [Watchlist](./watchlist.md): adding through Hermes with retry replay, Dashboard Watch view. **Proven 2026-11-13.**
 - [Wishlist](./wishlist.md): wishes through Hermes and the Dashboard Wish view.
 - [Important Dates](./important-dates.md): dates through Hermes and the Dashboard Dates view.
 - [Meal logging](./meal-logging.md): Food search and meal logs through Hermes, the Dashboard Food page.

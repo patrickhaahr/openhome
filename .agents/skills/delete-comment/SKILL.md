@@ -50,13 +50,6 @@ Leave these in place: they are outside the four labels.
   `#[command(about = "...")]`, then check that the output is unchanged
   (`mcp.sh tools/list`, `--help`).
 - Licence notices on adapted third-party code.
-- Every file under `api/*migrations/`. sqlx checksums applied migrations, so
-  editing one breaks `sqlx migrate` on the Pi.
-
-The scanner already skips directives (`eslint-disable`, `@ts-expect-error`,
-`noqa`, `@vitest-environment`, `noinspection` and similar), `SAFETY:` notes
-with their continuation lines, `vendor/`, `dashboard/.intent/` and
-`routeTree.gen.ts`.
 
 Done when every block has a label, a reason in a few words, and its
 destination.
@@ -95,4 +88,4 @@ Run `just comment-baseline`, then every touched area's `just <area>-check`
 plus `just comment-check`. The PR body lists the counts per label, the ADRs
 touched, the issues filed, and the lines removed.
 
-Done when all the gates pass and the baseline diff only shrinks.
+Done when all the gates pass.

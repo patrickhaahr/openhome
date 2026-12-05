@@ -40,25 +40,14 @@ _Avoid_: User token, session token
 A client-side step where the user enters the Base URL and API Key and validates them against the Axum API before first use.
 _Avoid_: Account onboarding, server registration
 
-**Native Client Access**:
-The access model for `mobile-expo`: complete Setup Flow once, then open directly into the app.
-_Avoid_: Biometric gate, locked-by-default startup
-
-**Home Geofence**:
-A user-configured circular region centered on the Mobile Client's current location. When the client exits the region, it asks the Axum API to turn off the lights.
-_Avoid_: Continuous GPS tracking, direct light automation
-
-**Home Radius**:
-The distance in meters from the center of the Home Geofence that defines when the Mobile Client has left home.
-_Avoid_: GPS interval, polling distance
-
 ### Areas
 
 Each area's terms live in their own file. Read the files for the areas you are changing.
 
-- [Home Controls](docs/context/home-controls.md): IR, Lights, Backlight and mobile navigation terms.
+- [Home Controls](docs/context/home-controls.md): IR, Lights and Backlight terms.
 - [Dashboard and Household Lists](docs/context/dashboard.md): The Dashboard, Household Users, Wishlists, Watchlists, Important Dates and route terms.
 - [Binder](docs/context/binder.md): Household trading card collections.
-- [Server Operations](docs/context/server-operations.md): Server Tab, Docker, AdGuard and Feed terms.
+- [Server Operations](docs/context/server-operations.md): Docker, AdGuard and Feed terms.
 - [Fitness](docs/context/fitness.md): Training, NOOP, recovery and body terms.
+- [Mobile](docs/context/mobile.md): Native app navigation and workout logging terms.
 - [Nutrition](docs/context/nutrition.md): Food, Product, Meal Log, Supplement and target terms.

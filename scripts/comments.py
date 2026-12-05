@@ -308,6 +308,9 @@ def strip(locations: list[str]) -> None:
     for location in locations:
         path, line = location.rsplit(":", 1)
         by_file.setdefault(path, set()).add(int(line))
+    applied = [p for p in by_file if "migrations/" in p]
+    if applied:
+        sys.exit(f"refusing to edit applied migrations (sqlx checksums them): {', '.join(applied)}")
     for path, lines in by_file.items():
         file = ROOT / path
         file.write_text(strip_source(file.read_text(), file.suffix, lines))
@@ -356,7 +359,13 @@ def main(argv: list[str]) -> int:
         strip(rest)
         return 0
     if cmd == "update":
-        BASELINE.write_text(json.dumps(counts(tracked_files([])), indent=1, sort_keys=True) + "\n")
+        current = counts(tracked_files([]))
+        grown = verdict(json.loads(BASELINE.read_text()), current).grown
+        for path, (k, allowed) in grown.items():
+            print(f"{path}: {k} comments, baseline allows {allowed}; the baseline only shrinks")
+        if grown:
+            return 1
+        BASELINE.write_text(json.dumps(current, indent=1, sort_keys=True) + "\n")
         return 0
     if cmd == "check":
         result = verdict(json.loads(BASELINE.read_text()), counts(tracked_files([])))
@@ -364,6 +373,7 @@ def main(argv: list[str]) -> int:
             print(f"{path}: {k} comments, baseline allows {allowed}")
         if result.grown:
             print("Comments are banned (docs/adr/0018-no-code-comments.md): put the why in names, types or tests.")
+            print("Doc comments on schemars or clap types are runtime text: move them into #[schemars(description = ...)] or #[arg(help = ...)].")
             print("Record decisions in docs/adr/ and hacks as GitHub issues; see .agents/skills/delete-comment/SKILL.md.")
             return 1
         if result.shrunk:

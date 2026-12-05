@@ -107,9 +107,7 @@ _Avoid_: Macro split, macro ratios
 - A **Mobile Client** uses a configured **Base URL** to reach the **Axum API**.
 - A **Mobile Client** authorizes requests to the **Axum API** with an **API Key**.
 - A user completes the **Setup Flow** before first use of the **Mobile Client**.
-- `mobile-expo` can register one **Home Geofence** and sends a light-off command to the **Axum API** when it exits that region.
 - A **Home Radius** defines the boundary of the **Home Geofence** in meters.
-- `mobile-expo` uses **Native Client Access**.
 - An **IR Remote** exposes one or more **Commands**.
 - A **Mobile Client** triggers **IR Remote** **Commands** by calling the **Axum API**.
 - The **Dashboard** sends **Light Commands** through the **Axum API** and shows the lights' observed power as unknown.
@@ -117,18 +115,7 @@ _Avoid_: Macro split, macro ratios
 - **TV Sync** is a **Backlight** mode; it does not establish the TV's power state.
 - A **Backlight Override** temporarily replaces the **Backlight Routine**.
 - **Bedtime Mode** supplies the red window within the **Backlight Routine**.
-- A **Home Tab** combines summaries and shortcuts from multiple **Top-Level Tabs**.
-- Each **Top-Level Tab** intentionally aligns to one Axum API area.
-- A **Remote Button** maps to exactly one **Command**.
-- The Android client owns the **Remote Button Set** for the single **IR Remote**.
-- The **V1 Remote Button Set** is a fixed client-defined subset of IR Commands.
-- An **Unavailable Remote Button** stays visible but disabled when its **Command** is absent from `available_commands`.
-- The **Home Tab** preloads IR state for both **Home Remote Controls** and the full **IR Remote** tab.
-- **Home Remote Controls** are a subset of the **Remote Button Set**.
-- The **V1 Home Remote Controls** are `bluetooth` and `optical`.
-- The **Server Tab** groups **AdGuard Protection** control, the **Docker Health Summary**, and the **Compact Timeline**.
 - A **Protection Pause** leaves AdGuard Protection off only until its duration ends.
-- A **Container** is inspected (logs) and lifecycle-managed (start, stop, restart) through the Axum API from the **Docker Tab**.
 - Each **Feed** contributes items to the **Compact Timeline**.
 - A **Workout** references Exercises from the exercise library and records their Sets.
 - A **NOOP Workout** remains distinct from a logged **Workout**.
@@ -156,8 +143,5 @@ _Avoid_: Macro split, macro ratios
 
 ## Flagged ambiguities
 
-- "feature tab" and "API endpoint category" were both used for top-level navigation. Resolved: the app uses **Top-Level Tabs** that intentionally mirror Axum API areas, while **Home Tab** is the mixed overview.
-- The IR API may expose more commands than the Android app shows. Resolved: the Android app uses a curated **Remote Button Set**, and the `test` command is not exposed.
 - "command" was used for both IR actions and light on/off requests. Resolved: an IR action is a **Command**; a light request is a **Light Command**.
 - "test endpoint" was used to refer to IR behavior. Resolved: the current API has a `test` **Command**, not a separate endpoint.
-- "Top-Level Tabs mirror one API area" conflicts with the Server Tab grouping three areas. Resolved: the **Server Tab** is a deliberate mixed operations tab, playing the same role for server ops that the **Home Tab** plays for quick access.

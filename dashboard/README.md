@@ -7,7 +7,7 @@ Axum continues to own domain rules, persistence and provider integrations.
 
 Current weather on Home and the seven-day forecast at `/weather` use Axum's
 shared Open-Meteo cache. Configure `WEATHER_LATITUDE` and `WEATHER_LONGITUDE`
-privately on the API. See [weather verification and setup](docs/weather/README.md).
+privately on the API.
 
 ## Shell and navigation
 
@@ -182,8 +182,7 @@ reduced motion, and recovery after Axum/network failure. Record the actual
 device result before marking the parent release's device gate complete.
 
 Public screenshots and fixtures must use anonymous synthetic data. The shell
-implements #91; its browser evidence and outstanding physical checks are in
-[the shell verification record](docs/home-frame/README.md). Feature integrations
+implements #91. Feature integrations
 and the release tracked by issues #70 and #69 remain incomplete.
 
 ## Synthetic preview for UI work

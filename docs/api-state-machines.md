@@ -98,7 +98,6 @@ separate acceptance records them:
 - **Physical Bluetooth.** Automated Backlight tests use a transport seam. LED color
   and brightness on hardware, link behavior, and recovery against a real controller
   are verified only by the recorded acceptance in
-  [backlight-local-verification.md](backlight-local-verification.md),
   [backlight-effects.md](backlight-effects.md) and
   [backlight-production-verification.md](backlight-production-verification.md);
   this phase performed no new device command.

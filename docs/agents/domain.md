@@ -1,36 +1,5 @@
 # Domain Docs
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
-
-## Before exploring, read these
-
-- **`CONTEXT.md`** at the repo root, then the area files it links in `docs/context/` for the areas you're touching.
-- **`docs/adr/`** — read ADRs that touch the area you're about to work in.
-
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
-
-## File structure
-
-Single-context repo:
-
-```
-/
-├── CONTEXT.md
-├── docs/context/
-│   ├── binder.md
-│   └── ...
-├── docs/adr/
-│   ├── 0001-native-home-geofence-backend.md
-│   └── ...
-└── src/
-```
-
-## Use the glossary's vocabulary
-
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `CONTEXT.md` or its area files. Don't drift to synonyms the glossary explicitly avoids.
-
-If the concept you need isn't in the glossary yet, that's a signal — either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
-
-## Flag ADR conflicts
-
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding.
+- Before exploring, read `CONTEXT.md`, the `docs/context/` area files it links for the areas you touch, and the `docs/adr/` records for those areas.
+- Name domain concepts (issue titles, proposals, hypotheses, test names) with the terms those files define, never the synonyms they list under _Avoid_. A missing term is either invented language or a gap to record with `/domain-modeling`.
+- When your output contradicts an ADR, say so explicitly instead of silently overriding it.

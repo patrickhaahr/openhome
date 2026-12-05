@@ -107,16 +107,6 @@ A started walk or run on the Mobile Client that keeps its chosen route until
 the user accepts a replacement or ends the session.
 _Avoid_: Workout, NOOP Workout
 
-**Watchlist**:
-A Household User's collection of movies and series planned for watching,
-currently being watched or completed, with dates recording addition and completion.
-_Avoid_: Wishlist, viewing history import
-
-**Watchlist Entry**:
-One movie or whole series on a Household User's Watchlist, with a planned,
-watching or completed status and addition/completion dates.
-_Avoid_: Episode log, Wishlist Item
-
 **Important Date**:
 A household-shared date the household counts from or towards, with a title and
 a kind (Since or Yearly). It is never owned: it tags the Household Users it
