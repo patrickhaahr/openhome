@@ -35,7 +35,6 @@
         supportedPackagesFor pkgs
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           module = import ./nix/tests/module.nix { inherit self pkgs; };
-          addresses = import ./nix/tests/addresses.nix { inherit self pkgs; };
         }
       );
     };

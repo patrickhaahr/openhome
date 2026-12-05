@@ -17,16 +17,11 @@ let
       defaultText = lib.literalExpression "openhome.packages.\${system}.${name}";
       description = "The ${name} package to run.";
     };
-  addresses = import ./addresses.nix lib;
+  localApiUrl = "http://${cfg.api.listenAddress}:${toString cfg.api.port}";
   apiUrlOption = mkOption {
     type = types.str;
-    default = addresses.localUrl cfg.api.listenAddress cfg.api.port;
-    defaultText = lib.literalMD ''
-      `http://<address>:<port>` from
-      {option}`services.openhome.api.listenAddress` and
-      {option}`services.openhome.api.port`, with the loopback address in
-      place of `0.0.0.0` or `::`
-    '';
+    default = localApiUrl;
+    defaultText = lib.literalExpression ''"http://''${config.services.openhome.api.listenAddress}:''${toString config.services.openhome.api.port}"'';
     description = "Base URL of the OpenHome API this service calls.";
   };
 in
@@ -70,8 +65,8 @@ in
       listenAddress = mkOption {
         type = types.str;
         default = "127.0.0.1";
-        example = "::1";
-        description = "Address the API binds. An IPv6 address needs no brackets.";
+        example = "[::1]";
+        description = "Address the API binds. Write an IPv6 address in brackets.";
       };
       port = mkOption {
         type = types.port;
@@ -142,8 +137,8 @@ in
       listenAddress = mkOption {
         type = types.str;
         default = "127.0.0.1";
-        example = "::1";
-        description = "Address the MCP adapter binds. An IPv6 address needs no brackets.";
+        example = "[::1]";
+        description = "Address the MCP adapter binds. Write an IPv6 address in brackets.";
       };
       port = mkOption {
         type = types.port;
