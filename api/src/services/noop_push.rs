@@ -86,6 +86,9 @@ pub fn resolve_db_url(
 
 pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
     let pool = crate::db::connect_sqlite(url).await?;
+    sqlx::query("PRAGMA journal_mode=WAL")
+        .execute(&pool)
+        .await?;
     initialize(&pool).await?;
     Ok(pool)
 }
@@ -113,6 +116,23 @@ pub async fn receiver_state_id(pool: &SqlitePool) -> anyhow::Result<Uuid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reading_history_does_not_block_an_incoming_batch() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pool = connect(&format!("sqlite:{}/noop.db", dir.path().display())).await?;
+        let mut reader = pool.begin().await?;
+        sqlx::query("SELECT * FROM gravity_sample")
+            .fetch_all(&mut *reader)
+            .await?;
+        let mut writer = pool.acquire().await?;
+        sqlx::query("PRAGMA busy_timeout=100")
+            .execute(&mut *writer)
+            .await?;
+        sqlx::query("INSERT INTO gravity_sample(source_id,device_id,ts,x,y,z) VALUES('source','my-whoop',1,0,0,0)").execute(&mut *writer).await?;
+        reader.commit().await?;
+        Ok(())
+    }
 
     #[test]
     fn negotiates_first_supported_version_in_sender_order() {

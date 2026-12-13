@@ -8,6 +8,7 @@ pub mod cards;
 pub mod departures;
 pub mod fitness;
 pub mod health;
+pub mod hosts;
 pub mod important_dates;
 pub mod ir;
 pub mod map;

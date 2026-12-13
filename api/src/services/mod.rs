@@ -10,6 +10,7 @@ pub mod departures;
 pub mod ecb;
 pub mod exchange_rates;
 pub mod exercise_progress;
+pub mod hosts;
 pub mod important_dates;
 pub mod ir;
 pub mod map;

@@ -490,11 +490,20 @@ test("photos loaded before hydration do not remain behind loading placeholders",
     await act(async () => {})
     expect(container.textContent).not.toContain("Loading photo…")
     expect(container.querySelectorAll('[data-state="loaded"]')).toHaveLength(2)
-    expect(
-      container
-        .querySelector<HTMLElement>("[data-slot='photo-cell']")
-        ?.style.getPropertyValue("--ratio")
-    ).toBe(String(400 / 600))
+
+    const cell = container.querySelector<HTMLElement>(
+      "[data-slot='photo-cell']"
+    )
+
+    const expectedRatio = 400 / 600
+
+    expect(cell?.style.getPropertyValue("--ratio")).toBe(String(expectedRatio))
+    expect(cell?.style.getPropertyValue("--photo-grow")).toBe(
+      String(expectedRatio * 100)
+    )
+    expect(cell?.style.getPropertyValue("--photo-basis")).toBe(
+      `calc(${expectedRatio} * var(--spacing-photo-row))`
+    )
   } finally {
     await act(async () => root.unmount())
     container.remove()

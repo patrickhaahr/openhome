@@ -5,6 +5,7 @@ import { z } from "zod"
 import { changeAdguard, readAdguard } from "@/lib/adguard.server"
 import { readPuzzle, readSolution, sendGuess } from "@/lib/chess.server"
 import { readOnThisDay, readWall } from "@/lib/photos.server"
+import { requestHost } from "@/lib/hosts.server"
 
 const apiKey = "synthetic-dashboard-api-key"
 
@@ -308,4 +309,63 @@ test("rated starts, guesses and reveals use POST and retain the server's outcome
     ["POST", `/api/puzzles/${id}/guess`],
     ["POST", `/api/puzzles/${id}/solution`],
   ])
+})
+
+test("host controls authenticate empty POSTs, check dispatch and reject mismatched replies", async () => {
+  const online = {
+    host: "nika",
+    status: "online",
+    phase: "idle",
+    action: null,
+    operation_id: null,
+  }
+
+  const reboot = {
+    ...online,
+    phase: "pending",
+    action: "reboot",
+    operation_id: "50a27603-189a-4a2d-b6d2-59e81da08f77",
+  }
+
+  const seen = await upstream(({ url }) => {
+    if (url.endsWith("/reboot") || url.endsWith("/wake"))
+      return { status: 202, body: reboot }
+
+    if (url.endsWith("/shutdown")) return { status: 200, body: online }
+
+    return { status: 200, body: online }
+  })
+
+  expect(await requestHost("nika")).toEqual(online)
+  expect(await requestHost("nika", "reboot")).toEqual(reboot)
+  expect(await requestHost("nika", "wake")).toMatchObject({
+    phase: "unavailable",
+  })
+  expect(await requestHost("nika", "shutdown")).toMatchObject({
+    phase: "unavailable",
+  })
+  expect(await requestHost("zaza")).toMatchObject({ phase: "unavailable" })
+  expect(seen).toEqual([
+    { method: "GET", url: "/api/hosts/nika/status", body: "" },
+    { method: "POST", url: "/api/hosts/nika/reboot", body: "" },
+    { method: "POST", url: "/api/hosts/nika/wake", body: "" },
+    { method: "POST", url: "/api/hosts/nika/shutdown", body: "" },
+    { method: "GET", url: "/api/hosts/zaza/status", body: "" },
+  ])
+})
+
+test.each([
+  [409, "conflict"],
+  [429, "limited"],
+  [502, "unconfirmed"],
+  [503, "unconfigured"],
+])("host errors omit backend details at %i", async (status, reason) => {
+  await upstream(() => ({
+    status: Number(status),
+    body: { error: "private address" },
+  }))
+  expect(await requestHost("nika", "reboot")).toEqual({
+    phase: "unavailable",
+    reason,
+  })
 })

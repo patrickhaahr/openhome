@@ -21,7 +21,7 @@ url = "2.5"
 uuid = { version = "1", features = ["v4", "serde"] }
 subtle = "2.6.1"
 thiserror = "2.0.17"
-tokio = { version = "1.49.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.49.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "process", "signal", "sync", "time"] }
 tower-http = { version = "0.6.8", features = ["compression-gzip", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }

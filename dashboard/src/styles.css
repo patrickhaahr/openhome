@@ -3,7 +3,6 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/familjen-grotesk";
 @import "./photos.theme.css";
-@import "./photos.utilities.css";
 @import "./home.theme.css";
 @import "./gap-dash.utilities.css";
 @import "./shell.utilities.css";

@@ -197,6 +197,10 @@ async fn main() -> anyhow::Result<()> {
             std::env::var("LICHESS_TOKEN").ok(),
             std::env::var("LICHESS_RATED").as_deref() == Ok("true"),
         )?)
+        .merge(routes::hosts::router(
+            openhome_api::services::hosts::Network::configured("NIKA"),
+            openhome_api::services::hosts::Network::configured("ZAZA"),
+        ))
         .merge(routes::adguard::router(adguard_service))
         .merge(routes::ir::router(ir_service))
         .merge(routes::switchbot::router(switchbot_service));
