@@ -12,6 +12,10 @@ The local server binds **127.0.0.1:39479** only. Every request must have
 `Host: 127.0.0.1:39479` and `X-OpenHome-TV: 1`. Any `Origin` header, request body or chunked
 encoding is rejected. There are no CORS headers or generic proxy routes.
 
+- `GET /apps` reads Home Chooser launch points and their icons. OpenHome excludes its own
+  launcher, stock Home, Alexa and hidden promotional apps.
+- `POST /apps/{launchPointId}` launches an entry from the last successful list. The local
+  service takes the app ID and parameters from that list. Clients cannot supply a payload.
 - `GET /state`: same-day weather and recovery display values. Weather follows Axum's validity;
   recovery refreshes after 60 seconds. Concurrent reads share a refresh. Failures retain only
   same-day values, explicitly stale; weather older than six hours is unavailable. A Copenhagen

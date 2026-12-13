@@ -47,7 +47,6 @@ class HomeChooserIpkTest(unittest.TestCase):
             self.assertIn(prefix + "icon.png", names)
             self.assertIn(prefix + "largeIcon.png", names)
             self.assertIn(prefix + "ui/HomeDashboard.qml", names)
-            self.assertIn(prefix + "ui/HomeChooserLifecycle.js", names)
             self.assertIn(prefix + "ui/icons/agent-frame.png", names)
             self.assertIn(prefix + "fonts/FamiljenGrotesk-Regular.ttf", names)
 
@@ -87,7 +86,7 @@ class HomeChooserIpkTest(unittest.TestCase):
                     default_apps["home"] = build_ipk_mod.APP_ID
                     return json.dumps({"returnValue": True}).encode()
                 if "appInstallService/dev/install" in cmd:
-                    return json.dumps({"returnValue": True, "statusValue": 30, "details": {"packageId": build_ipk_mod.APP_ID}}).encode()
+                    return json.dumps({"statusValue": 30, "details": {"packageId": build_ipk_mod.APP_ID}}).encode()
                 if "applicationManager/getAppInfo" in cmd:
                     return json.dumps({"returnValue": True, "appInfo": {"id": build_ipk_mod.APP_ID, "appCategory": ["home"]}}).encode()
                 if "homechooser.service/getInfo" in cmd:
@@ -129,6 +128,8 @@ class HomeChooserIpkTest(unittest.TestCase):
             backup_index = next(i for i, (c, _) in enumerate(calls) if "tar -C / -cf -" in c)
             pear_disable_index = next(i for i, (c, _) in enumerate(calls) if "pearwebos/disabled" in c and "touch" in c)
             self.assertLess(backup_index, pear_disable_index)
+            self.assertTrue(any("touch /var/lib/webosbrew/homechooser/homekey" in c for c, _ in calls))
+            self.assertTrue(any("homechooser-homekey apply" in c for c, _ in calls))
             self.assertTrue(any(b == b"fake-ipk-bytes" for _, b in calls))
             self.assertFalse(any("reboot" in c.lower() for c, _ in calls))
 

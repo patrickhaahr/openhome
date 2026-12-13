@@ -55,7 +55,8 @@ def install_and_select(run=default_runner, root=ROOT):
 
     backup_tar = run(
         "tar -C / -cf - var/lib/webosbrew/init.d/60-pearwebos "
-        "$(for p in var/lib/webosbrew/homechooser var/lib/webosbrew/init.d/homechooser var/lib/pearwebos/disabled; "
+        "var/lib/openhome-tv/client.js var/lib/openhome-tv/lifecycles.js "
+        "$(for p in var/lib/openhome-tv/apps.js var/lib/webosbrew/homechooser var/lib/webosbrew/init.d/homechooser var/lib/pearwebos/disabled; "
         'do [ -e "/$p" ] && printf "%s " "$p"; done) 2>/dev/null'
     )
     (backup / "homechooser-before-install.tar").write_bytes(backup_tar)
@@ -70,10 +71,15 @@ def install_and_select(run=default_runner, root=ROOT):
     previous = defaults(default_apps_reply)
     run(f"[ ! -x {HC_SCRIPTS}/homechooser-access ] || /bin/sh {HC_SCRIPTS}/homechooser-access apply")
 
+    for name in ("apps.js", "client.js", "lifecycles.js"):
+        run(f"cd /var/lib/openhome-tv && cat > {name}.new && mv {name}.new {name}",
+            stdin_bytes=(ROOT / "bridge" / name).read_bytes())
+    run("cd /var/lib/openhome-tv && ./client-service.sh stop && ./client-service.sh start")
+
     run("cat > /tmp/openhome-launcher.ipk", stdin_bytes=ipk.read_bytes())
     install_cmd = (
         "trap 'rm -f /tmp/openhome-launcher.ipk' EXIT; "
-        "timeout -t 60 /usr/bin/luna-send -a com.webos.applicationManager -i "
+        "timeout -t 30 /var/lib/pearwebos/luna-send-n -a com.webos.applicationManager -n 100 "
         "luna://com.webos.appInstallService/dev/install "
         + shlex.quote(json.dumps({"id": APP_ID, "ipkUrl": "/tmp/openhome-launcher.ipk", "subscribe": True}))
         + " | while IFS= read -r line; do "
@@ -83,7 +89,7 @@ def install_and_select(run=default_runner, root=ROOT):
     )
     install_out = run(install_cmd).decode("utf-8")
     events = [json.loads(line) for line in install_out.splitlines() if line.strip()]
-    if not events or events[-1].get("statusValue") != 30 or not events[-1].get("returnValue"):
+    if not events or events[-1].get("statusValue") != 30 or not events[-1].get("returnValue", True):
         raise SystemExit(f"IPK installation failed: {install_out.strip()}")
 
     app_info = luna(run, "luna://com.webos.applicationManager/getAppInfo", {"id": APP_ID})
@@ -108,6 +114,13 @@ def install_and_select(run=default_runner, root=ROOT):
 
 def select_and_verify(run, previous):
     existing_defaults = {**previous, "home": APP_ID}
+    run(
+        f"mkdir -p {HC_STATE} && printf '%s\\n' {shlex.quote(APP_ID)} > {HC_STATE}/home && "
+        f"touch {HC_STATE}/homekey && ln -sfn {HC_SCRIPTS}/homechooser {HC_INIT} && "
+        f"/bin/sh {HC_SCRIPTS}/homechooser watch && "
+        f"/bin/sh {HC_SCRIPTS}/homechooser-homekey apply"
+    )
+
     set_reply = luna(
         run,
         "luna://com.webos.settingsservice/setSystemSettings",
@@ -115,13 +128,6 @@ def select_and_verify(run, previous):
     )
     if not set_reply.get("returnValue"):
         raise SystemExit(f"Failed to update general/defaultApps: {set_reply}")
-
-    run(
-        f"mkdir -p {HC_STATE} && printf '%s\\n' {shlex.quote(APP_ID)} > {HC_STATE}/home && "
-        f"ln -sfn {HC_SCRIPTS}/homechooser {HC_INIT} && "
-        f"/bin/sh {HC_SCRIPTS}/homechooser watch && "
-        f"/bin/sh {HC_SCRIPTS}/homechooser-homekey refresh"
-    )
 
     hc_info = luna(run, "luna://org.webosbrew.homechooser.service/getInfo", {}, app_id=APP_ID)
     if not (hc_info.get("returnValue") and hc_info.get("root") and hc_info.get("permitted") and hc_info.get("isSelectedHome")):

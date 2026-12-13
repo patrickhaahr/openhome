@@ -5,7 +5,7 @@ DIR=$ROOT/var/lib/openhome-tv
 EMPTY=$DIR/alexa-empty
 NOEXEC=$DIR/alexa-noexec
 LEDGER=$ROOT/tmp/openhome-alexa-mounts
-BLOCK_DIR=$ROOT/var/preferences/com.webos.applicationManager/blockedSystemAppList
+BLOCK_DIR=$ROOT/var/preferences/com.webos.applicationManager/blockedAppList
 LS=${ALEXA_BLOCK_LUNA_SEND:-/var/lib/pearwebos/luna-send-n}
 LS_CONTROL=${ALEXA_BLOCK_LS_CONTROL:-/usr/sbin/ls-control}
 MOUNTS=${ALEXA_BLOCK_MOUNTS:-/proc/mounts}
@@ -32,30 +32,30 @@ const fs = require("fs");
 const [mode, dir, backups, ...apps] = process.argv.slice(2);
 function read(file) {
     const data = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!Array.isArray(data.blocked_system_applist)) throw new Error("Invalid app list");
+    if (!Array.isArray(data.blocked_applist)) throw new Error("Invalid app list");
     return data;
 }
 for (const name of fs.readdirSync(dir).filter(name => name.endsWith(".json"))) {
     const file = dir + "/" + name;
-    const backup = backups + "/blocked-system-applist-" + name + ".orig";
+    const backup = backups + "/blocked-applist-" + name + ".orig";
     const tmp = file + ".tmp." + process.pid;
     try {
         const stat = fs.lstatSync(file);
         if (!stat.isFile()) continue;
         const data = read(file);
-        const ids = data.blocked_system_applist;
+        const ids = data.blocked_applist;
         if (mode === "apply") {
             const missing = apps.filter(id => !ids.includes(id));
             if (!missing.length) continue;
             if (!fs.existsSync(backup)) fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
             read(backup);
-            data.blocked_system_applist = ids.concat(missing);
+            data.blocked_applist = ids.concat(missing);
         } else {
             if (!fs.existsSync(backup)) continue;
-            const original = read(backup).blocked_system_applist;
+            const original = read(backup).blocked_applist;
             const kept = ids.filter(id => !apps.includes(id) || original.includes(id));
             if (kept.length === ids.length) continue;
-            data.blocked_system_applist = kept;
+            data.blocked_applist = kept;
         }
         fs.writeFileSync(tmp, JSON.stringify(data) + "\n", {flag: "wx", mode: 0o600});
         fs.chownSync(tmp, stat.uid, stat.gid);

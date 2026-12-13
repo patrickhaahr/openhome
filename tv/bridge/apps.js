@@ -16,19 +16,6 @@ function parseJson(payload) {
     try { return JSON.parse(payload); } catch (e) { return null; }
 }
 
-function parseInfo(payload) {
-    var data = typeof payload === "string" ? parseJson(payload) : payload;
-    if (!data || data.returnValue !== true) return {state: "unavailable", reason: "service-error"};
-    if (!(data.apiVersion >= 1)) return {state: "unavailable", reason: "old-api"};
-    if (!data.root) return {state: "unavailable", reason: "not-root"};
-    if (!data.permitted) return {state: "unavailable", reason: "not-permitted"};
-    return {
-        state: "ready",
-        apiVersion: data.apiVersion,
-        isSelectedHome: !!data.isSelectedHome
-    };
-}
-
 function isHidden(id, hiddenApps, selfId) {
     if (!id || id === selfId || id === STOCK_HOME_ID) return true;
     return hiddenApps.indexOf(id) !== -1;
@@ -64,44 +51,6 @@ function filterLaunchPoints(launchPoints, hiddenApps, selfId, iconCache) {
         if (Object.prototype.hasOwnProperty.call(cache, entry.iconKey)) entry.iconUrl = cache[entry.iconKey] || "";
         out.push(entry);
     }
-    return out;
-}
-
-function asciiLower(text) {
-    return String(text || "").replace(/[A-Z]/g, function (c) { return c.toLowerCase(); });
-}
-
-function filterApps(apps, hiddenApps, selfId, iconCache) {
-    var list = Array.isArray(apps) ? apps : [];
-    var hidden = hiddenApps || HIDDEN_APPS;
-    var self = selfId || APP_ID;
-    var cache = iconCache || {};
-    var out = [];
-    for (var i = 0; i < list.length; i++) {
-        var app = list[i];
-        if (!app || app.visible === false || isHidden(app.id, hidden, self)) continue;
-        var entry = {
-            id: app.id,
-            launchPointId: "",
-            title: app.title || app.id,
-            version: app.version || "",
-            icon: app.icon || "",
-            largeIcon: app.largeIcon || "",
-            extraLargeIcon: app.extraLargeIcon || "",
-            bgColor: app.bgColor || "",
-            iconColor: app.iconColor || "",
-            params: {},
-            iconUrl: ""
-        };
-        entry.iconKey = iconKey(entry);
-        if (Object.prototype.hasOwnProperty.call(cache, entry.iconKey)) entry.iconUrl = cache[entry.iconKey] || "";
-        out.push(entry);
-    }
-    out.sort(function (a, b) {
-        var ta = asciiLower(a.title), tb = asciiLower(b.title);
-        if (ta !== tb) return ta < tb ? -1 : 1;
-        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    });
     return out;
 }
 
@@ -177,3 +126,53 @@ function launchPayload(entry) {
     if (entry.params && typeof entry.params === "object") payload.params = entry.params;
     return payload;
 }
+
+module.exports = {APP_ID, STOCK_HOME_ID, HIDDEN_APPS, MAX_ICON_BATCH, filterLaunchPoints, planIconRequests, applyIconsReply, launchPayload};
+
+var installed = [];
+var refreshing = null;
+
+function call(uri, payload) {
+    return new Promise(function (resolve, reject) {
+        require("child_process").execFile("/var/lib/pearwebos/luna-send-n",
+            ["-n", "1", "-a", APP_ID, uri, JSON.stringify(payload)],
+            {timeout: 4000, maxBuffer: 2 * 1024 * 1024}, function (error, output) {
+                var result = !error && parseJson(output);
+                if (result && result.returnValue) resolve(result);
+                else reject(new Error("TV service unavailable"));
+            });
+    });
+}
+
+async function catalogue() {
+    var reply = await call(SERVICE + "/listLaunchPoints", {});
+    var apps = filterLaunchPoints(reply.launchPoints);
+    var cache = {};
+    var todo = planIconRequests(apps, cache);
+    while (todo.length) {
+        var icons = await call(SERVICE + "/getIcons", {items: todo.map(function (req) { return req.item; })}).catch(function () { return null; });
+        var result = applyIconsReply(todo, icons, cache);
+        if (result.retry.length === todo.length) break;
+        todo = result.fallback.concat(result.retry);
+    }
+    installed = apps;
+    return applyCachedIcons(apps, cache).map(function (app) {
+        return {id: app.id, launchPointId: app.launchPointId, title: app.title, iconUrl: app.iconUrl, iconColor: app.iconColor};
+    });
+}
+
+module.exports.list = function () {
+    if (!refreshing) {
+        refreshing = catalogue();
+        function clear() { refreshing = null; }
+        refreshing.then(clear, clear);
+    }
+    return refreshing;
+};
+
+module.exports.launch = async function (target) {
+    var app = installed.find(function (item) { return (item.launchPointId || item.id) === target; });
+    if (!app) return false;
+    await call("luna://com.webos.applicationManager/launch", launchPayload(app));
+    return true;
+};

@@ -1,25 +1,7 @@
 'use strict';
 
 var assert = require('assert');
-var fs = require('fs');
-var path = require('path');
-var vm = require('vm');
-
-var source = fs.readFileSync(path.join(__dirname, 'ui', 'HomeChooserLifecycle.js'), 'utf8');
-var hc = vm.runInThisContext('(function () {' + source + '\nreturn {' +
-  'APP_ID: APP_ID, STOCK_HOME_ID: STOCK_HOME_ID, HIDDEN_APPS: HIDDEN_APPS, MAX_ICON_BATCH: MAX_ICON_BATCH,' +
-  'parseInfo: parseInfo, filterLaunchPoints: filterLaunchPoints, filterApps: filterApps,' +
-  'planIconRequests: planIconRequests, applyIconsReply: applyIconsReply, launchPayload: launchPayload' +
-  '}; })')();
-
-assert.deepStrictEqual(
-  hc.parseInfo(JSON.stringify({returnValue: true, apiVersion: 3, root: true, permitted: true, isSelectedHome: true})),
-  {state: 'ready', apiVersion: 3, isSelectedHome: true}
-);
-assert.strictEqual(hc.parseInfo(JSON.stringify({returnValue: true, apiVersion: 3, root: false, permitted: true})).reason, 'not-root');
-assert.strictEqual(hc.parseInfo(JSON.stringify({returnValue: true, apiVersion: 3, root: true, permitted: false})).reason, 'not-permitted');
-assert.strictEqual(hc.parseInfo(JSON.stringify({returnValue: false, errorCode: 'forbidden'})).reason, 'service-error');
-assert.strictEqual(hc.parseInfo('not-json').reason, 'service-error');
+var hc = require('../bridge/apps');
 
 var filtered = hc.filterLaunchPoints([
   {id: 'youtube.leanback.v4', launchPointId: 'youtube.leanback.v4_default', title: 'YouTube', largeIcon: '/a/large.png', icon: '/a/icon.png'},
@@ -29,13 +11,6 @@ var filtered = hc.filterLaunchPoints([
   {id: 'netflix', launchPointId: 'netflix_default', title: 'Netflix', icon: '/n/icon.png', params: {source: 'dock'}}
 ], hc.HIDDEN_APPS, hc.APP_ID, {});
 assert.deepStrictEqual(filtered.map(function (e) { return e.id; }), ['youtube.leanback.v4', 'netflix']);
-
-var fallbackApps = hc.filterApps([
-  {id: 'netflix', title: 'Netflix', visible: true, icon: 'icon.png'},
-  {id: 'hidden.app', title: 'Hidden', visible: false},
-  {id: 'youtube.leanback.v4', title: 'aardvark', visible: true, icon: 'icon.png'}
-], hc.HIDDEN_APPS, hc.APP_ID, {});
-assert.deepStrictEqual(fallbackApps.map(function (e) { return e.id; }), ['youtube.leanback.v4', 'netflix']);
 
 var cache = {};
 var batch = hc.planIconRequests(filtered, cache, hc.MAX_ICON_BATCH);
@@ -69,7 +44,7 @@ assert.deepStrictEqual(hc.launchPayload(filtered[1]), {
 });
 assert.deepStrictEqual(hc.launchPayload({id: 'org.webosbrew.hbchannel'}), {id: 'org.webosbrew.hbchannel'});
 
-console.log('TV Home Chooser launcher: getInfo, filtering, icon batching/fallback and launch payloads passed');
+console.log('TV Home Chooser launcher: filtering, icon batching/fallback and launch payloads passed');
 
 for (var response of [{returnValue: false}, {returnValue: true, icons: []}, 'invalid']) {
   var unavailable = {};

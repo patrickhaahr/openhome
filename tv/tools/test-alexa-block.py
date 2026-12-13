@@ -129,9 +129,9 @@ class AlexaBlockTests(unittest.TestCase):
                 f"[D-BUS Service]\nName=amazon.alexa.adapter.{kind}\nExec=/usr/sbin/{binary}\n"
             )
         if include_blocked_list:
-            block_dir = self.root / "var/preferences/com.webos.applicationManager/blockedSystemAppList"
+            block_dir = self.root / "var/preferences/com.webos.applicationManager/blockedAppList"
             block_dir.mkdir(parents=True, exist_ok=True)
-            (block_dir / "EU.json").write_text('{"blocked_system_applist":["com.lg.stock.hidden"]}\n')
+            (block_dir / "EU.json").write_text('{"blocked_applist":["com.lg.stock.hidden"]}\n')
 
     def run_script(self, *args, extra_env=None):
         env = dict(self.env, **(extra_env or {}))
@@ -158,21 +158,21 @@ class AlexaBlockTests(unittest.TestCase):
         replacement = (self.root / "var/lib/openhome-tv/alexa-plugin.service").read_text()
         self.assertIn("Exec=/bin/false", replacement)
 
-        eu_json = self.root / "var/preferences/com.webos.applicationManager/blockedSystemAppList/EU.json"
-        backup = self.root / "var/lib/openhome-tv/blocked-system-applist-EU.json.orig"
+        eu_json = self.root / "var/preferences/com.webos.applicationManager/blockedAppList/EU.json"
+        backup = self.root / "var/lib/openhome-tv/blocked-applist-EU.json.orig"
         self.assertEqual(
-            json.loads(eu_json.read_text())["blocked_system_applist"],
+            json.loads(eu_json.read_text())["blocked_applist"],
             ["com.lg.stock.hidden", "amazon.alexa.view", "amazon.alexapr"],
         )
         self.assertEqual(
-            json.loads(backup.read_text())["blocked_system_applist"],
+            json.loads(backup.read_text())["blocked_applist"],
             ["com.lg.stock.hidden"],
         )
 
         second = self.run_script("apply")
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(
-            json.loads(backup.read_text())["blocked_system_applist"],
+            json.loads(backup.read_text())["blocked_applist"],
             ["com.lg.stock.hidden"],
         )
 
@@ -181,14 +181,14 @@ class AlexaBlockTests(unittest.TestCase):
         self.assertEqual(self.read_binds(), {})
         self.assertFalse((self.root / "tmp/openhome-alexa-mounts").exists())
         self.assertEqual(
-            json.loads(eu_json.read_text())["blocked_system_applist"],
+            json.loads(eu_json.read_text())["blocked_applist"],
             ["com.lg.stock.hidden"],
         )
 
     def test_preserve_other_settings_and_unowned_blocks(self):
         self.populate_tv_files()
-        path = self.root / "var/preferences/com.webos.applicationManager/blockedSystemAppList/EU.json"
-        original = {"region": "EU", "blocked_system_applist": ["amazon.alexapr", "lg.hidden"]}
+        path = self.root / "var/preferences/com.webos.applicationManager/blockedAppList/EU.json"
+        original = {"region": "EU", "blocked_applist": ["amazon.alexapr", "lg.hidden"]}
         path.write_text(json.dumps(original))
         self.assertEqual(self.run_script("restore").returncode, 0)
         self.assertEqual(json.loads(path.read_text()), original)

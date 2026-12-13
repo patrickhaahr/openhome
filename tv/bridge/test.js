@@ -245,12 +245,15 @@ function localRequest(port, path, method, overrides, body) {
 
 async function httpBoundary() {
   var calls = [];
-  var server = client.createServer({getState: function () { calls.push('read'); return Promise.resolve({day: '2026-10-21'}); },
+  var server = client.createServer({apps: {list: async function () { return []; }, launch: async function () { return false; }}, getState: function () { calls.push('read'); return Promise.resolve({day: '2026-10-21'}); },
     command: function (name) { calls.push(name); return Promise.resolve({status: 200, body: {state: 'accepted'}}); }});
   await new Promise(function (resolve) { server.listen(0, '127.0.0.1', resolve); });
   var port = server.address().port;
   try {
     assert.strictEqual((await localRequest(port, '/state')).status, 200);
+    assert.strictEqual((await localRequest(port, '/apps/unknown', 'POST')).status, 404);
+    assert.strictEqual((await localRequest(port, '/apps', 'GET', {Origin: 'http://example.org'})).status, 403);
+    assert.strictEqual((await localRequest(port, '/apps')).status, 200);
     assert.strictEqual((await localRequest(port, '/state', 'GET', {'X-OpenHome-TV': undefined})).status, 403);
     assert.strictEqual((await localRequest(port, '/state', 'GET', {Host: 'attacker.invalid:39479'})).status, 403);
     assert.strictEqual((await localRequest(port, '/state', 'GET', {Origin: 'http://attacker.invalid'})).status, 403);

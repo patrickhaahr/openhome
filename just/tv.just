@@ -50,7 +50,7 @@ tv-check: tv-assets
     node --check tv/bridge/preview.js
     node --check tv/bridge/demo.js
     node --check tv/launcher/ui/LauncherLifecycles.js
-    node --check tv/launcher/ui/HomeChooserLifecycle.js
+    node --check tv/bridge/apps.js
     node --check tv/tools/verify-client.js
     node --check tv/launcher/ui/PictureProfileLifecycle.js
     python3 -c 'import ast; from pathlib import Path; [ast.parse(p.read_text(), filename=str(p)) for directory in ("tv/runtime", "tv/tools") for p in Path(directory).glob("*.py")]'

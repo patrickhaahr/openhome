@@ -1,9 +1,7 @@
 import QtQuick 2.12
 import Eos.Window 0.1
-import WebOSServices 1.0
 import "ui" as OH
 import "ui/LauncherLifecycles.js" as Lifecycles
-import "ui/HomeChooserLifecycle.js" as HC
 
 WebOSWindow {
     id: window
@@ -11,7 +9,7 @@ WebOSWindow {
     height: 1080
     visible: true
     color: "#000000"
-    appId: HC.APP_ID
+    appId: "me.haahr.openhome.launcher"
     title: "OpenHome"
 
     onVisibleChanged: {
@@ -39,11 +37,7 @@ WebOSWindow {
         readonly property int gapX: r(30)
         property var apps: []
         property var dockApps: []
-        property var iconCache: ({})
-        property var iconQueue: []
-        property var activeIconBatch: []
-        property int hcApiVersion: 0
-        property var appsSubToken: null
+        property var catalogue: null
         property bool drawer: false
         property bool agentOpen: false
         property bool reducedMotion: false
@@ -76,44 +70,28 @@ WebOSWindow {
             apps = next;
             dockApps = next.slice(0, columns);
             appIndex = Math.max(0, Math.min(appIndex, (drawer ? apps : dockApps).length - 1));
-            queueMissingIcons();
-        }
-        function repaintIcons() {
-            var updated = HC.applyCachedIcons(apps, iconCache);
-            apps = updated;
-            dockApps = updated.slice(0, columns);
-        }
-        function queueMissingIcons() {
-            if (hcApiVersion < 2 || activeIconBatch.length > 0) return;
-            var batch = HC.planIconRequests(apps, iconCache, HC.MAX_ICON_BATCH);
-            if (!batch.length) return;
-            activeIconBatch = batch;
-            hcIconsService.call(HC.SERVICE, "/getIcons", JSON.stringify({
-                items: batch.map(function (req) { return req.item; })
-            }));
-        }
-        function flushIconQueue() {
-            if (activeIconBatch.length > 0 || !iconQueue.length) {
-                queueMissingIcons();
-                return;
-            }
-            var batch = iconQueue.splice(0, HC.MAX_ICON_BATCH);
-            activeIconBatch = batch;
-            hcIconsService.call(HC.SERVICE, "/getIcons", JSON.stringify({
-                items: batch.map(function (req) { return req.item; })
-            }));
         }
         function ensureHomeChooser() {
-            hcInfoService.call(HC.SERVICE, "/getInfo", "{}");
-        }
-        function subscribeApps() {
-            if (appsSubToken !== null) return;
-            var method = hcApiVersion >= 2 ? "/listLaunchPoints" : "/listApps";
-            appsSubToken = hcAppsService.call(HC.SERVICE, method, JSON.stringify({subscribe: hcApiVersion >= 2}));
+            if (catalogue) return;
+            var req = new XMLHttpRequest();
+            catalogue = req;
+            req.open("GET", "http://127.0.0.1:39479/apps");
+            req.setRequestHeader("X-OpenHome-TV", "1");
+            req.onreadystatechange = function() {
+                if (req.readyState !== XMLHttpRequest.DONE || catalogue !== req) return;
+                catalogue = null;
+                appTimeout.stop();
+                if (req.status === 200) applyEntries(JSON.parse(req.responseText));
+            };
+            appTimeout.restart();
+            req.send();
         }
         function launch(e) {
-            var payload = HC.launchPayload(e);
-            if (payload) launchService.call("luna://com.webos.applicationManager", "/launch", JSON.stringify(payload));
+            if (!e || !e.id) return;
+            var req = new XMLHttpRequest();
+            req.open("POST", "http://127.0.0.1:39479/apps/" + encodeURIComponent(e.launchPointId || e.id));
+            req.setRequestHeader("X-OpenHome-TV", "1");
+            req.send();
         }
         function openDrawer() { drawer = true; region = "apps"; takeFocus(); }
         function closeDrawer() { drawer = false; appIndex = Math.min(appIndex, dockApps.length - 1); region = "apps"; takeFocus(); }
@@ -217,50 +195,15 @@ WebOSWindow {
 
         Component.onCompleted: { takeFocus(); refresh(); ensureHomeChooser(); }
 
-        Service {
-            id: hcInfoService
-            appId: HC.APP_ID
-            onResponse: {
-                var info = HC.parseInfo(payload);
-                if (info.state !== "ready") return;
-                home.hcApiVersion = info.apiVersion;
-                home.subscribeApps();
+        Timer {
+            id: appTimeout; interval: 15000
+            onTriggered: {
+                var old = home.catalogue;
+                home.catalogue = null;
+                if (old) old.abort();
             }
         }
-        Service {
-            id: hcAppsService
-            appId: HC.APP_ID
-            onResponse: {
-                var data = HC.parseJson(payload);
-                if (!data || data.returnValue !== true) {
-                    home.appsSubToken = null;
-                    return;
-                }
-                if (Array.isArray(data.launchPoints)) {
-                    home.applyEntries(HC.filterLaunchPoints(data.launchPoints, HC.HIDDEN_APPS, HC.APP_ID, home.iconCache));
-                } else if (Array.isArray(data.apps)) {
-                    home.applyEntries(HC.filterApps(data.apps, HC.HIDDEN_APPS, HC.APP_ID, home.iconCache));
-                }
-            }
-        }
-        Service {
-            id: hcIconsService
-            appId: HC.APP_ID
-            onResponse: {
-                var batch = home.activeIconBatch;
-                home.activeIconBatch = [];
-                var outcome = HC.applyIconsReply(batch, payload, home.iconCache);
-                if (outcome.changed) home.repaintIcons();
-                if (outcome.fallback.length) home.iconQueue = home.iconQueue.concat(outcome.fallback);
-                if (outcome.retry.length) home.iconQueue = home.iconQueue.concat(outcome.retry);
-                home.flushIconQueue();
-            }
-        }
-        Service {
-            id: launchService
-            appId: HC.APP_ID
-        }
-
+        Timer { interval: home.apps.length ? 60000 : 5000; running: window.visible; repeat: true; onTriggered: home.ensureHomeChooser() }
         Timer { interval: 5000; running: window.visible; repeat: true; triggeredOnStart: true; onTriggered: home.now = new Date() }
         Timer { interval: 60000; running: window.visible; repeat: true; onTriggered: home.refresh() }
         Timer {
@@ -298,7 +241,7 @@ WebOSWindow {
             }
         }
 
-        OH.PictureProfile { id: pictureProfile; appId: HC.APP_ID; active: window.visible }
+        OH.PictureProfile { id: pictureProfile; appId: "me.haahr.openhome.launcher"; active: window.visible }
         Rectangle { anchors.fill: parent; color: "#000000" }
         MouseArea {
             anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons
@@ -309,13 +252,13 @@ WebOSWindow {
         Item {
             anchors.fill: parent; visible: home.drawer
             GridView {
-                id: grid; x: r(89); y: r(175); width: cellWidth * 6 + leftMargin; height: r(825)
-                cellWidth: r(292); cellHeight: r(240); leftMargin: r(10); topMargin: r(12); bottomMargin: r(30)
+                id: grid; x: home.r(89); y: home.r(175); width: cellWidth * 6 + leftMargin; height: home.r(825)
+                cellWidth: home.r(292); cellHeight: home.r(240); leftMargin: home.r(10); topMargin: home.r(12); bottomMargin: home.r(30)
                 clip: true; interactive: false; model: home.apps; delegate: appTile
                 currentIndex: home.appIndex
                 highlight: Item {}
                 highlightMoveDuration: 0
-                preferredHighlightBegin: r(12); preferredHighlightEnd: height - r(220); highlightRangeMode: GridView.ApplyRange
+                preferredHighlightBegin: home.r(12); preferredHighlightEnd: height - home.r(220); highlightRangeMode: GridView.ApplyRange
             }
         }
         Component {
@@ -324,18 +267,23 @@ WebOSWindow {
                 id: tile
                 property var app: modelData
                 readonly property bool selected: home.region === "apps" && home.appIndex === index
-                width: home.tileW; height: r(188)
+                width: home.tileW; height: home.r(188)
                 Accessible.role: Accessible.Button
                 Accessible.name: app ? app.title : "App"
                 Accessible.onPressAction: home.launch(tile.app)
                 OH.AppArtwork {
-                    anchors.fill: parent; cornerRadius: r(22); iconSize: r(154)
+                    anchors.fill: parent; cornerRadius: home.r(22); iconSize: home.r(154)
                     source: tile.app ? tile.app.iconUrl || "" : ""
-                    ground: tile.app && (tile.app.bgColor || tile.app.iconColor) ? (tile.app.bgColor || tile.app.iconColor) : "#111213"
+                    ground: tile.app && tile.app.iconUrl && (tile.app.bgColor || tile.app.iconColor) ? (tile.app.bgColor || tile.app.iconColor) : "#111213"
+                }
+                OH.TVText {
+                    anchors.centerIn: parent; width: parent.width - home.r(20); horizontalAlignment: Text.AlignHCenter
+                    visible: !!tile.app && !tile.app.iconUrl; text: tile.app ? tile.app.title : ""
+                    color: "#ecece6"; font.family: home.family; font.pixelSize: home.r(26); elide: Text.ElideRight
                 }
                 Rectangle {
-                    anchors.fill: parent; radius: r(22); color: "transparent"
-                    border.color: "#ecece6"; border.width: tile.selected ? r(4) : 0
+                    anchors.fill: parent; radius: home.r(22); color: "transparent"
+                    border.color: "#ecece6"; border.width: tile.selected ? home.r(4) : 0
                 }
                 MouseArea {
                     anchors.fill: parent; hoverEnabled: true
