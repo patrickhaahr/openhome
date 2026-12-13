@@ -9,6 +9,7 @@ mod context_alignment;
 mod context_limits;
 mod exercise_history;
 mod metric_trend;
+mod motion_steps;
 mod noop_workout_detail_heart_rate;
 mod noop_workout_detail_lookup;
 mod noop_workout_detail_recovery;

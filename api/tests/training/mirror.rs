@@ -145,7 +145,7 @@ impl Mirror {
         }
     }
 
-    async fn send(&self, header: &Value, records: &[Value], accepted_at: &str) {
+    pub(super) async fn send(&self, header: &Value, records: &[Value], accepted_at: &str) {
         let mut entity = String::new();
         for line in std::iter::once(header).chain(records) {
             entity.push_str(&line.to_string());

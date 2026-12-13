@@ -31,6 +31,11 @@ async fn main() -> anyhow::Result<()> {
     let noop_db_url =
         noop_push::resolve_db_url(&database_url, std::env::var("NOOP_DB_URL").ok().as_deref())?;
     let noop_db = noop_push::connect(&noop_db_url).await?;
+    openhome_api::services::training::step_estimates::start(
+        noop_db.clone(),
+        non_empty_env("NOOP_STEPS_PER_MOTION"),
+    )
+    .await?;
 
     let food_db_url =
         food_database::resolve_db_url(&database_url, non_empty_env("FOOD_DB_URL").as_deref())?;

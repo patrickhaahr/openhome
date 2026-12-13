@@ -128,7 +128,7 @@ pub async fn training_context(
             sleep_duration: NoopMetric::SleepDuration.measurement(&daily),
             resting_hr: NoopMetric::RestingHeartRate.measurement(&daily),
             hrv_rmssd: NoopMetric::Hrv.measurement(&daily),
-            steps: Measurement::new(daily.steps, recovery::COUNT),
+            steps: daily.step_count(),
             noop: ContextDaySync {
                 recovery: recovery::day_sync(&recovery_sync, day),
                 workouts: workouts::day_sync(&workout_sync, day),

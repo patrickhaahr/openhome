@@ -92,6 +92,29 @@ pub(super) async fn upsert(
     device_id: &str,
     records: &[Record],
 ) -> Result<(), sqlx::Error> {
+    if stream.name == "gravitySample"
+        && device_id == crate::services::training::noop_source::IMPORTED_DEVICE_ID
+    {
+        let days = records
+            .iter()
+            .filter_map(|record| match record.key.as_slice() {
+                [KeyValue::Integer(ts)] => {
+                    crate::services::training::CalendarDay::from_timestamp(*ts).ok()
+                }
+                _ => None,
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        for day in days {
+            sqlx::query(
+                "INSERT INTO step_estimate(source_id,day,revision) VALUES(?,?,1) \
+                ON CONFLICT(source_id,day) DO UPDATE SET revision=revision+1, coefficient=NULL",
+            )
+            .bind(source_id)
+            .bind(day.to_string())
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
     let rows_per_query = 999 / (2 + stream.key.len() + stream.data.len());
     for chunk in records.chunks(rows_per_query) {
         sqlx::QueryBuilder::new(stream.insert_sql)

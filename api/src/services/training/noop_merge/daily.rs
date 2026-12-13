@@ -59,6 +59,7 @@ pub struct ResolvedDaily {
     pub resp_rate_bpm: Sourced<f64>,
     pub spo2_pct: Sourced<f64>,
     pub steps: Sourced<i64>,
+    pub estimated_steps: Option<i64>,
 }
 
 pub fn merge_daily(
@@ -92,6 +93,7 @@ pub fn merge_daily(
         resp_rate_bpm: pick(imported, computed, |row| row.resp_rate_bpm),
         spo2_pct: pick(imported, computed, |row| row.spo2_pct),
         steps: pick(imported, computed, |row| row.steps),
+        estimated_steps: None,
     };
 
     if let (Some(imported), Some(computed)) = (imported, computed) {

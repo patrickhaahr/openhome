@@ -1,4 +1,5 @@
 use crate::common::{API_KEY, call_tool, connect, memory_db, serve, start_mcp, training_log};
+use axum::{Json, Router, routing::get};
 use openhome_api::routes::noop_push::{PUSH_PATH, PushState};
 use openhome_api::services::noop_push::{self, PushToken};
 use openhome_api::{AppState, auth, routes};
@@ -89,6 +90,47 @@ async fn push(http: &reqwest::Client, url: &str, entity: String) -> Value {
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     response.json().await.unwrap()
+}
+
+#[tokio::test]
+async fn daily_tools_preserve_and_explain_motion_estimates() {
+    let steps = json!({"value": 2684, "unit": "count", "source": "openhome-motion-estimate"});
+    let day = json!({"day": "2026-03-05", "steps": steps});
+    let context = json!({"days": [day]});
+    let upstream = Router::new()
+        .route(
+            "/api/training/days/2026-03-05/recovery",
+            get(move || async move { Json(day) }),
+        )
+        .route(
+            "/api/training/context/2026-03-05/2026-03-05",
+            get(move || async move { Json(context) }),
+        );
+    let url = format!("http://{}", serve(upstream).await);
+    let client = connect(&start_mcp(&url, API_KEY).await, API_KEY)
+        .await
+        .unwrap();
+    let tools = client.list_all_tools().await.unwrap();
+    for (name, args, pointer) in [
+        ("recovery_on_day", json!({"day":"2026-03-05"}), "/steps"),
+        (
+            "training_context",
+            json!({"from_day":"2026-03-05","to_day":"2026-03-05"}),
+            "/days/0/steps",
+        ),
+    ] {
+        let result = call_tool(&client, name, args).await;
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(
+            result.structured_content.unwrap().pointer(pointer),
+            Some(&steps)
+        );
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let description = tool.description.as_deref().unwrap();
+        assert!(description.contains("openhome-motion-estimate"));
+        assert!(description.contains("estimated steps"));
+    }
+    client.cancel().await.unwrap();
 }
 
 #[tokio::test]

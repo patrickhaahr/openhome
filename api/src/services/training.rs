@@ -2,12 +2,14 @@ pub mod calendar;
 pub mod context;
 pub mod exercise_history;
 mod noop_merge;
-mod noop_source;
+pub(crate) mod noop_source;
 pub mod noop_workout_detail;
 pub mod recovery;
 mod rest;
 mod route;
 pub mod sleep_recent;
+pub mod step_estimates;
+mod step_motion;
 pub mod trend;
 pub mod workouts;
 

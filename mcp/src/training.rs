@@ -88,8 +88,9 @@ the NOOP strap mirror. `sleep` is the Sleep Night that wakes on `day`: NOOP's da
 sessions ending that day; each session has `stage_min` totals and, when staged, `stages`: its \
 awake/light/deep/rem segments in time order. Every value has a unit (sleep in minutes, efficiency as a 0-1 fraction, \
 resting heart rate in beats/min, HRV as RMSSD in ms, skin temperature as a deviation in degC from the user's baseline rather than an \
-absolute temperature, respiratory rate in breaths/min, SpO2 in percent, steps as a count) and names the NOOP namespace it was selected \
-from. `derived_scores` are 0-100 recovery and strain scores from NOOP and a rest score OpenHome derives \
+absolute temperature, respiratory rate in breaths/min, SpO2 in percent, steps as a count) and names its source. \
+When `steps.source` is `openhome-motion-estimate`, report estimated steps. OpenHome scales wrist motion \
+using a rough step count for a typical day. `derived_scores` are 0-100 recovery and strain scores from NOOP and a rest score OpenHome derives \
 from NOOP's sleep data (source openhome-derived): model outputs, not \
 measurements or diagnoses. `journal` lists the Journal Entries the user logged in NOOP against \
 `day` (felt recovered, alcohol, illness, stress, supplements, ...), one per question with its yes/no \
@@ -169,7 +170,9 @@ logged. Each day summarizes the Workouts logged in OpenHome that date (per Exerc
 count, best reps, best added_weight_kg (null for bodyweight), best hold_duration_s, best RPE, \
 volume as reps (or hold seconds) times added weight) beside the separate NOOP Workouts starting that local day, which are never paired \
 with a logged Workout. It also has daily Body Weight in kg and the Recovery Day's sleep duration \
-in minutes, resting heart rate in beats/min, HRV as RMSSD in ms, and daily steps as a count, each with its source. Null \
+in minutes, resting heart rate in beats/min, HRV as RMSSD in ms, and daily steps as a count, each with its source. \
+When `steps.source` is `openhome-motion-estimate`, report estimated steps. OpenHome scales wrist motion \
+using a rough step count for a typical day. Null \
 means no value; before treating a gap as real, check the day's `noop.recovery` (for sleep, resting \
 heart rate, HRV and steps) or `noop.workouts` (for NOOP Workouts) freshness and coverage. Use exercise_history or workouts_on_day for exact Sets and recovery_on_day for sleep \
 sessions.";
