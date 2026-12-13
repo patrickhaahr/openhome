@@ -377,3 +377,67 @@ async fn slideshow_metadata_excludes_coordinates_and_upload_times() {
         json!({"taken_at":null,"location":null})
     );
 }
+
+#[tokio::test]
+async fn metadata_only_albums_follow_scoped_immich_cursors_and_keep_capture_details() {
+    let server = MockServer::start().await;
+    let app = app(Some(&server)).await;
+    mount_album(
+        &server,
+        json!({"id":ALBUM,"albumName":"Demo","assetCount":2}),
+    )
+    .await;
+    for (cursor, next, id) in [(None, Some("second"), ASSET), (Some("second"), None, OTHER)] {
+        let mut query = json!({"filter":{"albumIds":{"any":[ALBUM]}},"withExif":true,"size":250});
+        if let Some(cursor) = cursor {
+            query["cursor"] = json!(cursor);
+        }
+        Mock::given(method("POST"))
+            .and(path("/api/search/metadata"))
+            .and(header("x-api-key", "private-immich-key"))
+            .and(wiremock::matchers::body_json(query))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "assets":{"items":[dated(id,"2024-07-14T18:32:05")],"nextCursor":next}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let (status, _, body) = request(
+        &app,
+        &format!("/api/photos/albums/{ALBUM}?slideshow=true"),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(response["photos"]["assets"], json!([ASSET, OTHER]));
+    assert_eq!(
+        response["photos"]["metadata"][OTHER]["location"],
+        "private-city"
+    );
+}
+
+#[tokio::test]
+async fn metadata_search_never_caches_an_unscoped_or_repeated_page() {
+    for count in [1, 3] {
+        let server = MockServer::start().await;
+        let app = app(Some(&server)).await;
+        mount_album(
+            &server,
+            json!({"id":ALBUM,"albumName":"Demo","assetCount":count}),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/api/search/metadata"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "assets":{"items":[photo(ASSET)],"nextCursor":"repeat"}
+            })))
+            .expect(if count == 1 { 1 } else { 2 })
+            .mount(&server)
+            .await;
+        let (status, _, body) = request(&app, "/api/photos/albums", true).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!String::from_utf8(body).unwrap().contains(ASSET));
+    }
+}

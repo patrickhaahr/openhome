@@ -1,3 +1,5 @@
+mod search;
+
 use super::upstream::bounded_body;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 use reqwest::{Client, StatusCode, header};
@@ -152,7 +154,8 @@ struct ProviderAlbum {
     album_name: String,
     #[serde(default)]
     album_thumbnail_asset_id: Option<Uuid>,
-    assets: Vec<ProviderAsset>,
+    assets: Option<Vec<ProviderAsset>>,
+    asset_count: Option<usize>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -336,12 +339,21 @@ impl PhotoService {
             || album.album_name.trim().is_empty()
             || album.album_name.chars().count() > 200
             || album.album_name.chars().any(char::is_control)
-            || album.assets.len() > ASSET_LIMIT
         {
             return Err(PhotoError::ProviderUnavailable);
         }
-        let (assets, captures): (Vec<_>, Vec<_>) = album
-            .assets
+        let items = match album.assets {
+            Some(items) if items.len() <= ASSET_LIMIT => items,
+            Some(_) => return Err(PhotoError::ProviderUnavailable),
+            None => {
+                self.search_album(
+                    id,
+                    album.asset_count.ok_or(PhotoError::ProviderUnavailable)?,
+                )
+                .await?
+            }
+        };
+        let (assets, captures): (Vec<_>, Vec<_>) = items
             .into_iter()
             .filter(|asset| asset.kind == "IMAGE" && !asset.is_trashed && !asset.is_offline)
             .map(|asset| (asset.id, Capture::from_asset(&asset)))
