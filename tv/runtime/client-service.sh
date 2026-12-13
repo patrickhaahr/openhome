@@ -10,7 +10,7 @@ matches() {
 }
 case "${1:-start}" in
     start)
-        [ ! -e "$dir/client-disabled" ] || exit 0
+        [ ! -e "$dir/client-disabled" ] && [ ! -e /tmp/openhome-client-disabled ] || exit 0
         matches && exit 0
         setsid /bin/sh "$dir/client-service.sh" supervise </dev/null >> "$dir/client.log" 2>&1 &
         sleep 1
@@ -21,7 +21,7 @@ case "${1:-start}" in
         echo $$ > "$pidfile"
         child=''
         trap '[ -z "$child" ] || { kill "$child" 2>/dev/null || true; wait "$child" || true; }; rm -f "$pidfile"; exit 0' TERM INT
-        while [ ! -e "$dir/client-disabled" ]; do
+        while [ ! -e "$dir/client-disabled" ] && [ ! -e /tmp/openhome-client-disabled ]; do
             /usr/bin/node "$dir/client.js" 9>&- &
             child=$!
             wait "$child" || true

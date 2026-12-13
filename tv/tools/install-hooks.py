@@ -11,7 +11,7 @@ files = {
     "var/lib/openhome-tv/boot.sh": (root / "runtime" / "boot.sh").read_bytes(),
     "var/lib/webosbrew/init.d/10-block-lg-telemetry": (root / "runtime" / "privacy-hosts.sh").read_bytes(),
     "var/lib/webosbrew/init.d/40-openhome-tv": b'#!/bin/sh\ntimeout -t 90 /var/lib/openhome-tv/boot.sh >> /var/lib/openhome-tv/boot.log 2>&1\n',
-    "var/lib/webosbrew/init.d/60-pearwebos": b'#!/bin/sh\n/var/lib/pearwebos/pearwebos boot\n',
+    "var/lib/webosbrew/init.d/60-pearwebos": b'#!/bin/sh\n[ ! -f /var/lib/pearwebos/disabled ] || exit 0\nsetsid /var/lib/pearwebos/pearwebos boot </dev/null >> /var/lib/pearwebos/boot.log 2>&1 &\n',
 }
 buffer = io.BytesIO()
 with tarfile.open(fileobj=buffer, mode="w") as archive:

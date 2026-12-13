@@ -46,7 +46,7 @@ class StandIn(unittest.TestCase):
         self.assertIn("function createRequest", uploads["cat > /tmp/openhome-tv-demo.js"].decode())
         data = json.loads(uploads["cat > /tmp/openhome-tv-demo.json"])
         self.assertEqual(data["recovery"]["day"], data["capturedOn"])
-        self.assertIn("touch /var/lib/openhome-tv/client-disabled", self.commands[-1][0])
+        self.assertIn("touch /tmp/openhome-client-disabled", self.commands[-1][0])
 
     def test_demo_stop_removes_the_data_file_and_restores_the_client(self):
         self.run_demo("stop")

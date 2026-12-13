@@ -31,6 +31,18 @@ shutil.copy(ROOT / "launcher" / "LICENSE-Phosphor", build)
 for name in ("pearwebos", "homeguard", "luna-send-n", "tvkey.js"):
     dest = build / name
     content = (UPSTREAM / "tv" / name).read_text()
+    if name == "pearwebos":
+        for function in ("cold_start", "cmd_on", "cmd_boot"):
+            marker = f"{function}() {{"
+            if content.count(marker) != 1:
+                raise SystemExit(f"Review changed upstream {function}")
+            start = content.index(marker)
+            end = content.index("\n}", start) + 2
+            content = content[:start] + content[end:]
+        dispatch = 'case "${1:-status}" in'
+        if content.count(dispatch) != 1:
+            raise SystemExit("Review changed upstream command dispatch")
+        content = content.replace(dispatch, (ROOT / "runtime/home-start.sh").read_text() + "\n" + dispatch)
     if name == "homeguard":
         lines = content.splitlines(keepends=True)
         matches = [line for line in lines if "kill $(ps" in line]

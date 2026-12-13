@@ -4,6 +4,7 @@ import "PictureProfileLifecycle.js" as Lifecycle
 
 Item {
     id: setting
+    property string appId: "com.webos.app.home"
     property bool active: false
     property var subscription: null
     property var profile: Lifecycle.UNKNOWN
@@ -30,7 +31,7 @@ Item {
     function toggle() { dispatch({type: "toggle"}); }
     Service {
         id: updates
-        appId: "com.webos.app.home"
+        appId: setting.appId
         onResponse: {
             if (token !== setting.subscription) return;
             var update = Lifecycle.parse(payload);
@@ -40,7 +41,7 @@ Item {
     }
     Service {
         id: service
-        appId: "com.webos.app.home"
+        appId: setting.appId
         onResponse: {
             var reply = Lifecycle.parse(payload);
             setting.dispatch({type: "reply", token: token, accepted: reply.accepted, mode: reply.mode});

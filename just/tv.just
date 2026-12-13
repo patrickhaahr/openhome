@@ -50,6 +50,7 @@ tv-check: tv-assets
     node --check tv/bridge/preview.js
     node --check tv/bridge/demo.js
     node --check tv/launcher/ui/LauncherLifecycles.js
+    node --check tv/launcher/ui/HomeChooserLifecycle.js
     node --check tv/tools/verify-client.js
     node --check tv/launcher/ui/PictureProfileLifecycle.js
     python3 -c 'import ast; from pathlib import Path; [ast.parse(p.read_text(), filename=str(p)) for directory in ("tv/runtime", "tv/tools") for p in Path(directory).glob("*.py")]'
@@ -58,8 +59,13 @@ tv-check: tv-assets
     python3 tv/tools/test-inputhook-startup.py
     python3 tv/tools/test-preview-bridge.py
     node tv/launcher/test-launcher.js
-    qmlformat tv/launcher/OpenHome.qml tv/launcher/ui/*.qml > /dev/null
+    node tv/launcher/test-homechooser.js
+    qmlformat tv/launcher/OpenHome.qml tv/launcher/HomeChooserApp.qml tv/launcher/ui/*.qml > /dev/null
     python3 tv/tools/build-pear.py
+    python3 tv/tools/test-pear-boot.py
+    python3 tv/tools/build-homechooser-ipk.py
+    python3 tv/tools/test-homechooser-ipk.py
+    python3 tv/tools/test-alexa-block.py
 
 # Render dashboard icons and agent vectors for LG's Qt PNG image loader
 [group('tv')]
@@ -70,6 +76,11 @@ tv-assets:
 [group('tv')]
 tv-deploy: tv-check
     python3 tv/tools/deploy-launcher.py
+
+# Install OpenHome as a Home Chooser launcher and select it, preserving stock rollback
+[group('tv')]
+tv-install-homechooser: tv-check
+    python3 tv/tools/install-homechooser-launcher.py
 
 # Bind red to the native Cinema/night profile toggle without replacing other shortcuts
 [group('tv')]

@@ -101,3 +101,13 @@ oneCommandAtATime();
 holdTransitions();
 lateTimersAreIgnored();
 console.log('TV launcher: single read, single command, acknowledgement, OK-key hold and late callbacks passed');
+
+var dispatchHold = vm.runInThisContext('(function () {' + source + '\nreturn dispatchHold; })')();
+var calls = [];
+var host = {press: lifecycles.RELEASED, activate: function () { calls.push('activate'); }};
+var holdTimer = {restart: function () {}, stop: function () {}};
+var releaseTimer = {restart: function () {}, stop: function () {}};
+['press', 'release', 'releaseElapsed', 'releaseElapsed'].forEach(function (type) {
+  dispatchHold(host, {type: type, editable: true}, holdTimer, releaseTimer, {});
+});
+assert.deepStrictEqual(calls, ['activate']);

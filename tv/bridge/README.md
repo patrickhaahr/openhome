@@ -64,5 +64,5 @@ never retried, and an accepted command is acknowledgement only.
 `just tv-demo-start` swaps the client for `demo.js`, which answers today's recovery from the Dashboard's
 Demo data snapshot (the capture day's scores, shifted to today) and sends every other request, including
 weather and commands, through the real client and its credentials. `just tv-demo-stop` restores the real
-client. The start recipe leaves the `client-disabled` flag in place, so a reboot keeps the real client
-off until the stop recipe runs. Neither recipe runs `pearwebos on`: open the launcher yourself.
+client. The demo flag lives in `/tmp` so rebooting restores the real client.
+Neither recipe runs `pearwebos on`: open the launcher yourself.

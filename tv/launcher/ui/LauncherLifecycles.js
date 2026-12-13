@@ -53,3 +53,18 @@ function hold(press, event) {
     }
     return to(press, []);
 }
+
+function dispatchHold(home, event, holdTimer, releaseTimer, controller) {
+    var next = hold(home.press, event);
+    home.press = next.press;
+    next.effects.forEach(function (effect) {
+        switch (effect) {
+        case "startHoldTimer": holdTimer.restart(); break;
+        case "startReleaseTimer": releaseTimer.restart(); break;
+        case "stopReleaseTimer": releaseTimer.stop(); break;
+        case "stopTimers": holdTimer.stop(); releaseTimer.stop(); break;
+        case "edit": controller.startEdit("app"); break;
+        case "activate": home.activate(); break;
+        }
+    });
+}
