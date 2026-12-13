@@ -41,12 +41,24 @@ export async function readAlbums(): Promise<AlbumRead> {
   )
 }
 
+type PhotoQuery = { page: string; date?: string; slideshow?: "true" }
+
+function photoQuery(page: number, slideshow: boolean): PhotoQuery {
+  const query: PhotoQuery = { page: String(page) }
+
+  if (slideshow) query.slideshow = "true"
+
+  return query
+}
+
 export async function readOnThisDay(
   date: string | undefined,
-  page: number
+  page: number,
+  slideshow = false
 ): Promise<OnThisDayResult> {
-  const query =
-    date === undefined ? { page: String(page) } : { date, page: String(page) }
+  const query = photoQuery(page, slideshow)
+
+  if (date !== undefined) query.date = date
 
   const read = await readJson(
     {
@@ -61,9 +73,13 @@ export async function readOnThisDay(
   return onThisDayResult(read)
 }
 
-export async function readWall(album: string, page: number): Promise<WallRead> {
+export async function readWall(
+  album: string,
+  page: number,
+  slideshow = false
+): Promise<WallRead> {
   if (album === ON_THIS_DAY)
-    return onThisDayWall(await readOnThisDay(undefined, page))
+    return onThisDayWall(await readOnThisDay(undefined, page, slideshow))
 
   if (album === ALL_PHOTOS) {
     const read = await readJson(
@@ -71,7 +87,7 @@ export async function readWall(album: string, page: number): Promise<WallRead> {
         path: "/api/photos/all",
         method: "GET",
         timeoutMs: 45000,
-        query: { page: String(page) },
+        query: photoQuery(page, slideshow),
       },
       mergedRead
     )
@@ -84,7 +100,7 @@ export async function readWall(album: string, page: number): Promise<WallRead> {
       path: `/api/photos/albums/${encodeURIComponent(album)}`,
       method: "GET",
       timeoutMs: 7000,
-      query: { page: String(page) },
+      query: photoQuery(page, slideshow),
     },
     photoRead
   )

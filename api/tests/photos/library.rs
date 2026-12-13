@@ -352,3 +352,28 @@ fn partial_or_unsafe_configuration_cannot_enable_a_library() {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn slideshow_metadata_excludes_coordinates_and_upload_times() {
+    let server = MockServer::start().await;
+    let app = app(Some(&server)).await;
+    mount_album(&server,album(&[
+        json!({"id":ASSET,"type":"IMAGE","localDateTime":"2024-07-14T18:32:05Z","exifInfo":{"timeZone":"Europe/Paris","city":" Lyon ","country":"France","latitude":42}}),
+        json!({"id":OTHER,"type":"IMAGE","createdAt":"2024-07-14T18:32:05Z"})
+    ])).await;
+    let (_, _, body) = request(
+        &app,
+        &format!("/api/photos/albums/{ALBUM}?page=0&slideshow=true"),
+        true,
+    )
+    .await;
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body["photos"]["metadata"][ASSET],
+        json!({"taken_at":"2024-07-14T18:32:05","location":"Lyon, France"})
+    );
+    assert_eq!(
+        body["photos"]["metadata"][OTHER],
+        json!({"taken_at":null,"location":null})
+    );
+}

@@ -1,3 +1,12 @@
+@layer base {
+  :root {
+    --travel-viewport: 100vh;
+    @supports (height: 100svh) {
+      --travel-viewport: 100svh;
+    }
+  }
+}
+
 @theme inline {
   --spacing-travel-inset: var(--travel-inset);
   --spacing-travel-above-dock: calc(

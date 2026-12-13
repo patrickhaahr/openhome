@@ -136,7 +136,9 @@ export function BinderSheet({
               {owner.name}
             </p>
             <p className={mediaMeta}>
-              <span className="num">{card.card_code}</span>
+              <span className="tracking-figure tabular-nums">
+                {card.card_code}
+              </span>
               <span>
                 Added{" "}
                 <time dateTime={entry.date_added}>
@@ -283,7 +285,10 @@ function EntryFields({
       }}
     >
       <div className="grid grid-cols-trail gap-4">
-        <label className={cn(field(), "num")} htmlFor={`${id}-quantity`}>
+        <label
+          className={cn(field(), "tracking-figure tabular-nums")}
+          htmlFor={`${id}-quantity`}
+        >
           <span>Quantity</span>
           <Input
             id={`${id}-quantity`}

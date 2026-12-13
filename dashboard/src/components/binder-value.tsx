@@ -42,7 +42,7 @@ export function BinderValueBar({
           <span className={valueLabel}>Binder Value</span>
           <span
             data-slot="binder-value-figure"
-            className="text-2xl leading-compact font-bold num"
+            className="text-2xl leading-compact font-bold tracking-figure tabular-nums"
           >
             {worth(value, currency)}
           </span>

@@ -226,9 +226,9 @@ function Day({ day }: { readonly day: NutritionDay }): React.JSX.Element {
                 <span
                   key={part.key}
                   data-macro={part.key}
-                  className="min-w-0.75 flex-(--share) bg-macro"
-                  // SAFETY: CSSProperties omits custom properties; --share is the macro's energy share.
-                  style={{ "--share": part.share } as React.CSSProperties}
+                  className="min-w-0.75 flex-(--macro-flex) bg-macro"
+                  // SAFETY: CSSProperties omits custom properties; --macro-flex is the macro's energy share.
+                  style={{ "--macro-flex": part.share } as React.CSSProperties}
                 />
               ) : null
             )}
@@ -328,7 +328,7 @@ function Supplements({
         {day.supplement_doses.map((dose) => (
           <li key={dose.supplement_id} className={supplement}>
             <span className="font-semibold">{dose.name}</span>
-            <span className="num text-muted-ink">
+            <span className="tracking-figure text-muted-ink tabular-nums">
               {doseCount(dose.doses, dose.dose_unit)}
             </span>
           </li>
@@ -336,7 +336,7 @@ function Supplements({
         {day.compounds.map((compound) => (
           <li key={compound.name} className={supplement}>
             <span className="font-semibold">{compound.name}</span>
-            <span className="num text-muted-ink">
+            <span className="tracking-figure text-muted-ink tabular-nums">
               {formatAmount(compound.value)} {compound.unit}
             </span>
           </li>
@@ -363,7 +363,10 @@ function NovaShare({
             <span className="sr-only">Unknown</span>
           </span>
         ) : (
-          <span data-slot="food-amount" className="num">
+          <span
+            data-slot="food-amount"
+            className="tracking-figure tabular-nums"
+          >
             {Math.round(nova.nova_1_share * 100)} %
           </span>
         )}{" "}

@@ -185,9 +185,9 @@ test("reviews reps, added weight, RPE and a bodyweight hold from history", async
 
   const underlines = Array.from(
     container.querySelectorAll<HTMLElement>('[data-slot="set-pill-rpe"]')
-  ).map((line) => line.style.getPropertyValue("--rpe"))
+  ).map((line) => line.style.getPropertyValue("--share"))
 
-  expect(underlines).toEqual(["0.8", "0.6"])
+  expect(underlines).toEqual(["80%", "60%"])
   expect(
     Array.from(container.querySelectorAll('[data-slot="set-pill"]')).map(
       (pill) => pill.getAttribute("data-rpe")

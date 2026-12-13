@@ -58,7 +58,7 @@ export function Amount({
   return (
     <span
       data-slot="food-amount"
-      className={cn("num", className)}
+      className={cn("tracking-figure tabular-nums", className)}
       title={
         partial
           ? `${total.unknown_portions} ${total.unknown_portions === 1 ? "portion has" : "portions have"} no value`

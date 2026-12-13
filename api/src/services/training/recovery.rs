@@ -43,7 +43,7 @@ pub struct Measurement<T> {
 }
 
 impl<T> Measurement<T> {
-    fn new(sourced: Sourced<T>, unit: &'static str) -> Self {
+    pub(super) fn new(sourced: Sourced<T>, unit: &'static str) -> Self {
         Self {
             value: sourced.value,
             unit,
@@ -154,7 +154,7 @@ pub(super) struct Night {
 
 pub(super) const MINUTES: &str = "min";
 const FRACTION: &str = "fraction";
-const COUNT: &str = "count";
+pub(super) const COUNT: &str = "count";
 pub(super) const BEATS_PER_MINUTE: &str = "beats/min";
 pub(super) const MILLISECONDS: &str = "ms";
 const SCORE: &str = "score_0_100";

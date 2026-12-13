@@ -26,6 +26,7 @@ async fn main() -> anyhow::Result<()> {
     let db = openhome_api::db::connect_sqlite(&database_url).await?;
 
     sqlx::migrate!("./migrations").run(&db).await?;
+    openhome_api::services::scale::backfill(&db).await?;
 
     let noop_db_url =
         noop_push::resolve_db_url(&database_url, std::env::var("NOOP_DB_URL").ok().as_deref())?;
@@ -122,6 +123,7 @@ async fn main() -> anyhow::Result<()> {
     .await?;
 
     tokio::spawn(backlight_service.clone().run_routine());
+    openhome_api::services::scale::start(db.clone());
     let api_key = std::env::var("API_KEY").context("API_KEY must be set")?;
     let push_token = noop_push::PushToken::new(
         std::env::var("NOOP_PUSH_TOKEN").context("NOOP_PUSH_TOKEN must be set")?,
@@ -185,6 +187,11 @@ async fn main() -> anyhow::Result<()> {
             db: db.clone(),
             noop_db,
         })
+        .merge(routes::puzzles::router(
+            "https://lichess.org/api/puzzle".into(),
+            std::env::var("LICHESS_TOKEN").ok(),
+            std::env::var("LICHESS_RATED").as_deref() == Ok("true"),
+        )?)
         .merge(routes::adguard::router(adguard_service))
         .merge(routes::ir::router(ir_service))
         .merge(routes::switchbot::router(switchbot_service));

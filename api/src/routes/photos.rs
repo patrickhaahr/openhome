@@ -50,29 +50,41 @@ async fn list(
 struct PageQuery {
     #[serde(default)]
     page: usize,
+    #[serde(default)]
+    slideshow: bool,
 }
 async fn page(
     State(service): State<Option<PhotoService>>,
     Path(album): Path<Uuid>,
     Query(query): Query<PageQuery>,
 ) -> Result<Json<serde_json::Value>, PhotoError> {
-    Ok(Json(
-        json!({"state":"ready", "photos": configured(service.as_ref())?.page(album, query.page).await?}),
-    ))
+    let mut photos = configured(service.as_ref())?
+        .page(album, query.page)
+        .await?;
+    if !query.slideshow {
+        photos.metadata.clear();
+    }
+    Ok(Json(json!({"state":"ready","photos":photos})))
 }
 async fn merged(
     State(service): State<Option<PhotoService>>,
     Query(query): Query<PageQuery>,
 ) -> Result<Json<serde_json::Value>, PhotoError> {
-    Ok(Json(
-        json!({"state":"ready", "photos": configured(service.as_ref())?.merged(query.page).await?}),
-    ))
+    let mut photos = configured(service.as_ref())?.merged(query.page).await?;
+    if !query.slideshow {
+        for photo in &mut photos.items {
+            photo.capture = None;
+        }
+    }
+    Ok(Json(json!({"state":"ready","photos":photos})))
 }
 #[derive(Deserialize, Default)]
 struct OnThisDayQuery {
     date: Option<String>,
     #[serde(default)]
     page: usize,
+    #[serde(default)]
+    slideshow: bool,
 }
 async fn on_this_day(
     State(service): State<Option<PhotoService>>,
@@ -84,9 +96,13 @@ async fn on_this_day(
         Some(value) => MonthDay::parse(value)?,
         None => MonthDay::of(today),
     };
-    Ok(Json(
-        json!({"state":"ready", "photos": service.on_this_day(day, today, query.page).await?}),
-    ))
+    let mut photos = service.on_this_day(day, today, query.page).await?;
+    if !query.slideshow {
+        for photo in &mut photos.items {
+            photo.capture = None;
+        }
+    }
+    Ok(Json(json!({"state":"ready","photos":photos})))
 }
 async fn image(
     State(service): State<Option<PhotoService>>,

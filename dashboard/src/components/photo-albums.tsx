@@ -38,10 +38,14 @@ export function AlbumMeta({
     >
       <span className="inline-flex items-center gap-1.5">
         <Icon size={18} aria-hidden="true" />
-        <span className="num">{formatWhole(count)}</span>
+        <span className="tracking-figure tabular-nums">
+          {formatWhole(count)}
+        </span>
         <span className="sr-only"> {unit}</span>
       </span>
-      {span === null ? null : <span className="num">{span}</span>}
+      {span === null ? null : (
+        <span className="tracking-figure tabular-nums">{span}</span>
+      )}
     </span>
   )
 }

@@ -19,12 +19,12 @@ export function IdleMilestone({
 
   return (
     <div data-slot="idle-milestone" className="grid max-w-120 min-w-0 gap-1.5">
-      <p className="text-idle-milestone leading-poster font-medium num text-balance wrap-anywhere idle-short:text-idle-milestone-short">
+      <p className="text-idle-milestone leading-poster font-medium tracking-figure text-balance wrap-anywhere tabular-nums idle-short:text-idle-milestone-short">
         {milestoneFigure(date)}
       </p>
       <p className="text-idle-milestone-title leading-compact wrap-anywhere">
         {date.milestone?.kind === "yearly" ? (
-          <span className="num">
+          <span className="tracking-figure tabular-nums">
             {yearlyYears > 0
               ? `${yearlyYears} ${yearlyYears === 1 ? "year" : "years"} since `
               : ""}

@@ -8,6 +8,7 @@ import { ImagesIcon } from "@phosphor-icons/react/dist/csr/Images"
 import { MoonIcon } from "@phosphor-icons/react/dist/csr/Moon"
 import { PathIcon } from "@phosphor-icons/react/dist/csr/Path"
 import { SlidersHorizontalIcon } from "@phosphor-icons/react/dist/csr/SlidersHorizontal"
+import { HorseIcon } from "@phosphor-icons/react/dist/csr/Horse"
 import { HardDrivesIcon } from "@phosphor-icons/react/dist/csr/HardDrives"
 
 export const features = [
@@ -70,8 +71,12 @@ export const features = [
     label: "Server",
     title: "Server",
     icon: HardDrivesIcon,
-    unavailable:
-      "AdGuard protection controls are unavailable on this dashboard.",
+  },
+  {
+    id: "chess",
+    label: "Chess",
+    title: "Chess puzzles",
+    icon: HorseIcon,
   },
   {
     id: "agent",

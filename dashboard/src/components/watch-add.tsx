@@ -146,7 +146,7 @@ export function MediaResults({
                   <span className={mediaMeta}>
                     <KindGlyph kind={result.kind} size={14} />
                     {result.release_date === null ? null : (
-                      <span className="num">
+                      <span className="tracking-figure tabular-nums">
                         {result.release_date.slice(0, 4)}
                       </span>
                     )}
@@ -256,7 +256,9 @@ export function WatchAdd({
             <p className={mediaMeta}>
               <KindGlyph kind={choice.kind} />
               {choice.release_date === null ? null : (
-                <span className="num">{choice.release_date.slice(0, 4)}</span>
+                <span className="tracking-figure tabular-nums">
+                  {choice.release_date.slice(0, 4)}
+                </span>
               )}
             </p>
             <Button

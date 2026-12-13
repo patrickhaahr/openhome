@@ -1,20 +1,3 @@
-@utility lane-span {
-  left: calc(var(--from) * 100%);
-  width: calc(var(--length) * 100%);
-}
-@utility lane-at {
-  left: calc(var(--from) * 100%);
-}
-@utility w-share {
-  width: calc(var(--share) * 100%);
-}
-@utility h-share {
-  height: calc(var(--share) * 100%);
-}
-@utility w-rpe {
-  width: calc(var(--rpe) * 100%);
-}
-
 @utility edge-fade-x {
   mask-image: linear-gradient(
     to right,

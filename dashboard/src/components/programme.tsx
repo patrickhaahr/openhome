@@ -308,14 +308,16 @@ function ProgrammeTitle({
         <span className={mediaMeta}>
           <KindGlyph kind={entry.kind} size={14} />
           {entry.status === "completed" && entry.completion_date !== null ? (
-            <span className="num">
+            <span className="tracking-figure tabular-nums">
               <span className="sr-only">Completed </span>
               <time dateTime={entry.completion_date}>
                 {formatDay(entry.completion_date)}
               </time>
             </span>
           ) : entry.release_date === null ? null : (
-            <span className="num">{entry.release_date.slice(0, 4)}</span>
+            <span className="tracking-figure tabular-nums">
+              {entry.release_date.slice(0, 4)}
+            </span>
           )}
         </span>
         {entry.status === "watching" && entry.overview !== null ? (

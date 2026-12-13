@@ -49,6 +49,7 @@ pub struct ContextDay {
     pub sleep_duration: Measurement<f64>,
     pub resting_hr: Measurement<f64>,
     pub hrv_rmssd: Measurement<f64>,
+    pub steps: Measurement<i64>,
     pub noop: ContextDaySync,
 }
 
@@ -127,6 +128,7 @@ pub async fn training_context(
             sleep_duration: NoopMetric::SleepDuration.measurement(&daily),
             resting_hr: NoopMetric::RestingHeartRate.measurement(&daily),
             hrv_rmssd: NoopMetric::Hrv.measurement(&daily),
+            steps: Measurement::new(daily.steps, recovery::COUNT),
             noop: ContextDaySync {
                 recovery: recovery::day_sync(&recovery_sync, day),
                 workouts: workouts::day_sync(&workout_sync, day),

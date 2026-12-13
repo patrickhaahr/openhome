@@ -96,7 +96,9 @@ export function WatchDetail({
           <p className={mediaMeta}>
             <KindGlyph kind={entry.kind} />
             {entry.release_date === null ? null : (
-              <span className="num">{entry.release_date.slice(0, 4)}</span>
+              <span className="tracking-figure tabular-nums">
+                {entry.release_date.slice(0, 4)}
+              </span>
             )}
           </p>
           {entry.overview === null ? null : (
@@ -185,7 +187,7 @@ export function WatchDetail({
         <dl className={facts()}>
           <div>
             <dt className={factTerm}>Added</dt>
-            <dd className={cn(factValue, "num")}>
+            <dd className={cn(factValue, "tracking-figure tabular-nums")}>
               <time dateTime={entry.date_added}>
                 {formatDay(entry.date_added)}
               </time>
@@ -194,7 +196,7 @@ export function WatchDetail({
           {entry.completion_date === null ? null : (
             <div>
               <dt className={factTerm}>Completed</dt>
-              <dd className={cn(factValue, "num")}>
+              <dd className={cn(factValue, "tracking-figure tabular-nums")}>
                 <time dateTime={entry.completion_date}>
                   {formatDay(entry.completion_date)}
                 </time>

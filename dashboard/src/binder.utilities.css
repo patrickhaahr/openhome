@@ -1,20 +1,23 @@
 @utility binder-spread {
-  --pocket-gap: 0.75rem;
-  --spine-gap: 1.5rem;
+  --pocket-gap: --theme(--spacing-binder-pocket);
+  --spine-gap: calc(2 * var(--pocket-gap));
+
   --page-room: calc(100dvh - 16.5rem);
   width: min(
     100%,
     calc(
-      2 * (var(--page-room) * 0.716 + 2 * var(--pocket-gap)) + var(--spine-gap)
+      2 *
+        (var(--page-room) * --theme(--aspect-binder-pocket) + 2 *
+          var(--pocket-gap)) +
+        var(--spine-gap)
     )
   );
   @media (max-width: 900px) {
-    --pocket-gap: 0.5rem;
-    --spine-gap: 1rem;
+    --pocket-gap: --theme(--spacing-binder-pocket-medium);
   }
   @media (max-width: 640px) {
-    --pocket-gap: 0.25rem;
-    --spine-gap: 0.5rem;
+    --pocket-gap: --theme(--spacing-binder-pocket-small);
+
     --page-room: calc(100dvh - 27rem);
   }
   @variant binder-wide {
@@ -22,7 +25,9 @@
     width: min(
       calc(100vw - 37rem),
       calc(
-        2 * (var(--page-room) * 0.716 + 2 * var(--pocket-gap)) +
+        2 *
+          (var(--page-room) * --theme(--aspect-binder-pocket) + 2 *
+            var(--pocket-gap)) +
           var(--spine-gap)
       )
     );

@@ -169,9 +169,9 @@ logged. Each day summarizes the Workouts logged in OpenHome that date (per Exerc
 count, best reps, best added_weight_kg (null for bodyweight), best hold_duration_s, best RPE, \
 volume as reps (or hold seconds) times added weight) beside the separate NOOP Workouts starting that local day, which are never paired \
 with a logged Workout. It also has daily Body Weight in kg and the Recovery Day's sleep duration \
-in minutes, resting heart rate in beats/min, and HRV as RMSSD in ms, each with its source. Null \
+in minutes, resting heart rate in beats/min, HRV as RMSSD in ms, and daily steps as a count, each with its source. Null \
 means no value; before treating a gap as real, check the day's `noop.recovery` (for sleep, resting \
-heart rate and HRV) or `noop.workouts` (for NOOP Workouts) freshness and coverage. Use exercise_history or workouts_on_day for exact Sets and recovery_on_day for sleep \
+heart rate, HRV and steps) or `noop.workouts` (for NOOP Workouts) freshness and coverage. Use exercise_history or workouts_on_day for exact Sets and recovery_on_day for sleep \
 sessions.";
 
 #[tool_router(router = training_router, vis = "pub(crate)")]

@@ -18,7 +18,7 @@ import {
 const portionRow =
   "grid grid-cols-portion items-baseline gap-x-4 gap-y-2 max-sm:gap-x-3"
 
-const portionFigure = "num text-right text-muted-ink"
+const portionFigure = "tracking-figure tabular-nums text-right text-muted-ink"
 
 export function Meal({ meal }: { readonly meal: MealLog }): React.JSX.Element {
   return (

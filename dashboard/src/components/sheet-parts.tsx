@@ -113,7 +113,7 @@ export function Stepper({
         <span className="sr-only">One fewer</span>
       </Button>
       <output
-        className="min-w-digits text-center text-xlarge font-medium num"
+        className="min-w-digits text-center text-xlarge font-medium tracking-figure tabular-nums"
         aria-live="polite"
       >
         {value}

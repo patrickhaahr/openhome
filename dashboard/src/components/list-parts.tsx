@@ -129,7 +129,7 @@ export function PersonKeys({
             <PersonDisc name={owner.name} />
             {owner.name}
             {count === undefined || noun === undefined ? null : (
-              <span className="text-label num text-muted-ink group-aria-pressed/tab:text-ground/70">
+              <span className="text-label tracking-figure text-muted-ink tabular-nums group-aria-pressed/tab:text-ground/70">
                 {count}
                 <span className="sr-only">
                   {" "}

@@ -1,4 +1,8 @@
 @theme inline {
+  --spacing-binder-pocket: 0.75rem;
+  --spacing-binder-pocket-medium: 0.5rem;
+  --spacing-binder-pocket-small: 0.25rem;
+  --aspect-binder-pocket: 0.716;
   --aspect-binder-card: 600 / 838;
   --color-binder-mark: #121418;
   --color-binder-stage: color-mix(in srgb, var(--ink) 4%, var(--ground));

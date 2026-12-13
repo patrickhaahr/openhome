@@ -192,3 +192,28 @@ async fn upstream_failures_do_not_leak_private_resolver_details() {
         );
     }
 }
+
+#[tokio::test]
+async fn rejected_provider_credentials_are_reported_as_unavailable() {
+    let server = MockServer::start().await;
+    for (verb, path_name) in [("GET", "status"), ("POST", "protection")] {
+        Mock::given(method(verb))
+            .and(path(format!("/control/{path_name}")))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+    }
+    let app = app(Some(&server.uri()));
+    for (verb, action) in [(Method::GET, "status"), (Method::POST, "enable")] {
+        let (status, body) = send_request_with_method(
+            app.clone(),
+            &format!("/api/adguard/{action}"),
+            verb,
+            None,
+            Some(KEY),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "AdGuard rejected the configured credentials");
+    }
+}

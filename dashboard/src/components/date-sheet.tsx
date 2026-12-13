@@ -57,7 +57,7 @@ export function DateKindGlyph({
 }
 
 const figure = cva(
-  "flex flex-wrap gap-x-part self-end leading-figure font-medium num text-balance",
+  "flex flex-wrap gap-x-part self-end leading-figure font-medium tracking-figure text-balance tabular-nums",
   {
     variants: {
       size: {
@@ -482,14 +482,14 @@ export function DateDetail({
           <dt className={factTerm}>
             {date.kind === "since" ? "Since" : "Date"}
           </dt>
-          <dd className={cn(factValue, "num")}>
+          <dd className={cn(factValue, "tracking-figure tabular-nums")}>
             <time dateTime={date.date}>{formatDay(date.date)}</time>
           </dd>
         </div>
         {date.kind === "since" && date.elapsed !== null ? (
           <div>
             <dt className={factTerm}>Days</dt>
-            <dd className={cn(factValue, "num")}>
+            <dd className={cn(factValue, "tracking-figure tabular-nums")}>
               {date.elapsed.total_days.toLocaleString("en-GB")}
             </dd>
           </div>
@@ -498,7 +498,7 @@ export function DateDetail({
           <dt className={factTerm}>
             {date.kind === "since" ? "Next anniversary" : "Next"}
           </dt>
-          <dd className={cn(factValue, "num")}>
+          <dd className={cn(factValue, "tracking-figure tabular-nums")}>
             <time dateTime={date.next.date}>{formatDay(date.next.date)}</time>
             {date.next.years === 0 ? null : (
               <span className="text-muted-ink">

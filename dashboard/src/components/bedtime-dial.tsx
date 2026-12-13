@@ -260,7 +260,7 @@ export function BedtimeDial({
               aria-hidden="true"
             />
           </Button>
-          <p className="text-base font-medium num text-muted-ink">
+          <p className="text-base font-medium tracking-figure text-muted-ink tabular-nums">
             {shown.start}–{shown.end}
           </p>
         </div>

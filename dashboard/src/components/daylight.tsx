@@ -257,7 +257,7 @@ export function SunDay(): React.JSX.Element {
     <div className="grid grid-cols-flanked items-end gap-3 text-small text-muted-ink tabular-nums max-tablet:col-span-full max-tablet:row-start-2 max-phone:col-auto max-phone:row-auto">
       <span>
         <span className="sr-only">Sunrise </span>
-        <span className="num">
+        <span className="tracking-figure tabular-nums">
           {sky.sunrise === null ? "–" : sunTime.format(sky.sunrise)}
         </span>
       </span>
@@ -302,7 +302,7 @@ export function SunDay(): React.JSX.Element {
       </div>
       <span>
         <span className="sr-only">Sunset </span>
-        <span className="num">
+        <span className="tracking-figure tabular-nums">
           {sky.sunset === null ? "–" : sunTime.format(sky.sunset)}
         </span>
       </span>

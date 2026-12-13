@@ -243,7 +243,7 @@ export function GiftBoard({
                 onClick={() => choose({ person: owner.id, list: candidate.id })}
               >
                 {candidate.name}
-                <span className="text-label font-medium num text-muted-ink">
+                <span className="text-label font-medium tracking-figure text-muted-ink tabular-nums">
                   {listCounts.get(candidate.id) ?? 0}
                   <span className="sr-only"> wishes</span>
                 </span>
@@ -416,10 +416,12 @@ function WishPlate({
         </span>
         <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-control text-muted-ink">
           {item.price === null ? null : (
-            <span className="font-semibold num text-ink">{item.price}</span>
+            <span className="font-semibold tracking-figure text-ink tabular-nums">
+              {item.price}
+            </span>
           )}
           {item.quantity > 1 ? (
-            <span className="num">
+            <span className="tracking-figure tabular-nums">
               <span aria-hidden="true">×</span>
               {item.quantity}
               <span className="sr-only"> wanted</span>

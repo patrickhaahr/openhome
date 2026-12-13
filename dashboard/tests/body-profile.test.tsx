@@ -12,6 +12,7 @@ import {
   profile,
   type BodyMutation,
   type BodyRange,
+  type BodyWeight,
 } from "@/lib/body-profile"
 import { readBodyProfile, writeBodyProfile } from "@/lib/body-profile.server"
 import { startAxumFixture } from "./support/axum-fixture"
@@ -76,13 +77,15 @@ async function api<T>(
   return schema.parse(await response.json())
 }
 
-async function render(): Promise<void> {
+async function render(history?: BodyWeight[]): Promise<void> {
   const data = await readBodyProfile(range)
 
   await act(async () => {
     root.render(
       <BodyProfile
-        data={data}
+        data={
+          history && data.state === "available" ? { ...data, history } : data
+        }
         range={range}
         change={(command) => {
           const work = writeBodyProfile(command).then((result) => {
@@ -419,4 +422,74 @@ test("shows a sex the targets cannot use instead of replacing it, and keeps it u
   await choose("Sex (optional)", "male")
   await click("Save profile")
   expect(await api(profile, "/api/profile")).toMatchObject({ sex: "male" })
+})
+
+test("uses one dated BF700 reading at a time and leaves manual weights separate", async () => {
+  const composition = {
+    measured_at: "2025-03-31T23:10:00Z",
+    body_fat_pct: 19.8,
+    body_water_pct: 55.2,
+    muscle_pct: 40.1,
+    bone_mass_kg: 3.15,
+    impedance_ohm: 435,
+    bmr_kcal_per_day: 1600,
+    amr_kcal_per_day: 2300,
+    bmi: 24.7,
+    body_fat_kg: 16.3,
+    body_water_kg: 45.5,
+    muscle_kg: 33,
+  }
+
+  const manual = { id: 3, date: "2025-04-02", weight_kg: 82 }
+
+  const history = bodyWeight.array().parse([
+    {
+      id: 1,
+      date: "2025-03-31",
+      weight_kg: 82.4,
+      composition: {
+        ...composition,
+        measured_at: "2025-03-31T07:15:00Z",
+        muscle_pct: null,
+        muscle_kg: null,
+        amr_kcal_per_day: null,
+      },
+    },
+    { id: 2, date: "2025-04-01", weight_kg: 82.35, composition },
+    manual,
+  ])
+
+  await render(history)
+
+  const panel = container.querySelector(
+    'section[aria-labelledby="body-composition-title"]'
+  )
+
+  const picker = select("Scale reading")
+  expect(picker.options).toHaveLength(2)
+  expect(picker.selectedOptions[0]?.textContent).toContain("1 Apr 2025, 01:10")
+
+  for (const text of [
+    "82.35 kg",
+    "19.8 %",
+    "55.2 %",
+    "40.1 %",
+    "3.15 kg",
+    "435 Ω",
+    "1,600 kcal/day",
+    "2,300 kcal/day",
+    "24.7",
+    "Est. 16.3 kg",
+    "Est. 45.5 kg",
+    "Est. 33.0 kg",
+  ])
+    expect(panel?.textContent).toContain(text)
+  await choose("Scale reading", "1")
+  expect(panel?.textContent).toContain("82.4 kg")
+  expect(panel?.textContent).toContain("Unavailable")
+  expect(panel?.textContent).not.toContain("33.0 kg")
+  expect(panel?.textContent).not.toContain("40.1 %")
+  expect(panel?.textContent).not.toContain("2,300")
+  await render([manual])
+  expect(container.textContent).not.toContain("Body composition")
 })

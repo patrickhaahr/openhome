@@ -139,7 +139,7 @@ export function LightFader({
         />
       )}
       <span
-        className={`absolute text-center font-semibold num text-white opacity-0 mix-blend-difference transition-reveal duration-fast ease-app group-focus-visible/fader:opacity-100 group-data-[held=true]/fader:opacity-100 ${looks[orientation].figure}`}
+        className={`absolute text-center font-semibold tracking-figure text-white tabular-nums opacity-0 mix-blend-difference transition-reveal duration-fast ease-app group-focus-visible/fader:opacity-100 group-data-[held=true]/fader:opacity-100 ${looks[orientation].figure}`}
         aria-hidden="true"
       >
         {value}

@@ -12,12 +12,10 @@
 }
 
 @utility travel-frame {
-  height: calc(100vh - var(--bar));
-  height: calc(100svh - var(--bar));
+  height: calc(var(--travel-viewport) - var(--bar));
   @media (min-width: 641px) and (max-width: 900px) {
     [data-slot="shell"]:not([data-nav="side"]) & {
-      height: calc(100vh - var(--bar) - 2.75rem);
-      height: calc(100svh - var(--bar) - 2.75rem);
+      height: calc(var(--travel-viewport) - var(--bar) - 2.75rem);
     }
   }
 }

@@ -13,12 +13,14 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as FeatureRouteImport } from './routes/$feature'
 import { Route as BacklightRouteImport } from './routes/backlight'
 import { Route as BinderRouteImport } from './routes/binder'
+import { Route as ChessRouteImport } from './routes/chess'
 import { Route as ConnectionRouteImport } from './routes/connection'
 import { Route as ControlsRouteImport } from './routes/controls'
 import { Route as FoodRouteImport } from './routes/food'
 import { Route as ListsRouteImport } from './routes/lists'
 import { Route as PhotosRouteImport } from './routes/photos'
 import { Route as RecoveryRouteImport } from './routes/recovery'
+import { Route as ServerRouteImport } from './routes/server'
 import { Route as TravelRouteImport } from './routes/travel'
 import { Route as WeatherRouteImport } from './routes/weather'
 import { Route as WorkoutRouteImport } from './routes/workout'
@@ -45,6 +47,11 @@ const BacklightRoute = BacklightRouteImport.update({
 const BinderRoute = BinderRouteImport.update({
   id: '/binder',
   path: '/binder',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ChessRoute = ChessRouteImport.update({
+  id: '/chess',
+  path: '/chess',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ConnectionRoute = ConnectionRouteImport.update({
@@ -75,6 +82,11 @@ const PhotosRoute = PhotosRouteImport.update({
 const RecoveryRoute = RecoveryRouteImport.update({
   id: '/recovery',
   path: '/recovery',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ServerRoute = ServerRouteImport.update({
+  id: '/server',
+  path: '/server',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TravelRoute = TravelRouteImport.update({
@@ -119,12 +131,14 @@ export interface FileRoutesByFullPath {
   '/$feature': typeof FeatureRoute
   '/backlight': typeof BacklightRoute
   '/binder': typeof BinderRoute
+  '/chess': typeof ChessRoute
   '/connection': typeof ConnectionRoute
   '/controls': typeof ControlsRoute
   '/food': typeof FoodRoute
   '/lists': typeof ListsRoute
   '/photos': typeof PhotosRoute
   '/recovery': typeof RecoveryRoute
+  '/server': typeof ServerRoute
   '/travel': typeof TravelRoute
   '/weather': typeof WeatherRoute
   '/workout': typeof WorkoutRoute
@@ -138,12 +152,14 @@ export interface FileRoutesByTo {
   '/$feature': typeof FeatureRoute
   '/backlight': typeof BacklightRoute
   '/binder': typeof BinderRoute
+  '/chess': typeof ChessRoute
   '/connection': typeof ConnectionRoute
   '/controls': typeof ControlsRoute
   '/food': typeof FoodRoute
   '/lists': typeof ListsRoute
   '/photos': typeof PhotosRoute
   '/recovery': typeof RecoveryRoute
+  '/server': typeof ServerRoute
   '/travel': typeof TravelRoute
   '/weather': typeof WeatherRoute
   '/workout': typeof WorkoutRoute
@@ -158,12 +174,14 @@ export interface FileRoutesById {
   '/$feature': typeof FeatureRoute
   '/backlight': typeof BacklightRoute
   '/binder': typeof BinderRoute
+  '/chess': typeof ChessRoute
   '/connection': typeof ConnectionRoute
   '/controls': typeof ControlsRoute
   '/food': typeof FoodRoute
   '/lists': typeof ListsRoute
   '/photos': typeof PhotosRoute
   '/recovery': typeof RecoveryRoute
+  '/server': typeof ServerRoute
   '/travel': typeof TravelRoute
   '/weather': typeof WeatherRoute
   '/workout': typeof WorkoutRoute
@@ -179,12 +197,14 @@ export interface FileRouteTypes {
     | '/$feature'
     | '/backlight'
     | '/binder'
+    | '/chess'
     | '/connection'
     | '/controls'
     | '/food'
     | '/lists'
     | '/photos'
     | '/recovery'
+    | '/server'
     | '/travel'
     | '/weather'
     | '/workout'
@@ -198,12 +218,14 @@ export interface FileRouteTypes {
     | '/$feature'
     | '/backlight'
     | '/binder'
+    | '/chess'
     | '/connection'
     | '/controls'
     | '/food'
     | '/lists'
     | '/photos'
     | '/recovery'
+    | '/server'
     | '/travel'
     | '/weather'
     | '/workout'
@@ -217,12 +239,14 @@ export interface FileRouteTypes {
     | '/$feature'
     | '/backlight'
     | '/binder'
+    | '/chess'
     | '/connection'
     | '/controls'
     | '/food'
     | '/lists'
     | '/photos'
     | '/recovery'
+    | '/server'
     | '/travel'
     | '/weather'
     | '/workout'
@@ -237,12 +261,14 @@ export interface RootRouteChildren {
   FeatureRoute: typeof FeatureRoute
   BacklightRoute: typeof BacklightRoute
   BinderRoute: typeof BinderRoute
+  ChessRoute: typeof ChessRoute
   ConnectionRoute: typeof ConnectionRoute
   ControlsRoute: typeof ControlsRoute
   FoodRoute: typeof FoodRoute
   ListsRoute: typeof ListsRoute
   PhotosRoute: typeof PhotosRoute
   RecoveryRoute: typeof RecoveryRoute
+  ServerRoute: typeof ServerRoute
   TravelRoute: typeof TravelRoute
   WeatherRoute: typeof WeatherRoute
   WorkoutRoute: typeof WorkoutRoute
@@ -280,6 +306,13 @@ declare module '@tanstack/react-router' {
       path: '/binder'
       fullPath: '/binder'
       preLoaderRoute: typeof BinderRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/chess': {
+      id: '/chess'
+      path: '/chess'
+      fullPath: '/chess'
+      preLoaderRoute: typeof ChessRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/connection': {
@@ -322,6 +355,13 @@ declare module '@tanstack/react-router' {
       path: '/recovery'
       fullPath: '/recovery'
       preLoaderRoute: typeof RecoveryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/server': {
+      id: '/server'
+      path: '/server'
+      fullPath: '/server'
+      preLoaderRoute: typeof ServerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/travel': {
@@ -381,12 +421,14 @@ const rootRouteChildren: RootRouteChildren = {
   FeatureRoute: FeatureRoute,
   BacklightRoute: BacklightRoute,
   BinderRoute: BinderRoute,
+  ChessRoute: ChessRoute,
   ConnectionRoute: ConnectionRoute,
   ControlsRoute: ControlsRoute,
   FoodRoute: FoodRoute,
   ListsRoute: ListsRoute,
   PhotosRoute: PhotosRoute,
   RecoveryRoute: RecoveryRoute,
+  ServerRoute: ServerRoute,
   TravelRoute: TravelRoute,
   WeatherRoute: WeatherRoute,
   WorkoutRoute: WorkoutRoute,

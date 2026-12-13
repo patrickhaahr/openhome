@@ -21,6 +21,8 @@
 @import "./backlight.utilities.css";
 @import "./travel.theme.css";
 @import "./idle.theme.css";
+@import "./chess.theme.css";
+@import "./server.theme.css";
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant binder-wide {
@@ -40,6 +42,7 @@
 }
 
 @theme inline {
+  --spacing-shell-bar: 4.25rem;
   --font-heading: var(--font-sans);
   --font-sans:
     "Familjen Grotesk Variable", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -259,7 +262,7 @@
   --t-fast: 180ms;
   --t-mid: 420ms;
   --t-slow: 700ms;
-  --bar: 4.25rem;
+  --bar: --theme(--spacing-shell-bar);
 
   --t-mega: clamp(6rem, 3rem + 13vw, 15rem);
   --t-xl: clamp(3.25rem, 1.6rem + 6.4vw, 7.5rem);

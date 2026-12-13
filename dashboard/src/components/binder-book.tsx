@@ -176,7 +176,7 @@ export function BinderBook({
               </Button>
               <p
                 data-slot="binder-folio"
-                className="min-w-18 text-center num text-muted-ink"
+                className="min-w-18 text-center tracking-figure text-muted-ink tabular-nums"
                 aria-live="polite"
               >
                 {at + 1} of {order.length}
@@ -547,7 +547,7 @@ function Spread({
       </Button>
       <p
         data-slot="binder-folio"
-        className="col-start-2 row-start-2 min-w-28 text-center text-label num text-muted-ink"
+        className="col-start-2 row-start-2 min-w-28 text-center text-label tracking-figure text-muted-ink tabular-nums"
         aria-live="polite"
       >
         Pages {first}–{first + 1} of {count * 2}

@@ -131,7 +131,7 @@ export function DaySky({ hours }: { hours: Hours }): React.JSX.Element | null {
             point.y === null || index % labelEvery !== 0 ? null : (
               <span
                 key={point.hour.starts_at}
-                className="absolute top-(--y) left-(--x) -mt-2.5 -translate-x-1/2 -translate-y-full text-figure-xs font-semibold num after:absolute after:-bottom-3.5 after:left-1/2 after:size-2 after:-translate-x-1/2 after:rounded-full after:bg-ink first-of-type:after:hidden"
+                className="absolute top-(--y) left-(--x) -mt-2.5 -translate-x-1/2 -translate-y-full text-figure-xs font-semibold tracking-figure tabular-nums after:absolute after:-bottom-3.5 after:left-1/2 after:size-2 after:-translate-x-1/2 after:rounded-full after:bg-ink first-of-type:after:hidden"
                 // SAFETY: CSSProperties omits custom properties; --x and --y are 0..1 shares of the lane, as percentages.
                 style={
                   {

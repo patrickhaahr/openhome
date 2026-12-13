@@ -21,6 +21,7 @@ pub mod price_history;
 pub mod price_refresh;
 pub(crate) mod request;
 pub mod route_loop;
+pub mod scale;
 pub mod switchbot;
 pub mod tmdb;
 pub mod training;

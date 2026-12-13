@@ -70,7 +70,7 @@ function Pocket({
           className="absolute inset-0 flex flex-col justify-end gap-1 p-2 text-label leading-none font-semibold tracking-figure-tight text-balance text-ink max-tablet:p-1.5 max-tablet:text-micro"
           aria-hidden="true"
         >
-          <span className="num">{card.card_code}</span>
+          <span className="tracking-figure tabular-nums">{card.card_code}</span>
           {card.name}
         </span>
         <img
@@ -107,7 +107,10 @@ function Pocket({
       {quantity > 1 ? (
         <span
           data-slot="pocket-quantity"
-          className={cn(tag, "right-1.5 bg-ink num text-ground")}
+          className={cn(
+            tag,
+            "right-1.5 bg-ink tracking-figure text-ground tabular-nums"
+          )}
           aria-hidden="true"
         >
           ×{quantity}

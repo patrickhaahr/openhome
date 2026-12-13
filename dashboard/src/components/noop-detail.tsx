@@ -1,3 +1,4 @@
+import { fraction } from "@/lib/fraction"
 import { useMemo } from "react"
 import { HeartbeatIcon } from "@phosphor-icons/react/dist/csr/Heartbeat"
 import { ScoreRing } from "@/components/score-ring"
@@ -412,14 +413,11 @@ function HeartRateRecovery({
           >
             <span className="text-label text-muted-ink">{mark}</span>
             <span
-              className="h-2.5 w-share min-w-0.5 rounded-full bg-good"
+              className="h-2.5 w-(--share) min-w-0.5 rounded-full bg-good"
               aria-hidden="true"
-              // SAFETY: CSSProperties omits custom properties; --share is a 0..1 bar length.
-              style={
-                {
-                  "--share": (reading?.drop_bpm ?? 0) / deepest,
-                } as React.CSSProperties
-              }
+              style={{
+                "--share": fraction((reading?.drop_bpm ?? 0) / deepest),
+              }}
             />
             <span className="text-right font-bold">
               {reading === null ? (

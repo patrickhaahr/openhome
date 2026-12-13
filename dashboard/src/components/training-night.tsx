@@ -1,3 +1,4 @@
+import { fraction } from "@/lib/fraction"
 import { copenhagenClock } from "@/lib/calendar"
 import { capsLabel, clockTimes } from "@/components/training-shared"
 import { BedIcon } from "@phosphor-icons/react/dist/csr/Bed"
@@ -239,14 +240,11 @@ function SleepClock({
           return (
             <span
               key={`${session.source}/${session.start}`}
-              className={`absolute inset-y-0 lane-span min-w-3.5 rounded-full ${session === main ? "bg-stage-deep" : "bg-stage-light"}`}
-              // SAFETY: CSSProperties omits custom properties; both are 0..1 shares of the clock axis.
-              style={
-                {
-                  "--from": (start - from) / span,
-                  "--length": (end - start) / span,
-                } as React.CSSProperties
-              }
+              className={`absolute inset-y-0 left-(--from) w-(--share) min-w-3.5 rounded-full ${session === main ? "bg-stage-deep" : "bg-stage-light"}`}
+              style={{
+                "--from": fraction((start - from) / span),
+                "--share": fraction((end - start) / span),
+              }}
             />
           )
         })}
@@ -295,12 +293,9 @@ function NightHistory({
           <span
             key={point.day}
             data-band={restBand(point.value)}
-            className={`h-share min-h-0.5 flex-1 rounded-xs bg-band ${point.day === day ? "" : "opacity-32"}`}
+            className={`h-(--share) min-h-0.5 flex-1 rounded-xs bg-band ${point.day === day ? "" : "opacity-32"}`}
             title={`${point.day} · ${point.value === null ? "–" : clockDuration(point.value)}`}
-            // SAFETY: CSSProperties omits custom properties; --share is a 0..1 column height.
-            style={
-              { "--share": (point.value ?? 0) / top } as React.CSSProperties
-            }
+            style={{ "--share": fraction((point.value ?? 0) / top) }}
           />
         ))}
       </div>

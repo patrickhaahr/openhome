@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT CAST(id AS INTEGER) AS \"id!: i64\",\n               CAST(date AS TEXT)  AS \"date!: String\",\n               weight_kg,\n               bf700_composition AS \"composition?: _\"\n        FROM body_weight\n        WHERE ($1 IS NULL OR date >= $1)\n          AND ($2 IS NULL OR date <= $2)\n        ORDER BY date, id\n        LIMIT $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Null"
+      },
+      {
+        "name": "date!: String",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "weight_kg",
+        "ordinal": 2,
+        "type_info": "Float"
+      },
+      {
+        "name": "composition?: _",
+        "ordinal": 3,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "5d14ecd409a08fb2786c54c37b176407efa1e240658c55b6c55699a80b2aa2f7"
+}

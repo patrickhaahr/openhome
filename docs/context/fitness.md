@@ -43,7 +43,7 @@ One Training Day's sleep and recovery read from NOOP: the Sleep Night that wakes
 _Avoid_: Recovery score, readiness, last night's data
 
 **Training Context**:
-A compact, date-aligned view of up to 90 Training Days for a programming discussion. Each day summarizes its logged Workouts per Exercise entry, the NOOP Workouts that start on it, Body Weight, and the Recovery Day's sleep duration, resting heart rate, and HRV. Freshness and coverage are given per NOOP read. Exact Sets and sleep sessions stay in the focused reads.
+A compact, date-aligned view of up to 90 Training Days for a programming discussion. Each day summarizes its logged Workouts per Exercise entry, the NOOP Workouts that start on it, Body Weight, and the Recovery Day's sleep duration, resting heart rate, HRV and steps when supplied. Freshness and coverage are given per NOOP read. Exact Sets and sleep sessions stay in the focused reads.
 _Avoid_: Training log dump, dashboard, combined workout
 
 **Mixed-Category Session**:
@@ -75,7 +75,7 @@ One Exercise's observed progress indexed for a combined chart: best unweighted r
 _Avoid_: Strength score, combined volume, trend line
 
 **Body Weight**:
-A user-recorded day weight in kg, one row per date and kept only in the daily body-weight record, separately from Workouts.
+One weight in kg per Copenhagen date, entered manually or synced from a paired Beurer BF700. Manual entries take precedence over incoming scale data. The newest eligible scale sample for the date replaces an older scale sample. Its measurement time, complete payload and decoded body composition stay on the same row. The importer skips readings outside the configured inclusive range and clears full memory only when explicitly configured, after verifying the backup and import. See [BF700 setup](../bf700.md).
 _Avoid_: Workout body_weight, weight log entry
 
 **Profile**:

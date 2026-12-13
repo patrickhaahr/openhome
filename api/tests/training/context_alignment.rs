@@ -44,7 +44,7 @@ async fn aligns_logged_training_body_weight_and_recovery_by_day() {
         &[
             daily(
                 "2026-09-28",
-                json!({"totalSleepMin": 420.0, "restingHr": 50.0}),
+                json!({"totalSleepMin": 420.0, "restingHr": 50.0, "steps": 7321}),
             ),
             daily("2026-09-30", json!({"totalSleepMin": 300.0})),
         ],
@@ -55,7 +55,7 @@ async fn aligns_logged_training_body_weight_and_recovery_by_day() {
             ),
             daily(
                 "2026-09-30",
-                json!({"totalSleepMin": 330.0, "efficiency": 0.9}),
+                json!({"totalSleepMin": 330.0, "efficiency": 0.9, "steps": 0}),
             ),
         ],
         &[noop_workout(
@@ -132,6 +132,7 @@ async fn aligns_logged_training_body_weight_and_recovery_by_day() {
             "body_weight": body_weight,
             "sleep_duration": measurement(None, "min", None),
             "resting_hr": measurement(None, "beats/min", None),
+            "steps": measurement(None, "count", None),
             "hrv_rmssd": measurement(None, "ms", None),
             "noop": covered,
         })
@@ -154,6 +155,7 @@ async fn aligns_logged_training_body_weight_and_recovery_by_day() {
             "body_weight": measurement(Some(80.0), "kg", Some("body_weight")),
             "sleep_duration": measurement(Some(420.0), "min", Some(IMPORTED)),
             "resting_hr": measurement(Some(50.0), "beats/min", Some(IMPORTED)),
+            "steps": json!({"value":7321,"unit":"count","source":IMPORTED}),
             "hrv_rmssd": measurement(Some(62.0), "ms", Some(COMPUTED)),
             "noop": covered,
         },
@@ -176,6 +178,7 @@ async fn aligns_logged_training_body_weight_and_recovery_by_day() {
             "body_weight": measurement(None, "kg", None),
             "sleep_duration": measurement(Some(330.0), "min", Some(COMPUTED)),
             "resting_hr": measurement(None, "beats/min", None),
+            "steps": json!({"value":0,"unit":"count","source":COMPUTED}),
             "hrv_rmssd": measurement(None, "ms", None),
             "noop": covered,
         },

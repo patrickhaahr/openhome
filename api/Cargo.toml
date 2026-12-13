@@ -14,7 +14,7 @@ dotenvy = "0.15.7"
 reqwest = { version = "0.13.1", features = ["form", "json"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["raw_value"] }
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate", "json"] }
 quick-xml = "0.42"
 futures-util = "0.3"
 url = "2.5"
@@ -36,6 +36,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 # Use the native API to set colour information before RGB-to-YUV conversion.
 libavif-sys = { version = "0.17", default-features = false, features = ["codec-aom"] }
 moxcms = "0.8"
+cozy-chess = "0.3.4"
 
 [dev-dependencies]
 http = "1.4.0"

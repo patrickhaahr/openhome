@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { copenhagenDay } from "@/lib/calendar"
+import { IdleCapture } from "@/components/idle-capture"
 import { IdleOverlay } from "@/components/idle-overlay"
 import {
   dealPages,
@@ -44,9 +45,10 @@ export type IdleSources = {
 
 export const serverSources: IdleSources = {
   albums: (signal) => getSlideshowAlbums({ signal }),
-  page: (page, signal) => getWallPage({ data: page, signal }),
+  page: (page, signal) =>
+    getWallPage({ data: { ...page, slideshow: true }, signal }),
   weather: () => getWeather(),
-  onThisDay: (signal) => getOnThisDay({ data: {}, signal }),
+  onThisDay: (signal) => getOnThisDay({ data: { slideshow: true }, signal }),
 }
 
 const reducedMotion = "(prefers-reduced-motion: reduce)"
@@ -338,6 +340,9 @@ function Slideshow({
         <Slide layer={layers[0]} settle={settle} />
         <Slide layer={layers[1]} settle={settle} />
       </div>
+      {front === undefined || front === null ? null : (
+        <IdleCapture key={front.key} capture={front.item} />
+      )}
       <IdleOverlay
         weather={sources.weather}
         yearsAgo={

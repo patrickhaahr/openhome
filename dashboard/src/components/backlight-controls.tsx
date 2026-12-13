@@ -290,7 +290,7 @@ export function BacklightControls({
             <>
               {override === null ? null : (
                 <span
-                  className="mr-1 text-body-lg font-medium num text-led-muted"
+                  className="mr-1 text-body-lg font-medium tracking-figure text-led-muted tabular-nums"
                   aria-hidden="true"
                 >
                   {copenhagenClockTime(new Date(override))}
