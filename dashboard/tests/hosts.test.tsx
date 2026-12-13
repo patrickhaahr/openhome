@@ -82,6 +82,9 @@ test("cancel leaves the host alone, reboot waits for server confirmation and nev
   await click("Cancel")
   expect(send).not.toHaveBeenCalled()
   await click("Reboot")
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    "disk passphrase"
+  )
   await click("Reboot Nika")
   expect(send).toHaveBeenCalledWith({ host: "nika", action: "reboot" })
   expect(button("Reboot").disabled).toBe(true)

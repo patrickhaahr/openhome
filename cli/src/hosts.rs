@@ -17,11 +17,11 @@ pub struct Hosts {
 enum Operation {
     #[command(about = "Read power and operation status")]
     Status,
-    #[command(about = "Send Wake-on-LAN")]
+    #[command(about = "Send Wake-on-LAN (Nika may need a local disk passphrase)")]
     Wake(Wait),
     #[command(about = "Power off the host")]
     Shutdown(Confirmed),
-    #[command(about = "Restart the host")]
+    #[command(about = "Restart the host (Nika may need a local disk passphrase)")]
     Reboot(Confirmed),
 }
 

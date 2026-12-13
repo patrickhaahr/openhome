@@ -174,6 +174,11 @@ export function HostControls({
           </Button>
         ))}
       </div>
+      {host === "nika" && status === "offline" ? (
+        <p className="text-small text-muted-ink">
+          After waking, Nika may need its disk passphrase at the keyboard.
+        </p>
+      ) : null}
       {detail ? (
         <p role="status" className="text-small text-muted-ink">
           {detail}
@@ -193,6 +198,9 @@ export function HostControls({
             <DialogDescription>
               Anyone using {name} will be disconnected. Unsaved work may be
               lost.
+              {host === "nika"
+                ? " Someone may need to enter the disk passphrase at Nika before it comes back online."
+                : null}
             </DialogDescription>
             <DialogFooter>
               <DialogClose render={<Button variant="outline" />}>
