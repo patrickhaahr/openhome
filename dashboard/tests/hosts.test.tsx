@@ -4,7 +4,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { HostControls } from "@/components/host-controls"
-import type { HostRead } from "@/lib/hosts"
+import { hostCommand, type HostRead } from "@/lib/hosts"
 
 const online = {
   host: "nika",
@@ -158,4 +158,83 @@ test("completion of a different reboot cannot confirm the requested one", async 
   expect(container.textContent).not.toContain("Reboot completed")
   expect(container.textContent).toContain("Could not confirm")
   expect(button("Reboot").disabled).toBe(true)
+})
+
+test("Vivi warns about vault and DNS downtime and cannot wake remotely", async () => {
+  const read = vi.fn(async () => ({ ...online, host: "vivi" as const }))
+  const send = vi.fn(async () => ({ ...rebooting, host: "vivi" as const }))
+  await act(async () => {
+    root.render(<HostControls host="vivi" read={read} send={send} />)
+  })
+  expect(read).toHaveBeenCalledWith("vivi")
+  expect(container.textContent).toContain("Vivi")
+  expect(container.textContent).not.toContain("Wake")
+  expect(hostCommand.safeParse({ host: "vivi", action: "wake" }).success).toBe(
+    false
+  )
+
+  for (const label of ["Shut down", "Reboot"]) {
+    await click(label)
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain("Vaultwarden")
+    expect(dialog?.textContent).toContain("DNS")
+    expect(dialog?.textContent).toContain("physical access")
+    await click("Cancel")
+  }
+
+  expect(send).not.toHaveBeenCalled()
+  await click("Reboot")
+  await click("Reboot Vivi")
+  expect(send).toHaveBeenCalledWith({ host: "vivi", action: "reboot" })
+})
+
+test("Lili shutdown warns about losing access and stops at accepted without polling", async () => {
+  const read = vi.fn(async () => ({ ...online, host: "lili" as const }))
+
+  const send = vi.fn(async () => ({
+    ...rebooting,
+    host: "lili" as const,
+    action: "shutdown" as const,
+  }))
+
+  await act(async () => {
+    root.render(<HostControls host="lili" read={read} send={send} />)
+  })
+  expect(container.textContent).not.toContain("Wake")
+  expect(hostCommand.safeParse({ host: "lili", action: "wake" }).success).toBe(
+    false
+  )
+  await click("Shut down")
+  const dialog = document.querySelector('[role="dialog"]')
+  expect(dialog?.textContent).toContain("OpenHome")
+  expect(dialog?.textContent).toContain("physically")
+  await click("Shut down Lili")
+  await act(async () => vi.advanceTimersByTimeAsync(200000))
+  expect(container.textContent).toContain("Shutdown scheduled")
+  expect(container.textContent).not.toContain("completed")
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+test("Lili reboot survives a temporary outage and requires matching completion", async () => {
+  const reply = { ...rebooting, host: "lili" as const }
+
+  const read = vi
+    .fn<() => Promise<HostRead>>()
+    .mockResolvedValueOnce({ ...online, host: "lili" })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ phase: "unavailable", reason: "unconfigured" })
+    .mockResolvedValue({ ...reply, phase: "completed" })
+
+  const send = vi.fn(async () => reply)
+  await act(async () => {
+    root.render(<HostControls host="lili" read={read} send={send} />)
+  })
+  await click("Reboot")
+  await click("Reboot Lili")
+  await act(async () => vi.advanceTimersByTimeAsync(7000))
+  expect(container.textContent).toContain("Reboot requested")
+  await act(async () => vi.advanceTimersByTimeAsync(4000))
+  expect(container.textContent).toContain("Reboot completed")
+  expect(send).toHaveBeenCalledTimes(1)
 })

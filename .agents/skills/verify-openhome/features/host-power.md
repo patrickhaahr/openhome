@@ -1,6 +1,6 @@
 # Host power
 
-The preview API uses simulated Nika and Zaza hosts with independent boot IDs.
+The preview API uses simulated Nika, Zaza, Vivi and Lili hosts with independent boot IDs.
 
 ## Sub-features
 
@@ -8,7 +8,7 @@ Status, Wake, Reboot, Shut down and confirmation by operation ID.
 
 ## How to get to it (user POV)
 
-Open Server. Nika starts online and Zaza starts offline.
+Open Server. Nika, Vivi and Lili start online. Zaza starts offline. Neither Pi offers Wake.
 
 ## Driving it with verify-openhome
 

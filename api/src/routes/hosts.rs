@@ -11,15 +11,22 @@ use axum::{
 };
 use std::sync::Arc;
 
-type Registry<T> = Arc<[Option<Arc<Host<T>>>; 2]>;
+type Registry<T> = Arc<[Option<Arc<Host<T>>>; 4]>;
 
-pub fn router<T: Transport>(nika: Option<T>, zaza: Option<T>) -> Router {
+pub fn router<T: Transport>(
+    nika: Option<T>,
+    zaza: Option<T>,
+    vivi: Option<T>,
+    lili: Option<Arc<Host<T>>>,
+) -> Router {
     Router::new()
         .route("/api/hosts/{host}/status", get(status::<T>))
         .route("/api/hosts/{host}/{action}", post(dispatch::<T>))
         .with_state(Arc::new([
             nika.map(|t| Host::new("nika", t)),
             zaza.map(|t| Host::new("zaza", t)),
+            vivi.map(|t| Host::new("vivi", t)),
+            lili,
         ]))
 }
 fn lookup<T>(registry: &Registry<T>, name: &str) -> Result<Arc<Host<T>>, crate::error::AppError> {
@@ -27,6 +34,8 @@ fn lookup<T>(registry: &Registry<T>, name: &str) -> Result<Arc<Host<T>>, crate::
     let index = match name {
         "nika" => 0,
         "zaza" => 1,
+        "vivi" => 2,
+        "lili" => 3,
         _ => return Err(AppError::NotFound("Unknown host".into())),
     };
     registry[index].clone().ok_or_else(|| {
@@ -45,7 +54,7 @@ async fn dispatch<T: Transport>(
 ) -> crate::error::Result<Response> {
     let host = lookup(&registry, &name)?;
     let action = match command.as_str() {
-        "wake" => Action::Wake,
+        "wake" if matches!(name.as_str(), "nika" | "zaza") => Action::Wake,
         "shutdown" => Action::Shutdown,
         "reboot" => Action::Reboot,
         _ => {

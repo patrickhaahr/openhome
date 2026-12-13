@@ -12,13 +12,15 @@ _Avoid_: Disable, timeout
 
 ### Host power
 
-Lili can wake, shut down or reboot Nika and Zaza. The Server page and
+Lili can shut down or reboot Nika, Zaza, Vivi and itself. Only Nika and Zaza support wake. The Server page and
 `openhome hosts` read the same operation. Online means a pinned SSH connection
 returned a boot ID. Offline means SSH could not reach the host on the LAN.
 A network interruption can look like power loss. A refused connection,
 unrecognized key or invalid reply leaves the state unknown.
 
 ```sh
+openhome hosts vivi status
+openhome hosts lili status
 openhome hosts nika status
 openhome hosts nika wake --wait
 openhome hosts zaza reboot --confirm --wait
@@ -28,11 +30,16 @@ openhome hosts zaza shutdown --confirm --wait
 With `--wait`, the CLI exits successfully only after the API observes completion
 for the same operation ID. The API checks for a new boot ID on reboot, an
 online response on wake and two consecutive offline probes on shutdown.
-Observation ends after two minutes. The API retains operation state in memory.
+Observation ends after two minutes. The API retains operation state in memory except for a Lili reboot.
+For that operation it records the request ID, boot ID and time in SQLite
+so it can resume observation without sending another command.
+Lili shutdown accepts no CLI `--wait` because OpenHome cannot observe its own
+power loss. Both Pis need physical startup after shutdown. Powering down
+Vivi interrupts Vaultwarden and DNS.
 After a restart, check status before deciding whether to retry a lost response.
 
-Each host uses the environment prefix `OPENHOME_NIKA_` or `OPENHOME_ZAZA_`
-with `MAC`, `BROADCAST`, `SSH` (user@IPv4), `IDENTITY` and `KNOWN_HOSTS`.
+Each host uses its uppercase name in an environment prefix such as `OPENHOME_VIVI_`.
+Nika and Zaza require `MAC` and `BROADCAST`. All hosts require `SSH` (user@IPv4), `IDENTITY` and `KNOWN_HOSTS`.
 The last two are file paths. Pin each host key and restrict each identity on
 the target to `status`, `shutdown` and `reboot`. A status response is the
 contents of `/proc/sys/kernel/random/boot_id`. Power commands must acknowledge

@@ -36,7 +36,7 @@ fn status_preserves_unknown_and_offline() {
 fn host_and_action_must_be_known_and_disruptive_actions_must_be_confirmed() {
     let server = StubServer::start("202 Accepted", "{}");
     for args in [
-        &["lili", "wake"][..],
+        &["unknown", "wake"][..],
         &["nika", "exec"],
         &["nika", "reboot"],
         &["zaza", "shutdown"],
@@ -140,5 +140,84 @@ fn unexpected_dispatch_status_or_mismatched_response_fails() {
         assert!(!output.status.success());
         assert!(stdout(&output).is_empty());
         server.request();
+    }
+}
+
+#[test]
+fn vivi_supports_status_and_confirmed_power_changes_but_never_wake() {
+    let reply =
+        json!({"host":"vivi","status":"online","phase":"idle","action":null,"operation_id":null});
+    let status = StubServer::start("200 OK", reply.to_string());
+    let output = invoke(&status, &["vivi", "status"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        status
+            .request()
+            .starts_with("GET /api/hosts/vivi/status HTTP/1.1")
+    );
+    let wake = StubServer::start("202 Accepted", "{}");
+    let output = invoke(&wake, &["vivi", "wake"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("Vivi"));
+    wake.assert_no_request();
+    for action in ["reboot", "shutdown"] {
+        let reply = json!({"host":"vivi","status":"online","action":action,"phase":"pending","operation_id":ID});
+        let server = StubServer::start("202 Accepted", reply.to_string());
+        assert_eq!(invoke(&server, &["vivi", action]).status.code(), Some(2));
+        let output = invoke(&server, &["vivi", action, "--confirm"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(
+            server
+                .request()
+                .starts_with(&format!("POST /api/hosts/vivi/{action} HTTP/1.1"))
+        );
+    }
+}
+
+#[test]
+fn lili_shutdown_can_only_be_scheduled_and_never_awaited() {
+    let mut scheduled = pending();
+    scheduled["host"] = json!("lili");
+    scheduled["action"] = json!("shutdown");
+    let server = StubServer::start("202 Accepted", scheduled.to_string());
+    let wake = invoke(&server, &["lili", "wake"]);
+    assert!(!wake.status.success());
+    assert!(stderr(&wake).contains("Lili"));
+    let output = invoke(&server, &["lili", "shutdown", "--confirm", "--wait", "1"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("--wait"));
+    server.assert_no_request();
+    let output = invoke(&server, &["lili", "shutdown", "--confirm"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        scheduled
+    );
+    assert!(
+        server
+            .request()
+            .starts_with("POST /api/hosts/lili/shutdown ")
+    );
+}
+
+#[test]
+fn lili_reboot_retries_only_status_after_a_temporary_outage() {
+    let mut dispatch = pending();
+    dispatch["host"] = json!("lili");
+    dispatch["action"] = json!("reboot");
+    let mut complete = dispatch.clone();
+    complete["phase"] = json!("completed");
+    complete["status"] = json!("online");
+    let server = StubServer::sequence(vec![
+        ("202 Accepted".into(), dispatch.to_string()),
+        ("502 Bad Gateway".into(), String::new()),
+        ("200 OK".into(), complete.to_string()),
+    ]);
+    let output = invoke(&server, &["lili", "reboot", "--confirm", "--wait", "8"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let [post, first, second] = server.requests();
+    assert!(post.starts_with("POST /api/hosts/lili/reboot "));
+    for poll in [first, second] {
+        assert!(poll.starts_with("GET /api/hosts/lili/status "));
     }
 }

@@ -7,8 +7,11 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use openhome_api::auth;
 use openhome_api::routes;
 use openhome_api::services::{
-    adguard, backlight, departures, ecb, exchange_rates, ir, map, noop_push,
-    nutrition::food_database, price_refresh, route_loop, switchbot, weather,
+    adguard, backlight, departures, ecb, exchange_rates,
+    hosts::{Host, Network},
+    ir, map, noop_push,
+    nutrition::food_database,
+    price_refresh, route_loop, switchbot, weather,
 };
 
 #[tokio::main]
@@ -198,8 +201,13 @@ async fn main() -> anyhow::Result<()> {
             std::env::var("LICHESS_RATED").as_deref() == Ok("true"),
         )?)
         .merge(routes::hosts::router(
-            openhome_api::services::hosts::Network::configured("NIKA"),
-            openhome_api::services::hosts::Network::configured("ZAZA"),
+            Network::configured("NIKA"),
+            Network::configured("ZAZA"),
+            Network::configured("VIVI"),
+            match Network::configured("LILI") {
+                Some(t) => Some(Host::local(t, db.clone()).await?),
+                None => None,
+            },
         ))
         .merge(routes::adguard::router(adguard_service))
         .merge(routes::ir::router(ir_service))

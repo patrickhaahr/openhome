@@ -9,12 +9,12 @@ import {
   DialogFooter,
   DialogClose,
 } from "@/components/ui/dialog"
-import { type Host, type HostRead, type Command } from "@/lib/hosts"
+import { canWake, type Host, type HostRead, type Command } from "@/lib/hosts"
 import { pollWhileVisible } from "@/lib/poll-while-visible"
 
 const labels = { wake: "Wake", reboot: "Reboot", shutdown: "Shut down" }
 
-const names = { nika: "Nika", zaza: "Zaza" }
+const names = { nika: "Nika", zaza: "Zaza", vivi: "Vivi", lili: "Lili" }
 
 const states = { online: "Online", offline: "Offline", unknown: "Unknown" }
 
@@ -74,6 +74,12 @@ export function HostControls({
     view.phase === "sending" ||
     view.phase === "pending"
 
+  const scheduled =
+    host === "lili" && view.phase === "pending" && view.action === "shutdown"
+
+  const rebootingServer =
+    host === "lili" && view.phase === "pending" && view.action === "reboot"
+
   const operationId = view.phase === "pending" ? view.operation_id : undefined
 
   useIdleBlock(view.phase === "confirm" || view.phase === "sending")
@@ -92,11 +98,13 @@ export function HostControls({
       }
     }
 
-    if (view.phase !== "pending") return
+    if (view.phase !== "pending" || scheduled) return
 
     const stop = pollWhileVisible(
       () => read(host).catch(lost),
       (next) => {
+        if (rebootingServer && next?.phase === "unavailable") return
+
         if (next)
           setView(
             next.phase === "unavailable" || next.operation_id === operationId
@@ -116,15 +124,18 @@ export function HostControls({
       stop()
       clearTimeout(deadline)
     }
-  }, [host, read, view.phase, operationId])
+  }, [host, read, view.phase, operationId, scheduled, rebootingServer])
 
   async function dispatch(action: Command["action"]) {
     setView({ phase: "sending", action })
     setView(await send({ host, action }).catch(lost))
   }
 
-  const status = "status" in view ? view.status : "unknown"
-  const detail = message(view)
+  const status = !scheduled && "status" in view ? view.status : "unknown"
+
+  const detail = scheduled
+    ? "Shutdown scheduled. OpenHome cannot verify power-off."
+    : message(view)
 
   return (
     <section
@@ -145,22 +156,24 @@ export function HostControls({
           className="ml-auto"
           variant="ghost"
           aria-label={`Check ${name} again`}
-          disabled={busy}
+          disabled={busy && !scheduled}
           onClick={() => setView({ phase: "checking" })}
         >
           Check again
         </Button>
       </header>
       <div className="flex flex-wrap gap-2">
-        <Button
-          size="plate"
-          variant="outline"
-          aria-label={`Wake ${name}`}
-          disabled={busy || status !== "offline"}
-          onClick={() => void dispatch("wake")}
-        >
-          Wake
-        </Button>
+        {canWake(host) ? (
+          <Button
+            size="plate"
+            variant="outline"
+            aria-label={`Wake ${name}`}
+            disabled={busy || status !== "offline"}
+            onClick={() => void dispatch("wake")}
+          >
+            Wake
+          </Button>
+        ) : null}
         {(["reboot", "shutdown"] as const).map((action) => (
           <Button
             size="plate"
@@ -198,6 +211,15 @@ export function HostControls({
             <DialogDescription>
               Anyone using {name} will be disconnected. Unsaved work may be
               lost.
+              {host === "lili" && view.action === "shutdown"
+                ? " OpenHome will be unavailable until someone physically turns Lili back on."
+                : null}
+              {host === "lili" && view.action === "reboot"
+                ? " OpenHome will be unavailable while Lili reboots."
+                : null}
+              {host === "vivi"
+                ? " Vaultwarden and DNS may be interrupted. Turning Vivi back on may require physical access."
+                : null}
               {host === "nika"
                 ? " Someone may need to enter the disk passphrase at Nika before it comes back online."
                 : null}

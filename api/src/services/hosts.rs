@@ -1,3 +1,4 @@
+mod local;
 mod network;
 pub use network::Network;
 
@@ -84,6 +85,7 @@ struct State {
 pub struct Host<T> {
     name: &'static str,
     transport: T,
+    local_db: Option<sqlx::SqlitePool>,
     state: Mutex<State>,
     dispatch_lock: Mutex<()>,
 }
@@ -97,7 +99,11 @@ pub enum Failure {
 
 impl<T: Transport> Host<T> {
     pub fn new(name: &'static str, transport: T) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::build(name, transport, None))
+    }
+    fn build(name: &'static str, transport: T, local_db: Option<sqlx::SqlitePool>) -> Self {
+        Self {
+            local_db,
             name,
             transport,
             dispatch_lock: Mutex::new(()),
@@ -106,7 +112,7 @@ impl<T: Transport> Host<T> {
                 last: Probe::Unknown,
                 checked: None,
             }),
-        })
+        }
     }
     fn snapshot(&self, s: &State) -> Status {
         let (request, phase) = match s.operation {
@@ -184,12 +190,14 @@ impl<T: Transport> Host<T> {
         }
         s.operation = Operation::Pending(request, initial);
         let response = self.snapshot(&s);
+        let saved = self.save_reboot(request, initial).await;
         drop(s);
         drop(guard);
-        tokio::spawn(self.observe(request));
+        tokio::spawn(self.observe(request, Duration::from_secs(120)));
+        saved.map_err(|_| Failure::Dispatch)?;
         Ok(response)
     }
-    async fn observe(self: Arc<Self>, request: Request) {
+    async fn observe(self: Arc<Self>, request: Request, remaining: Duration) {
         let check = async {
             loop {
                 sleep(Duration::from_secs(3)).await;
@@ -204,9 +212,7 @@ impl<T: Transport> Host<T> {
                 }
             }
         };
-        let outcome = timeout(Duration::from_secs(120), check)
-            .await
-            .unwrap_or(Outcome::TimedOut);
+        let outcome = timeout(remaining, check).await.unwrap_or(Outcome::TimedOut);
         if matches!(outcome, Outcome::TimedOut) {
             self.state.lock().await.operation =
                 Operation::Finished(request, outcome, Instant::now());

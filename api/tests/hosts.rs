@@ -30,7 +30,10 @@ impl Transport for Fixture {
     }
 }
 fn app(host: Fixture) -> Router {
-    auth::protect(hosts::router(Some(host), None), "test")
+    auth::protect(
+        hosts::router(Some(host), None, Some(Fixture::default()), None),
+        "test",
+    )
 }
 async fn call(app: &Router, path: &str, key: &str, code: u16) -> serde_json::Value {
     let req = Request::builder()
@@ -53,7 +56,7 @@ async fn call(app: &Router, path: &str, key: &str, code: u16) -> serde_json::Val
 async fn fixed_authenticated_targets_and_commands() {
     let a = app(Fixture::default());
     call(&a, "nika/reboot", "bad", 401).await;
-    call(&a, "lili/status", "test", 404).await;
+    call(&a, "other/status", "test", 404).await;
     call(&a, "zaza/status", "test", 503).await;
     call(&a, "nika/shell", "test", 404).await;
     assert_eq!(
@@ -139,4 +142,42 @@ async fn shutdown_needs_two_offline_probes_and_preserves_operation_id() {
         call(&a, "nika/status", "test", 200).await["phase"],
         "completed"
     );
+}
+
+#[tokio::test]
+async fn vivi_can_reboot_and_shut_down_but_has_no_wake_path() {
+    for action in ["reboot", "shutdown"] {
+        let a = app(Fixture::default());
+        call(&a, "vivi/status", "bad", 401).await;
+        assert_eq!(call(&a, "vivi/status", "test", 200).await["host"], "vivi");
+        call(&a, "vivi/wake", "test", 404).await;
+        let result = call(&a, &format!("vivi/{action}"), "test", 202).await;
+        assert_eq!(result["action"], action);
+    }
+}
+
+#[tokio::test]
+async fn lili_reboot_survives_restart_but_never_replays_dispatch() {
+    let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::migrate!("./migrations").run(&db).await.unwrap();
+    let host = Fixture::default();
+    let start = || async {
+        let local = openhome_api::services::hosts::Host::local(host.clone(), db.clone())
+            .await
+            .unwrap();
+        auth::protect(hosts::router(None, None, None, Some(local)), "test")
+    };
+    let a = start().await;
+    call(&a, "lili/wake", "test", 404).await;
+    let receipt = call(&a, "lili/reboot", "test", 202).await;
+    let restarted = start().await;
+    assert_eq!(
+        call(&restarted, "lili/status", "test", 200).await["phase"],
+        "pending"
+    );
+    host.0.store(8, Ordering::SeqCst);
+    let booted = start().await;
+    let result = call(&booted, "lili/status", "test", 200).await;
+    assert_eq!(result["phase"], "completed");
+    assert_eq!(result["operation_id"], receipt["operation_id"]);
 }

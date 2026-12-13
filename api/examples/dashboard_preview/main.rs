@@ -104,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
             .merge(routes::fitness_and_training())
             .merge(routes::nutrition::router(foods, meal_photos, labels))
             .with_state(state)
-            .merge(hosts::router())
+            .merge(hosts::router(seed_db.clone()).await?)
             .merge(routes::adguard::router(Some(
                 openhome_api::services::adguard::AdguardService::new(
                     &controls::adguard().await?,

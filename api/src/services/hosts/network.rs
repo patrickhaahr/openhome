@@ -6,8 +6,7 @@ use std::{
 use tokio::{net::UdpSocket, process::Command};
 
 pub struct Network {
-    broadcast: Ipv4Addr,
-    mac: [u8; 6],
+    wake: Option<(Ipv4Addr, [u8; 6])>,
     ssh: String,
     identity: String,
     known: String,
@@ -58,16 +57,20 @@ impl Network {
             return None;
         }
         ip.parse::<Ipv4Addr>().ok()?;
-        let mac = get("MAC")?
-            .split(':')
-            .map(|s| u8::from_str_radix(s, 16))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?
-            .try_into()
-            .ok()?;
+        let wake = if matches!(host, "NIKA" | "ZAZA") {
+            let mac = get("MAC")?
+                .split(':')
+                .map(|s| u8::from_str_radix(s, 16))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?
+                .try_into()
+                .ok()?;
+            Some((get("BROADCAST")?.parse().ok()?, mac))
+        } else {
+            None
+        };
         Some(Self {
-            broadcast: get("BROADCAST")?.parse().ok()?,
-            mac,
+            wake,
             ssh,
             identity: get("IDENTITY")?,
             known: get("KNOWN_HOSTS")?,
@@ -94,10 +97,10 @@ impl Network {
             .output()
             .await
     }
-    async fn wake(&self) -> std::io::Result<usize> {
+    async fn wake(broadcast: Ipv4Addr, mac: [u8; 6]) -> std::io::Result<usize> {
         let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
         sock.set_broadcast(true)?;
-        sock.send_to(&packet(self.mac), (self.broadcast, 9)).await
+        sock.send_to(&packet(mac), (broadcast, 9)).await
     }
 }
 impl Transport for Network {
@@ -108,7 +111,12 @@ impl Transport for Network {
     }
     async fn send(&self, action: Action) -> bool {
         let command = match action {
-            Action::Wake => return matches!(self.wake().await, Ok(102)),
+            Action::Wake => {
+                return match self.wake {
+                    Some((ip, mac)) => matches!(Self::wake(ip, mac).await, Ok(102)),
+                    None => false,
+                };
+            }
             Action::Shutdown => "shutdown",
             Action::Reboot => "reboot",
         };

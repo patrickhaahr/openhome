@@ -281,6 +281,10 @@ fn send(request: RequestBuilder, api_key: &str) -> Result<(reqwest::StatusCode, 
         .send()
         .context("request failed")?;
     let status = response.status();
+    response
+        .error_for_status_ref()
+        .map_err(reqwest::Error::without_url)
+        .with_context(|| format!("API returned {status}"))?;
     if !status.is_success() {
         bail!("API returned {status}");
     }
