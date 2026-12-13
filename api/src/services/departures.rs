@@ -1,10 +1,12 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use url::Url;
+
+use super::upstream::{RefreshSchedule, bounded_body};
 
 mod provider;
 
@@ -98,39 +100,6 @@ impl Board {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-enum RefreshSchedule {
-    #[default]
-    Unattempted,
-    Scheduled {
-        at: DateTime<Utc>,
-    },
-    Backoff {
-        until: DateTime<Utc>,
-    },
-}
-
-impl RefreshSchedule {
-    fn is_due(&self, now: DateTime<Utc>) -> bool {
-        match self {
-            Self::Unattempted => true,
-            Self::Scheduled { at } => now >= *at,
-            Self::Backoff { until } => now >= *until,
-        }
-    }
-
-    fn after_fetch(result: Result<&Board, ()>, now: DateTime<Utc>) -> Self {
-        match result {
-            Ok(board) => Self::Scheduled {
-                at: board.next_refresh(),
-            },
-            Err(()) => Self::Backoff {
-                until: now + BACKOFF,
-            },
-        }
-    }
-}
-
 #[derive(Default)]
 struct Cache {
     board: Option<Board>,
@@ -145,13 +114,13 @@ impl Cache {
     fn finish_refresh(&mut self, result: Result<Board, ()>, now: DateTime<Utc>) {
         match result {
             Ok(mut board) => {
-                self.refresh = RefreshSchedule::after_fetch(Ok(&board), now);
+                self.refresh = RefreshSchedule::Scheduled(board.next_refresh());
                 if board.stop.name.is_none() {
                     board.stop.name = self.board.take().and_then(|previous| previous.stop.name);
                 }
                 self.board = Some(board);
             }
-            Err(()) => self.refresh = RefreshSchedule::after_fetch(Err(()), now),
+            Err(()) => self.refresh = RefreshSchedule::Backoff(now + BACKOFF),
         }
     }
 
@@ -163,7 +132,7 @@ impl Cache {
             Some(board) => {
                 let upcoming = board.upcoming(now);
                 if upcoming.departures.is_empty()
-                    && matches!(self.refresh, RefreshSchedule::Backoff { .. })
+                    && matches!(self.refresh, RefreshSchedule::Backoff(_))
                 {
                     unavailable
                 } else {
@@ -244,24 +213,16 @@ impl DeparturesService {
             tracing::warn!("Movia returned no departures for the requested stop");
             return Ok(Board::empty(stop, now));
         }
-        let body = read_capped(response.error_for_status().map_err(|_| ())?).await?;
+        let response = response.error_for_status().map_err(|_| ())?;
+        let body = bounded_body(response, MAX_BODY_BYTES)
+            .await
+            .map_err(|_| ())?;
         let board = provider::parse_board(&body, stop, now)?;
         if board.departures.is_empty() {
             tracing::warn!("Movia returned no departures for the requested stop");
         }
         Ok(board)
     }
-}
-
-async fn read_capped(mut response: Response) -> Result<Vec<u8>, ()> {
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
-        if body.len() + chunk.len() > MAX_BODY_BYTES {
-            return Err(());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,23 +27,25 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.patrickhaahr.openhome.api.BacklightBedtimeUpdate
 import com.patrickhaahr.openhome.api.BacklightProfileSource
-import com.patrickhaahr.openhome.api.BacklightStatus
 import com.patrickhaahr.openhome.ui.FormField
+import com.patrickhaahr.openhome.ui.Panel
+import com.patrickhaahr.openhome.ui.ProblemText
 import com.patrickhaahr.openhome.ui.ScreenHeader
 import com.patrickhaahr.openhome.ui.ScreenMargin
-import com.patrickhaahr.openhome.ui.Slab
-import com.patrickhaahr.openhome.ui.Spoken
+import com.patrickhaahr.openhome.ui.SectionTitle
+import com.patrickhaahr.openhome.ui.Toggle
+import com.patrickhaahr.openhome.ui.design.ActionButton
 import com.patrickhaahr.openhome.ui.design.Glyph
 import com.patrickhaahr.openhome.ui.design.GlyphIcon
-import com.patrickhaahr.openhome.ui.design.GlyphKey
 import com.patrickhaahr.openhome.ui.design.KeyTone
-import com.patrickhaahr.openhome.ui.design.SlabKey
-import com.patrickhaahr.openhome.ui.theme.Lit
-import com.patrickhaahr.openhome.ui.workout.LampSwitch
+import com.patrickhaahr.openhome.ui.theme.Palette
+import com.patrickhaahr.openhome.ui.theme.Type
 import java.time.LocalTime
 import java.time.ZoneId
 
@@ -55,11 +58,11 @@ private const val MIDNIGHT_DEGREES = -90f
 @Composable
 fun AdvancedBacklightScreen() {
     Column(Modifier.fillMaxSize().imePadding()) {
-        ScreenHeader("Advanced Backlight", glyph = Glyph.Sliders)
+        ScreenHeader("Advanced Backlight")
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = ScreenMargin).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) { BacklightSection(advanced = true) }
+        ) { BacklightSection() }
     }
 }
 
@@ -70,20 +73,26 @@ private fun minutesOf(text: String): Int? =
     }.getOrNull()
 
 @Composable
-private fun BedtimeDial(start: String, end: String, active: Boolean, modifier: Modifier, center: @Composable () -> Unit) {
+private fun BedtimeDial(start: String, end: String, active: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
     val now = remember { LocalTime.now(HOUSEHOLD_ZONE).let { it.hour * 60 + it.minute } }
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 18.dp.toPx()
+            val stroke = 10.dp.toPx()
             val inset = stroke / 2f
             val arcSize = Size(size.width - stroke, size.height - stroke)
-            drawCircle(Lit.Raised, radius = size.minDimension / 2f - inset, style = Stroke(stroke))
+            drawCircle(Palette.Raised, radius = size.minDimension / 2f - inset, style = Stroke(stroke))
+            repeat(24) { hour ->
+                val turn = Math.toRadians((hour * 15 - 90).toDouble())
+                val radius = size.minDimension / 2f - stroke - 5.dp.toPx()
+                val point = Offset(center.x + (radius * Math.cos(turn)).toFloat(), center.y + (radius * Math.sin(turn)).toFloat())
+                drawCircle(if (hour % 6 == 0) Palette.Ink else Palette.Faint, if (hour % 6 == 0) 2.dp.toPx() else 1.dp.toPx(), point)
+            }
             val from = minutesOf(start)
             val to = minutesOf(end)
             if (from != null && to != null) {
                 val sweep = ((to - from + MINUTES_PER_DAY.toInt()) % MINUTES_PER_DAY.toInt()) / MINUTES_PER_DAY * FULL_TURN
                 drawArc(
-                    color = if (active) BEDTIME_RED else Lit.Faint,
+                    color = if (active) BEDTIME_RED else Palette.Faint,
                     startAngle = MIDNIGHT_DEGREES + from / MINUTES_PER_DAY * FULL_TURN,
                     sweepAngle = sweep,
                     useCenter = false,
@@ -95,101 +104,112 @@ private fun BedtimeDial(start: String, end: String, active: Boolean, modifier: M
             val turn = Math.toRadians((MIDNIGHT_DEGREES + now / MINUTES_PER_DAY * FULL_TURN).toDouble())
             val radius = size.minDimension / 2f - inset
             drawCircle(
-                Lit.Lamp,
-                radius = 7.dp.toPx(),
-                center = Offset(this.center.x + (radius * Math.cos(turn)).toFloat(), this.center.y + (radius * Math.sin(turn)).toFloat()),
+                Palette.Sun,
+                radius = 4.dp.toPx(),
+                center = Offset(center.x + (radius * Math.cos(turn)).toFloat(), center.y + (radius * Math.sin(turn)).toFloat()),
             )
         }
-        center()
+        content()
     }
 }
 
 @Composable
 internal fun AdvancedBacklightInputs(
-    status: BacklightStatus?,
-    enabled: Boolean,
+    state: BacklightState,
     saveBedtime: (BacklightBedtimeUpdate) -> Unit,
     saveProfile: (BacklightProfileSource) -> Unit,
 ) {
+    val status = state.status
+    val enabled = state.pending == null
     val bedtime = status?.bedtime
-    Column {
-    Spoken("Bedtime routine", isHeading = true)
-    Spoken("Europe/Copenhagen time, including overnight windows. OpenHome selects red during the enabled window and TV Sync outside it. Scheduling and manual override expiry stay on the server.")
-    Spoken("TV Sync setup", isHeading = true)
-    Spoken(
-        "Profile: " +
-            when (status?.setup) {
-                "ready" -> "Ready"
-                "incomplete" -> "Setup required"
-                else -> "Unknown — refresh status"
-            },
-    )
-    Spoken("Capture saves the controller's current TV Sync settings. Activate TV Sync on the controller first. Off remains available in everyday controls during setup.")
-    Spoken("Recovery uses the server's private backup. OpenHome checks that it is valid and belongs to the configured controller. Saving a profile does not confirm light output; restoration remains server-owned.")
-    }
     if (bedtime != null) {
         var active by remember(bedtime) { mutableStateOf(bedtime.enabled) }
         var start by remember(bedtime) { mutableStateOf(bedtime.start) }
         var end by remember(bedtime) { mutableStateOf(bedtime.end) }
         var brightness by remember(bedtime) { mutableStateOf(bedtime.brightness.toString()) }
         val level = brightness.toIntOrNull()?.takeIf { it in 0..100 }
-        Slab(Modifier.fillMaxWidth()) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                BedtimeDial(start, end, active, Modifier.size(232.dp)) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GlyphIcon(Glyph.Moon, tint = if (active) BEDTIME_RED else Lit.Faint, size = 32.dp)
-                        LampSwitch(active, { active = it }, "Enable bedtime window", enabled = enabled)
-                    }
-                }
+        Panel(Modifier.fillMaxWidth()) {
+            SectionTitle("Bedtime routine", Glyph.Moon, Palette.Lilac) {
+                Toggle(active, { active = it }, "Enable bedtime window", enabled = enabled)
             }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                BedtimeDial(start, end, active, Modifier.size(112.dp)) {
+                    GlyphIcon(Glyph.Moon, tint = if (active) Palette.Alarm else Palette.Faint, size = 32.dp)
+                }
+                Text(
+                    "OpenHome selects red during the enabled window and TV Sync outside it.",
+                    style = Type.Caption,
+                    color = Palette.Muted,
+                    modifier = Modifier.weight(1f).semantics {
+                        contentDescription = "Europe/Copenhagen time, including overnight windows. OpenHome selects red during the enabled window and TV Sync outside it. Scheduling and manual override expiry stay on the server."
+                    },
+                )
+            }
+            Text("Europe/Copenhagen", style = Type.Label, color = Palette.Lilac)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FormField(
-                    start, { start = it }, "Start (HH:MM)", glyph = Glyph.Moon,
-                    modifier = Modifier.weight(1f), enabled = enabled, keyboardType = KeyboardType.Ascii, well = Lit.Raised,
+                    start, { start = it }, "Start (HH:MM)",
+                    modifier = Modifier.weight(1f), enabled = enabled, keyboardType = KeyboardType.Ascii, well = Palette.Raised,
                 )
                 FormField(
-                    end, { end = it }, "End (HH:MM)", glyph = Glyph.Sun,
-                    modifier = Modifier.weight(1f), enabled = enabled, keyboardType = KeyboardType.Ascii, well = Lit.Raised,
+                    end, { end = it }, "End (HH:MM)",
+                    modifier = Modifier.weight(1f), enabled = enabled, keyboardType = KeyboardType.Ascii, well = Palette.Raised,
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Red brightness", style = Type.Label, color = Palette.Muted)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Dimmer(
                     level = level ?: 0,
                     onLevel = { brightness = it.toString() },
                     fill = BEDTIME_RED,
-                    modifier = Modifier.weight(1f).height(72.dp),
+                    modifier = Modifier.weight(1f),
                 )
                 FormField(
-                    brightness, { brightness = it }, "Bedtime red brightness (0–100)",
-                    modifier = Modifier.width(92.dp), enabled = enabled, keyboardType = KeyboardType.Number, well = Lit.Raised,
+                    brightness, { brightness = it }, "Bedtime red brightness (0–100)", caption = "%",
+                    modifier = Modifier.width(78.dp), enabled = enabled, keyboardType = KeyboardType.Number, well = Palette.Raised,
                 )
             }
-            SlabKey(
+            if (level == null) ProblemText("Brightness must be between 0 and 100%.")
+            ActionButton(
                 Glyph.Check,
                 "Save bedtime routine",
-                {
-                    saveBedtime(BacklightBedtimeUpdate(active.takeIf { it != bedtime.enabled }, start, end, level!!))
-                },
+                { saveBedtime(BacklightBedtimeUpdate(active.takeIf { it != bedtime.enabled }, start, end, level!!)) },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = enabled && level != null && start.isNotBlank() && end.isNotBlank(),
             )
         }
     }
-    Slab(Modifier.fillMaxWidth(), padding = 14.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GlyphIcon(Glyph.Tv, tint = Lit.Lamp, size = 26.dp, modifier = Modifier.padding(start = 6.dp))
-            GlyphIcon(
-                when (status?.setup) {
-                    "ready" -> Glyph.Check
-                    "incomplete" -> Glyph.Warn
-                    else -> Glyph.Info
-                },
-                tint = if (status?.setup == "ready") Lit.Lamp else Lit.Alarm,
-                size = 22.dp,
-            )
-            Box(Modifier.weight(1f))
-            GlyphKey(Glyph.Capture, "Capture TV Sync profile", { saveProfile(BacklightProfileSource.Capture) }, tone = KeyTone.Raised, size = 64.dp, enabled = enabled, dimmed = false)
-            GlyphKey(Glyph.Restore, "Recover TV Sync backup", { saveProfile(BacklightProfileSource.Backup) }, tone = KeyTone.Raised, size = 64.dp, enabled = enabled, dimmed = false)
+    BacklightFeedback(state)
+    Panel(Modifier.fillMaxWidth()) {
+        val profile = when (status?.setup) {
+            "ready" -> "Ready"
+            "incomplete" -> "Setup required"
+            else -> "Unknown — refresh status"
         }
+        SectionTitle("TV Sync setup", Glyph.Tv, Palette.Mint)
+        Text(
+            profile,
+            style = Type.Label,
+            color = if (status?.setup == "ready") Palette.Mint else Palette.Alarm,
+            modifier = Modifier.semantics { contentDescription = "Profile: $profile" },
+        )
+        Text(
+            "Capture saves the controller's current TV Sync settings. Activate TV Sync on the controller first. Off remains available in everyday controls during setup.",
+            style = Type.Caption,
+            color = Palette.Muted,
+        )
+        ActionButton(
+            Glyph.Capture, "Capture TV Sync profile", { saveProfile(BacklightProfileSource.Capture) },
+            Modifier.fillMaxWidth(), tone = KeyTone.Raised, enabled = enabled,
+        )
+        Text(
+            "Recovery uses the server's private backup. OpenHome checks that it is valid and belongs to the configured controller. Saving a profile does not confirm light output; restoration remains server-owned.",
+            style = Type.Caption,
+            color = Palette.Muted,
+        )
+        ActionButton(
+            Glyph.Restore, "Recover TV Sync backup", { saveProfile(BacklightProfileSource.Backup) },
+            Modifier.fillMaxWidth(), tone = KeyTone.Raised, enabled = enabled,
+        )
     }
 }

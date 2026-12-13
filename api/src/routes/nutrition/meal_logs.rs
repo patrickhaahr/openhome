@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::routes::creation_response;
 use crate::services::nutrition::food_database::FoodDatabase;
 use crate::services::nutrition::meal_logs;
 use crate::services::nutrition::meal_logs::{
@@ -29,12 +30,7 @@ pub(super) async fn log_meal(
     request: Result<Json<LogMeal>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Logged>), MealLogError> {
     let logged = meal_logs::log_meal(&state.db, &foods, &photos, body(request)?).await?;
-    let status = if logged.replayed {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
-    };
-    Ok((status, Json(logged)))
+    Ok(creation_response(logged.replayed, logged))
 }
 
 pub(super) async fn list_meal_logs(

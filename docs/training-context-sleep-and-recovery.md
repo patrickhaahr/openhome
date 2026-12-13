@@ -38,6 +38,15 @@
 
 Each entry uses the [Recovery Day](training-context-sleep-and-recovery.md#recovery-day) `sleep` fields and sleep/daily-metric `noop` status, including the same edited-sleep precedence, source labels, units, session timestamps, coverage, and freshness. Journal Entries and `coverage.journal` are exclusive to Recovery Day; journal rows do not affect this endpoint or its bounds. `wake_day_start` and `wake_day_end` are local midnight bounds with explicit offsets; they can span 23 or 25 hours at a daylight-saving change. The example shows one entry for brevity; a request for `n` returns exactly `n` entries.
 
+## Recovery calendar
+
+`GET /api/training/recovery/{from_day}/{to_day}` takes the API bearer key and
+an inclusive range of 1 to 90 Copenhagen days in `YYYY-MM-DD` form. Each day
+appears once, oldest first, with `day`, `derived_scores`, `steps`,
+`skin_temp_deviation` and `respiratory_rate`. These follow the Recovery Day
+rules below, including missing values. The Dashboard fetches sleep sessions
+and journal answers separately for the selected day.
+
 ## Recovery Day
 
 `GET /api/training/days/{day}/recovery` with `Authorization: Bearer <API_KEY>`. MCP tool: `recovery_on_day(day)`.

@@ -1,16 +1,17 @@
 """Start or stop the Demo data bridge on the TV: mock recovery for today, everything else through the real client."""
 import json
 import sys
+from compression import zstd
 
 import preview_bridge
 from tv_paths import TV_ROOT as root
 
-SNAPSHOT = root.parent / "dashboard/src/lib/demo/snapshot.json"
+SNAPSHOT = root.parent / "dashboard/src/lib/demo/snapshot.json.zst"
 DATA = preview_bridge.script_path("demo").replace(".js", ".json")
 
 
 def capture_day_recovery():
-    snapshot = json.loads(SNAPSHOT.read_text())
+    snapshot = json.loads(zstd.decompress(SNAPSHOT.read_bytes()))
     captured_on = snapshot["capturedOn"]
     recovery = snapshot["responses"]["/api/training/days/%s/recovery?" % captured_on]
     return json.dumps({"capturedOn": captured_on, "recovery": recovery}).encode()

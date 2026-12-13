@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { ConnectionFailure } from "./connection"
 import type { NoopSummary, NoopWorkoutDetail } from "./training"
 
 const id = z.number().int()
@@ -12,16 +13,6 @@ export const exercise = z.object({
   muscle_group: z.string().nullable(),
   equipment: z.string().nullable(),
 })
-
-export type Exercise = z.infer<typeof exercise>
-
-export const workoutSummary = z.object({
-  id,
-  date: z.string(),
-  name: z.string().nullable(),
-})
-
-export type WorkoutSummary = z.infer<typeof workoutSummary>
 
 const loggedSet = z.object({
   id,
@@ -72,11 +63,7 @@ export const workoutSearch = z.object({
 export type WorkoutSearch = z.infer<typeof workoutSearch>
 
 export type WorkoutFailure =
-  | "missing-configuration"
-  | "invalid-configuration"
-  | "rejected-credential"
-  | "unreachable"
-  | "unavailable"
+  | ConnectionFailure
   | "invalid"
   | "missing-exercise"
   | "not-found"
@@ -96,7 +83,6 @@ export type LogSession = {
 export type WorkoutState =
   | {
       readonly state: "available"
-      readonly exercises: Exercise[]
       readonly sessions: LogSession[]
       readonly hasOlder: boolean
       readonly strap: "read" | "unavailable"
@@ -117,17 +103,6 @@ export const workoutFailureMessage: Record<WorkoutFailure, string> = {
     "An exercise in the log is no longer in the library. Open the page again to retry.",
   "not-found":
     "A workout in the log is no longer stored. Open the page again to see current workouts.",
-}
-
-const trainingDay = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Europe/Copenhagen",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-})
-
-export function trainingDayOn(now: Date): string {
-  return trainingDay.format(now)
 }
 
 const number = new Intl.NumberFormat("en-GB", {

@@ -9,6 +9,7 @@ use axum::{
 use crate::{
     AppState,
     error::AppError,
+    routes::creation_response,
     services::important_dates::{
         self, AddDate, Addition, DatesQuery, EditDate, ImportantDate, ImportantDateError,
         ImportantDates, OnQuery,
@@ -45,12 +46,7 @@ async fn add_date(
     Json(request): Json<AddDate>,
 ) -> Result<(StatusCode, Json<Addition>), ImportantDateError> {
     let addition = important_dates::add_date(&state.db, request).await?;
-    let status = if addition.replayed {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
-    };
-    Ok((status, Json(addition)))
+    Ok(creation_response(addition.replayed, addition))
 }
 
 async fn edit_date(
@@ -80,7 +76,7 @@ impl IntoResponse for ImportantDateError {
             Self::Database(sqlx::Error::Database(error)) if error.is_unique_violation() => {
                 AppError::Conflict("This request is already in use".into()).into_response()
             }
-            Self::Database(error) => AppError::Internal(error.into()).into_response(),
+            Self::Database(error) => AppError::from(error).into_response(),
         }
     }
 }

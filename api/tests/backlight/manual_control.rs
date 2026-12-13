@@ -1,11 +1,8 @@
-use crate::send_request::send_request;
-use crate::send_request_with_method::send_request_with_method;
-use crate::support::{ManualDevice, app, authenticated, select};
-use crate::test_app_with_db::test_app_with_db;
+use super::support::{ManualDevice, app, authenticated, select};
+use crate::common::{send_request, send_request_with_method, test_app_with_db};
 use axum::http::Method;
 use axum::http::StatusCode;
-use openhome_api::auth::ApiKey;
-use openhome_api::auth::auth_middleware;
+use openhome_api::auth;
 use openhome_api::routes;
 use openhome_api::services::backlight::BacklightService;
 
@@ -106,11 +103,10 @@ async fn captured_profile_is_private_durable_and_cannot_be_replaced_from_static_
     let service = BacklightService::new(state.db.clone(), Some(device.clone()), None)
         .await
         .unwrap();
-    let app = routes::backlight::router(service)
-        .with_state(state.clone())
-        .layer(axum::middleware::from_fn(|req, next| {
-            auth_middleware(req, next, ApiKey::new("test-api-key".into()))
-        }));
+    let app = auth::protect(
+        routes::backlight::router(service).with_state(state.clone()),
+        "test-api-key",
+    );
     let (status, captured) = send_request_with_method(
         app.clone(),
         "/api/backlight/profile",
@@ -197,12 +193,10 @@ async fn accepted_write_without_readback_does_not_invent_an_observation() {
     )
     .await
     .unwrap();
-    let app =
-        routes::backlight::router(service)
-            .with_state(state)
-            .layer(axum::middleware::from_fn(|req, next| {
-                auth_middleware(req, next, ApiKey::new("test-api-key".into()))
-            }));
+    let app = auth::protect(
+        routes::backlight::router(service).with_state(state),
+        "test-api-key",
+    );
     let (status, body) = send_request_with_method(
         app,
         "/api/backlight/selection",

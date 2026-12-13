@@ -1,3 +1,4 @@
+use anyhow::Context;
 use axum::{
     Json,
     extract::{Query, State},
@@ -5,19 +6,12 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{BODY_WEIGHT_REPLAY, accepted_target, validate_date};
+use super::{BODY_WEIGHT_REPLAY, History, HistoryQuery, Receipt, validate_date};
 use crate::error::{AppError, Result};
-use crate::services::nutrition::meal_logs::parse_request_id;
 
-#[derive(Debug, Deserialize)]
-pub struct ListBodyWeight {
-    from: Option<String>,
-    to: Option<String>,
-    limit: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CreateBodyWeight {
+    #[serde(skip_serializing)]
     request_id: Option<String>,
     date: String,
     weight_kg: f64,
@@ -32,9 +26,18 @@ pub struct BodyWeightEntry {
 
 pub(super) async fn list_body_weight(
     State(state): State<crate::AppState>,
-    Query(params): Query<ListBodyWeight>,
+    Query(query): Query<HistoryQuery>,
 ) -> Result<Json<Vec<BodyWeightEntry>>> {
-    let limit = params.limit.unwrap_or(100).clamp(1, 500);
+    read_body_weight(&state.db, History::Page(query))
+        .await
+        .map(Json)
+}
+
+pub(super) async fn read_body_weight<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    history: History,
+) -> Result<Vec<BodyWeightEntry>> {
+    let (from, to, limit) = history.bounds();
     let entries = sqlx::query_as!(
         BodyWeightEntry,
         r#"
@@ -47,41 +50,20 @@ pub(super) async fn list_body_weight(
         ORDER BY date, id
         LIMIT $3
         "#,
-        params.from,
-        params.to,
+        from,
+        to,
         limit
     )
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to list body weight: {e}")))?;
+    .context("Failed to list body weight")?;
 
-    Ok(Json(entries))
-}
-
-struct BodyWeightReceipt {
-    request_id: String,
-    request: String,
-}
-
-impl BodyWeightReceipt {
-    fn of(request_id: &str, date: &str, weight_kg: f64) -> Result<Self> {
-        #[derive(Serialize)]
-        struct Normalized<'a> {
-            date: &'a str,
-            weight_kg: f64,
-        }
-        let request = serde_json::to_string(&Normalized { date, weight_kg })
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to encode receipt: {e}")))?;
-        Ok(Self {
-            request_id: parse_request_id(request_id).map_err(AppError::Validation)?,
-            request,
-        })
-    }
+    Ok(entries)
 }
 
 async fn replay_body_weight(
     state: &crate::AppState,
-    receipt: &BodyWeightReceipt,
+    receipt: &Receipt,
 ) -> Result<Option<BodyWeightEntry>> {
     let Some(stored) = sqlx::query!(
         "SELECT body_weight_id, request FROM body_weight_receipts WHERE request_id = $1",
@@ -89,17 +71,13 @@ async fn replay_body_weight(
     )
     .fetch_optional(&state.db)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to read body weight receipt: {e}")))?
+    .context("Failed to read body weight receipt")?
     else {
         return Ok(None);
     };
-    let body_weight_id = accepted_target(
-        &stored.request,
-        stored.body_weight_id,
-        &receipt.request,
-        &BODY_WEIGHT_REPLAY,
-    )?;
-    sqlx::query_as!(
+    let body_weight_id =
+        receipt.target(&stored.request, stored.body_weight_id, &BODY_WEIGHT_REPLAY)?;
+    let entry = sqlx::query_as!(
         BodyWeightEntry,
         r#"
         SELECT CAST(id AS INTEGER) AS "id!: i64",
@@ -112,25 +90,21 @@ async fn replay_body_weight(
     )
     .fetch_one(&state.db)
     .await
-    .map(Some)
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to read body weight: {e}")))
+    .context("Failed to read body weight")?;
+    Ok(Some(entry))
 }
 
 pub(super) async fn create_body_weight(
     State(state): State<crate::AppState>,
-    Json(payload): Json<CreateBodyWeight>,
+    Json(mut payload): Json<CreateBodyWeight>,
 ) -> Result<(StatusCode, Json<BodyWeightEntry>)> {
-    let date = validate_date(&payload.date)?;
+    payload.date = validate_date(&payload.date)?;
     if payload.weight_kg <= 0.0 {
         return Err(AppError::Validation(
             "weight_kg must be greater than zero".to_string(),
         ));
     }
-    let receipt = payload
-        .request_id
-        .as_deref()
-        .map(|request_id| BodyWeightReceipt::of(request_id, &date, payload.weight_kg))
-        .transpose()?;
+    let receipt = Receipt::for_create(payload.request_id.as_deref(), &payload)?;
     if let Some(receipt) = &receipt
         && let Some(entry) = replay_body_weight(&state, receipt).await?
     {
@@ -141,7 +115,7 @@ pub(super) async fn create_body_weight(
         .db
         .begin()
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to start transaction: {e}")))?;
+        .context("Failed to start transaction")?;
 
     let inserted = sqlx::query_as!(
         BodyWeightEntry,
@@ -152,7 +126,7 @@ pub(super) async fn create_body_weight(
                   CAST(date AS TEXT)  AS "date!: String",
                   weight_kg
         "#,
-        date,
+        payload.date,
         payload.weight_kg
     )
     .fetch_one(&mut *tx)
@@ -160,9 +134,9 @@ pub(super) async fn create_body_weight(
     let entry = match inserted {
         Ok(entry) => entry,
         Err(error) => {
-            tx.rollback().await.map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("Failed to roll back transaction: {e}"))
-            })?;
+            tx.rollback()
+                .await
+                .context("Failed to roll back transaction")?;
             if let Some(receipt) = &receipt
                 && let Some(entry) = replay_body_weight(&state, receipt).await?
             {
@@ -170,11 +144,14 @@ pub(super) async fn create_body_weight(
             }
             return Err(match error {
                 sqlx::Error::Database(db_err) if db_err.is_unique_violation() => {
-                    AppError::Conflict(format!("Body weight for date '{date}' already recorded"))
+                    AppError::Conflict(format!(
+                        "Body weight for date '{}' already recorded",
+                        payload.date
+                    ))
                 }
-                other => {
-                    AppError::Internal(anyhow::anyhow!("Failed to record body weight: {other}"))
-                }
+                other => anyhow::Error::new(other)
+                    .context("Failed to record body weight")
+                    .into(),
             });
         }
     };
@@ -193,20 +170,18 @@ pub(super) async fn create_body_weight(
         )
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to store receipt: {e}")))?;
+        .context("Failed to store receipt")?;
         if claimed.is_none() {
-            tx.rollback().await.map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("Failed to roll back transaction: {e}"))
-            })?;
+            tx.rollback()
+                .await
+                .context("Failed to roll back transaction")?;
             let entry = replay_body_weight(&state, receipt).await?.ok_or_else(|| {
                 AppError::Conflict("Retry receipt unavailable; list body weight first".into())
             })?;
             return Ok((StatusCode::OK, Json(entry)));
         }
     }
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to commit transaction: {e}")))?;
+    tx.commit().await.context("Failed to commit transaction")?;
 
     Ok((StatusCode::CREATED, Json(entry)))
 }

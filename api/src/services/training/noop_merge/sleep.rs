@@ -3,8 +3,9 @@ use serde_json::Value;
 
 use super::Namespace;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct SessionRow {
+    #[sqlx(rename = "device_id", try_from = "String")]
     pub namespace: Namespace,
     pub start_ts: i64,
     pub end_ts: i64,

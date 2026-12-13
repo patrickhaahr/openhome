@@ -1,5 +1,5 @@
 import "@tanstack/react-start/server-only"
-import { requestOpenHome } from "./openhome.server"
+import { decodeJson, requestOpenHome } from "./openhome.server"
 import {
   activeRouteRead,
   unavailableActiveRoute,
@@ -22,25 +22,19 @@ export async function generateLoops(request: LoopRequest): Promise<LoopRead> {
 
   if (result.state !== "received") return unavailableLoop
 
-  try {
-    const body: unknown = await result.response.json()
+  const { response } = result
 
-    if (result.response.status === 400) {
-      const rejection = loopRejection.safeParse(body)
+  if (response.status === 400) {
+    const rejection = await decodeJson(response, loopRejection)
 
-      return rejection.success
-        ? { state: "rejected", message: rejection.data.error }
-        : unavailableLoop
-    }
-
-    if (!result.response.ok) return unavailableLoop
-
-    const parsed = loopRead.safeParse(body)
-
-    return parsed.success ? parsed.data : unavailableLoop
-  } catch {
-    return unavailableLoop
+    return rejection === undefined
+      ? unavailableLoop
+      : { state: "rejected", message: rejection.error }
   }
+
+  if (!response.ok) return unavailableLoop
+
+  return (await decodeJson(response, loopRead)) ?? unavailableLoop
 }
 
 export async function readActiveRoute(): Promise<ActiveRouteRead> {
@@ -53,13 +47,10 @@ export async function readActiveRoute(): Promise<ActiveRouteRead> {
   if (result.state !== "received" || !result.response.ok)
     return unavailableActiveRoute
 
-  try {
-    const parsed = activeRouteRead.safeParse(await result.response.json())
-
-    return parsed.success ? parsed.data : unavailableActiveRoute
-  } catch {
-    return unavailableActiveRoute
-  }
+  return (
+    (await decodeJson(result.response, activeRouteRead)) ??
+    unavailableActiveRoute
+  )
 }
 
 export async function selectActiveRoute(selection: {
@@ -77,12 +68,9 @@ export async function selectActiveRoute(selection: {
       return { state: "failed", reason: "candidate-unavailable" }
 
     if (result.response.ok) {
-      try {
-        const parsed = activeRouteRead.safeParse(await result.response.json())
+      const route = await decodeJson(result.response, activeRouteRead)
 
-        if (parsed.success && parsed.data.state === "selected")
-          return parsed.data
-      } catch {}
+      if (route?.state === "selected") return route
     }
   }
 

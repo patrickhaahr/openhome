@@ -58,8 +58,7 @@ impl BacklightService {
             "SELECT tv_sync_profile, intended, bedtime, manual_override FROM backlight WHERE id = 1"
         )
         .fetch_one(&db)
-        .await
-        .map_err(anyhow::Error::from)?;
+        .await?;
         let profile = row
             .tv_sync_profile
             .and_then(|json| serde_json::from_str::<TvSyncProfile>(&json).ok())

@@ -6,15 +6,16 @@ Android timing.
 
 - **Separate process.** The e2e module is a self-instrumenting test app in its own
   process, so a test can force-stop the app and observe a real relaunch.
-- **FakeAxum mirrors Axum.** `FakeAxum` must follow the Axum fitness contract: page
-  limit default 100 clamped to 1..500; Workouts newest first with inclusive `to`;
-  Body Weight oldest first with inclusive `from`; a repeated `request_id` answers
-  200 and changed arguments 409; Exercise names unique (409); edits apply only for a
-  newer `client_revision`. A divergence would let the app pass against a server
-  that does not exist.
-- **Paging proof.** The Setup Flow fixture holds more Workouts and Body Weight
-  records than Axum's largest page, and the test opens the oldest Workout, so it
-  proves Setup walks the full list.
+- **FakeAxum mirrors Axum.** The fitness snapshot contains the Exercise library,
+  complete Workouts ordered by descending date and id, Body Weight ordered by
+  ascending date and id, and Profile. A repeated `request_id` answers 200 and
+  changed arguments 409. Exercise names are unique (409). Edits apply only for
+  a newer `client_revision`.
+- **Setup proof.** The app checks the connection and downloads one snapshot.
+  The fixture exceeds the normal list limits for both Workouts and Body Weight,
+  including more than 500 Workouts on one date. The test reopens the oldest
+  Workout and Body Weight offline. Failed and interrupted downloads must leave
+  Setup incomplete and allow a fresh attempt.
 - **Offline means mobile data.** Turning Wi-Fi off leaves the emulator's metered
   mobile data as the default network. The offline tests rely on that to prove the
   Wi-Fi-only sync policy, not merely an absent network.

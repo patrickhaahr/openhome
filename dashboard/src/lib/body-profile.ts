@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { ConnectionFailure, SaveResult } from "./connection"
 
 export const profile = z.object({
   height_cm: z.number().nullable(),
@@ -35,14 +36,7 @@ export const bodyCommand = z.discriminatedUnion("kind", [
 
 export type BodyCommand = z.infer<typeof bodyCommand>
 
-export type BodyFailure =
-  | "missing-configuration"
-  | "invalid-configuration"
-  | "rejected-credential"
-  | "unreachable"
-  | "unavailable"
-  | "invalid"
-  | "duplicate-date"
+export type BodyFailure = ConnectionFailure | "invalid" | "duplicate-date"
 
 export type BodyState =
   | {
@@ -52,9 +46,7 @@ export type BodyState =
     }
   | { readonly state: "unavailable"; readonly reason: BodyFailure }
 
-export type BodyMutation =
-  | { readonly state: "saved" }
-  | { readonly state: "failed"; readonly reason: BodyFailure }
+export type BodyMutation = SaveResult<BodyFailure>
 
 export const bodyFailureMessage: Record<BodyFailure, string> = {
   "missing-configuration":

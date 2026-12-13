@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::routes::creation_response;
 use crate::services::nutrition::food_database::FoodDatabase;
 use crate::services::nutrition::meals;
 use crate::services::nutrition::meals::{EditMeal, Meal, MealError, Meals, SaveMeal, Saved};
@@ -22,12 +23,7 @@ pub(super) async fn save_meal(
     request: Result<Json<SaveMeal>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Saved>), MealError> {
     let saved = meals::save_meal(&state.db, &foods, meal_body(request)?).await?;
-    let status = if saved.replayed {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
-    };
-    Ok((status, Json(saved)))
+    Ok(creation_response(saved.replayed, saved))
 }
 
 pub(super) async fn update_meal(

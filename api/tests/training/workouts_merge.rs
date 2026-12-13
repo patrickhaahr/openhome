@@ -1,6 +1,6 @@
-use crate::mirror::Mirror;
-use crate::mirror::noop_workout;
-use crate::workouts_support::{
+use super::mirror::Mirror;
+use super::mirror::noop_workout;
+use super::workouts_support::{
     API_KEY, COMPUTED, IMPORTED, PULL_UP, REAL_PUSH_AT, SOURCE, app, log_workout, mirror_with,
     real_noop_workout, workouts, workouts_on,
 };
@@ -289,6 +289,13 @@ async fn resolves_one_activity_stored_twice_like_noop() {
                 "my-whoop-noop",
                 json!({"avgHr": 90.0, "maxHr": 150.0, "strain": 13.0}),
             ),
+            noop_workout(
+                1_790_445_600,
+                1_790_447_400,
+                "detected",
+                "my-whoop-noop",
+                json!({}),
+            ),
         ],
         REAL_PUSH_AT,
     )
@@ -297,13 +304,23 @@ async fn resolves_one_activity_stored_twice_like_noop() {
     let body = workouts_on(&app(&mirror).await, "2026-09-26").await;
     assert_eq!(
         body["noop_workouts"],
-        json!([reported(
-            "2026-09-26T18:00:00+02:00",
-            "2026-09-26T19:10:00+02:00",
-            "Calisthenics",
-            "manual",
-            IMPORTED,
-            json!({"avg_hr_bpm": 96.0}),
-        )])
+        json!([
+            reported(
+                "2026-09-26T18:00:00+02:00",
+                "2026-09-26T19:10:00+02:00",
+                "Calisthenics",
+                "manual",
+                IMPORTED,
+                json!({"avg_hr_bpm": 96.0}),
+            ),
+            reported(
+                "2026-09-26T20:00:00+02:00",
+                "2026-09-26T20:30:00+02:00",
+                "detected",
+                "detected",
+                COMPUTED,
+                json!({}),
+            )
+        ])
     );
 }

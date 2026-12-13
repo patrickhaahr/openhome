@@ -23,7 +23,6 @@ in
         {
           DATABASE_URL = "sqlite:${cfg.stateDir}/app.db";
           API_BIND_ADDR = "${cfg.api.listenAddress}:${toString cfg.api.port}";
-          DOCKER_ENABLED = lib.boolToString cfg.api.docker.enable;
         }
         (lib.mkIf backlight.enable (
           {
@@ -42,7 +41,6 @@ in
         StateDirectory = baseNameOf cfg.stateDir;
         StateDirectoryMode = "0750";
         MemoryDenyWriteExecute = true;
-        SupplementaryGroups = lib.optional cfg.api.docker.enable "docker";
       };
     };
   };

@@ -1,3 +1,4 @@
+import type { ConnectionFailure } from "./connection"
 import { z } from "zod"
 
 const source = z.enum(["food", "label", "estimate"])
@@ -370,13 +371,7 @@ export const nutritionSearch = z.object({
 
 export type NutritionSearch = z.infer<typeof nutritionSearch>
 
-export type NutritionFailure =
-  | "missing-configuration"
-  | "invalid-configuration"
-  | "rejected-credential"
-  | "unreachable"
-  | "unavailable"
-  | "invalid"
+export type NutritionFailure = ConnectionFailure | "invalid"
 
 export type NutritionDayState = {
   readonly day: string

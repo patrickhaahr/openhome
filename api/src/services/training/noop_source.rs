@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, SecondsFormat, Utc};
+use futures_util::future::try_join_all;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
@@ -26,21 +29,13 @@ impl Stream {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum Rows {
-    DailyMetrics(CalendarDay),
-    SleepSessions(CalendarDay),
-    Workouts(CalendarDay),
-    Journal(CalendarDay),
-}
-
 #[derive(Debug, Clone)]
 pub struct Installation {
     receiver_state_id: String,
     pub source_id: String,
 }
 
-pub async fn active_installation(pool: &SqlitePool) -> anyhow::Result<Option<Installation>> {
+pub async fn active_installation(pool: &SqlitePool) -> crate::error::Result<Option<Installation>> {
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT l.receiver_state_id, l.source_id FROM batch_ledger l \
          JOIN receiver_state r ON r.id = 1 AND r.receiver_state_id = l.receiver_state_id \
@@ -55,30 +50,6 @@ pub async fn active_installation(pool: &SqlitePool) -> anyhow::Result<Option<Ins
         receiver_state_id,
         source_id,
     }))
-}
-
-#[derive(Debug, Clone, Copy, sqlx::FromRow)]
-pub struct HrSample {
-    pub ts: i64,
-    pub bpm: i64,
-}
-
-pub async fn strap_hr_samples(
-    pool: &SqlitePool,
-    installation: &Installation,
-    from: i64,
-    to: i64,
-) -> anyhow::Result<Vec<HrSample>> {
-    Ok(sqlx::query_as(
-        "SELECT ts, bpm FROM hr_sample \
-         WHERE source_id = ? AND device_id = ? AND ts >= ? AND ts <= ? ORDER BY ts",
-    )
-    .bind(&installation.source_id)
-    .bind(IMPORTED_DEVICE_ID)
-    .bind(from)
-    .bind(to)
-    .fetch_all(pool)
-    .await?)
 }
 
 async fn stream_devices(
@@ -117,45 +88,6 @@ async fn stream_devices(
     }
 }
 
-pub async fn last_push_at(
-    pool: &SqlitePool,
-    installation: &Installation,
-    streams: &[Stream],
-) -> anyhow::Result<Option<DateTime<Utc>>> {
-    let mut oldest: Option<DateTime<Utc>> = None;
-    for stream in streams {
-        let devices = stream_devices(pool, installation, *stream).await?;
-        let latest: Vec<String> = sqlx::query_scalar(
-            "SELECT MAX(l.accepted_at) FROM replacement r \
-             JOIN replacement_part p USING (receiver_state_id, source_id, device_id, replacement_id) \
-             JOIN batch_ledger l USING (receiver_state_id, source_id, device_id, batch_id) \
-             WHERE r.receiver_state_id = ? AND r.source_id = ? \
-               AND (r.device_id IN (?, ?) OR r.stream = 'workout') \
-               AND r.state = 'applied' AND r.stream = ? \
-             GROUP BY r.device_id",
-        )
-        .bind(&installation.receiver_state_id)
-        .bind(&installation.source_id)
-        .bind(IMPORTED_DEVICE_ID)
-        .bind(COMPUTED_DEVICE_ID)
-        .bind(stream.name())
-        .fetch_all(pool)
-        .await?;
-        if latest.len() < devices.len() {
-            return Ok(None);
-        }
-        for accepted_at in latest {
-            let accepted_at = DateTime::parse_from_rfc3339(&accepted_at)
-                .map_err(|err| {
-                    anyhow::anyhow!("invalid batch_ledger.accepted_at {accepted_at:?}: {err}")
-                })?
-                .with_timezone(&Utc);
-            oldest = Some(oldest.map_or(accepted_at, |oldest| oldest.min(accepted_at)));
-        }
-    }
-    Ok(oldest)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Freshness {
@@ -163,32 +95,6 @@ pub enum Freshness {
     Partial,
     Unconfirmed,
     Unknown,
-}
-
-pub async fn freshness(
-    pool: &SqlitePool,
-    installation: &Installation,
-    last_push_at: Option<DateTime<Utc>>,
-    day: CalendarDay,
-    rows: &[Rows],
-) -> anyhow::Result<Freshness> {
-    'cutoffs: for (since, freshness) in [
-        (Some(day.end()), Freshness::Confirmed),
-        (Some(day.start()), Freshness::Partial),
-        (None, Freshness::Unconfirmed),
-    ] {
-        for &rows in rows {
-            if coverage(pool, installation, rows, since).await? != Coverage::Covered {
-                continue 'cutoffs;
-            }
-        }
-        return Ok(freshness);
-    }
-    Ok(if last_push_at.is_some_and(|at| at < day.start()) {
-        Freshness::Unconfirmed
-    } else {
-        Freshness::Unknown
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -215,19 +121,8 @@ pub struct NoopSync<C> {
 }
 
 impl<C> NoopSync<C> {
-    pub const fn unsynced(coverage: C) -> Self {
-        Self {
-            installation_id: None,
-            imported_device_id: IMPORTED_DEVICE_ID,
-            computed_device_id: COMPUTED_DEVICE_ID,
-            last_push_at: None,
-            freshness: Freshness::Unknown,
-            coverage,
-        }
-    }
-
-    pub fn synced(
-        installation: Installation,
+    pub fn new(
+        installation: Option<&Installation>,
         last_push_at: Option<DateTime<Utc>>,
         DaySync {
             freshness,
@@ -235,7 +130,7 @@ impl<C> NoopSync<C> {
         }: DaySync<C>,
     ) -> Self {
         Self {
-            installation_id: Some(installation.source_id),
+            installation_id: installation.map(|i| i.source_id.clone()),
             imported_device_id: IMPORTED_DEVICE_ID,
             computed_device_id: COMPUTED_DEVICE_ID,
             last_push_at: last_push_at.map(calendar::iso),
@@ -243,6 +138,7 @@ impl<C> NoopSync<C> {
             coverage,
         }
     }
+
     pub fn map_coverage<D>(self, f: impl FnOnce(C) -> D) -> NoopSync<D> {
         NoopSync {
             installation_id: self.installation_id,
@@ -255,142 +151,235 @@ impl<C> NoopSync<C> {
     }
 }
 
-pub async fn coverage(
-    pool: &SqlitePool,
-    installation: &Installation,
-    rows: Rows,
-    since: Option<DateTime<Utc>>,
-) -> anyhow::Result<Coverage> {
-    match rows {
-        Rows::DailyMetrics(day) => {
-            day_coverage(pool, installation, Stream::DailyMetric, day, since).await
-        }
-        Rows::SleepSessions(day) => {
-            let from = day.previous().start().timestamp();
-            let to = day.end().timestamp();
-            start_coverage(pool, installation, Stream::SleepSession, from, to, since).await
-        }
-        Rows::Workouts(day) => {
-            let from = day.start().timestamp();
-            let to = day.end().timestamp();
-            start_coverage(pool, installation, Stream::Workout, from, to, since).await
-        }
-        Rows::Journal(day) => day_coverage(pool, installation, Stream::Journal, day, since).await,
+#[derive(Default)]
+pub struct SyncRange {
+    pub last_push_at: Option<DateTime<Utc>>,
+    streams: Vec<StreamWindows>,
+}
+
+struct StreamWindows {
+    stream: Stream,
+    last_push_at: Option<DateTime<Utc>>,
+    devices: Vec<Device>,
+}
+
+#[derive(Default)]
+struct Device {
+    latest: Option<String>,
+    windows: Vec<Window>,
+}
+
+struct Window {
+    start: i64,
+    end: i64,
+    accepted: String,
+}
+
+impl SyncRange {
+    pub async fn load(
+        pool: &SqlitePool,
+        installation: Option<&Installation>,
+        streams: &[Stream],
+        from: CalendarDay,
+        to: CalendarDay,
+    ) -> crate::error::Result<Self> {
+        let Some(installation) = installation else {
+            return Ok(Self::default());
+        };
+        let streams = try_join_all(
+            streams
+                .iter()
+                .map(|&stream| StreamWindows::load(pool, installation, stream, from, to)),
+        )
+        .await?;
+        let last_push_at = streams.iter().map(|s| s.last_push_at).min().flatten();
+        Ok(Self {
+            last_push_at,
+            streams,
+        })
     }
-}
 
-async fn day_coverage(
-    pool: &SqlitePool,
-    installation: &Installation,
-    stream: Stream,
-    day: CalendarDay,
-    since: Option<DateTime<Utc>>,
-) -> anyhow::Result<Coverage> {
-    let devices = stream_devices(pool, installation, stream).await?;
-    let day = day.to_string();
-    let covering: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT r.device_id FROM replacement r \
-         JOIN replacement_part p USING (receiver_state_id, source_id, device_id, replacement_id) \
-         JOIN batch_ledger l USING (receiver_state_id, source_id, device_id, batch_id) \
-         WHERE r.receiver_state_id = ? AND r.source_id = ? \
-           AND r.stream = ? AND r.selector = 'day' AND r.state = 'applied' \
-           AND r.start_inclusive <= ? AND r.end_exclusive > ? AND l.accepted_at >= ?",
-    )
-    .bind(&installation.receiver_state_id)
-    .bind(&installation.source_id)
-    .bind(stream.name())
-    .bind(&day)
-    .bind(&day)
-    .bind(accepted_since(since))
-    .fetch_all(pool)
-    .await?;
-    let covered = !devices.is_empty() && devices.iter().all(|device| covering.contains(device));
-    Ok(if covered {
-        Coverage::Covered
-    } else {
-        Coverage::Unknown
-    })
-}
-
-async fn start_coverage(
-    pool: &SqlitePool,
-    installation: &Installation,
-    stream: Stream,
-    from: i64,
-    to: i64,
-    since: Option<DateTime<Utc>>,
-) -> anyhow::Result<Coverage> {
-    let devices = stream_devices(pool, installation, stream).await?;
-    let windows: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT DISTINCT r.device_id, CAST(r.start_inclusive AS INTEGER), \
-                CAST(r.end_exclusive AS INTEGER) \
-         FROM replacement r \
-         JOIN replacement_part p USING (receiver_state_id, source_id, device_id, replacement_id) \
-         JOIN batch_ledger l USING (receiver_state_id, source_id, device_id, batch_id) \
-         WHERE r.receiver_state_id = ? AND r.source_id = ? \
-           AND (r.device_id IN (?, ?) OR r.stream = 'workout') \
-           AND r.stream = ? AND r.selector = 'startTs' AND r.state = 'applied' \
-           AND CAST(r.start_inclusive AS INTEGER) < ? AND CAST(r.end_exclusive AS INTEGER) > ? \
-           AND l.accepted_at >= ?",
-    )
-    .bind(&installation.receiver_state_id)
-    .bind(&installation.source_id)
-    .bind(IMPORTED_DEVICE_ID)
-    .bind(COMPUTED_DEVICE_ID)
-    .bind(stream.name())
-    .bind(to)
-    .bind(from)
-    .bind(accepted_since(since))
-    .fetch_all(pool)
-    .await?;
-    let covered = devices.iter().all(|device_id| {
-        let intervals = windows
+    pub fn coverage(&self, stream: Stream, day: CalendarDay) -> Coverage {
+        if self
+            .streams
             .iter()
-            .filter(|(window_device, ..)| window_device == device_id)
-            .map(|&(_, start, end)| (start, end));
-        spans(intervals, from, to)
-    });
-    Ok(if covered {
-        Coverage::Covered
-    } else {
-        Coverage::Unknown
-    })
-}
-
-fn accepted_since(since: Option<DateTime<Utc>>) -> String {
-    since
-        .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true))
-        .unwrap_or_default()
-}
-
-fn spans(intervals: impl Iterator<Item = (i64, i64)>, from: i64, to: i64) -> bool {
-    let mut intervals: Vec<(i64, i64)> = intervals.filter(|(start, end)| start < end).collect();
-    intervals.sort_unstable();
-    let mut reached = from;
-    for (start, end) in intervals {
-        if reached >= to {
-            break;
+            .any(|s| s.stream == stream && s.covers(day, ""))
+        {
+            Coverage::Covered
+        } else {
+            Coverage::Unknown
         }
-        if start > reached {
-            return false;
-        }
-        reached = reached.max(end);
     }
-    reached >= to
+
+    pub fn day(&self, day: CalendarDay) -> DaySync<Coverage> {
+        if !self.streams.is_empty() {
+            for (since, freshness) in [
+                (Some(day.end()), Freshness::Confirmed),
+                (Some(day.start()), Freshness::Partial),
+                (None, Freshness::Unconfirmed),
+            ] {
+                let cutoff = since
+                    .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true))
+                    .unwrap_or_default();
+                if self.streams.iter().all(|s| s.covers(day, &cutoff)) {
+                    return DaySync {
+                        freshness,
+                        coverage: Coverage::Covered,
+                    };
+                }
+            }
+        }
+        DaySync {
+            freshness: if self.last_push_at.is_some_and(|at| at < day.start()) {
+                Freshness::Unconfirmed
+            } else {
+                Freshness::Unknown
+            },
+            coverage: Coverage::Unknown,
+        }
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Stream {
+    const fn selector(self) -> &'static str {
+        match self {
+            Self::DailyMetric | Self::Journal => "day",
+            Self::SleepSession | Self::Workout => "startTs",
+        }
+    }
 
-    #[test]
-    fn spans_requires_a_gapless_union() {
-        assert!(spans([(0, 10)].into_iter(), 2, 8));
-        assert!(spans([(5, 10), (0, 5)].into_iter(), 0, 10));
-        assert!(spans([(0, 6), (3, 12)].into_iter(), 1, 11));
-        assert!(!spans([(0, 4), (5, 10)].into_iter(), 0, 10));
-        assert!(!spans([(1, 10)].into_iter(), 0, 10));
-        assert!(!spans([(0, 9)].into_iter(), 0, 10));
-        assert!(!spans(std::iter::empty(), 0, 10));
+    fn start(self, day: CalendarDay) -> i64 {
+        match self {
+            Self::SleepSession => day.previous(),
+            _ => day,
+        }
+        .start()
+        .timestamp()
+    }
+
+    fn boundary(self, value: &str) -> anyhow::Result<i64> {
+        match self {
+            Self::DailyMetric | Self::Journal => CalendarDay::parse(value)
+                .map(|day| day.start().timestamp())
+                .ok_or_else(|| anyhow::anyhow!("Invalid NOOP day boundary: {value}")),
+            Self::SleepSession | Self::Workout => Ok(value.parse()?),
+        }
+    }
+}
+
+impl StreamWindows {
+    async fn load(
+        pool: &SqlitePool,
+        installation: &Installation,
+        stream: Stream,
+        from: CalendarDay,
+        to: CalendarDay,
+    ) -> anyhow::Result<Self> {
+        #[derive(sqlx::FromRow)]
+        struct Record {
+            device_id: String,
+            start: Option<String>,
+            end: Option<String>,
+            accepted: String,
+        }
+
+        let mut devices: BTreeMap<_, _> = stream_devices(pool, installation, stream)
+            .await?
+            .into_iter()
+            .map(|id| (id, Device::default()))
+            .collect();
+        let records: Vec<Record> = sqlx::query_as(
+            "WITH applied AS ( \
+                 SELECT r.device_id, r.start_inclusive, r.end_exclusive, l.accepted_at, \
+                        r.selector = ? AND CASE r.selector \
+                            WHEN 'day' THEN r.start_inclusive <= ? AND r.end_exclusive > ? \
+                            WHEN 'startTs' THEN CAST(r.start_inclusive AS INTEGER) < ? \
+                                            AND CAST(r.end_exclusive AS INTEGER) > ? \
+                        END AS overlaps_range \
+                 FROM replacement r \
+                 CROSS JOIN replacement_part p USING (receiver_state_id, source_id, device_id, replacement_id) \
+                 CROSS JOIN batch_ledger l USING (receiver_state_id, source_id, device_id, batch_id) \
+                 WHERE r.receiver_state_id = ? AND r.source_id = ? AND r.stream = ? AND r.state = 'applied' \
+             ) \
+             SELECT device_id, CASE WHEN overlaps_range THEN start_inclusive END AS start, \
+                    CASE WHEN overlaps_range THEN end_exclusive END AS end, MAX(accepted_at) AS accepted \
+             FROM applied GROUP BY device_id, start, end",
+        )
+        .bind(stream.selector())
+        .bind(to.to_string())
+        .bind(from.to_string())
+        .bind(to.end().timestamp())
+        .bind(stream.start(from))
+        .bind(&installation.receiver_state_id)
+        .bind(&installation.source_id)
+        .bind(stream.name())
+        .fetch_all(pool)
+        .await?;
+        for record in records {
+            let Some(device) = devices.get_mut(&record.device_id) else {
+                continue;
+            };
+            if device
+                .latest
+                .as_ref()
+                .is_none_or(|latest| latest < &record.accepted)
+            {
+                device.latest = Some(record.accepted.clone());
+            }
+            if let (Some(start), Some(end)) = (record.start, record.end) {
+                device.windows.push(Window {
+                    start: stream.boundary(&start)?,
+                    end: stream.boundary(&end)?,
+                    accepted: record.accepted,
+                });
+            }
+        }
+        let mut devices: Vec<_> = devices.into_values().collect();
+        for device in &mut devices {
+            device.windows.sort_unstable_by_key(|window| window.start);
+        }
+        let last_push_at = if stream == Stream::Journal {
+            None
+        } else {
+            Self::last_push_at(&devices)?
+        };
+        Ok(Self {
+            stream,
+            last_push_at,
+            devices,
+        })
+    }
+
+    fn last_push_at(devices: &[Device]) -> anyhow::Result<Option<DateTime<Utc>>> {
+        let mut oldest = None;
+        for device in devices {
+            let Some(latest) = &device.latest else {
+                return Ok(None);
+            };
+            let at = DateTime::parse_from_rfc3339(latest)?.to_utc();
+            oldest = Some(oldest.map_or(at, |old: DateTime<Utc>| old.min(at)));
+        }
+        Ok(oldest)
+    }
+
+    fn covers(&self, day: CalendarDay, since: &str) -> bool {
+        let from = self.stream.start(day);
+        let to = day.end().timestamp();
+        !self.devices.is_empty()
+            && self.devices.iter().all(|device| {
+                let mut reached = from;
+                for window in &device.windows {
+                    if window.start > reached {
+                        return false;
+                    }
+                    if window.accepted.as_str() >= since {
+                        reached = reached.max(window.end);
+                        if reached >= to {
+                            return true;
+                        }
+                    }
+                }
+                false
+            })
     }
 }

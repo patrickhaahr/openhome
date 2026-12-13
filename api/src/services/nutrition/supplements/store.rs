@@ -2,9 +2,8 @@ use super::{
     AddSupplement, Added, Amount, Compound, DoseUnit, EditSupplement, Result, Supplement,
     SupplementError, Supplements, amounts, check_label, compounds, validation,
 };
-use crate::services::nutrition::meal_logs::parse_request_id;
 use crate::services::nutrition::meals::UniqueName;
-use crate::services::patch::Patch;
+use crate::services::request::parse_request_id;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -230,27 +229,25 @@ pub async fn add_supplement(db: &SqlitePool, request: AddSupplement) -> Result<A
     })
 }
 
-fn required<T>(patch: Patch<T>, field: &str) -> Result<Option<T>> {
-    match patch {
-        Patch::Missing => Ok(None),
-        Patch::Value(Some(value)) => Ok(Some(value)),
-        Patch::Value(None) => Err(validation(format!("{field} cannot be null"))),
-    }
-}
-
 pub async fn update_supplement(
     db: &SqlitePool,
     id: &str,
     edit: EditSupplement,
 ) -> Result<Supplement> {
-    let name = required(edit.name, "name")?
+    let name = edit
+        .name
+        .non_null("name", validation)?
         .map(|name| UniqueName::parse(&name, "name", "Supplement").map_err(validation))
         .transpose()?;
-    let dose_unit = required(edit.dose_unit, "dose_unit")?;
-    let new_amounts = required(edit.amounts, "amounts")?
+    let dose_unit = edit.dose_unit.non_null("dose_unit", validation)?;
+    let new_amounts = edit
+        .amounts
+        .non_null("amounts", validation)?
         .map(|requests| amounts(&requests))
         .transpose()?;
-    let new_compounds = required(edit.compounds, "compounds")?
+    let new_compounds = edit
+        .compounds
+        .non_null("compounds", validation)?
         .map(|requests| compounds(&requests))
         .transpose()?;
     let current = find(db, id).await?.ok_or_else(not_found)?;

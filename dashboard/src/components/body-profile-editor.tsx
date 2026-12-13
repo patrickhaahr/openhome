@@ -2,6 +2,7 @@ import { useId, useState } from "react"
 import { z } from "zod"
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check"
 import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales"
+import { copenhagenDay } from "@/lib/calendar"
 import { useIdleBlock } from "@/components/idle-block"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -13,7 +14,6 @@ import {
   profileSexes,
   type BodyCommand,
 } from "@/lib/body-profile"
-import { trainingDayOn } from "@/lib/workout"
 
 const field = "grid gap-1"
 
@@ -23,7 +23,7 @@ const problemLine = "mt-1.5 text-small leading-normal text-danger"
 
 function isPastDay(value: string): boolean {
   return (
-    z.iso.date().safeParse(value).success && value <= trainingDayOn(new Date())
+    z.iso.date().safeParse(value).success && value <= copenhagenDay(new Date())
   )
 }
 
@@ -236,7 +236,7 @@ export function WeightEditor({
   readonly disabled: boolean
   readonly save: (command: BodyCommand) => Promise<boolean>
 }): React.JSX.Element {
-  const [date, setDate] = useState(() => trainingDayOn(new Date()))
+  const [date, setDate] = useState(() => copenhagenDay(new Date()))
   const [weight, setWeight] = useState("")
   useIdleBlock(weight !== "")
 

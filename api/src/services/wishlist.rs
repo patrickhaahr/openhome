@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use super::patch::Patch;
+use super::request::{Patch, parse_request_id, text};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WishlistError {
@@ -122,16 +122,6 @@ impl AdditionReceipt {
     }
 }
 
-fn text(value: &str, field: &str, max: usize) -> Result<String> {
-    let value = value.trim();
-    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
-        return Err(WishlistError::Validation(format!(
-            "{field} must contain 1-{max} characters without control characters"
-        )));
-    }
-    Ok(value.to_owned())
-}
-
 pub async fn owners(db: &SqlitePool) -> Result<Vec<HouseholdUser>> {
     Ok(sqlx::query_as!(
         HouseholdUser,
@@ -142,7 +132,7 @@ pub async fn owners(db: &SqlitePool) -> Result<Vec<HouseholdUser>> {
 }
 
 pub async fn create_owner(db: &SqlitePool, request: CreateHouseholdUser) -> Result<HouseholdUser> {
-    let name = text(&request.name, "name", 200)?;
+    let name = text(&request.name, "name", 200).map_err(WishlistError::Validation)?;
     let id = Uuid::new_v4().to_string();
     Ok(sqlx::query_as!(
         HouseholdUser,
@@ -177,7 +167,7 @@ pub async fn lists(db: &SqlitePool) -> Result<Vec<Wishlist>> {
 }
 
 pub async fn create_list(db: &SqlitePool, request: CreateWishlist) -> Result<Wishlist> {
-    let name = text(&request.name, "name", 200)?;
+    let name = text(&request.name, "name", 200).map_err(WishlistError::Validation)?;
     require_owner(db, &request.owner_id).await?;
     let id = Uuid::new_v4().to_string();
     Ok(sqlx::query_as!(
@@ -271,8 +261,9 @@ pub async fn add_item(
     mut request: AddItem,
     default_list_id: Option<&str>,
 ) -> Result<Addition> {
-    request.title = text(&request.title, "title", 500)?;
-    request.request_id = text(&request.request_id, "request_id", 128)?;
+    request.title = text(&request.title, "title", 500).map_err(WishlistError::Validation)?;
+    request.request_id =
+        parse_request_id(&request.request_id).map_err(WishlistError::Validation)?;
     request.url = optional_url(request.url)?;
     request.image_url = optional_url(request.image_url)?;
     request.notes = notes(request.notes)?;
@@ -364,7 +355,9 @@ fn priority(value: &str) -> Result<()> {
 }
 
 fn optional_text(value: Option<String>, field: &str, max: usize) -> Result<Option<String>> {
-    value.map(|value| text(&value, field, max)).transpose()
+    value
+        .map(|value| text(&value, field, max).map_err(WishlistError::Validation))
+        .transpose()
 }
 
 fn notes(value: Option<String>) -> Result<Option<String>> {
@@ -405,7 +398,7 @@ impl AddItem {
 }
 
 pub async fn rename_owner(db: &SqlitePool, id: &str, request: Rename) -> Result<HouseholdUser> {
-    let name = text(&request.name, "name", 200)?;
+    let name = text(&request.name, "name", 200).map_err(WishlistError::Validation)?;
     sqlx::query_as!(
         HouseholdUser,
         "UPDATE household_users SET name = ? WHERE id = ? RETURNING id, name",
@@ -430,7 +423,7 @@ pub async fn rename_list(
     id: &str,
     request: Rename,
 ) -> Result<Wishlist> {
-    let name = text(&request.name, "name", 200)?;
+    let name = text(&request.name, "name", 200).map_err(WishlistError::Validation)?;
     sqlx::query_as!(
         Wishlist,
         "UPDATE wishlists SET name = ? WHERE id = ? AND owner_id = ? RETURNING id, owner_id, name",
@@ -473,20 +466,18 @@ pub async fn edit_item(
     id: &str,
     request: EditItem,
 ) -> Result<WishlistItem> {
-    let title_set = request.title.supplied();
-    let url_set = request.url.supplied();
-    let image_set = request.image_url.supplied();
-    let notes_set = request.notes.supplied();
-    let price_set = request.price.supplied();
-    let quantity_set = request.quantity.supplied();
-    let priority_set = request.priority.supplied();
-    let title = optional_text(request.title.value(), "title", 500)?;
-    let url = optional_url(request.url.value())?;
-    let image_url = optional_url(request.image_url.value())?;
-    let notes = notes(request.notes.value())?;
-    let price = optional_text(request.price.value(), "price", 100)?;
-    let quantity_value = request.quantity.value();
-    let priority_value = request.priority.value();
+    let (title_set, title) = request.title.into_parts();
+    let (url_set, url) = request.url.into_parts();
+    let (image_set, image_url) = request.image_url.into_parts();
+    let (notes_set, raw_notes) = request.notes.into_parts();
+    let (price_set, price) = request.price.into_parts();
+    let (quantity_set, quantity_value) = request.quantity.into_parts();
+    let (priority_set, priority_value) = request.priority.into_parts();
+    let title = optional_text(title, "title", 500)?;
+    let url = optional_url(url)?;
+    let image_url = optional_url(image_url)?;
+    let notes = notes(raw_notes)?;
+    let price = optional_text(price, "price", 100)?;
     if (title_set && title.is_none())
         || (quantity_set && quantity_value.is_none())
         || (priority_set && priority_value.is_none())

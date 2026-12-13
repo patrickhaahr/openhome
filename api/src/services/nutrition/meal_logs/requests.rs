@@ -1,5 +1,5 @@
 use crate::services::nutrition::supplements::DoseRequest;
-use crate::services::patch::Patch;
+use crate::services::request::Patch;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

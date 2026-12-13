@@ -14,15 +14,19 @@ pub enum Namespace {
     Computed,
 }
 
-impl Namespace {
-    pub fn from_device_id(device_id: &str) -> Option<Self> {
-        match device_id {
-            IMPORTED_DEVICE_ID => Some(Self::Imported),
-            COMPUTED_DEVICE_ID => Some(Self::Computed),
-            _ => None,
+impl TryFrom<String> for Namespace {
+    type Error = &'static str;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        match id.as_str() {
+            IMPORTED_DEVICE_ID => Ok(Self::Imported),
+            COMPUTED_DEVICE_ID => Ok(Self::Computed),
+            _ => Err("unexpected NOOP device"),
         }
     }
+}
 
+impl Namespace {
     pub const fn device_id(self) -> &'static str {
         match self {
             Self::Imported => IMPORTED_DEVICE_ID,

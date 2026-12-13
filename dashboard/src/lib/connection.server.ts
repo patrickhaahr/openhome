@@ -1,7 +1,7 @@
 import "@tanstack/react-start/server-only"
 import { z } from "zod"
 import type { ConnectionHealth, ConnectionState } from "./connection"
-import { requestOpenHome } from "./openhome.server"
+import { decodeJson, requestOpenHome } from "./openhome.server"
 
 const healthResponse = z.object({ status: z.literal("ok") })
 
@@ -16,13 +16,9 @@ async function checkHealth(): Promise<ConnectionState> {
 
   if (!result.response.ok) return "unavailable"
 
-  try {
-    const body: unknown = await result.response.json()
-
-    return healthResponse.safeParse(body).success ? "connected" : "unavailable"
-  } catch {
-    return "unavailable"
-  }
+  return (await decodeJson(result.response, healthResponse)) === undefined
+    ? "unavailable"
+    : "connected"
 }
 
 export async function readConnectionHealth(): Promise<ConnectionHealth> {

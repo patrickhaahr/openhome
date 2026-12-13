@@ -1,11 +1,14 @@
+use anyhow::Context;
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use sqlx::SqlitePool;
 
 use crate::error::{AppError, Result};
 
 use super::calendar::{self, CalendarDay};
+use super::context::{self, NoopWorkoutSummary};
 use super::noop_merge::{self, WorkoutRow};
-use super::noop_source::{self, NoopSync};
+use super::noop_source::{self, Installation, NoopSync, SyncRange};
 use super::route;
 use super::workouts::{self, WORKOUT_STREAMS};
 
@@ -13,7 +16,8 @@ mod heart_rate;
 mod types;
 
 use heart_rate::{
-    avg_pace, heart_rate, heart_rate_recovery, heart_rate_series, heart_rate_zones, profile_hr_max,
+    HrSample, avg_pace, heart_rate, heart_rate_recovery, heart_rate_series, heart_rate_zones,
+    profile_hr_max,
 };
 pub use types::{
     HeartRate, HeartRatePoint, HeartRateRecovery, HeartRateSeries, HeartRateZone, HeartRateZones,
@@ -35,6 +39,43 @@ const MAX_SERIES_POINTS: i64 = 300;
 const ZONE_LOWER_EDGES: [f64; 5] = [0.50, 0.60, 0.70, 0.80, 0.90];
 const MAX_MEDIAN_GAP_S: i64 = 300;
 
+#[derive(Debug, Serialize)]
+pub struct NoopLogEntry {
+    #[serde(flatten)]
+    pub summary: NoopWorkoutSummary,
+    pub detail: Option<NoopWorkoutDetail>,
+}
+
+pub async fn noop_workout_log(
+    db: &SqlitePool,
+    pool: &SqlitePool,
+    from: CalendarDay,
+    to: CalendarDay,
+) -> Result<Vec<NoopLogEntry>> {
+    let Some(installation) = noop_source::active_installation(pool).await? else {
+        return Ok(Vec::new());
+    };
+    let (rows, sync, hr_max) = tokio::try_join!(
+        workouts::noop_workout_rows(pool, Some(&installation), from, to),
+        SyncRange::load(pool, Some(&installation), &WORKOUT_STREAMS, from, to),
+        profile_hr_max(db),
+    )?;
+    let mut entries = Vec::new();
+    for (day, rows) in rows {
+        for row in noop_merge::merge_workouts(rows) {
+            let summary = context::noop_workout(&row)?;
+            let detail = if row.end_ts - row.start_ts > MAX_DURATION_S {
+                None
+            } else {
+                let noop = workouts::workout_sync(Some(&installation), &sync, day);
+                Some(read_detail(pool, &installation, row, hr_max, noop, false).await?)
+            };
+            entries.push(NoopLogEntry { summary, detail });
+        }
+    }
+    Ok(entries)
+}
+
 pub async fn noop_workout_detail(
     db: &SqlitePool,
     pool: &SqlitePool,
@@ -54,15 +95,22 @@ pub async fn noop_workout_detail(
         .await?
         .ok_or_else(not_found)?;
     let day = CalendarDay::of(start);
-    let mut matches: Vec<WorkoutRow> =
-        noop_merge::merge_workouts(workouts::noop_workout_rows(pool, &installation, day).await?)
-            .into_iter()
-            .filter(|row| {
-                row.device_id == source
-                    && row.start_ts == start.timestamp()
-                    && sport.is_none_or(|sport| row.sport.to_lowercase() == sport.to_lowercase())
-            })
-            .collect();
+    let sport_key = sport.map(str::to_lowercase);
+    let mut matches: Vec<WorkoutRow> = noop_merge::merge_workouts(
+        workouts::noop_workout_rows(pool, Some(&installation), day, day)
+            .await?
+            .remove(&day)
+            .unwrap_or_default(),
+    )
+    .into_iter()
+    .filter(|row| {
+        row.device_id == source
+            && row.start_ts == start.timestamp()
+            && sport_key
+                .as_ref()
+                .is_none_or(|key| row.sport.to_lowercase() == *key)
+    })
+    .collect();
     if let Some(sport) = sport
         && matches.len() > 1
         && matches.iter().any(|row| row.sport == sport)
@@ -89,19 +137,41 @@ pub async fn noop_workout_detail(
         )));
     }
 
-    let samples = noop_source::strap_hr_samples(
-        pool,
-        &installation,
-        workout.start_ts,
-        workout.end_ts + SAMPLES_AFTER_END_S,
-    )
-    .await?;
-    let in_workout = &samples[..samples.partition_point(|sample| sample.ts < workout.end_ts)];
+    let (sync, hr_max) = tokio::try_join!(
+        SyncRange::load(pool, Some(&installation), &WORKOUT_STREAMS, day, day),
+        profile_hr_max(db),
+    )?;
+    let noop = workouts::workout_sync(Some(&installation), &sync, day);
+    read_detail(pool, &installation, workout, hr_max, noop, include_route).await
+}
 
-    let last_push_at = noop_source::last_push_at(pool, &installation, &WORKOUT_STREAMS).await?;
-    let day_sync = workouts::day_sync(pool, &installation, last_push_at, day).await?;
+async fn read_detail(
+    pool: &SqlitePool,
+    installation: &Installation,
+    workout: WorkoutRow,
+    hr_max: Option<i64>,
+    noop: NoopSync<workouts::WorkoutCoverage>,
+    include_route: bool,
+) -> Result<NoopWorkoutDetail> {
+    let (series, polyline): (String, Option<String>) = sqlx::query_as(
+        "SELECT json_group_array(json_array(ts, bpm)),
+                (SELECT route_polyline FROM workout
+                 WHERE source_id = ?1 AND device_id = ?5 AND start_ts = ?3 AND sport = ?6)
+         FROM (SELECT ts, bpm FROM hr_sample
+               WHERE source_id = ?1 AND device_id = ?2 AND ts BETWEEN ?3 AND ?4 ORDER BY ts)",
+    )
+    .bind(&installation.source_id)
+    .bind(noop_source::IMPORTED_DEVICE_ID)
+    .bind(workout.start_ts)
+    .bind(workout.end_ts + SAMPLES_AFTER_END_S)
+    .bind(&workout.device_id)
+    .bind(&workout.sport)
+    .fetch_one(pool)
+    .await?;
+    let samples: Vec<HrSample> =
+        serde_json::from_str(&series).context("Failed to read strap heart rate")?;
+    let in_workout = &samples[..samples.partition_point(|sample| sample.ts < workout.end_ts)];
     let hr_series = heart_rate_series(&workout, in_workout);
-    let hr_max = profile_hr_max(db).await?;
     let hr_zones = match hr_max {
         Some(hr_max) if !in_workout.is_empty() => Ok(heart_rate_zones(hr_max, in_workout)),
         Some(_) => Err(UnavailableReason::NoStrapSamples),
@@ -119,7 +189,8 @@ pub async fn noop_workout_detail(
         hr_zones: hr_zones.as_ref().err().copied(),
         hr_recovery: hr_recovery.as_ref().err().copied(),
     };
-    let route = stored_route(pool, &installation, &workout).await?;
+    let mut fixes = route::decode(polyline.as_deref().unwrap_or_default()).peekable();
+    let has_route = fixes.peek().is_some();
     Ok(NoopWorkoutDetail {
         start: calendar::iso_from_unix(workout.start_ts)?,
         end: calendar::iso_from_unix(workout.end_ts)?,
@@ -129,7 +200,7 @@ pub async fn noop_workout_detail(
         hr_zones: hr_zones.ok(),
         hr_recovery: hr_recovery.ok(),
         unavailable,
-        noop: NoopSync::synced(installation, last_push_at, day_sync),
+        noop,
         sport: workout.sport,
         origin: workout.origin,
         source: workout.device_id,
@@ -138,30 +209,8 @@ pub async fn noop_workout_detail(
         energy_kcal: workout.energy_kcal,
         steps: workout.steps,
         strain_score: workout.strain,
-        has_route: route.is_some(),
-        route: route.filter(|_| include_route),
+        has_route,
+        route: (include_route && has_route)
+            .then(|| route::downsample(fixes.collect(), route::MAX_ROUTE_POINTS)),
     })
-}
-
-async fn stored_route(
-    pool: &SqlitePool,
-    installation: &noop_source::Installation,
-    workout: &WorkoutRow,
-) -> Result<Option<Vec<[f64; 2]>>> {
-    let encoded: Option<String> = sqlx::query_scalar(
-        "SELECT route_polyline FROM workout \
-         WHERE source_id = ? AND device_id = ? AND start_ts = ? AND sport = ?",
-    )
-    .bind(&installation.source_id)
-    .bind(&workout.device_id)
-    .bind(workout.start_ts)
-    .bind(&workout.sport)
-    .fetch_optional(pool)
-    .await
-    .map_err(anyhow::Error::from)?
-    .flatten();
-    Ok(encoded
-        .as_deref()
-        .and_then(route::decode)
-        .map(|fixes| route::downsample(fixes, route::MAX_ROUTE_POINTS)))
 }

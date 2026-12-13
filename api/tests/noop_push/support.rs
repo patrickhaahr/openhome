@@ -1,4 +1,5 @@
-use crate::test_app_with_db::test_app_with_db;
+use crate::common::test_app_with_db;
+pub(crate) use crate::common::{API_KEY, memory_noop_db as memory_push_db};
 use axum::Router;
 use axum::body::Body;
 use axum::http::Method;
@@ -7,37 +8,18 @@ use axum::http::StatusCode;
 use openhome_api::routes::noop_push::PUSH_PATH;
 use openhome_api::routes::noop_push::PushState;
 use openhome_api::routes::noop_push::router as push_router;
-use openhome_api::services::noop_push;
 use openhome_api::services::noop_push::PushToken;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 use sqlx::SqlitePool;
-use sqlx::sqlite::SqlitePoolOptions;
 use tower::ServiceExt;
 
 pub(crate) const PUSH_TOKEN: &str = "test-push-token";
 
-pub(crate) const API_KEY: &str = "test-api-key";
-
-pub(crate) async fn memory_push_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    noop_push::initialize(&pool).await.unwrap();
-    pool
-}
-
 pub(crate) async fn app_with_push_db(push_db: SqlitePool) -> Router {
     let (api, _) = test_app_with_db().await;
-    let push_state = PushState {
-        db: push_db,
-        token: PushToken::new(PUSH_TOKEN.to_string()).unwrap(),
-    };
-
-    api.merge(push_router(push_state))
+    api.merge(push_app(push_db))
 }
 
 pub(crate) async fn app() -> Router {

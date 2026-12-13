@@ -6,7 +6,7 @@ use sqlx::SqlitePool;
 use crate::error::{AppError, Result};
 
 use super::calendar::{self, CalendarDay, TIME_ZONE_NAME, days};
-use super::noop_source::{self, Coverage, Freshness, Rows, Stream};
+use super::noop_source::{self, Coverage, Freshness, Stream, SyncRange};
 use super::recovery;
 
 pub use super::recovery::NoopMetric;
@@ -157,58 +157,37 @@ pub async fn metric_trend(
             }
         }
         Metric::Noop(noop_metric) => {
-            if let Some(installation) = noop_source::active_installation(noop_db).await? {
-                installation_id = Some(installation.source_id.clone());
-                let streams: &[Stream] = if noop_metric.reads_sleep() {
-                    &[Stream::DailyMetric, Stream::SleepSession]
-                } else {
-                    &[Stream::DailyMetric]
-                };
-                let pushed = noop_source::last_push_at(noop_db, &installation, streams).await?;
-                last_push_at = pushed.map(calendar::iso);
-                for day in days(from_day, to_day) {
-                    let measurement =
-                        recovery::metric_measurement(noop_db, &installation, day, noop_metric)
-                            .await?;
-                    let rows = [Rows::DailyMetrics(day), Rows::SleepSessions(day)];
-                    let relevant = if noop_metric.reads_sleep() {
-                        &rows[..]
-                    } else {
-                        &rows[..1]
-                    };
-                    let mut covered = true;
-                    for &row in relevant {
-                        covered &= noop_source::coverage(noop_db, &installation, row, None).await?
-                            == Coverage::Covered;
-                    }
-                    let coverage = if covered {
-                        Coverage::Covered
-                    } else {
-                        Coverage::Unknown
-                    };
-                    let freshness =
-                        noop_source::freshness(noop_db, &installation, pushed, day, relevant)
-                            .await?;
-                    daily_points.push(DailyPoint {
-                        day: day.to_string(),
-                        value: measurement.value,
-                        unit: measurement.unit,
-                        source: measurement.source,
-                        freshness: Some(freshness),
-                        coverage: Some(coverage),
-                    });
-                }
+            let installation = noop_source::active_installation(noop_db).await?;
+            let streams: &[Stream] = if noop_metric.reads_sleep() {
+                &recovery::RECOVERY_STREAMS
             } else {
-                for day in days(from_day, to_day) {
-                    daily_points.push(DailyPoint {
-                        day: day.to_string(),
-                        value: None,
-                        unit,
-                        source: None,
-                        freshness: Some(Freshness::Unknown),
-                        coverage: Some(Coverage::Unknown),
-                    });
-                }
+                &[Stream::DailyMetric]
+            };
+            let current = installation.as_ref();
+            let (sync, metrics) = tokio::try_join!(
+                SyncRange::load(noop_db, current, streams, from_day, to_day),
+                recovery::DailyMetrics::load(
+                    noop_db,
+                    current,
+                    from_day,
+                    to_day,
+                    noop_metric.reads_sleep()
+                ),
+            )?;
+            installation_id = installation.map(|current| current.source_id);
+            last_push_at = sync.last_push_at.map(calendar::iso);
+            for day in days(from_day, to_day) {
+                let info = sync.day(day);
+                let day = day.to_string();
+                let measurement = noop_metric.measurement(&metrics.resolve(&day));
+                daily_points.push(DailyPoint {
+                    day,
+                    value: measurement.value,
+                    unit: measurement.unit,
+                    source: measurement.source,
+                    freshness: Some(info.freshness),
+                    coverage: Some(info.coverage),
+                });
             }
         }
     }
@@ -261,8 +240,7 @@ pub(super) async fn body_weights(
         to,
     )
     .fetch_all(db)
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
     Ok(rows
         .into_iter()
         .map(|row| (row.day, row.weight_kg))

@@ -1,3 +1,5 @@
+import { shiftDay } from "./calendar"
+import { oneDecimal, wholeNumber } from "./number-format"
 import type {
   DoseUnit,
   LimitShare,
@@ -69,13 +71,6 @@ export function supplementShare(total: NutrientTotal): string | null {
   const unit = total.unit === null ? "" : ` ${total.unit}`
 
   return `${formatAmount(total.supplements)}${unit} from supplements`
-}
-
-export function shiftDay(day: string, days: number): string {
-  const date = new Date(`${day}T00:00:00Z`)
-  date.setUTCDate(date.getUTCDate() + days)
-
-  return date.toISOString().slice(0, 10)
 }
 
 const longDay = new Intl.DateTimeFormat("en-GB", {
@@ -162,18 +157,12 @@ export function nutrientGroups(
 
 const twoDecimals = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 })
 
-const oneDecimalAmount = new Intl.NumberFormat("en-GB", {
-  maximumFractionDigits: 1,
-})
-
-const wholeAmount = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 })
-
 export function formatAmount(value: number): string {
   const magnitude = Math.abs(value)
 
-  if (magnitude >= 100) return wholeAmount.format(value)
+  if (magnitude >= 100) return wholeNumber.format(value)
 
-  if (magnitude >= 10) return oneDecimalAmount.format(value)
+  if (magnitude >= 10) return oneDecimal.format(value)
 
   return twoDecimals.format(value)
 }
@@ -216,7 +205,7 @@ export function intakeShare(nutrient: Micronutrient): number | null {
 }
 
 export function formatPercent(percent: number): string {
-  return `${wholeAmount.format(Math.floor(percent))} %`
+  return `${wholeNumber.format(Math.floor(percent))} %`
 }
 
 const limitShareNames: Record<LimitShare, string> = {

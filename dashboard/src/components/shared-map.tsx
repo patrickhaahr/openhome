@@ -85,7 +85,8 @@ export function SharedMap({
   useEffect(() => {
     const element = container.current
 
-    if (element === null || !visible || document.hidden) return
+    if (import.meta.env.SSR || element === null || !visible || document.hidden)
+      return
 
     if (!supportsWebGL2()) {
       // eslint-disable-next-line react/set-state-in-effect -- WebGL2 can only be probed in the browser after hydration; SSR has no canvas.

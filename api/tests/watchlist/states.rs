@@ -1,6 +1,5 @@
-use crate::send_request_with_method::send_request_with_method;
-use crate::support::{entry_path, owner, request};
-use crate::test_app_with_db::test_app_with_db;
+use super::entry_path;
+use crate::common::{owner, request, send_request_with_method, test_app_with_db};
 use axum::Router;
 use axum::http::Method;
 use axum::http::StatusCode;

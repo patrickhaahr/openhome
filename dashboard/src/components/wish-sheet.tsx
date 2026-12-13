@@ -1,15 +1,13 @@
 import { useState } from "react"
 import { ArrowUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUpRight"
 import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple"
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash"
 import { cva, type VariantProps } from "class-variance-authority"
 import { Button } from "@/components/ui/button"
 import { WishMark } from "@/components/list-frame"
-import { PersonDisc, useSheetLifetime } from "@/components/list-parts"
+import { DetailActions, PersonDisc } from "@/components/list-parts"
 import {
   sheetActions,
   sheetBody,
-  sheetConfirm,
   sheetLink,
   sheetName,
   sheetNotes,
@@ -112,7 +110,6 @@ export function WishDetail({
   done: () => void
 }): React.JSX.Element {
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view")
-  const alive = useSheetLifetime()
   const [draft, setDraft] = useState<WishDraft>(() => draftOf(item))
   const target = { owner_id: owner.id, list_id: list.id, item_id: item.id }
 
@@ -244,63 +241,28 @@ export function WishDetail({
           <span className="sr-only"> (opens the product page)</span>
         </a>
       )}
-      {mode === "delete" ? (
-        <div className={sheetConfirm} role="group" aria-label="Delete wish">
-          <p>
-            Delete “{item.title}” from {list.name}? This cannot be undone.
-          </p>
-          <div className={sheetActions()}>
-            <Button
-              variant="destructive"
-              size="key"
-              disabled={busy}
-              onClick={() => {
-                void save(
-                  { kind: "remove-item", ...target },
-                  "Wish deleted."
-                ).then((saved) => {
-                  if (saved && alive()) done()
-                })
-              }}
-            >
-              <TrashIcon size={18} aria-hidden="true" />
-              Delete for good
-            </Button>
-            <Button
-              variant="ghost"
-              size="key"
-              disabled={busy}
-              onClick={() => setMode("view")}
-            >
-              Keep it
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <div className={sheetActions({ placement: "end" })}>
-          <Button
-            variant="outline"
-            size="key"
-            disabled={busy}
-            onClick={() => {
-              setDraft(draftOf(item))
-              setMode("edit")
-            }}
-          >
-            <PencilSimpleIcon size={18} aria-hidden="true" />
-            Edit
-          </Button>
-          <Button
-            variant="destructive"
-            size="key"
-            disabled={busy}
-            onClick={() => setMode("delete")}
-          >
-            <TrashIcon size={18} aria-hidden="true" />
-            Delete
-          </Button>
-        </div>
-      )}
+      <DetailActions
+        busy={busy}
+        confirming={mode === "delete"}
+        setMode={setMode}
+        label="Delete wish"
+        question={`Delete “${item.title}” from ${list.name}?`}
+        remove={() => save({ kind: "remove-item", ...target }, "Wish deleted.")}
+        done={done}
+      >
+        <Button
+          variant="outline"
+          size="key"
+          disabled={busy}
+          onClick={() => {
+            setDraft(draftOf(item))
+            setMode("edit")
+          }}
+        >
+          <PencilSimpleIcon size={18} aria-hidden="true" />
+          Edit
+        </Button>
+      </DetailActions>
     </div>
   )
 }

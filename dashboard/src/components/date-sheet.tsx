@@ -3,8 +3,12 @@ import { cva } from "class-variance-authority"
 import { HourglassSimpleIcon } from "@phosphor-icons/react/dist/csr/HourglassSimple"
 import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple"
 import { RepeatIcon } from "@phosphor-icons/react/dist/csr/Repeat"
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash"
-import { PersonDisc, Segments, useSheetLifetime } from "@/components/list-parts"
+import {
+  DetailActions,
+  PersonDisc,
+  Segments,
+  useSheetLifetime,
+} from "@/components/list-parts"
 import {
   factTerm,
   factValue,
@@ -13,7 +17,6 @@ import {
   fieldHint,
   sheetActions,
   sheetBody,
-  sheetConfirm,
   sheetName,
   sheetOwner,
 } from "@/components/sheet-parts"
@@ -400,7 +403,6 @@ export function DateDetail({
   done: () => void
 }): React.JSX.Element {
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view")
-  const alive = useSheetLifetime()
   const target = { action: "edit" as const, date_id: date.id }
 
   const tagged = date.person_ids
@@ -519,58 +521,27 @@ export function DateDetail({
           )
         }
       />
-      {mode === "delete" ? (
-        <div className={sheetConfirm} role="group" aria-label="Delete date">
-          <p>Delete “{date.title}” for everyone? This cannot be undone.</p>
-          <div className={sheetActions()}>
-            <Button
-              variant="destructive"
-              size="key"
-              disabled={busy}
-              onClick={() => {
-                void save(
-                  { action: "remove", date_id: date.id },
-                  `${date.title} deleted.`
-                ).then((saved) => {
-                  if (saved && alive()) done()
-                })
-              }}
-            >
-              <TrashIcon size={18} aria-hidden="true" />
-              Delete for good
-            </Button>
-            <Button
-              variant="ghost"
-              size="key"
-              disabled={busy}
-              onClick={() => setMode("view")}
-            >
-              Keep it
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <div className={sheetActions({ placement: "end" })}>
-          <Button
-            variant="outline"
-            size="key"
-            disabled={busy}
-            onClick={() => setMode("edit")}
-          >
-            <PencilSimpleIcon size={18} aria-hidden="true" />
-            Edit
-          </Button>
-          <Button
-            variant="destructive"
-            size="key"
-            disabled={busy}
-            onClick={() => setMode("delete")}
-          >
-            <TrashIcon size={18} aria-hidden="true" />
-            Delete
-          </Button>
-        </div>
-      )}
+      <DetailActions
+        busy={busy}
+        confirming={mode === "delete"}
+        setMode={setMode}
+        label="Delete date"
+        question={`Delete “${date.title}” for everyone?`}
+        remove={() =>
+          save({ action: "remove", date_id: date.id }, `${date.title} deleted.`)
+        }
+        done={done}
+      >
+        <Button
+          variant="outline"
+          size="key"
+          disabled={busy}
+          onClick={() => setMode("edit")}
+        >
+          <PencilSimpleIcon size={18} aria-hidden="true" />
+          Edit
+        </Button>
+      </DetailActions>
     </div>
   )
 }

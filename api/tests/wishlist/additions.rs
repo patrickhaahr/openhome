@@ -1,6 +1,5 @@
-use crate::send_request_with_method::send_request_with_method;
-use crate::support::{list, owner, request};
-use crate::test_app_with_db::test_app_with_db;
+use super::list;
+use crate::common::{API_KEY, owner, request, send_request_with_method, test_app_with_db};
 use axum::Router;
 use axum::http::Method;
 use axum::http::StatusCode;
@@ -148,12 +147,10 @@ async fn validates_inputs_and_authentication_before_writes() {
 }
 
 fn configured_app(state: openhome_api::AppState, default: Option<String>) -> Router {
-    let key = openhome_api::auth::ApiKey::new("test-api-key".into());
-    openhome_api::routes::wishlist::router(default)
-        .with_state(state)
-        .layer(axum::middleware::from_fn(move |request, next| {
-            openhome_api::auth::auth_middleware(request, next, key.clone())
-        }))
+    openhome_api::auth::protect(
+        openhome_api::routes::wishlist::router(default).with_state(state),
+        API_KEY,
+    )
 }
 
 #[tokio::test]

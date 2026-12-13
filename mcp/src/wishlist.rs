@@ -1,9 +1,9 @@
 use super::patch::Patch;
 use crate::OpenHomeTools;
+use reqwest::Method;
 use rmcp::schemars;
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +111,10 @@ pub struct UpdateWishlistItemRequest {
     pub priority: Patch<String>,
 }
 
+fn item_path<'id>(owner: &'id str, list: &'id str, item: &'id str) -> [&'id str; 6] {
+    ["household-users", owner, "wishlists", list, "items", item]
+}
+
 #[tool_router(router = wishlist_router, vis = "pub(crate)")]
 impl OpenHomeTools {
     #[tool(
@@ -118,7 +122,7 @@ impl OpenHomeTools {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn wishlists(&self) -> CallToolResult {
-        self.api.get(&["api", "wishlists"]).await
+        self.api.get(&["wishlists"]).await
     }
 
     #[tool(
@@ -134,7 +138,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<WishlistUrlMetadataRequest>,
     ) -> CallToolResult {
         self.api
-            .post(&["api", "wishlist", "url-metadata"], json!(request))
+            .request(Method::POST, &["wishlist", "url-metadata"], &request)
             .await
     }
 
@@ -151,7 +155,9 @@ impl OpenHomeTools {
         &self,
         Parameters(request): Parameters<CreateWishlistRequest>,
     ) -> CallToolResult {
-        self.api.post(&["api", "wishlists"], json!(request)).await
+        self.api
+            .request(Method::POST, &["wishlists"], &request)
+            .await
     }
 
     #[tool(
@@ -168,7 +174,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<AddWishlistItemRequest>,
     ) -> CallToolResult {
         self.api
-            .post(&["api", "wishlist", "items"], json!(request))
+            .request(Method::POST, &["wishlist", "items"], &request)
             .await
     }
 
@@ -180,7 +186,7 @@ impl OpenHomeTools {
         &self,
         Parameters(WishlistItemsRequest { list_id }): Parameters<WishlistItemsRequest>,
     ) -> CallToolResult {
-        self.api.get(&["api", "wishlists", &list_id, "items"]).await
+        self.api.get(&["wishlists", &list_id, "items"]).await
     }
 
     #[tool(
@@ -192,15 +198,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<WishlistItemRequest>,
     ) -> CallToolResult {
         self.api
-            .get(&[
-                "api",
-                "household-users",
-                &request.owner,
-                "wishlists",
-                &request.list,
-                "items",
-                &request.item,
-            ])
+            .get(&item_path(&request.owner, &request.list, &request.item))
             .await
     }
 
@@ -219,18 +217,9 @@ impl OpenHomeTools {
     ) -> CallToolResult {
         self.api
             .request(
-                reqwest::Method::PATCH,
-                &[
-                    "api",
-                    "household-users",
-                    &request.owner_id,
-                    "wishlists",
-                    &request.list_id,
-                    "items",
-                    &request.item_id,
-                ],
-                Some(json!(request)),
-                &[],
+                Method::PATCH,
+                &item_path(&request.owner_id, &request.list_id, &request.item_id),
+                &request,
             )
             .await
     }
@@ -249,20 +238,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<WishlistItemRequest>,
     ) -> CallToolResult {
         self.api
-            .request(
-                reqwest::Method::DELETE,
-                &[
-                    "api",
-                    "household-users",
-                    &request.owner,
-                    "wishlists",
-                    &request.list,
-                    "items",
-                    &request.item,
-                ],
-                None,
-                &[],
-            )
+            .delete(&item_path(&request.owner, &request.list, &request.item))
             .await
     }
 }

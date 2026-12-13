@@ -1,0 +1,194 @@
+use crate::common::{API_KEY, send_request_with_method, test_app_with_db};
+use crate::food_workbook::dataset_v1::first_dataset;
+use crate::food_workbook::{import, importing, nutrition_app};
+use axum::{Router, http::Method, http::StatusCode};
+use openhome_api::AppState;
+use pretty_assertions::assert_eq;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use wiremock::MockServer;
+
+pub(super) struct Api {
+    pub(super) server: MockServer,
+    pub(super) dir: TempDir,
+    pub(super) state: AppState,
+    pub(super) app: Router,
+}
+
+impl Api {
+    pub(super) async fn start() -> Self {
+        let server = MockServer::start().await;
+        let dir = TempDir::new().unwrap();
+        let (_, state) = test_app_with_db().await;
+        let foods = import(&server, &dir, "1", first_dataset()).await;
+        let app = nutrition_app(&dir, foods, state.clone(), None);
+        Self {
+            server,
+            dir,
+            state,
+            app,
+        }
+    }
+
+    pub(super) async fn importing(self) -> Self {
+        let foods = importing(&self.server, &self.dir).await;
+        let app = nutrition_app(&self.dir, foods, self.state.clone(), None);
+        Self { app, ..self }
+    }
+
+    pub(super) async fn send(
+        &self,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        send_request_with_method(self.app.clone(), uri, method, body, Some(API_KEY)).await
+    }
+
+    pub(super) async fn add(&self, body: Value) -> (StatusCode, Value) {
+        self.send(Method::POST, "/api/nutrition/supplements", Some(body))
+            .await
+    }
+
+    pub(super) async fn added(&self, body: Value) -> Value {
+        let (status, added) = self.add(body).await;
+        assert_eq!(status, StatusCode::CREATED, "{added}");
+        assert_eq!(added["replayed"], false);
+        added["supplement"].clone()
+    }
+
+    pub(super) async fn update(&self, id: &Value, body: Value) -> (StatusCode, Value) {
+        self.send(
+            Method::PATCH,
+            &format!("/api/nutrition/supplements/{}", id.as_str().unwrap()),
+            Some(body),
+        )
+        .await
+    }
+
+    pub(super) async fn delete(&self, id: &Value) -> (StatusCode, Value) {
+        self.send(
+            Method::DELETE,
+            &format!("/api/nutrition/supplements/{}", id.as_str().unwrap()),
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn log(&self, body: Value) -> (StatusCode, Value) {
+        self.send(Method::POST, "/api/nutrition/meal-logs", Some(body))
+            .await
+    }
+
+    pub(super) async fn logged(&self, body: Value) -> Value {
+        let (status, logged) = self.log(body).await;
+        assert_eq!(status, StatusCode::CREATED, "{logged}");
+        assert_eq!(logged["replayed"], false);
+        logged["meal_log"].clone()
+    }
+
+    pub(super) async fn update_log(&self, id: &Value, body: Value) -> (StatusCode, Value) {
+        self.send(
+            Method::PATCH,
+            &format!("/api/nutrition/meal-logs/{}", id.as_str().unwrap()),
+            Some(body),
+        )
+        .await
+    }
+
+    pub(super) async fn meal_logs(&self, day: &str) -> Vec<Value> {
+        let (status, body) = self
+            .send(
+                Method::GET,
+                &format!("/api/nutrition/meal-logs?day={day}"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["meal_logs"].as_array().unwrap().clone()
+    }
+
+    pub(super) async fn day(&self, day: &str) -> Value {
+        let (status, body) = self
+            .send(Method::GET, &format!("/api/nutrition/days/{day}"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    pub(super) async fn nutrient(&self, day: &str, key: &str) -> Value {
+        let day = self.day(day).await;
+        day["nutrients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|nutrient| nutrient["key"] == key)
+            .cloned()
+            .unwrap_or_else(|| panic!("{key} is missing from {day}"))
+    }
+
+    pub(super) async fn save_meal(&self, body: Value) -> (StatusCode, Value) {
+        self.send(Method::POST, "/api/nutrition/meals", Some(body))
+            .await
+    }
+
+    pub(super) async fn update_meal(&self, id: &Value, body: Value) -> (StatusCode, Value) {
+        self.send(
+            Method::PATCH,
+            &format!("/api/nutrition/meals/{}", id.as_str().unwrap()),
+            Some(body),
+        )
+        .await
+    }
+
+    pub(super) async fn delete_meal(&self, id: &Value) -> StatusCode {
+        self.send(
+            Method::DELETE,
+            &format!("/api/nutrition/meals/{}", id.as_str().unwrap()),
+            None,
+        )
+        .await
+        .0
+    }
+
+    pub(super) async fn supplements(&self) -> Vec<Value> {
+        let (status, body) = self
+            .send(Method::GET, "/api/nutrition/supplements", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["supplements"].as_array().unwrap().clone()
+    }
+}
+
+pub(super) fn fish_oil(request_id: &str) -> Value {
+    json!({
+        "name": "  Omega-3   fish oil ",
+        "dose_unit": "capsule",
+        "amounts": [
+            {"key": "epa", "value": 180, "unit": "mg"},
+            {"key": "dha", "value": 120, "unit": "mg"},
+            {"key": "vitamin_d", "value": 5, "unit": "µg"},
+            {"key": "energy_kcal", "value": 9, "unit": "kcal"},
+            {"key": "fat", "value": 1, "unit": "g"},
+        ],
+        "request_id": request_id,
+    })
+}
+
+pub(super) fn creatine(request_id: &str) -> Value {
+    json!({
+        "name": "Creatine",
+        "dose_unit": "scoop",
+        "compounds": [{"name": "Creatine  monohydrate", "value": 3, "unit": "g"}],
+        "request_id": request_id,
+    })
+}
+
+pub(super) fn breakfast(request_id: &str, doses: &Value) -> Value {
+    json!({
+        "eaten_at": "2026-10-29T08:15:00+01:00",
+        "portions": [{"food_id": 907, "grams": 200}],
+        "supplement_doses": doses,
+        "request_id": request_id,
+    })
+}

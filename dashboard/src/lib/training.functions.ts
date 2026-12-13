@@ -1,12 +1,12 @@
 import { createServerFn } from "@tanstack/react-start"
 import { setResponseHeader } from "@tanstack/react-start/server"
 import { z } from "zod"
+import { copenhagenDay } from "./calendar"
 import {
   trainingSearch,
   type TrainingSearch,
   type TrainingState,
 } from "./training"
-import { trainingDayOn } from "./workout"
 
 export const getTraining = createServerFn({ method: "GET" })
   .validator(trainingSearch)
@@ -43,7 +43,7 @@ export async function loadTraining(
   } catch {
     const failure = { state: "unavailable", reason: "unreachable" } as const
 
-    const today = trainingDayOn(new Date())
+    const today = copenhagenDay(new Date())
 
     return {
       day: search.day ?? today,

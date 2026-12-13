@@ -1,5 +1,6 @@
 import { z } from "zod"
-import { binderEntry, binderFailureMessage, type BinderFailure } from "./binder"
+import type { ResourceFailure, SaveResult } from "./connection"
+import { binderEntry, binderFailureMessage } from "./binder"
 
 export const maxQuantity = 4294967295
 
@@ -21,15 +22,9 @@ export const binderCommand = z.discriminatedUnion("action", [
 
 export type BinderCommand = z.infer<typeof binderCommand>
 
-export type BinderWriteFailure =
-  | BinderFailure
-  | "invalid"
-  | "conflict"
-  | "not-found"
+export type BinderWriteFailure = ResourceFailure
 
-export type BinderMutation =
-  | { state: "saved" }
-  | { state: "failed"; reason: BinderWriteFailure }
+export type BinderMutation = SaveResult<BinderWriteFailure>
 
 export const binderWriteMessage: Record<BinderWriteFailure, string> = {
   ...binderFailureMessage,

@@ -30,7 +30,7 @@ Otherwise it reads the 90-day file and upserts every day it holds, so a working 
 service missed, such as an outage or a restart after one, is filled by the next pass, for
 any gap under 90 days. The ticket's "fetches the ECB reference-rate file and stores that
 day's USD and DKK rates" still holds: each pass stores the current day among the days it
-reads. A pass runs at startup and every 24 hours, like the feed scheduler, and after 15
+reads. A pass runs at startup and every 24 hours, and after 15
 minutes when it failed. A pass writes all its days in one transaction, so a failed pass
 writes nothing and the previous rates stay in use. A day's row is replaced by a later read of
 the same date. After one backfill the earliest stored day is 1999-01-04, so the history file

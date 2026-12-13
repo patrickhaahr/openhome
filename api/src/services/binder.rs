@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::card_value::{BinderValue, Unpriced, Valuation};
 use super::cards::{self, Card, CardId, CardsError};
 use super::optcg::Optcg;
-use super::patch::Patch;
+use super::request::{Patch, parse_request_id, text};
 use super::training::CalendarDay;
 use super::wishlist::HouseholdUser;
 
@@ -102,16 +102,6 @@ struct Checked {
     request_id: String,
 }
 
-fn text(value: &str, field: &str, max: usize) -> Result<String> {
-    let value = value.trim();
-    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
-        return Err(BinderError::Validation(format!(
-            "{field} must contain 1-{max} characters without control characters"
-        )));
-    }
-    Ok(value.to_owned())
-}
-
 impl Checked {
     fn parse(request: AddEntry) -> Result<Self> {
         Ok(Self {
@@ -121,9 +111,9 @@ impl Checked {
             language: request.language.unwrap_or_default(),
             note: request
                 .note
-                .map(|note| text(&note, "note", 500))
+                .map(|note| text(&note, "note", 500).map_err(BinderError::Validation))
                 .transpose()?,
-            request_id: text(&request.request_id, "request_id", 128)?,
+            request_id: parse_request_id(&request.request_id).map_err(BinderError::Validation)?,
         })
     }
 }
@@ -396,29 +386,25 @@ pub struct EditEntry {
     pub note: Patch<String>,
 }
 
-fn required<T>(patch: Patch<T>, field: &str) -> Result<Option<T>> {
-    match patch {
-        Patch::Missing => Ok(None),
-        Patch::Value(Some(value)) => Ok(Some(value)),
-        Patch::Value(None) => Err(BinderError::Validation(format!("{field} cannot be null"))),
-    }
-}
-
 pub async fn edit_entry(
     db: &SqlitePool,
     owner_id: &str,
     id: &str,
     request: EditEntry,
 ) -> Result<BinderEntry> {
-    let quantity = required(request.quantity, "quantity")?
+    let quantity = request
+        .quantity
+        .non_null("quantity", BinderError::Validation)?
         .map(Quantity::parse)
         .transpose()?
         .map(Quantity::get);
-    let language = required(request.language, "language")?;
-    let (note_given, note) = match request.note {
-        Patch::Missing => (false, None),
-        Patch::Value(note) => (true, note.map(|note| text(&note, "note", 500)).transpose()?),
-    };
+    let language = request
+        .language
+        .non_null("language", BinderError::Validation)?;
+    let (note_given, note) = request.note.into_parts();
+    let note = note
+        .map(|value| text(&value, "note", 500).map_err(BinderError::Validation))
+        .transpose()?;
     let updated = sqlx::query_scalar!(
         r#"UPDATE binder_entries
            SET quantity = COALESCE(?, quantity), language = COALESCE(?, language),

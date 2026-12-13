@@ -1,5 +1,5 @@
-use crate::send_request_with_method::send_request_with_method;
-use crate::support::{Nutrition, at, breakfast, synthetic, with_photo};
+use super::support::{Nutrition, at, breakfast, synthetic, with_photo};
+use crate::common::send_request_with_method;
 use axum::{http::Method, http::StatusCode};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};

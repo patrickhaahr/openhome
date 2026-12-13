@@ -1,7 +1,5 @@
-use std::sync::Arc;
-
 use openhome_api::{
-    AppState, DockerCache, auth, routes,
+    AppState, auth, routes,
     services::{
         exchange_rates,
         map::MapOrigin,
@@ -42,16 +40,7 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     noop_push::initialize(&noop_db).await?;
     seed_training(&noop_db).await?;
-    let state = AppState {
-        db,
-        noop_db,
-        adguard_service: None,
-        docker_service: None,
-        ir_service: None,
-        switchbot_service: None,
-        docker_cache: Arc::new(tokio::sync::Mutex::new(DockerCache::default())),
-    };
-    let key = auth::ApiKey::new("synthetic-dashboard-api-key".to_string());
+    let state = AppState { db, noop_db };
     let demo_origin = MapOrigin::parse(None, None, Some("true"))?;
     let endpoint =
         match ProviderEndpoint::parse(std::env::var("OPENROUTESERVICE_URL").ok().as_deref())? {
@@ -65,27 +54,26 @@ async fn main() -> anyhow::Result<()> {
         openhome_api::services::backlight::BacklightService::new(state.db.clone(), None, None)
             .await?;
     let (meal_photos, _meal_photo_dir) = foods::photo_store()?;
-    let app = routes::health::router()
-        .merge(routes::wishlist::router(None))
-        .merge(routes::watchlist::router(Some(tmdb)))
-        .merge(routes::cards::router(optcg.clone()))
-        .merge(routes::binder::router(optcg))
-        .merge(routes::important_dates::router())
-        .merge(routes::backlight::router(backlight))
-        .merge(routes::map::router(demo_origin))
-        .merge(routes::route_loop::router(planner))
-        .merge(routes::photos::router(None))
-        .merge(routes::fitness::router())
-        .merge(routes::training::router())
-        .merge(routes::nutrition::router(
-            foods::synthetic_foods(foods::FoodState::from_args()).await?,
-            meal_photos,
-            providers::synthetic_open_food_facts().await?,
-        ))
-        .with_state(state)
-        .layer(axum::middleware::from_fn(move |request, next| {
-            auth::auth_middleware(request, next, key.clone())
-        }));
+    let app = auth::protect(
+        routes::health::router()
+            .merge(routes::wishlist::router(None))
+            .merge(routes::watchlist::router(Some(tmdb)))
+            .merge(routes::cards::router(optcg.clone()))
+            .merge(routes::binder::router(optcg))
+            .merge(routes::important_dates::router())
+            .merge(routes::backlight::router(backlight))
+            .merge(routes::map::router(demo_origin))
+            .merge(routes::route_loop::router(planner))
+            .merge(routes::photos::router(None))
+            .merge(routes::fitness_and_training())
+            .merge(routes::nutrition::router(
+                foods::synthetic_foods(foods::FoodState::from_args()).await?,
+                meal_photos,
+                providers::synthetic_open_food_facts().await?,
+            ))
+            .with_state(state),
+        "synthetic-dashboard-api-key",
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     println!("http://{}", listener.local_addr()?);
     axum::serve(listener, app).await?;

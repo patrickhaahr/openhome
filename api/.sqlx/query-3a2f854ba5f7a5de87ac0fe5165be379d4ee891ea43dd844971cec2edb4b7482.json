@@ -1,0 +1,44 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT CAST(id AS INTEGER) AS id, CAST(date AS TEXT) AS date, name, notes, client_revision\n        FROM workouts\n        WHERE ($1 IS NULL OR date >= $1)\n          AND ($2 IS NULL OR date <= $2)\n        ORDER BY date DESC, id DESC\n        LIMIT $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "date",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "name",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "notes",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "client_revision",
+        "ordinal": 4,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "3a2f854ba5f7a5de87ac0fe5165be379d4ee891ea43dd844971cec2edb4b7482"
+}

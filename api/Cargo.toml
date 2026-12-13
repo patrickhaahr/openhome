@@ -5,28 +5,24 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.100"
-axum = { version = "0.8.8", features = ["macros", "multipart"] }
+axum = { version = "0.8.8", features = ["multipart"] }
 base64 = "0.22"
-bollard = { version = "0.20.0", features = ["chrono"] }
+bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 dotenvy = "0.15.7"
-http = "1.4.0"
 reqwest = { version = "0.13.1", features = ["form", "json"] }
-serde = "1.0.228"
+serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["raw_value"] }
-sqlx = { version = "0.8.6", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
-feed-rs = "0.3"
-# Strict reads of the ECB reference-rate file; already in the build through feed-rs.
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 quick-xml = "0.42"
 futures-util = "0.3"
 url = "2.5"
 uuid = { version = "1", features = ["v4", "serde"] }
 subtle = "2.6.1"
 thiserror = "2.0.17"
-tokio = { version = "1.49.0", features = ["full"] }
-tower = "0.5.3"
-tower-http = { version = "0.6.8", features = ["cors", "trace"] }
+tokio = { version = "1.49.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.6.8", features = ["compression-gzip", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 flate2 = "1.1.10"
@@ -42,17 +38,14 @@ libavif-sys = { version = "0.17", default-features = false, features = ["codec-a
 moxcms = "0.8"
 
 [dev-dependencies]
-axum = { version = "0.8.8", features = ["macros"] }
-hyper = "1.8.1"
+http = "1.4.0"
+tower = "0.5.3"
 libavif = { version = "0.14", default-features = false, features = ["codec-aom"] }
 pretty_assertions = "1"
 rust_xlsxwriter = "0.102.0"
-serde = "1.0.228"
-serde_json = "1.0.149"
 tempfile = "3.27.0"
 # Paused time drives the delivery RetryClock test; dev builds only.
-tokio = { version = "1.49.0", features = ["full", "test-util"] }
-tower = "0.5.3"
+tokio = { version = "1.49.0", features = ["test-util"] }
 wiremock = "0.6"
 
 # Keep dev builds lean: full DWARF for every dependency bloats target/debug
@@ -81,8 +74,6 @@ redundant_clone = "deny"
 needless_collect = "warn"
 dbg_macro = "warn"
 todo = "warn"
-# serde/sqlx tri-state: absent vs explicit null vs value is the PATCH contract
-option_option = "allow"
 # long SQL assemblies and integration-test scenarios stay one unit
 too_many_lines = "allow"
 # domain names end in _id; test fixtures carry full-precision floats

@@ -1,4 +1,5 @@
 import "@tanstack/react-start/server-only"
+import { copenhagenDay } from "./calendar"
 import {
   combinedProgress,
   periodBounds,
@@ -6,7 +7,7 @@ import {
   type ProgressSearch,
   type ProgressState,
 } from "./exercise-progress"
-import { exercise, trainingDayOn } from "./workout"
+import { exercise } from "./workout"
 import { read } from "./workout.server"
 
 export async function readProgress(
@@ -20,14 +21,13 @@ export async function readProgress(
       ? undefined
       : await read("/api/exercises", exercise.array())
 
-  if (library !== undefined && library.state !== "read")
-    return { state: "unavailable", reason: library.reason }
+  if (library?.state === "unavailable") return library
 
   const known = new Set(library?.data.map((entry) => entry.id))
 
   const compared = requested.filter((id) => known.has(id))
 
-  const bounds = periodBounds({ period, today: trainingDayOn(new Date()) })
+  const bounds = periodBounds({ period, today: copenhagenDay(new Date()) })
 
   const query: ProgressQuery =
     compared.length === 0
@@ -40,8 +40,7 @@ export async function readProgress(
     query
   )
 
-  if (progress.state !== "read")
-    return { state: "unavailable", reason: progress.reason }
+  if (progress.state === "unavailable") return progress
 
   return {
     state: "available",

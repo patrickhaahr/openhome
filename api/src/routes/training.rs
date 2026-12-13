@@ -1,21 +1,29 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
+    http::header,
+    response::IntoResponse,
     routing::get,
 };
+use bytes::BufMut;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use crate::error::{AppError, Result};
 use crate::services::training::{
-    self, CalendarDay, ExerciseHistory, Metric, MetricTrend, NoopWorkoutDetail, RecentSleepNights,
-    RecoveryDay, TrainingContext, WorkoutsOnDay,
+    self, CalendarDay, ExerciseHistory, Metric, MetricTrend, NoopLogEntry, NoopWorkoutDetail,
+    RecentSleepNights, RecoveryDay, RecoveryPoint, WorkoutsOnDay, context::MAX_RESPONSE_BYTES,
 };
 
 pub fn router() -> Router<crate::AppState> {
     Router::new()
         .route("/api/training/days/{day}/recovery", get(recovery_day))
+        .route(
+            "/api/training/recovery/{from_day}/{to_day}",
+            get(recovery_range),
+        )
         .route("/api/training/days/{day}/workouts", get(workouts_on_day))
+        .route("/api/training/noop-workouts", get(noop_workout_log))
         .route(
             "/api/training/noop-workouts/{source}/{start}",
             get(noop_workout_detail),
@@ -45,11 +53,21 @@ pub fn router() -> Router<crate::AppState> {
 async fn training_context(
     State(state): State<crate::AppState>,
     Path((from_day, to_day)): Path<(String, String)>,
-) -> Result<Json<TrainingContext>> {
+) -> Result<impl IntoResponse> {
     let (from_day, to_day) = parse_range("Training Context", &from_day, &to_day)?;
-    Ok(Json(
-        training::training_context(&state.db, &state.noop_db, from_day, to_day).await?,
-    ))
+    let context = training::training_context(&state.db, &state.noop_db, from_day, to_day).await?;
+    let mut body = Vec::new();
+    let writer = (&mut body).limit(MAX_RESPONSE_BYTES).writer();
+    match serde_json::to_writer(writer, &context) {
+        Ok(()) => Ok(([(header::CONTENT_TYPE, "application/json")], body)),
+        Err(err) if err.io_error_kind() == Some(std::io::ErrorKind::WriteZero) => {
+            Err(AppError::Unprocessable(format!(
+                "The Training Context from {from_day} to {to_day} is larger than \
+                 {MAX_RESPONSE_BYTES} bytes; refusing to return a truncated block"
+            )))
+        }
+        Err(err) => Err(anyhow::Error::from(err).into()),
+    }
 }
 
 async fn metric_trend(
@@ -83,6 +101,16 @@ async fn recent_sleep_nights(
     ))
 }
 
+async fn recovery_range(
+    State(state): State<crate::AppState>,
+    Path((from, to)): Path<(String, String)>,
+) -> Result<Json<Vec<RecoveryPoint>>> {
+    let (from, to) = parse_range("Recovery", &from, &to)?;
+    Ok(Json(
+        training::recovery_range(&state.noop_db, from, to).await?,
+    ))
+}
+
 async fn recovery_day(
     State(state): State<crate::AppState>,
     Path(day): Path<String>,
@@ -98,6 +126,22 @@ async fn workouts_on_day(
     let day = parse_day(&day)?;
     Ok(Json(
         training::workouts_on_day(&state.db, &state.noop_db, day).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    from: String,
+    to: String,
+}
+
+async fn noop_workout_log(
+    State(state): State<crate::AppState>,
+    Query(query): Query<LogQuery>,
+) -> Result<Json<Vec<NoopLogEntry>>> {
+    let (from, to) = parse_range("NOOP Workout log", &query.from, &query.to)?;
+    Ok(Json(
+        training::noop_workout_log(&state.db, &state.noop_db, from, to).await?,
     ))
 }
 

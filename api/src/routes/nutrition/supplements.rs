@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::routes::creation_response;
 use crate::services::nutrition::supplements;
 use crate::services::nutrition::supplements::{
     AddSupplement, Added, EditSupplement, Supplement, SupplementError, Supplements,
@@ -24,12 +25,7 @@ pub(super) async fn add_supplement(
     request: Result<Json<AddSupplement>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Added>), SupplementError> {
     let added = supplements::add_supplement(&state.db, supplement_body(request)?).await?;
-    let status = if added.replayed {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
-    };
-    Ok((status, Json(added)))
+    Ok(creation_response(added.replayed, added))
 }
 
 pub(super) async fn update_supplement(

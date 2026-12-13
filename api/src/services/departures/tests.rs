@@ -46,25 +46,6 @@ fn evening_rows() -> Value {
     ])
 }
 
-fn board_at(offsets_minutes: &[i64]) -> Board {
-    Board {
-        stop: Stop {
-            id: STOP,
-            name: None,
-        },
-        fetched_at: now(),
-        departures: offsets_minutes
-            .iter()
-            .map(|minutes| Departure {
-                line: "34".to_owned(),
-                destination: "Vestamager".to_owned(),
-                planned_at: now() + chrono::Duration::minutes(*minutes),
-                expected_at: now() + chrono::Duration::minutes(*minutes),
-            })
-            .collect(),
-    }
-}
-
 fn service(server: &MockServer) -> DeparturesService {
     DeparturesService::configure(Some(&server.uri()), Some("1000"))
         .unwrap()
@@ -91,41 +72,42 @@ fn unavailable() -> Value {
     json!({ "state": "unavailable", "reason": "provider-unavailable" })
 }
 
-#[test]
-fn refresh_waits_until_the_last_departure_leaves_clamped_to_ten_and_sixty_minutes() {
-    let cases: [(&[i64], i64); 8] = [
+#[tokio::test]
+async fn refresh_waits_until_the_last_departure_leaves_clamped_to_ten_and_sixty_minutes() {
+    let server = MockServer::start().await;
+    let cases: [(&[i64], i64); 9] = [
         (&[2, 4, 6, 8, 10], 10),
         (&[10, 20, 30, 40, 50], 50),
         (&[30, 90, 150, 200, 300], 60),
         (&[5, 400], 60),
         (&[5], 10),
         (&[40], 40),
+        (&[5, 20, 40], 40),
         (&[], 60),
         (&[3, 5, 7, 9, 12], 12),
     ];
     for (offsets, expected) in cases {
-        assert_eq!(
-            RefreshSchedule::after_fetch(Ok(&board_at(offsets)), now()),
-            RefreshSchedule::Scheduled {
-                at: now() + minutes(expected)
-            },
-            "{offsets:?}"
-        );
+        let rows: Vec<_> = offsets
+            .iter()
+            .map(|offset| {
+                let time = (now() + minutes(*offset))
+                    .with_timezone(&chrono_tz::Europe::Copenhagen)
+                    .format("%Y-%m-%dT%H:%M:%S")
+                    .to_string();
+                row("34", "Vestamager", &time, &time)
+            })
+            .collect();
+        serve(&server, ResponseTemplate::new(200).set_body_json(rows)).await;
+        let service = service(&server);
+        let due = now() + minutes(expected);
+        service.read_at(None, now()).await;
+        service
+            .read_at(None, due - chrono::Duration::seconds(1))
+            .await;
+        assert_eq!(request_count(&server).await, 1, "{offsets:?}");
+        service.read_at(None, due).await;
+        assert_eq!(request_count(&server).await, 2, "{offsets:?}");
     }
-}
-
-#[test]
-fn refresh_after_a_failure_backs_off_five_minutes_and_is_due_exactly_then() {
-    let schedule = RefreshSchedule::after_fetch(Err(()), now());
-    assert_eq!(
-        schedule,
-        RefreshSchedule::Backoff {
-            until: now() + minutes(5)
-        }
-    );
-    assert!(!schedule.is_due(now() + minutes(5) - chrono::Duration::seconds(1)));
-    assert!(schedule.is_due(now() + minutes(5)));
-    assert!(RefreshSchedule::Unattempted.is_due(now()));
 }
 
 #[test]
@@ -301,22 +283,6 @@ async fn serves_one_fetch_filtered_to_upcoming_departures_soonest_first() {
 }
 
 #[tokio::test]
-async fn refetches_when_the_last_departure_leaves() {
-    let server = MockServer::start().await;
-    serve(
-        &server,
-        ResponseTemplate::new(200).set_body_json(evening_rows()),
-    )
-    .await;
-    let service = service(&server);
-    service.read_at(None, now()).await;
-    service.read_at(None, now() + minutes(39)).await;
-    assert_eq!(request_count(&server).await, 1);
-    service.read_at(None, now() + minutes(40)).await;
-    assert_eq!(request_count(&server).await, 2);
-}
-
-#[tokio::test]
 async fn no_content_is_an_empty_board_without_a_stop_name() {
     let server = MockServer::start().await;
     serve(&server, ResponseTemplate::new(204)).await;
@@ -363,7 +329,9 @@ async fn a_failed_refresh_with_nothing_upcoming_is_unavailable_and_backs_off_fiv
     let failed = service.read_at(None, now() + minutes(15)).await;
     assert_eq!(serde_json::to_value(failed).unwrap(), unavailable());
     assert_eq!(request_count(&server).await, 1);
-    let held = service.read_at(None, now() + minutes(19)).await;
+    let held = service
+        .read_at(None, now() + minutes(20) - chrono::Duration::seconds(1))
+        .await;
     assert_eq!(serde_json::to_value(held).unwrap(), unavailable());
     assert_eq!(request_count(&server).await, 1);
 

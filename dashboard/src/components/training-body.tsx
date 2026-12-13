@@ -9,6 +9,7 @@ import { type Band } from "@/lib/recovery-score"
 import {
   type MetricTrend,
   type RecoveryDay,
+  type RecoveryPoint,
   type TrainingRead,
   type TrainingState,
 } from "@/lib/training"
@@ -24,7 +25,7 @@ export function Body({
   readonly trends: TrainingState["trends"]
   readonly missing: string
 }): React.JSX.Element {
-  const weekly = (pick: (day: RecoveryDay) => number | null) =>
+  const weekly = (pick: (day: RecoveryPoint) => number | null) =>
     week
       .filter((entry) => entry.day <= data.day)
       .map((entry) => ({

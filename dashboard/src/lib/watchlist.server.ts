@@ -1,6 +1,11 @@
 import "@tanstack/react-start/server-only"
 import { z } from "zod"
-import { requestOpenHome } from "./openhome.server"
+import {
+  createReader,
+  resourceFailure,
+  saveChange,
+  type Change,
+} from "./openhome.server"
 import { householdUser } from "./wishlist"
 import {
   watchlistEntry,
@@ -14,40 +19,10 @@ import {
 } from "./watchlist"
 
 function reason(status: number): WatchlistFailure {
-  if (status === 400 || status === 422) return "invalid"
-
-  if (status === 404) return "not-found"
-
-  if (status === 503) return "tmdb-unavailable"
-
-  if (status === 409) return "conflict"
-
-  return "unavailable"
+  return status === 503 ? "tmdb-unavailable" : resourceFailure(status)
 }
 
-async function read<T>(
-  path: `/api/${string}`,
-  schema: z.ZodType<T>
-): Promise<
-  | { state: "read"; data: T }
-  | { state: "unavailable"; reason: WatchlistFailure }
-> {
-  const result = await requestOpenHome({ path, method: "GET", timeoutMs: 5000 })
-
-  if (result.state !== "received")
-    return { state: "unavailable", reason: result.state }
-
-  if (!result.response.ok)
-    return { state: "unavailable", reason: reason(result.response.status) }
-
-  try {
-    const parsed = schema.safeParse(await result.response.json())
-
-    if (parsed.success) return { state: "read", data: parsed.data }
-  } catch {}
-
-  return { state: "unavailable", reason: "unavailable" }
-}
+const read = createReader(reason)
 
 export async function readWatchlists(): Promise<WatchlistState> {
   const [owners, entries] = await Promise.all([
@@ -55,9 +30,9 @@ export async function readWatchlists(): Promise<WatchlistState> {
     read("/api/watchlist/entries", watchlistEntry.array()),
   ])
 
-  if (owners.state !== "read") return owners
+  if (owners.state !== "available") return owners
 
-  if (entries.state !== "read") return entries
+  if (entries.state !== "available") return entries
 
   return { state: "available", owners: owners.data, entries: entries.data }
 }
@@ -68,13 +43,14 @@ export async function writeWatchlist(
   const path =
     `/api/household-users/${command.owner_id}/watchlist/entries/${command.action === "add" ? "" : command.entry_id}` as const
 
-  let request: Omit<Parameters<typeof requestOpenHome>[0], "timeoutMs">
+  let request: Change
 
   switch (command.action) {
     case "add":
       request = {
         path: "/api/watchlist/entries",
         method: "POST",
+        schema: z.object({ entry: watchlistEntry, replayed: z.boolean() }),
         json: {
           owner_id: command.owner_id,
           kind: command.kind,
@@ -88,6 +64,7 @@ export async function writeWatchlist(
       request = {
         path,
         method: "PATCH",
+        schema: watchlistEntry,
         json: {
           status: command.status,
           date_added: command.date_added,
@@ -100,6 +77,7 @@ export async function writeWatchlist(
         path: `${path}/metadata`,
         method: "POST",
         json: { tmdb_id: command.tmdb_id },
+        schema: watchlistEntry,
       }
       break
     case "remove":
@@ -107,51 +85,19 @@ export async function writeWatchlist(
       break
   }
 
-  const result = await requestOpenHome({ ...request, timeoutMs: 5000 })
-
-  if (result.state !== "received")
-    return { state: "failed", reason: result.state }
-
-  if (!result.response.ok)
-    return { state: "failed", reason: reason(result.response.status) }
-
-  if (command.action === "remove")
-    return result.response.status === 204
-      ? { state: "saved" }
-      : { state: "failed", reason: "unavailable" }
-
-  try {
-    const body: unknown = await result.response.json()
-
-    const schema =
-      command.action === "add"
-        ? z.object({ entry: watchlistEntry, replayed: z.boolean() })
-        : watchlistEntry
-
-    if (schema.safeParse(body).success) return { state: "saved" }
-  } catch {}
-
-  return { state: "failed", reason: "unavailable" }
+  return saveChange(request, reason)
 }
 
 export async function searchWatchlistMedia(
   input: z.infer<typeof mediaSearch>
 ): Promise<MediaSearchResult> {
-  const result = await requestOpenHome({
-    path: "/api/watchlist/search",
-    method: "GET",
-    query: input,
-    timeoutMs: 5000,
-  })
+  const result = await read(
+    "/api/watchlist/search",
+    mediaMetadata.array(),
+    input
+  )
 
-  if (result.state !== "received" || !result.response.ok)
-    return { state: "unavailable" }
-
-  try {
-    const parsed = mediaMetadata.array().safeParse(await result.response.json())
-
-    if (parsed.success) return { state: "available", results: parsed.data }
-  } catch {}
-
-  return { state: "unavailable" }
+  return result.state === "available"
+    ? { state: "available", results: result.data }
+    : { state: "unavailable" }
 }

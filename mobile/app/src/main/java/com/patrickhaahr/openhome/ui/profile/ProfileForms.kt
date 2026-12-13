@@ -1,6 +1,5 @@
 package com.patrickhaahr.openhome.ui.profile
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,25 +32,22 @@ import com.patrickhaahr.openhome.fitness.ProfileDraft
 import com.patrickhaahr.openhome.fitness.ProfileRecords
 import com.patrickhaahr.openhome.fitness.ProfileSave
 import com.patrickhaahr.openhome.fitness.latestBirthDate
+import com.patrickhaahr.openhome.ui.DateField
 import com.patrickhaahr.openhome.ui.DayPicker
-import com.patrickhaahr.openhome.ui.FieldShape
 import com.patrickhaahr.openhome.ui.FormField
 import com.patrickhaahr.openhome.ui.ProblemText
 import com.patrickhaahr.openhome.ui.ScreenHeader
 import com.patrickhaahr.openhome.ui.ScreenMargin
-import com.patrickhaahr.openhome.ui.SlabShape
-import com.patrickhaahr.openhome.ui.Spoken
 import com.patrickhaahr.openhome.ui.appViewModel
+import com.patrickhaahr.openhome.ui.design.ActionButton
+import com.patrickhaahr.openhome.ui.design.Choice
 import com.patrickhaahr.openhome.ui.design.Glyph
-import com.patrickhaahr.openhome.ui.design.GlyphIcon
 import com.patrickhaahr.openhome.ui.design.GlyphKey
 import com.patrickhaahr.openhome.ui.design.KeyTone
-import com.patrickhaahr.openhome.ui.design.SlabKey
-import com.patrickhaahr.openhome.ui.design.key
 import com.patrickhaahr.openhome.ui.formatDay
 import com.patrickhaahr.openhome.ui.formatKilograms
 import com.patrickhaahr.openhome.ui.plainNumber
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
 import com.patrickhaahr.openhome.ui.theme.Type
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
@@ -154,15 +150,16 @@ private fun ProfileForm(initial: Profile, problems: ProfileProblems, onSave: (Pr
     var choosingBirthDate by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
-        ScreenHeader(title = "Edit Profile", glyph = Glyph.Pencil)
+        ScreenHeader(title = "Edit Profile")
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenMargin),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenMargin).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             FormField(
                 value = height,
                 onValueChange = { height = it },
                 label = "Height in cm (optional)",
+                caption = "Height (optional)",
                 glyph = Glyph.Ruler,
                 unit = "cm",
                 problem = problems.height,
@@ -179,19 +176,20 @@ private fun ProfileForm(initial: Profile, problems: ProfileProblems, onSave: (Pr
                 value = maxHeartRate,
                 onValueChange = { maxHeartRate = it },
                 label = "Max Heart Rate in bpm (optional)",
+                caption = "Max Heart Rate (optional)",
                 glyph = Glyph.Heart,
                 unit = "bpm",
                 problem = problems.maxHeartRate,
                 keyboardType = KeyboardType.Number,
             )
             problems.general?.let { ProblemText(it) }
-            SlabKey(
+            ActionButton(
                 Glyph.Check,
                 "Save Profile",
                 { onSave(ProfileDraft(height, sex, birthDate, maxHeartRate)) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spoken(SAVED_FIRST)
+            Text(SAVED_FIRST, style = Type.Caption, color = Palette.Muted)
         }
     }
     if (choosingBirthDate) {
@@ -208,62 +206,31 @@ private fun ProfileForm(initial: Profile, problems: ProfileProblems, onSave: (Pr
 @Composable
 private fun SexField(selected: String?, stored: String?, onSelect: (String?) -> Unit) {
     val choices = (PROFILE_SEXES + listOfNotNull(stored)).distinct()
-    Spoken("Sex (optional)")
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Text("Sex (optional)", style = Type.Label, color = Palette.Muted)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         choices.forEach { sex ->
-            val label = sex.replaceFirstChar(Char::uppercase)
-            val tone = if (selected == sex) KeyTone.Lamp else KeyTone.Slab
-            val toggle = { onSelect(sex.takeUnless { it == selected }) }
-            when (sex) {
-                "male", "female" ->
-                    GlyphKey(
-                        if (sex == "male") Glyph.Male else Glyph.Female,
-                        label,
-                        toggle,
-                        modifier = Modifier.weight(1f),
-                        tone = tone,
-                        size = 88.dp,
-                        glyphSize = 36.dp,
-                        shape = SlabShape,
-                    )
-                else ->
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .height(88.dp)
-                            .key(label, toggle, shape = SlabShape)
-                            .background(tone.fill, SlabShape)
-                            .padding(16.dp),
-                    ) { Text(label, style = Type.Name, color = tone.ink) }
-            }
+            Choice(
+                label = sex.replaceFirstChar(Char::uppercase),
+                checked = selected == sex,
+                onClick = { onSelect(sex.takeUnless { it == selected }) },
+                modifier = Modifier.weight(1f),
+                glyph = when (sex) {
+                    "male" -> Glyph.Male
+                    "female" -> Glyph.Female
+                    else -> null
+                },
+            )
         }
     }
 }
 
 @Composable
 private fun BirthDateField(date: String?, problem: String?, onChoose: () -> Unit, onClear: () -> Unit) {
-    Spoken("Birth date (optional)")
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        DateKey(date, date?.let(::formatDay) ?: "Choose birth date", Glyph.Cake, onChoose, Modifier.weight(1f))
-        if (date != null) GlyphKey(Glyph.Close, "Clear birth date", onClear, tone = KeyTone.Quiet)
+        DateField(date, onChoose, Modifier.weight(1f), label = "Birth date (optional)")
+        if (date != null) GlyphKey(Glyph.Close, "Clear birth date", onClear, tone = KeyTone.Quiet, size = 48.dp)
     }
     problem?.let { ProblemText(it) }
-}
-
-@Composable
-private fun DateKey(date: String?, description: String, glyph: Glyph, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .height(72.dp)
-            .key(description, onClick, shape = FieldShape, depth = 0.98f)
-            .background(Lit.Slab, FieldShape)
-            .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        GlyphIcon(glyph, tint = Lit.Lamp, size = 26.dp)
-        Text(date?.let(::formatDay) ?: "–", style = Type.Name, color = if (date == null) Lit.Faint else Lit.Ink)
-    }
 }
 
 @Composable
@@ -275,13 +242,12 @@ fun RecordBodyWeightRoute(onSaved: () -> Unit) {
     var choosingDate by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
-        ScreenHeader(title = "Record Body Weight", glyph = Glyph.Scale)
+        ScreenHeader(title = "Record Body Weight")
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenMargin),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenMargin).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Spoken("Date")
-            DateKey(date, formatDay(date), Glyph.Calendar, { choosingDate = true }, Modifier.fillMaxWidth())
+            DateField(date, { choosingDate = true }, Modifier.fillMaxWidth())
             problems.date?.let { ProblemText(it) }
             FormField(
                 value = weight,
@@ -293,13 +259,13 @@ fun RecordBodyWeightRoute(onSaved: () -> Unit) {
                 keyboardType = KeyboardType.Decimal,
             )
             problems.general?.let { ProblemText(it) }
-            SlabKey(
+            ActionButton(
                 Glyph.Check,
                 "Save Body Weight",
                 { viewModel.recordBodyWeight(LocalDate.parse(date), weight, onSaved) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spoken(SAVED_FIRST)
+            Text(SAVED_FIRST, style = Type.Caption, color = Palette.Muted)
         }
     }
     if (choosingDate) {

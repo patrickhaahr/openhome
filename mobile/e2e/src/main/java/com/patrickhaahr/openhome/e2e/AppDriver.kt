@@ -24,8 +24,7 @@ private const val END_OF_LIST_PASSES = 3
 private const val SYNC_TIMEOUT_MS = 90_000L
 private const val SCROLL_ATTEMPTS = 8
 internal const val POLL_MS = 500L
-private const val SWIPE_STEPS = 20
-private const val SWIPE_MARGIN_DP = 8
+private const val SWIPE_STEPS = 100
 private const val DOUBLE_TAP_GAP_MS = 200L
 private const val MILLIS_PER_SECOND = 1_000L
 private const val VIBRATION_RECORD_TIMEOUT_MS = 10_000L
@@ -82,12 +81,20 @@ class AppDriver {
     private fun findInScroll(selector: BySelector): UiObject2 = findInScroll(selector.toString()) { device.findObject(selector) }
 
     private fun findInScroll(name: String, find: () -> UiObject2?): UiObject2 {
-        val x = (SWIPE_MARGIN_DP * instrumentation.targetContext.resources.displayMetrics.density).toInt()
+        val x = device.displayWidth / 2
         val high = device.displayHeight * 2 / 3
         val low = device.displayHeight / 3
         repeat(SCROLL_ATTEMPTS + SCROLL_ATTEMPTS / 2) { attempt ->
             device.waitForIdle()
-            find()?.let { return it }
+            val target = try {
+                val first = find()?.visibleBounds
+                SystemClock.sleep(SETTLE_MS)
+                val current = find()
+                if (first != null && !first.isEmpty && current?.visibleBounds == first) current else null
+            } catch (_: StaleObjectException) {
+                null
+            }
+            if (target != null) return target
             if (attempt < SCROLL_ATTEMPTS / 2) device.swipe(x, high, x, low, SWIPE_STEPS) else device.swipe(x, low, x, high, SWIPE_STEPS)
         }
         error("Nothing matching $name; IME shown: ${keyboardShown()}; on screen: ${onScreenNow()}")
@@ -113,8 +120,18 @@ class AppDriver {
     }
 
     fun tapScrolledTo(description: String) {
-        described(description)
-        tapDescription(description)
+        repeat(TAP_ATTEMPTS) {
+            val center = try {
+                described(description).visibleCenter
+            } catch (_: StaleObjectException) {
+                null
+            }
+            if (center != null) {
+                device.click(center.x, center.y)
+                return
+            }
+        }
+        error("$description kept changing and could not be tapped")
     }
 
     fun assertButtonEnabled(description: String, expected: Boolean) {
@@ -126,7 +143,11 @@ class AppDriver {
         described(description)
         assertTrue(
             "\"$description\" should be ${if (expected) "checked" else "unchecked"}",
-            device.wait(Until.hasObject(By.desc(description).checkable(true).checked(expected)), TIMEOUT_MS),
+            awaitUntil(TIMEOUT_MS) {
+                val label = device.findObject(By.desc(description))
+                val control = label?.parent?.findObject(By.checkable(true))
+                control != null && control.isChecked == expected
+            },
         )
     }
 

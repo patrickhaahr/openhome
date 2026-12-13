@@ -1,5 +1,5 @@
+use reqwest::Method;
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
-use serde_json::json;
 
 use super::{
     ClassifyFoodRequest, FoodRequest, LinkProductRequest, LookupProductRequest, SearchFoodsRequest,
@@ -58,20 +58,9 @@ impl OpenHomeTools {
     )]
     async fn search_foods(
         &self,
-        Parameters(SearchFoodsRequest { query, limit }): Parameters<SearchFoodsRequest>,
+        Parameters(request): Parameters<SearchFoodsRequest>,
     ) -> CallToolResult {
-        let mut parameters = vec![("query".to_string(), query)];
-        if let Some(limit) = limit {
-            parameters.push(("limit".into(), limit.to_string()));
-        }
-        self.api
-            .request(
-                reqwest::Method::GET,
-                &["api", "nutrition", "foods"],
-                None,
-                &parameters,
-            )
-            .await
+        self.api.query(&["nutrition", "foods"], &request).await
     }
 
     #[tool(
@@ -83,7 +72,7 @@ impl OpenHomeTools {
         Parameters(FoodRequest { food_id }): Parameters<FoodRequest>,
     ) -> CallToolResult {
         self.api
-            .get(&["api", "nutrition", "foods", &food_id.to_string()])
+            .get(&["nutrition", "foods", &food_id.to_string()])
             .await
     }
 
@@ -103,16 +92,14 @@ impl OpenHomeTools {
     ) -> CallToolResult {
         self.api
             .request(
-                reqwest::Method::PUT,
+                Method::PUT,
                 &[
-                    "api",
                     "nutrition",
                     "foods",
                     &request.food_id.to_string(),
                     "nova-class",
                 ],
-                Some(json!(request)),
-                &[],
+                &request,
             )
             .await
     }
@@ -125,9 +112,7 @@ impl OpenHomeTools {
         &self,
         Parameters(LookupProductRequest { barcode }): Parameters<LookupProductRequest>,
     ) -> CallToolResult {
-        self.api
-            .get(&["api", "nutrition", "products", &barcode])
-            .await
+        self.api.get(&["nutrition", "products", &barcode]).await
     }
 
     #[tool(
@@ -145,7 +130,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<LinkProductRequest>,
     ) -> CallToolResult {
         self.api
-            .post(&["api", "nutrition", "products"], json!(request))
+            .request(Method::POST, &["nutrition", "products"], &request)
             .await
     }
 }

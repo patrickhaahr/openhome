@@ -52,8 +52,7 @@ impl BacklightService {
             override_json
         )
         .execute(&self.db)
-        .await
-        .map_err(anyhow::Error::from)?;
+        .await?;
         let mut state = self.state.lock().await;
         state.intended = selection;
         state.bedtime = target.bedtime().clone();

@@ -16,6 +16,7 @@ openhome.haahr.me {
     # The shared display has no separate login. Protect pages, assets and RPCs.
     @dashboard_private remote_ip private_ranges 100.64.0.0/10
     handle @dashboard_private {
+        encode zstd gzip
         reverse_proxy openhome-dashboard:3000
     }
 

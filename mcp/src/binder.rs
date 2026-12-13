@@ -1,14 +1,14 @@
+use reqwest::Method;
 use rmcp::{
     handler::server::wrapper::Parameters, model::CallToolResult, schemars, tool, tool_router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::{OpenHomeTools, patch::Patch};
 
 const SEARCH_CARDS: &str = "Look up a One Piece Card Game card by its Card Code (for example OP01-001) and get every variant of it: the normal print and each parallel art. Each Card has a stable id (OP01-001, OP01-001_p1), its name, set, rarity, colour, type, life, cost, power, counter amount, attribute, types and text, a card_value (its TCGplayer market price in usd, eur and dkk, converted at the ECB rate of the price's own day or the latest earlier one, with observed_on, rate_date and a stale flag for a price observed more than 30 days before today in Copenhagen) or null with value_unavailable saying why (no_catalogue_price, no_exchange_rates), and an image_path for the stored AVIF image. The first lookup of a code asks the OPTCG catalogue and stores the Cards; later lookups come from OpenHome. A code the catalogue does not list returns cards as an empty list; a malformed code is an error, and card_data_unavailable means the catalogue could not be reached, so try again later. There is no name search.";
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchCardsRequest {
     /// The Card Code printed on the card, such as OP01-001: a set prefix, a hyphen and three digits. Malformed codes are rejected.
@@ -93,7 +93,7 @@ pub struct UpdateBinderEntryRequest {
     pub note: Patch<String>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BinderEntriesRequest {
     /// Omit for all owners, or use a stable ID from `household_users`.
@@ -108,16 +108,9 @@ impl OpenHomeTools {
     )]
     async fn search_cards(
         &self,
-        Parameters(SearchCardsRequest { card_code }): Parameters<SearchCardsRequest>,
+        Parameters(request): Parameters<SearchCardsRequest>,
     ) -> CallToolResult {
-        self.api
-            .request(
-                reqwest::Method::GET,
-                &["api", "binder", "cards"],
-                None,
-                &[("card_code".into(), card_code)],
-            )
-            .await
+        self.api.query(&["binder", "cards"], &request).await
     }
 
     #[tool(
@@ -128,16 +121,10 @@ impl OpenHomeTools {
         &self,
         Parameters(CardPricesRequest { card_id, from, to }): Parameters<CardPricesRequest>,
     ) -> CallToolResult {
-        let query: Vec<_> = [("from", from), ("to", to)]
-            .into_iter()
-            .filter_map(|(name, day)| Some((name.into(), day?)))
-            .collect();
         self.api
-            .request(
-                reqwest::Method::GET,
-                &["api", "binder", "cards", &card_id, "prices"],
-                None,
-                &query,
+            .query(
+                &["binder", "cards", &card_id, "prices"],
+                &[("from", from), ("to", to)],
             )
             .await
     }
@@ -157,7 +144,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<AddBinderEntryRequest>,
     ) -> CallToolResult {
         self.api
-            .post(&["api", "binder", "entries"], json!(request))
+            .request(Method::POST, &["binder", "entries"], &request)
             .await
     }
 
@@ -167,20 +154,9 @@ impl OpenHomeTools {
     )]
     async fn binder_entries(
         &self,
-        Parameters(BinderEntriesRequest { owner_id }): Parameters<BinderEntriesRequest>,
+        Parameters(request): Parameters<BinderEntriesRequest>,
     ) -> CallToolResult {
-        let query: Vec<_> = owner_id
-            .into_iter()
-            .map(|owner| ("owner_id".into(), owner))
-            .collect();
-        self.api
-            .request(
-                reqwest::Method::GET,
-                &["api", "binder", "entries"],
-                None,
-                &query,
-            )
-            .await
+        self.api.query(&["binder", "entries"], &request).await
     }
 
     #[tool(
@@ -199,17 +175,9 @@ impl OpenHomeTools {
     ) -> CallToolResult {
         self.api
             .request(
-                reqwest::Method::PATCH,
-                &[
-                    "api",
-                    "household-users",
-                    &request.owner_id,
-                    "binder",
-                    "entries",
-                    &request.entry_id,
-                ],
-                Some(json!(request)),
-                &[],
+                Method::PATCH,
+                &crate::entry_path(&request.owner_id, "binder", &request.entry_id),
+                &request,
             )
             .await
     }
@@ -229,19 +197,11 @@ impl OpenHomeTools {
         Parameters(request): Parameters<BinderEntryRequest>,
     ) -> CallToolResult {
         self.api
-            .request(
-                reqwest::Method::DELETE,
-                &[
-                    "api",
-                    "household-users",
-                    &request.owner_id,
-                    "binder",
-                    "entries",
-                    &request.entry_id,
-                ],
-                None,
-                &[],
-            )
+            .delete(&crate::entry_path(
+                &request.owner_id,
+                "binder",
+                &request.entry_id,
+            ))
             .await
     }
 }

@@ -196,8 +196,7 @@ pub async fn combined_progress(
         to
     )
     .fetch_all(db)
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
     let logged_exercise_count = logged.len();
 
     let (exercises, ever_logged) = match selection {
@@ -246,8 +245,7 @@ pub async fn combined_progress(
         to
     )
     .fetch_all(db)
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
 
     let mut days: HashMap<i64, Vec<LoggedDay>> = HashMap::new();
     for row in rows {
@@ -288,8 +286,7 @@ async fn chosen_exercises(db: &SqlitePool, ids: &[i64]) -> Result<(Vec<ExerciseR
         json_ids
     )
     .fetch_all(db)
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
 
     let mut exercises = Vec::with_capacity(ids.len());
     let mut ever_logged = Vec::new();

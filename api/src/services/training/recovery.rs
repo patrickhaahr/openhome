@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::SqlitePool;
+use std::collections::BTreeMap;
 
 use crate::error::{AppError, Result};
 
@@ -9,8 +9,8 @@ use super::noop_merge::{
     self, DailyRow, Namespace, ResolvedDaily, SessionRow, Sourced, StageMinutes,
 };
 use super::noop_source::{
-    self, COMPUTED_DEVICE_ID, Coverage, DaySync, IMPORTED_DEVICE_ID, Installation, NoopSync, Rows,
-    Stream,
+    self, COMPUTED_DEVICE_ID, Coverage, DaySync, IMPORTED_DEVICE_ID, Installation, NoopSync,
+    Stream, SyncRange,
 };
 use super::rest;
 
@@ -52,12 +52,6 @@ impl<T> Measurement<T> {
     }
 }
 
-pub(super) struct TrainingMeasurements {
-    pub sleep_duration: Measurement<f64>,
-    pub resting_hr: Measurement<f64>,
-    pub hrv_rmssd: Measurement<f64>,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub enum NoopMetric {
     SleepDuration,
@@ -78,7 +72,7 @@ impl NoopMetric {
         matches!(self, Self::SleepDuration)
     }
 
-    fn measurement(self, daily: &ResolvedDaily) -> Measurement<f64> {
+    pub(super) fn measurement(self, daily: &ResolvedDaily) -> Measurement<f64> {
         let sourced = match self {
             Self::SleepDuration => daily.total_sleep_min,
             Self::RestingHeartRate => daily.resting_hr,
@@ -156,7 +150,6 @@ pub(super) struct Night {
     pub sleep: Sleep,
     daily: ResolvedDaily,
     pub noop: NoopSync<NoopCoverage>,
-    installation: Option<Installation>,
 }
 
 pub(super) const MINUTES: &str = "min";
@@ -172,45 +165,87 @@ pub const REST_SOURCE: &str = "openhome-derived";
 
 pub(super) const RECOVERY_STREAMS: [Stream; 2] = [Stream::DailyMetric, Stream::SleepSession];
 
+#[derive(Serialize)]
+pub struct RecoveryPoint {
+    day: String,
+    skin_temp_deviation: Measurement<f64>,
+    respiratory_rate: Measurement<f64>,
+    steps: Measurement<i64>,
+    derived_scores: DerivedScores,
+}
+
+impl RecoveryPoint {
+    fn new(day: String, daily: &ResolvedDaily, rest: Option<f64>) -> Self {
+        Self {
+            day,
+            skin_temp_deviation: Measurement::new(daily.skin_temp_dev_c, DEGREES_CELSIUS),
+            respiratory_rate: Measurement::new(daily.resp_rate_bpm, BREATHS_PER_MINUTE),
+            steps: Measurement::new(daily.steps, COUNT),
+            derived_scores: DerivedScores {
+                recovery: Measurement::new(daily.recovery, SCORE),
+                strain: Measurement::new(daily.strain, SCORE),
+                rest: Measurement {
+                    value: rest,
+                    unit: SCORE,
+                    source: rest.map(|_| REST_SOURCE),
+                },
+            },
+        }
+    }
+}
+
+pub async fn recovery_range(
+    pool: &SqlitePool,
+    from: CalendarDay,
+    to: CalendarDay,
+) -> Result<Vec<RecoveryPoint>> {
+    let installation = noop_source::active_installation(pool).await?;
+    let metrics = DailyMetrics::load(pool, installation.as_ref(), from, to, true).await?;
+    let mut history = installation
+        .as_ref()
+        .map(|installation| rest::History::new(pool, installation, to));
+    let mut points = Vec::new();
+    for day in calendar::days(from, to) {
+        let key = day.to_string();
+        let daily = metrics.resolve(&key);
+        let rest = match &mut history {
+            Some(history) => history.score(day, &daily).await?,
+            None => None,
+        };
+        points.push(RecoveryPoint::new(key, &daily, rest));
+    }
+    Ok(points)
+}
+
 pub async fn recovery_day(pool: &SqlitePool, day: CalendarDay) -> Result<RecoveryDay> {
-    let Night {
-        sleep,
-        daily,
-        noop,
-        installation,
-    } = night(pool, day).await?;
-    let (journal, journal_coverage) = match &installation {
+    let mut nights = Nights::load(pool, day, day).await?;
+    let Night { sleep, daily, noop } = nights.take(day)?;
+    let (journal, journal_coverage, rest) = match nights.installation.as_ref() {
         Some(installation) => (
             journal_entries(pool, installation, day).await?,
-            noop_source::coverage(pool, installation, Rows::Journal(day), None).await?,
+            SyncRange::load(pool, Some(installation), &[Stream::Journal], day, day)
+                .await?
+                .coverage(Stream::Journal, day),
+            rest::History::new(pool, installation, day)
+                .score(day, &daily)
+                .await?,
         ),
-        None => (Vec::new(), Coverage::Unknown),
+        None => (Vec::new(), Coverage::Unknown, None),
     };
-    let rest = match &installation {
-        Some(installation) => rest::rest_score(pool, installation, day, &daily).await?,
-        None => None,
-    };
+    let point = RecoveryPoint::new(day.to_string(), &daily, rest);
     Ok(RecoveryDay {
-        day: day.to_string(),
+        day: point.day,
         time_zone: TIME_ZONE_NAME,
         day_start: calendar::iso(day.start()),
         day_end: calendar::iso(day.end()),
         sleep,
         resting_hr: Measurement::new(daily.resting_hr, BEATS_PER_MINUTE),
         hrv_rmssd: Measurement::new(daily.avg_hrv, MILLISECONDS),
-        skin_temp_deviation: Measurement::new(daily.skin_temp_dev_c, DEGREES_CELSIUS),
-        respiratory_rate: Measurement::new(daily.resp_rate_bpm, BREATHS_PER_MINUTE),
+        skin_temp_deviation: point.skin_temp_deviation,
+        respiratory_rate: point.respiratory_rate,
         spo2: Measurement::new(daily.spo2_pct, PERCENT),
-        steps: Measurement::new(daily.steps, COUNT),
-        derived_scores: DerivedScores {
-            recovery: Measurement::new(daily.recovery, SCORE),
-            strain: Measurement::new(daily.strain, SCORE),
-            rest: Measurement {
-                value: rest,
-                unit: SCORE,
-                source: rest.map(|_| REST_SOURCE),
-            },
-        },
+        steps: point.steps,
+        derived_scores: point.derived_scores,
         journal,
         noop: noop.map_coverage(|night| RecoveryCoverage {
             night,
@@ -219,53 +254,65 @@ pub async fn recovery_day(pool: &SqlitePool, day: CalendarDay) -> Result<Recover
     })
 }
 
-pub(super) async fn night(pool: &SqlitePool, day: CalendarDay) -> Result<Night> {
-    let Some(installation) = noop_source::active_installation(pool).await? else {
-        let daily = noop_merge::merge_daily(None, None, false);
-        return Ok(Night {
-            sleep: sleep(&daily, Vec::new()),
-            daily,
-            noop: NoopSync::unsynced(NoopCoverage {
-                daily_metrics: Coverage::Unknown,
-                sleep_sessions: Coverage::Unknown,
-            }),
-            installation: None,
-        });
-    };
-
-    let last_push_at = noop_source::last_push_at(pool, &installation, &RECOVERY_STREAMS).await?;
-    let day_sync = day_sync(pool, &installation, last_push_at, day).await?;
-    let sessions = sleep_sessions(pool, &installation, day).await?;
-    let sleep_edited = sessions
-        .iter()
-        .any(|session| session.namespace == Namespace::Computed && session.user_edited);
-    let daily = daily_metrics(pool, &installation, day, sleep_edited).await?;
-    let sessions = noop_merge::merge_sleep_sessions(sessions)
-        .iter()
-        .map(sleep_session)
-        .collect::<Result<_>>()?;
-    Ok(Night {
-        sleep: sleep(&daily, sessions),
-        daily,
-        noop: NoopSync::synced(installation.clone(), last_push_at, day_sync),
-        installation: Some(installation),
-    })
+pub(super) struct Nights {
+    installation: Option<Installation>,
+    sync: SyncRange,
+    metrics: DailyMetrics,
+    sessions: BTreeMap<CalendarDay, Vec<SessionRow>>,
 }
 
-pub(super) async fn day_sync(
-    pool: &SqlitePool,
-    installation: &Installation,
-    last_push_at: Option<DateTime<Utc>>,
-    day: CalendarDay,
-) -> Result<DaySync<NoopCoverage>> {
-    let rows = [Rows::DailyMetrics(day), Rows::SleepSessions(day)];
-    Ok(DaySync {
-        freshness: noop_source::freshness(pool, installation, last_push_at, day, &rows).await?,
+impl Nights {
+    pub async fn load(pool: &SqlitePool, from: CalendarDay, to: CalendarDay) -> Result<Self> {
+        let installation = noop_source::active_installation(pool).await?;
+        let current = installation.as_ref();
+        let (sync, mut metrics, sessions) = tokio::try_join!(
+            SyncRange::load(pool, current, &RECOVERY_STREAMS, from, to),
+            DailyMetrics::load(pool, current, from, to, false),
+            sleep_sessions(pool, current, from, to),
+        )?;
+        for (day, rows) in &sessions {
+            if rows
+                .iter()
+                .any(|session| session.namespace == Namespace::Computed && session.user_edited)
+            {
+                metrics.mark_edited(*day);
+            }
+        }
+        Ok(Self {
+            installation,
+            sync,
+            metrics,
+            sessions,
+        })
+    }
+
+    pub fn take(&mut self, day: CalendarDay) -> Result<Night> {
+        let daily = self.metrics.resolve(&day.to_string());
+        let sessions =
+            noop_merge::merge_sleep_sessions(self.sessions.remove(&day).unwrap_or_default())
+                .iter()
+                .map(sleep_session)
+                .collect::<Result<_>>()?;
+        Ok(Night {
+            sleep: sleep(&daily, sessions),
+            daily,
+            noop: NoopSync::new(
+                self.installation.as_ref(),
+                self.sync.last_push_at,
+                day_sync(&self.sync, day),
+            ),
+        })
+    }
+}
+
+pub(super) fn day_sync(sync: &SyncRange, day: CalendarDay) -> DaySync<NoopCoverage> {
+    DaySync {
+        freshness: sync.day(day).freshness,
         coverage: NoopCoverage {
-            daily_metrics: noop_source::coverage(pool, installation, rows[0], None).await?,
-            sleep_sessions: noop_source::coverage(pool, installation, rows[1], None).await?,
+            daily_metrics: sync.coverage(Stream::DailyMetric, day),
+            sleep_sessions: sync.coverage(Stream::SleepSession, day),
         },
-    })
+    }
 }
 
 fn sleep(daily: &ResolvedDaily, sessions: Vec<SleepSession>) -> Sleep {
@@ -280,109 +327,101 @@ fn sleep(daily: &ResolvedDaily, sessions: Vec<SleepSession>) -> Sleep {
     }
 }
 
-pub(super) async fn training_measurements(
-    pool: &SqlitePool,
-    installation: &Installation,
-    day: CalendarDay,
-) -> Result<TrainingMeasurements> {
-    let edited = sleep_edited(pool, installation, day).await?;
-    let daily = daily_metrics(pool, installation, day, edited).await?;
-    Ok(TrainingMeasurements {
-        sleep_duration: NoopMetric::SleepDuration.measurement(&daily),
-        resting_hr: NoopMetric::RestingHeartRate.measurement(&daily),
-        hrv_rmssd: NoopMetric::Hrv.measurement(&daily),
-    })
+#[derive(Default)]
+struct DailyInput {
+    imported: Option<DailyRow>,
+    computed: Option<DailyRow>,
+    edited: bool,
 }
 
-pub(super) async fn metric_measurement(
-    pool: &SqlitePool,
-    installation: &Installation,
-    day: CalendarDay,
-    metric: NoopMetric,
-) -> Result<Measurement<f64>> {
-    let edited = metric.reads_sleep() && sleep_edited(pool, installation, day).await?;
-    let daily = daily_metrics(pool, installation, day, edited).await?;
-    Ok(metric.measurement(&daily))
-}
+#[derive(Default)]
+pub(super) struct DailyMetrics(BTreeMap<String, DailyInput>);
 
-async fn sleep_edited(
-    pool: &SqlitePool,
-    installation: &Installation,
-    day: CalendarDay,
-) -> Result<bool> {
-    let edited: i64 = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sleep_session WHERE source_id = ? AND device_id = ? \
-         AND end_ts >= ? AND end_ts < ? AND user_edited = 1)",
-    )
-    .bind(&installation.source_id)
-    .bind(COMPUTED_DEVICE_ID)
-    .bind(day.start().timestamp())
-    .bind(day.end().timestamp())
-    .fetch_one(pool)
-    .await
-    .map_err(anyhow::Error::from)?;
-    Ok(edited != 0)
-}
+impl DailyMetrics {
+    pub async fn load(
+        pool: &SqlitePool,
+        installation: Option<&Installation>,
+        from: CalendarDay,
+        to: CalendarDay,
+        read_edits: bool,
+    ) -> Result<Self> {
+        #[derive(sqlx::FromRow)]
+        struct Record {
+            day: String,
+            #[sqlx(rename = "device_id", try_from = "String")]
+            namespace: Namespace,
+            #[sqlx(flatten)]
+            metrics: DailyRow,
+        }
 
-async fn daily_metrics(
-    pool: &SqlitePool,
-    installation: &Installation,
-    day: CalendarDay,
-    sleep_edited: bool,
-) -> Result<ResolvedDaily> {
-    #[derive(sqlx::FromRow)]
-    struct Record {
-        device_id: String,
-        #[sqlx(flatten)]
-        metrics: DailyRow,
+        let mut days = Self::default();
+        let Some(installation) = installation else {
+            return Ok(days);
+        };
+        let records: Vec<Record> = sqlx::query_as(
+            "SELECT day, device_id, total_sleep_min, efficiency, deep_min, rem_min, light_min, \
+                    disturbances, resting_hr, avg_hrv, recovery, strain, skin_temp_dev_c, \
+                    resp_rate_bpm, spo2_pct, steps \
+             FROM daily_metric WHERE source_id = ? AND device_id IN (?, ?) AND day BETWEEN ? AND ?",
+        )
+        .bind(&installation.source_id)
+        .bind(IMPORTED_DEVICE_ID)
+        .bind(COMPUTED_DEVICE_ID)
+        .bind(from.to_string())
+        .bind(to.to_string())
+        .fetch_all(pool)
+        .await?;
+        for record in records {
+            let day = days.0.entry(record.day).or_default();
+            match record.namespace {
+                Namespace::Imported => day.imported = Some(record.metrics),
+                Namespace::Computed => day.computed = Some(record.metrics),
+            }
+        }
+        if read_edits {
+            let edits: Vec<i64> = sqlx::query_scalar(
+                "SELECT end_ts FROM sleep_session WHERE source_id = ? AND device_id = ? \
+                 AND end_ts >= ? AND end_ts < ? AND user_edited = 1",
+            )
+            .bind(&installation.source_id)
+            .bind(COMPUTED_DEVICE_ID)
+            .bind(from.start().timestamp())
+            .bind(to.end().timestamp())
+            .fetch_all(pool)
+            .await?;
+            for ts in edits {
+                days.mark_edited(CalendarDay::from_timestamp(ts)?);
+            }
+        }
+        Ok(days)
     }
 
-    let records: Vec<Record> = sqlx::query_as(
-        "SELECT device_id, total_sleep_min, efficiency, deep_min, rem_min, light_min, \
-                disturbances, resting_hr, avg_hrv, recovery, strain, skin_temp_dev_c, \
-                resp_rate_bpm, spo2_pct, steps \
-         FROM daily_metric WHERE source_id = ? AND device_id IN (?, ?) AND day = ?",
-    )
-    .bind(&installation.source_id)
-    .bind(IMPORTED_DEVICE_ID)
-    .bind(COMPUTED_DEVICE_ID)
-    .bind(day.to_string())
-    .fetch_all(pool)
-    .await
-    .map_err(anyhow::Error::from)?;
-    let row = |namespace: Namespace| {
-        records
-            .iter()
-            .find(|record| record.device_id == namespace.device_id())
-            .map(|record| &record.metrics)
-    };
-    Ok(noop_merge::merge_daily(
-        row(Namespace::Imported),
-        row(Namespace::Computed),
-        sleep_edited,
-    ))
+    fn mark_edited(&mut self, day: CalendarDay) {
+        if let Some(record) = self.0.get_mut(&day.to_string()) {
+            record.edited = true;
+        }
+    }
+
+    pub fn resolve(&self, day: &str) -> ResolvedDaily {
+        match self.0.get(day) {
+            Some(row) => {
+                noop_merge::merge_daily(row.imported.as_ref(), row.computed.as_ref(), row.edited)
+            }
+            None => noop_merge::merge_daily(None, None, false),
+        }
+    }
 }
 
 async fn sleep_sessions(
     pool: &SqlitePool,
-    installation: &Installation,
-    day: CalendarDay,
-) -> Result<Vec<SessionRow>> {
-    #[derive(sqlx::FromRow)]
-    struct Record {
-        device_id: String,
-        start_ts: i64,
-        end_ts: i64,
-        efficiency: Option<f64>,
-        resting_hr: Option<f64>,
-        avg_hrv: Option<f64>,
-        stages_json: Option<String>,
-        user_edited: bool,
-        start_ts_adjusted: Option<i64>,
-        staging_sparse: Option<bool>,
-    }
-
-    let records: Vec<Record> = sqlx::query_as(
+    installation: Option<&Installation>,
+    from: CalendarDay,
+    to: CalendarDay,
+) -> Result<BTreeMap<CalendarDay, Vec<SessionRow>>> {
+    let Some(installation) = installation else {
+        return Ok(BTreeMap::new());
+    };
+    let records: Vec<SessionRow> = sqlx::query_as(
         "SELECT device_id, start_ts, end_ts, efficiency, resting_hr, avg_hrv, stages_json, \
                 user_edited, start_ts_adjusted, staging_sparse \
          FROM sleep_session \
@@ -392,35 +431,24 @@ async fn sleep_sessions(
     .bind(&installation.source_id)
     .bind(IMPORTED_DEVICE_ID)
     .bind(COMPUTED_DEVICE_ID)
-    .bind(day.start().timestamp())
-    .bind(day.end().timestamp())
-    .bind(MAX_SLEEP_SESSIONS as i64 + 1)
+    .bind(from.start().timestamp())
+    .bind(to.end().timestamp())
+    .bind((from.days_until(to) + 1) * MAX_SLEEP_SESSIONS as i64 + 1)
     .fetch_all(pool)
-    .await
-    .map_err(anyhow::Error::from)?;
-    if records.len() > MAX_SLEEP_SESSIONS {
-        return Err(AppError::Unprocessable(format!(
-            "The Sleep Night waking on {day} has more than {MAX_SLEEP_SESSIONS} sleep sessions; \
-             refusing to return a truncated night"
-        )));
+    .await?;
+    let mut sessions: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for record in records {
+        let day = CalendarDay::from_timestamp(record.end_ts)?;
+        let rows = sessions.entry(day).or_default();
+        if rows.len() == MAX_SLEEP_SESSIONS {
+            return Err(AppError::Unprocessable(format!(
+                "The Sleep Night waking on {day} has more than {MAX_SLEEP_SESSIONS} sleep sessions; \
+                 refusing to return a truncated night"
+            )));
+        }
+        rows.push(record);
     }
-    Ok(records
-        .into_iter()
-        .filter_map(|record| {
-            Some(SessionRow {
-                namespace: Namespace::from_device_id(&record.device_id)?,
-                start_ts: record.start_ts,
-                end_ts: record.end_ts,
-                efficiency: record.efficiency,
-                resting_hr: record.resting_hr,
-                avg_hrv: record.avg_hrv,
-                stages_json: record.stages_json,
-                user_edited: record.user_edited,
-                start_ts_adjusted: record.start_ts_adjusted,
-                staging_sparse: record.staging_sparse,
-            })
-        })
-        .collect())
+    Ok(sessions)
 }
 
 async fn journal_entries(
@@ -436,8 +464,7 @@ async fn journal_entries(
     .bind(day.to_string())
     .bind(MAX_JOURNAL_ROWS as i64 + 1)
     .fetch_all(pool)
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
     if entries.len() > MAX_JOURNAL_ROWS {
         return Err(AppError::Unprocessable(format!(
             "More than {MAX_JOURNAL_ROWS} Journal Entry rows are logged against {day}; \

@@ -1,6 +1,11 @@
 import "@tanstack/react-start/server-only"
 import { z } from "zod"
-import { requestOpenHome } from "./openhome.server"
+import {
+  imageFailure,
+  readImage,
+  decodeJson,
+  requestOpenHome,
+} from "./openhome.server"
 import {
   ALL_PHOTOS,
   ON_THIS_DAY,
@@ -26,13 +31,7 @@ async function readJson<T>(
 
   if (result.state !== "received") return unavailablePhotos
 
-  try {
-    const parsed = schema.safeParse(await result.response.json())
-
-    return parsed.success ? parsed.data : unavailablePhotos
-  } catch {
-    return unavailablePhotos
-  }
+  return (await decodeJson(result.response, schema)) ?? unavailablePhotos
 }
 
 export async function readAlbums(): Promise<AlbumRead> {
@@ -104,74 +103,15 @@ export async function readPhotoMedia(input: {
   asset: string
   size: string
 }): Promise<Response> {
-  const headers = {
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-  }
-
   const parsed = mediaInput.safeParse(input)
 
-  if (!parsed.success) return new Response(null, { status: 404, headers })
+  if (!parsed.success) return imageFailure(404)
   const { album, asset, size } = parsed.data
 
-  const result = await requestOpenHome({
+  return readImage({
     path: `/api/photos/albums/${album}/assets/${asset}/${size}`,
-    method: "GET",
-    timeoutMs: 12000,
+    types: ["image/jpeg", "image/webp", "image/png"],
+    limit: (size === "thumbnail" ? 2 : 12) * 1024 * 1024,
+    cacheControl: "no-store",
   })
-
-  if (result.state !== "received")
-    return new Response(null, { status: 503, headers })
-  const response = result.response
-  const contentType = response.headers.get("content-type")
-
-  if (
-    !response.ok ||
-    !["image/jpeg", "image/webp", "image/png"].includes(contentType ?? "")
-  ) {
-    await response.body?.cancel()
-
-    return new Response(null, {
-      status: response.status === 404 ? 404 : 503,
-      headers,
-    })
-  }
-
-  const reader = response.body?.getReader()
-
-  if (reader === undefined) return new Response(null, { status: 503, headers })
-  const limit = size === "thumbnail" ? 2 * 1024 * 1024 : 12 * 1024 * 1024
-  const chunks: Uint8Array[] = []
-  let length = 0
-
-  try {
-    for (;;) {
-      const chunk = await reader.read()
-
-      if (chunk.done) break
-      length += chunk.value.byteLength
-
-      if (length > limit) {
-        await reader.cancel()
-
-        return new Response(null, { status: 503, headers })
-      }
-
-      chunks.push(chunk.value)
-    }
-
-    const body = new Uint8Array(length)
-    let offset = 0
-
-    for (const chunk of chunks) {
-      body.set(chunk, offset)
-      offset += chunk.byteLength
-    }
-
-    return new Response(body, {
-      headers: { ...headers, "Content-Type": contentType ?? "image/jpeg" },
-    })
-  } catch {
-    return new Response(null, { status: 503, headers })
-  }
 }

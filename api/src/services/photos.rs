@@ -1,3 +1,4 @@
+use super::upstream::bounded_body;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 use reqwest::{Client, StatusCode, header};
 use serde::{Deserialize, Serialize};
@@ -294,7 +295,9 @@ impl PhotoService {
         }
         cache.remove(&id);
         let response = self.fetch(&format!("albums/{id}")).await?;
-        let body = bounded_body(response, METADATA_LIMIT).await?;
+        let body = bounded_body(response, METADATA_LIMIT)
+            .await
+            .map_err(|_| PhotoError::ProviderUnavailable)?;
         let album: ProviderAlbum =
             serde_json::from_slice(&body).map_err(|_| PhotoError::ProviderUnavailable)?;
         if album.id != id
@@ -481,31 +484,9 @@ impl PhotoService {
             .filter(|value| matches!(*value, "image/jpeg" | "image/webp" | "image/png"))
             .ok_or(PhotoError::ProviderUnavailable)?
             .to_owned();
-        let body = bounded_body(response, limit).await?;
+        let body = bounded_body(response, limit)
+            .await
+            .map_err(|_| PhotoError::ProviderUnavailable)?;
         Ok((content_type, body))
     }
-}
-
-async fn bounded_body(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> Result<Vec<u8>, PhotoError> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(PhotoError::ProviderUnavailable);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| PhotoError::ProviderUnavailable)?
-    {
-        if bytes.len() + chunk.len() > limit {
-            return Err(PhotoError::ProviderUnavailable);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
 }

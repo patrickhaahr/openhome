@@ -1,5 +1,5 @@
+use reqwest::Method;
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
-use serde_json::json;
 
 use super::{
     LogMealRequest, MealLogRequest, MealLogsRequest, NutritionDayRequest, UpdateMealLogRequest,
@@ -91,7 +91,7 @@ impl OpenHomeTools {
     )]
     async fn log_meal(&self, Parameters(request): Parameters<LogMealRequest>) -> CallToolResult {
         self.api
-            .post(&["api", "nutrition", "meal-logs"], json!(request))
+            .request(Method::POST, &["nutrition", "meal-logs"], &request)
             .await
     }
 
@@ -99,22 +99,8 @@ impl OpenHomeTools {
         description = MEAL_LOGS,
         annotations(title = "Meal Logs", read_only_hint = true, open_world_hint = false)
     )]
-    async fn meal_logs(
-        &self,
-        Parameters(MealLogsRequest { day, from, to }): Parameters<MealLogsRequest>,
-    ) -> CallToolResult {
-        let query: Vec<(String, String)> = [("day", day), ("from", from), ("to", to)]
-            .into_iter()
-            .filter_map(|(name, value)| value.map(|value| (name.to_string(), value)))
-            .collect();
-        self.api
-            .request(
-                reqwest::Method::GET,
-                &["api", "nutrition", "meal-logs"],
-                None,
-                &query,
-            )
-            .await
+    async fn meal_logs(&self, Parameters(request): Parameters<MealLogsRequest>) -> CallToolResult {
+        self.api.query(&["nutrition", "meal-logs"], &request).await
     }
 
     #[tool(
@@ -133,10 +119,9 @@ impl OpenHomeTools {
     ) -> CallToolResult {
         self.api
             .request(
-                reqwest::Method::PATCH,
-                &["api", "nutrition", "meal-logs", &request.meal_log_id],
-                Some(json!(request)),
-                &[],
+                Method::PATCH,
+                &["nutrition", "meal-logs", &request.meal_log_id],
+                &request,
             )
             .await
     }
@@ -156,12 +141,7 @@ impl OpenHomeTools {
         Parameters(MealLogRequest { meal_log_id }): Parameters<MealLogRequest>,
     ) -> CallToolResult {
         self.api
-            .request(
-                reqwest::Method::DELETE,
-                &["api", "nutrition", "meal-logs", &meal_log_id],
-                None,
-                &[],
-            )
+            .delete(&["nutrition", "meal-logs", &meal_log_id])
             .await
     }
 
@@ -173,6 +153,6 @@ impl OpenHomeTools {
         &self,
         Parameters(NutritionDayRequest { day }): Parameters<NutritionDayRequest>,
     ) -> CallToolResult {
-        self.api.get(&["api", "nutrition", "days", &day]).await
+        self.api.get(&["nutrition", "days", &day]).await
     }
 }

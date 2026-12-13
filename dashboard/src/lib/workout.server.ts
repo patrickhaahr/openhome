@@ -1,23 +1,14 @@
 import "@tanstack/react-start/server-only"
-import { z } from "zod"
-import { requestOpenHome } from "./openhome.server"
+import { copenhagenDay, shiftDay } from "./calendar"
+import { createReader } from "./openhome.server"
 import { pairSessions } from "./session-log"
-import {
-  noopWorkoutDetail,
-  shiftDay,
-  trainingContext,
-  type NoopSummary,
-} from "./training"
+import { noopWorkoutDetail, noopLogEntry, type NoopLogEntry } from "./training"
 import { noopDetailPath } from "./training.server"
 import {
-  exercise,
   historyStep,
   maxHistory,
   workoutDetail,
-  workoutSummary,
-  trainingDayOn,
   type LogSession,
-  type WorkoutDetail,
   type WorkoutFailure,
   type WorkoutSearch,
   type WorkoutState,
@@ -33,48 +24,17 @@ function reason(status: number): WorkoutFailure {
   return "unavailable"
 }
 
-export type Read<T> =
-  | { readonly state: "read"; readonly data: T }
-  | { readonly state: "failed"; readonly reason: WorkoutFailure }
-
-export async function read<T>(
-  path: `/api/${string}`,
-  schema: z.ZodType<T>,
-  query: Record<string, string> = {}
-): Promise<Read<T>> {
-  const result = await requestOpenHome({
-    path,
-    method: "GET",
-    timeoutMs: 5000,
-    query,
-  })
-
-  if (result.state !== "received")
-    return { state: "failed", reason: result.state }
-
-  if (!result.response.ok)
-    return { state: "failed", reason: reason(result.response.status) }
-
-  try {
-    const parsed = schema.safeParse(await result.response.json())
-
-    return parsed.success
-      ? { state: "read", data: parsed.data }
-      : { state: "failed", reason: "unavailable" }
-  } catch {
-    return { state: "failed", reason: "unavailable" }
-  }
-}
+export const read = createReader(reason)
 
 function minDay(a: string, b: string): string {
   return a < b ? a : b
 }
 
-const contextDays = 90
+const rangeDays = 90
 
 const minimumDays = 28
 
-const detailBatch = 8
+const concurrency = 8
 
 async function inBatches<T, R>(
   items: ReadonlyArray<T>,
@@ -82,9 +42,9 @@ async function inBatches<T, R>(
 ): Promise<R[]> {
   const results: R[] = []
 
-  for (let at = 0; at < items.length; at += detailBatch)
+  for (let at = 0; at < items.length; at += concurrency)
     results.push(
-      ...(await Promise.all(items.slice(at, at + detailBatch).map(work)))
+      ...(await Promise.all(items.slice(at, at + concurrency).map(work)))
     )
 
   return results
@@ -93,27 +53,24 @@ async function inBatches<T, R>(
 async function readStrapSessions(
   from: string,
   to: string
-): Promise<NoopSummary[] | undefined> {
-  const ranges: Array<readonly [string, string]> = []
+): Promise<NoopLogEntry[] | undefined> {
+  const ranges: Array<{ from: string; to: string }> = []
 
-  for (let end = to; end >= from; end = shiftDay(end, -contextDays)) {
-    const start = shiftDay(end, 1 - contextDays)
+  for (let end = to; end >= from; end = shiftDay(end, -rangeDays)) {
+    const start = shiftDay(end, 1 - rangeDays)
 
-    ranges.push([start < from ? from : start, end])
+    ranges.push({ from: start < from ? from : start, to: end })
   }
 
-  const reads = await Promise.all(
-    ranges.map(([start, end]) =>
-      read(`/api/training/context/${start}/${end}`, trainingContext)
-    )
+  const reads = await inBatches(ranges, (query) =>
+    read("/api/training/noop-workouts", noopLogEntry.array(), query)
   )
 
-  const sessions: NoopSummary[] = []
+  const sessions: NoopLogEntry[] = []
 
-  for (const context of reads) {
-    if (context.state !== "read") return undefined
-
-    for (const day of context.data.days) sessions.push(...day.noop_workouts)
+  for (const result of reads) {
+    if (result.state === "unavailable") return undefined
+    sessions.push(...result.data)
   }
 
   return sessions
@@ -124,36 +81,17 @@ export async function readWorkouts(
 ): Promise<WorkoutState> {
   const shown = search.shown ?? historyStep
 
-  const [exercises, history] = await Promise.all([
-    read("/api/exercises", exercise.array()),
-    read("/api/workouts", workoutSummary.array(), {
-      limit: String(shown + 1),
-    }),
-  ])
+  const history = await read("/api/workouts", workoutDetail.array(), {
+    limit: String(shown + 1),
+  })
 
-  if (exercises.state !== "read")
-    return { state: "unavailable", reason: exercises.reason }
-
-  if (history.state !== "read")
-    return { state: "unavailable", reason: history.reason }
+  if (history.state === "unavailable") return history
 
   const hasOlder = history.data.length > shown && shown < maxHistory
 
-  const details = await Promise.all(
-    history.data
-      .slice(0, shown)
-      .map((entry) => read(`/api/workouts/${entry.id}`, workoutDetail))
-  )
+  const workouts = history.data.slice(0, shown)
 
-  const workouts: WorkoutDetail[] = []
-
-  for (const detail of details) {
-    if (detail.state === "read") workouts.push(detail.data)
-    else if (detail.reason !== "not-found")
-      return { state: "unavailable", reason: detail.reason }
-  }
-
-  const today = trainingDayOn(new Date())
+  const today = copenhagenDay(new Date())
   const oldest = workouts.reduce((day, entry) => minDay(day, entry.date), today)
 
   const from = hasOlder
@@ -164,40 +102,38 @@ export async function readWorkouts(
 
   const paired = pairSessions(workouts, summaries ?? [])
 
-  const reads = await inBatches(paired, async (session) => {
-    const path =
-      session.strap === undefined ? undefined : noopDetailPath(session.strap)
+  const sessions = await inBatches(
+    paired,
+    async ({ day, workout, strap }): Promise<LogSession> => {
+      if (strap === undefined)
+        return { day, workout, strap, key: `workout-${workout.id}` }
 
-    return path === undefined
-      ? undefined
-      : read(
-          path,
-          noopWorkoutDetail,
-          session.workout === undefined ? { route: "true" } : {}
-        )
-  })
+      const { detail, ...summary } = strap
 
-  const sessions = paired.map((session, position): LogSession => {
-    const result = reads[position]
+      const path =
+        workout === undefined && detail?.has_route === true
+          ? noopDetailPath(summary)
+          : undefined
 
-    const detail = result?.state === "read" ? result.data : undefined
-
-    return {
-      ...session,
-      key:
-        session.strap === undefined
-          ? `workout-${session.workout?.id ?? position}`
-          : `strap-${session.strap.source}-${session.strap.start}-${session.strap.sport}`,
-      strap:
-        session.strap === undefined
+      const map =
+        path === undefined
           ? undefined
-          : { summary: session.strap, detail },
+          : await read(path, noopWorkoutDetail, { route: "true" })
+
+      return {
+        day,
+        workout,
+        key: `strap-${summary.source}-${summary.start}-${summary.sport}`,
+        strap: {
+          summary,
+          detail: map?.state === "available" ? map.data : (detail ?? undefined),
+        },
+      }
     }
-  })
+  )
 
   return {
     state: "available",
-    exercises: exercises.data,
     sessions,
     hasOlder,
     strap: summaries === undefined ? "unavailable" : "read",

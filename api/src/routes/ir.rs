@@ -1,89 +1,59 @@
+use std::sync::Arc;
+
 use axum::{
     Json, Router,
     extract::State,
     routing::{get, post},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::error::{AppError, Result};
-use crate::services::ir::{IrRemote, IrService, IrServiceError, IrStatusResponse};
+use crate::services::{
+    bridge::Message,
+    ir::{IrRemote, IrService, IrStatusResponse},
+};
 
-#[derive(Debug, Deserialize)]
-pub struct SendCommandRequest {
-    pub command: Option<String>,
+#[derive(Deserialize)]
+struct SendCommandRequest {
+    command: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct SendCommandResponse {
-    pub message: String,
-}
+type Service = Option<Arc<IrService>>;
 
-pub fn router() -> Router<crate::AppState> {
+pub fn router(service: Option<IrService>) -> Router {
     Router::new()
         .route("/api/ir", get(get_status))
-        .route("/api/ir/edifier", post(send_edifier_command))
-        .route("/api/ir/lgtv", post(send_lgtv_command))
+        .route(
+            "/api/ir/edifier",
+            post(|state, body| send_command(state, body, IrRemote::Edifier)),
+        )
+        .route(
+            "/api/ir/lgtv",
+            post(|state, body| send_command(state, body, IrRemote::LgTv)),
+        )
+        .with_state(service.map(Arc::new))
 }
 
-async fn get_status(State(state): State<crate::AppState>) -> Result<Json<IrStatusResponse>> {
-    let service = ir_service(&state)?;
-    let status = service.get_status().await.map_err(map_ir_error)?;
-
-    Ok(Json(status))
+fn configured(service: Service) -> Result<Arc<IrService>> {
+    service.ok_or_else(|| AppError::ServiceUnavailable("IR service is not configured".into()))
 }
 
-async fn send_edifier_command(
-    State(state): State<crate::AppState>,
-    Json(payload): Json<SendCommandRequest>,
-) -> Result<Json<SendCommandResponse>> {
-    send_command(state, payload, IrRemote::Edifier).await
-}
-
-async fn send_lgtv_command(
-    State(state): State<crate::AppState>,
-    Json(payload): Json<SendCommandRequest>,
-) -> Result<Json<SendCommandResponse>> {
-    send_command(state, payload, IrRemote::LgTv).await
+async fn get_status(State(service): State<Service>) -> Result<Json<IrStatusResponse>> {
+    Ok(Json(configured(service)?.get_status().await?))
 }
 
 async fn send_command(
-    state: crate::AppState,
-    payload: SendCommandRequest,
+    State(service): State<Service>,
+    Json(payload): Json<SendCommandRequest>,
     remote: IrRemote,
-) -> Result<Json<SendCommandResponse>> {
+) -> Result<Json<Message>> {
     let command = payload
         .command
         .as_deref()
         .map(str::trim)
         .filter(|command| !command.is_empty())
-        .ok_or_else(|| AppError::Validation("command is required".to_string()))?;
-    let service = ir_service(&state)?;
-
-    let message = service
-        .send_command(remote, command)
-        .await
-        .map_err(map_ir_error)?;
-
-    Ok(Json(SendCommandResponse { message }))
-}
-
-fn ir_service(state: &crate::AppState) -> Result<&IrService> {
-    state
-        .ir_service
-        .as_ref()
-        .ok_or_else(|| AppError::ServiceUnavailable("IR service is not configured".to_string()))
-}
-
-fn map_ir_error(error: IrServiceError) -> AppError {
-    match error {
-        IrServiceError::Validation(message) => AppError::Validation(message),
-        IrServiceError::NotFound(message) => AppError::NotFound(message),
-        IrServiceError::ServiceUnavailable(message) => AppError::ServiceUnavailable(message),
-        IrServiceError::UnexpectedStatus { status, message } => AppError::Internal(
-            anyhow::anyhow!("IR device returned status {status}: {message}"),
-        ),
-        IrServiceError::Request(error) => {
-            AppError::ServiceUnavailable(format!("Failed to contact IR device: {error}"))
-        }
-    }
+        .ok_or_else(|| AppError::Validation("command is required".into()))?;
+    Ok(Json(
+        configured(service)?.send_command(remote, command).await?,
+    ))
 }

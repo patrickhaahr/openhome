@@ -264,6 +264,50 @@ class ActiveWorkoutTest {
     }
 
     @Test
+    fun performedSetAndExerciseRemovalRequireConfirmation() {
+        logOneConfirmedPullUp()
+        app.tapScrolledTo("Add set to Pull-Up")
+        app.enterDescribed("Pull-Up set 2 reps", "6")
+        app.tapScrolledTo("Pull-Up set 2 performed")
+        app.assertChecked("Pull-Up set 2 performed", true)
+
+        app.tapScrolledTo("Remove last set of Pull-Up")
+        app.assertVisible("Remove the last set?")
+        app.tap("Keep logging")
+        app.assertDescribedValue("Pull-Up set 2 reps", "6")
+        app.assertChecked("Pull-Up set 2 performed", true)
+        app.tapScrolledTo("Remove last set of Pull-Up")
+        app.tap("Remove set")
+        app.assertNotDescribed("Pull-Up set 2 reps")
+        app.assertDescribedValue("Pull-Up set 1 reps", "8")
+        app.assertChecked("Pull-Up set 1 performed", true)
+
+        addExercise("Planche Hold")
+        app.enterDescribed("Planche Hold set 1 seconds", "20")
+        app.tapScrolledTo("Planche Hold set 1 performed")
+        app.assertChecked("Planche Hold set 1 performed", true)
+        app.tapScrolledTo("Remove Planche Hold")
+        app.assertVisible("Remove Planche Hold?")
+        app.tap("Keep logging")
+        app.assertDescribedValue("Planche Hold set 1 seconds", "20")
+        app.assertChecked("Planche Hold set 1 performed", true)
+        app.tapScrolledTo("Remove Planche Hold")
+        app.tap("Remove exercise")
+        app.assertExerciseOrder("Pull-Up")
+        app.assertDescribedValue("Pull-Up set 1 reps", "8")
+        app.assertChecked("Pull-Up set 1 performed", true)
+
+        finish()
+        app.tapDescription("Pull-Up · 1 Set")
+        app.assertVisible("8 reps · Bodyweight")
+        app.assertEventuallyVisible("Synced with OpenHome")
+        assertEquals(
+            listOf(FixtureEntry(PULL_UP, listOf(FixtureSet(setNumber = 1, reps = 8)))),
+            assertStoredOnce().entries,
+        )
+    }
+
+    @Test
     fun onlyAValidSetCanBeConfirmedAndNothingUnconfirmedIsEverRecorded() {
         startWithExercise("Pull-Up")
 

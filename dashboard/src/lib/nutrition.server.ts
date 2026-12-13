@@ -1,7 +1,13 @@
 import "@tanstack/react-start/server-only"
 import { z } from "zod"
-import { readBoundedBody, requestOpenHome } from "./openhome.server"
-import { trainingDayOn } from "./workout"
+import { copenhagenDay, shiftDay } from "./calendar"
+import {
+  imageFailure,
+  readImage,
+  createReader,
+  decodeJson,
+  requestOpenHome,
+} from "./openhome.server"
 import {
   foodDatabaseUnavailable,
   nutritionDay,
@@ -12,7 +18,6 @@ import {
   type NutritionGoal,
   type NutritionSearch,
   type SetGoalInput,
-  shiftDay,
 } from "./nutrition"
 import {
   nutritionSummary,
@@ -26,10 +31,12 @@ function reason(status: number): NutritionFailure {
   return "unavailable"
 }
 
+const read = createReader(reason)
+
 export async function readNutritionDay(
   search: NutritionSearch
 ): Promise<NutritionDayState> {
-  const today = trainingDayOn(new Date())
+  const today = copenhagenDay(new Date())
   const day = search.day ?? today
 
   const [result, goal] = await Promise.all([
@@ -70,50 +77,26 @@ export async function readNutritionDay(
 export async function readNutritionSummary(
   choice: TrendsChoice
 ): Promise<NutritionSummaryState> {
-  const today = trainingDayOn(new Date())
+  const today = copenhagenDay(new Date())
 
-  const result = await requestOpenHome({
-    path: "/api/nutrition/summary",
-    method: "GET",
-    query: {
+  const result = await read(
+    "/api/nutrition/summary",
+    nutritionSummary,
+    {
       from: shiftDay(today, 1 - choice.range),
       to: today,
       aggregation: choice.by,
     },
-    timeoutMs: 10000,
-  })
+    10000
+  )
 
-  if (result.state !== "received")
-    return { ...choice, today, state: "unavailable", reason: result.state }
-  const { response } = result
-
-  if (!response.ok)
-    return {
-      ...choice,
-      today,
-      state: "unavailable",
-      reason: reason(response.status),
-    }
-  const body: unknown = await response.json().catch(() => undefined)
-  const parsed = nutritionSummary.safeParse(body)
-
-  return parsed.success
-    ? { ...choice, today, state: "available", data: parsed.data }
-    : { ...choice, today, state: "unavailable", reason: "unavailable" }
+  return { ...choice, today, ...result }
 }
 
 async function readNutritionGoal(): Promise<NutritionGoal | null> {
-  const result = await requestOpenHome({
-    path: "/api/nutrition/goal",
-    method: "GET",
-    timeoutMs: 5000,
-  })
+  const result = await read("/api/nutrition/goal", nutritionGoal)
 
-  if (result.state !== "received" || !result.response.ok) return null
-  const body: unknown = await result.response.json().catch(() => undefined)
-  const parsed = nutritionGoal.safeParse(body)
-
-  return parsed.success ? parsed.data : null
+  return result.state === "available" ? result.data : null
 }
 
 export async function writeNutritionGoal(
@@ -131,12 +114,11 @@ export async function writeNutritionGoal(
   const { response } = result
 
   if (!response.ok) return { state: "failed", reason: reason(response.status) }
-  const body: unknown = await response.json().catch(() => undefined)
-  const parsed = nutritionGoal.safeParse(body)
+  const goal = await decodeJson(response, nutritionGoal)
 
-  return parsed.success
-    ? { state: "saved", goal: parsed.data }
-    : { state: "failed", reason: "unavailable" }
+  return goal === undefined
+    ? { state: "failed", reason: "unavailable" }
+    : { state: "saved", goal }
 }
 
 const mealPhotoInput = z.object({
@@ -144,53 +126,22 @@ const mealPhotoInput = z.object({
   size: z.enum(["photo", "thumbnail"]),
 })
 
-const mealPhotoLimit = 5 * 1024 * 1024
-
 export async function readMealPhoto(input: {
   photo: string
   size: string
 }): Promise<Response> {
-  const headers = {
-    "Cache-Control": "private, max-age=31536000, immutable",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy":
-      "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-  }
-
-  const failed = (status: number): Response =>
-    new Response(null, {
-      status,
-      headers: { ...headers, "Cache-Control": "no-store" },
-    })
-
   const parsed = mealPhotoInput.safeParse(input)
 
-  if (!parsed.success) return failed(404)
+  if (!parsed.success) return imageFailure(404)
   const { photo, size } = parsed.data
 
-  const result = await requestOpenHome({
+  return readImage({
     path:
       size === "photo"
         ? `/api/nutrition/meal-photos/${photo}`
         : `/api/nutrition/meal-photos/${photo}/thumbnail`,
-    method: "GET",
-    timeoutMs: 12000,
-  })
-
-  if (result.state !== "received") return failed(503)
-  const response = result.response
-
-  if (!response.ok || response.headers.get("content-type") !== "image/avif") {
-    await response.body?.cancel()
-
-    return failed(response.status === 404 ? 404 : 503)
-  }
-
-  const body = await readBoundedBody(response, mealPhotoLimit)
-
-  if (body === undefined) return failed(503)
-
-  return new Response(body, {
-    headers: { ...headers, "Content-Type": "image/avif" },
+    types: ["image/avif"],
+    limit: 5 * 1024 * 1024,
+    cacheControl: "private, max-age=31536000, immutable",
   })
 }

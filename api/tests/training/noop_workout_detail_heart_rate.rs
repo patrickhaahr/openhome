@@ -1,15 +1,15 @@
-use crate::mirror::Mirror;
-use crate::mirror::noop_workout;
-use crate::noop_workout_detail_support::{
+use super::mirror::Mirror;
+use super::mirror::noop_workout;
+use super::noop_workout_detail_support::{
     API_KEY, app, assert_close, detail_of, mirror_with, set_hr_max, workouts_on,
 };
-use crate::reference_run;
-use crate::reference_run::COMPUTED;
-use crate::reference_run::IMPORTED;
-use crate::reference_run::PUSHED_AT;
-use crate::reference_run::SOURCE;
-use crate::reference_run::WORKOUT_WINDOW;
-use crate::send_request::send_request;
+use super::reference_run;
+use super::reference_run::COMPUTED;
+use super::reference_run::IMPORTED;
+use super::reference_run::PUSHED_AT;
+use super::reference_run::SOURCE;
+use super::reference_run::WORKOUT_WINDOW;
+use crate::common::send_request;
 use axum::http::StatusCode;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -294,6 +294,15 @@ async fn a_captured_route_is_decoded_to_latitude_longitude_pairs_with_the_steps(
     assert_eq!(body["steps"], 5812);
     assert_eq!(body["has_route"], true);
     assert!(body.get("route").is_none(), "{body}");
+    let (status, log) = send_request(
+        app.clone(),
+        "/api/training/noop-workouts?from=2026-09-26&to=2026-09-26&route=true",
+        Some(API_KEY),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{log}");
+    assert_eq!(log[0]["detail"], body);
+    assert!(!log.to_string().contains("38.5"), "{log}");
     let (status, with_route) = send_request(
         app.clone(),
         &format!(

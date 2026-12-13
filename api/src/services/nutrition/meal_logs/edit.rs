@@ -1,12 +1,12 @@
 use super::{
-    EditMealLog, MealLog, PhotoColumns, PreparedPortion, Result, check_items, doses, eaten_at,
-    find, insert_portions, not_found, note, portions, prepare, prepare_doses, required,
+    EditMealLog, MealLog, MealLogError, PhotoColumns, PreparedPortion, Result, check_items, doses,
+    eaten_at, find, insert_portions, not_found, note, portions, prepare, prepare_doses,
     store_photo, utc_text,
 };
 use crate::services::nutrition::food_database::FoodDatabase;
 use crate::services::nutrition::meal_photos::{MealPhotos, Upload};
 use crate::services::nutrition::supplements::{self, StoredDose};
-use crate::services::patch::Patch;
+use crate::services::request::Patch;
 use crate::services::training::calendar::CalendarDay;
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
@@ -17,12 +17,12 @@ enum PhotoChange {
     Replace(Upload),
 }
 
+#[derive(Default)]
 struct Changes {
     eaten_at: Option<DateTime<Utc>>,
-    note: Option<Option<String>>,
+    note: Patch<String>,
     portions: Option<Vec<PreparedPortion>>,
     doses: Option<Vec<StoredDose>>,
-    photo: PhotoChange,
 }
 
 pub async fn update_meal_log(
@@ -32,17 +32,23 @@ pub async fn update_meal_log(
     id: &str,
     edit: EditMealLog,
 ) -> Result<MealLog> {
-    let at = required(edit.eaten_at, "eaten_at")?
+    let at = edit
+        .eaten_at
+        .non_null("eaten_at", MealLogError::Validation)?
         .map(|value| eaten_at(&value, Utc::now()))
         .transpose()?;
     let note = match edit.note {
-        Patch::Missing => None,
-        Patch::Value(value) => Some(note(value)?),
+        Patch::Missing => Patch::Missing,
+        Patch::Value(value) => Patch::Value(note(value)?),
     };
-    let replacement = required(edit.portions, "portions")?
+    let replacement = edit
+        .portions
+        .non_null("portions", MealLogError::Validation)?
         .map(portions)
         .transpose()?;
-    let dose_replacement = required(edit.supplement_doses, "supplement_doses")?
+    let dose_replacement = edit
+        .supplement_doses
+        .non_null("supplement_doses", MealLogError::Validation)?
         .map(doses)
         .transpose()?;
     let photo = match edit.photo {
@@ -76,8 +82,8 @@ pub async fn update_meal_log(
             note,
             portions,
             doses,
-            photo,
         },
+        photo,
     )
     .await
 }
@@ -91,14 +97,14 @@ pub async fn replace_photo(
     if find(db, id).await?.is_none() {
         return Err(not_found());
     }
-    let changes = Changes {
-        eaten_at: None,
-        note: None,
-        portions: None,
-        doses: None,
-        photo: PhotoChange::Replace(upload),
-    };
-    apply(db, photos, id, changes).await
+    apply(
+        db,
+        photos,
+        id,
+        Changes::default(),
+        PhotoChange::Replace(upload),
+    )
+    .await
 }
 
 async fn apply(
@@ -106,25 +112,15 @@ async fn apply(
     photos: &MealPhotos,
     id: &str,
     changes: Changes,
+    photo: PhotoChange,
 ) -> Result<MealLog> {
-    let (photo_supplied, photo) = match changes.photo {
+    let (photo_supplied, photo) = match photo {
         PhotoChange::Keep => (false, None),
         PhotoChange::Remove => (true, None),
         PhotoChange::Replace(upload) => (true, Some(store_photo(photos, upload).await?)),
     };
-    let written = write_changes(
-        db,
-        id,
-        Written {
-            at: changes.eaten_at,
-            note: changes.note.as_ref(),
-            portions: changes.portions.as_deref(),
-            doses: changes.doses.as_deref(),
-            photo: photo_supplied.then(|| PhotoColumns::of(photo.as_ref())),
-        },
-    )
-    .await;
-    match written {
+    let columns = photo_supplied.then(|| PhotoColumns::of(photo.as_ref()));
+    match write_changes(db, id, changes, columns).await {
         Ok(replaced) => {
             if let Some(replaced) = replaced {
                 photos.remove(&replaced).await;
@@ -140,26 +136,15 @@ async fn apply(
     find(db, id).await?.ok_or_else(not_found)
 }
 
-struct Written<'a> {
-    at: Option<DateTime<Utc>>,
-    note: Option<&'a Option<String>>,
-    portions: Option<&'a [PreparedPortion]>,
-    doses: Option<&'a [StoredDose]>,
+async fn write_changes(
+    db: &SqlitePool,
+    id: &str,
+    changes: Changes,
     photo: Option<PhotoColumns>,
-}
-
-async fn write_changes(db: &SqlitePool, id: &str, changes: Written<'_>) -> Result<Option<String>> {
-    let Written {
-        at,
-        note,
-        portions,
-        doses,
-        photo,
-    } = changes;
-    let stored_at = at.map(utc_text);
-    let day = at.map(|at| CalendarDay::of(at).to_string());
-    let note_supplied = note.is_some();
-    let note = note.cloned().flatten();
+) -> Result<Option<String>> {
+    let stored_at = changes.eaten_at.map(utc_text);
+    let day = changes.eaten_at.map(|at| CalendarDay::of(at).to_string());
+    let (note_supplied, note) = changes.note.into_parts();
     let photo_supplied = photo.is_some();
     let photo = photo.unwrap_or_default();
     let mut transaction = db.begin().await?;
@@ -193,20 +178,20 @@ async fn write_changes(db: &SqlitePool, id: &str, changes: Written<'_>) -> Resul
     )
     .execute(&mut *transaction)
     .await?;
-    if let Some(portions) = portions {
+    if let Some(portions) = changes.portions {
         sqlx::query!("DELETE FROM meal_log_portions WHERE meal_log_id = ?", id)
             .execute(&mut *transaction)
             .await?;
-        insert_portions(&mut transaction, id, portions).await?;
+        insert_portions(&mut transaction, id, &portions).await?;
     }
-    if let Some(doses) = doses {
+    if let Some(doses) = changes.doses {
         sqlx::query!(
             "DELETE FROM meal_log_supplement_doses WHERE meal_log_id = ?",
             id
         )
         .execute(&mut *transaction)
         .await?;
-        supplements::insert_log_doses(&mut transaction, id, doses).await?;
+        supplements::insert_log_doses(&mut transaction, id, &doses).await?;
     }
     transaction.commit().await?;
     Ok(previous.filter(|_| photo_supplied))

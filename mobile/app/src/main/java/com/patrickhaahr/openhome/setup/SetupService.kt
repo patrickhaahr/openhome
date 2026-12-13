@@ -1,12 +1,11 @@
 package com.patrickhaahr.openhome.setup
 
 import androidx.room.withTransaction
-import com.patrickhaahr.openhome.api.ApiBodyWeight
-import com.patrickhaahr.openhome.api.ApiExercise
 import com.patrickhaahr.openhome.api.ApiFailure
-import com.patrickhaahr.openhome.api.ApiProfile
-import com.patrickhaahr.openhome.api.ApiWorkoutDetail
+import com.patrickhaahr.openhome.api.ApiFitnessSnapshot
 import com.patrickhaahr.openhome.api.OpenHomeApi
+import com.patrickhaahr.openhome.fitness.LoggedEntry
+import com.patrickhaahr.openhome.fitness.storeEntries
 import com.patrickhaahr.openhome.storage.BodyWeightEntity
 import com.patrickhaahr.openhome.storage.ExerciseEntity
 import com.patrickhaahr.openhome.storage.OpenHomeDatabase
@@ -14,21 +13,13 @@ import com.patrickhaahr.openhome.storage.ProfileEntity
 import com.patrickhaahr.openhome.storage.SetupStateEntity
 import com.patrickhaahr.openhome.storage.SetupStatus
 import com.patrickhaahr.openhome.storage.WorkoutEntity
-import com.patrickhaahr.openhome.storage.WorkoutEntryEntity
-import com.patrickhaahr.openhome.storage.WorkoutSetEntity
-import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
-private const val CONCURRENT_DETAIL_REQUESTS = 4
+private const val WORKOUT_BATCH_SIZE = 100
 
 sealed interface SetupState {
     data object NotStarted : SetupState
@@ -41,11 +32,7 @@ sealed interface SetupState {
 sealed interface SetupProgress {
     data object CheckingConnection : SetupProgress
 
-    data object ListingWorkouts : SetupProgress
-
-    data class DownloadingWorkouts(val done: Int, val total: Int) : SetupProgress
-
-    data object DownloadingLibraryAndProfile : SetupProgress
+    data object Downloading : SetupProgress
 
     data object Saving : SetupProgress
 }
@@ -106,17 +93,13 @@ class SetupService(
             ),
         )
 
-        onProgress(SetupProgress.ListingWorkouts)
-        val workouts = downloadWorkouts(api, onProgress)
-        onProgress(SetupProgress.DownloadingLibraryAndProfile)
-        val bodyWeight = api.allBodyWeight()
-        val profile = api.profile()
-        val exercises = api.exercises()
+        onProgress(SetupProgress.Downloading)
+        val snapshot = api.fitnessSnapshot()
 
         onProgress(SetupProgress.Saving)
         val sealed = cipher.seal(connection.apiKey)
         database.withTransaction {
-            storeDownload(exercises, workouts, bodyWeight, profile)
+            storeDownload(snapshot)
             setupDao.save(
                 SetupStateEntity(
                     status = SetupStatus.COMPLETE,
@@ -128,86 +111,29 @@ class SetupService(
         }
     }
 
-    private suspend fun downloadWorkouts(
-        api: OpenHomeApi,
-        onProgress: (SetupProgress) -> Unit,
-    ): List<ApiWorkoutDetail> = coroutineScope {
-        val summaries = api.allWorkoutSummaries()
-        val done = AtomicInteger()
-        val permits = Semaphore(CONCURRENT_DETAIL_REQUESTS)
-        onProgress(SetupProgress.DownloadingWorkouts(0, summaries.size))
-        summaries
-            .map { summary ->
-                async {
-                    permits.withPermit {
-                        api.workoutDetail(summary.id).also {
-                            onProgress(SetupProgress.DownloadingWorkouts(done.incrementAndGet(), summaries.size))
-                        }
-                    }
-                }
-            }
-            .awaitAll()
-    }
+    private suspend fun storeDownload(snapshot: ApiFitnessSnapshot) {
+        val (exercises, workouts, bodyWeight, profile) = snapshot
+        val exerciseIds =
+            fitnessDao.insertExercises(
+                exercises.map { ExerciseEntity(serverId = it.id, name = it.name, category = it.category, muscleGroup = it.muscleGroup, equipment = it.equipment) },
+            )
+        val localIds = exercises.map { it.id }.zip(exerciseIds).toMap()
 
-    private suspend fun storeDownload(
-        exercises: List<ApiExercise>,
-        workouts: List<ApiWorkoutDetail>,
-        bodyWeight: List<ApiBodyWeight>,
-        profile: ApiProfile,
-    ) {
-        val localIds =
-            exercises.map { it.id }
-                .zip(
-                    fitnessDao.insertExercises(
-                        exercises.map {
-                            ExerciseEntity(
-                                serverId = it.id,
-                                name = it.name,
-                                category = it.category,
-                                muscleGroup = it.muscleGroup,
-                                equipment = it.equipment,
-                            )
-                        },
-                    ),
-                )
-                .toMap()
-
-        for (workout in workouts.sortedWith(compareBy({ it.date }, { it.id }))) {
-            val workoutId =
-                fitnessDao.insertWorkout(
-                    WorkoutEntity(
-                        serverId = workout.id,
-                        date = workout.date,
-                        name = workout.name,
-                        notes = workout.notes,
-                        clientRevision = workout.clientRevision,
-                    ),
-                )
-            for (entry in workout.exercises) {
-                val entryId =
-                    fitnessDao.insertEntry(
-                        WorkoutEntryEntity(
-                            workoutId = workoutId,
-                            exerciseId =
-                                localIds[entry.exercise.id] ?: throw ApiFailure.UnreadableResponse(),
-                            orderIndex = entry.orderIndex,
-                            notes = entry.notes,
-                        ),
-                    )
-                fitnessDao.insertSets(
-                    entry.sets.map {
-                        WorkoutSetEntity(
-                            entryId = entryId,
-                            setNumber = it.setNumber,
-                            reps = it.reps,
-                            weightKg = it.weightKg,
-                            durationSeconds = it.durationSeconds,
-                            rpe = it.rpe,
-                            notes = it.notes,
-                        )
+        for (batch in workouts.asReversed().chunked(WORKOUT_BATCH_SIZE)) {
+            val workoutIds =
+                fitnessDao.insertWorkouts(
+                    batch.map {
+                        WorkoutEntity(serverId = it.id, date = it.date, name = it.name, notes = it.notes, clientRevision = it.clientRevision)
                     },
                 )
-            }
+            fitnessDao.storeEntries(
+                batch.flatMapIndexed { index, workout ->
+                    workout.exercises.map { entry ->
+                        val exerciseId = localIds[entry.exercise.id] ?: throw ApiFailure.UnreadableResponse()
+                        workoutIds[index] to LoggedEntry(exerciseId, entry.orderIndex, entry.sets, entry.notes)
+                    }
+                },
+            )
         }
 
         fitnessDao.insertBodyWeight(bodyWeight.map { BodyWeightEntity(it.date, it.weightKg) })

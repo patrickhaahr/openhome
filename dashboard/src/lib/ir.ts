@@ -1,9 +1,9 @@
-import type { ConnectionState } from "./connection"
+import type { ConnectionFailure } from "./connection"
 import type { SpeakerCommand } from "./speaker"
 import type { TvCommand } from "./tv"
 
 export type IrFailure =
-  | Exclude<ConnectionState, "connected">
+  | ConnectionFailure
   | "missing-device"
   | "unsupported-command"
 

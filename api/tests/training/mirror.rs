@@ -1,5 +1,4 @@
-use crate::memory_noop_db::memory_noop_db;
-use crate::test_app_with_pools::test_app_with_pools;
+use crate::common::{memory_noop_db, test_app_with_pools};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};

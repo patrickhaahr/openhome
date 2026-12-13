@@ -1,6 +1,14 @@
 import "@tanstack/react-start/server-only"
 import { z } from "zod"
-import { requestOpenHome, readBoundedBody } from "./openhome.server"
+import {
+  imageFailure,
+  readImage,
+  decodeJson,
+  requestOpenHome,
+  createReader,
+  resourceFailure,
+  saveChange,
+} from "./openhome.server"
 import {
   binderEntry,
   binderList,
@@ -8,11 +16,7 @@ import {
   type BinderFailure,
   type BinderState,
 } from "./binder"
-import {
-  type BinderCommand,
-  type BinderMutation,
-  type BinderWriteFailure,
-} from "./binder-edit"
+import { type BinderCommand, type BinderMutation } from "./binder-edit"
 import { cardPrices, type PricesState } from "./card-prices"
 import {
   cardSearchResponse,
@@ -23,32 +27,7 @@ import {
 } from "./binder-add"
 import { householdUser } from "./wishlist"
 
-async function read<T>(
-  path: `/api/${string}`,
-  schema: z.ZodType<T>
-): Promise<
-  { state: "read"; data: T } | { state: "unavailable"; reason: BinderFailure }
-> {
-  const result = await requestOpenHome({
-    path,
-    method: "GET",
-    timeoutMs: 5000,
-  })
-
-  if (result.state !== "received")
-    return { state: "unavailable", reason: result.state }
-
-  if (!result.response.ok)
-    return { state: "unavailable", reason: "unavailable" }
-
-  try {
-    const parsed = schema.safeParse(await result.response.json())
-
-    if (parsed.success) return { state: "read", data: parsed.data }
-  } catch {}
-
-  return { state: "unavailable", reason: "unavailable" }
-}
+const read = createReader((): BinderFailure => "unavailable")
 
 export async function readBinder(): Promise<BinderState> {
   const [owners, entries] = await Promise.all([
@@ -56,9 +35,9 @@ export async function readBinder(): Promise<BinderState> {
     read("/api/binder/entries", binderList),
   ])
 
-  if (owners.state !== "read") return owners
+  if (owners.state !== "available") return owners
 
-  if (entries.state !== "read") return entries
+  if (entries.state !== "available") return entries
 
   return {
     state: "available",
@@ -68,23 +47,13 @@ export async function readBinder(): Promise<BinderState> {
   }
 }
 
-function writeFailure(status: number): BinderWriteFailure {
-  if (status === 400 || status === 422) return "invalid"
-
-  if (status === 404) return "not-found"
-
-  if (status === 409) return "conflict"
-
-  return "unavailable"
-}
-
 export async function writeBinder(
   command: BinderCommand
 ): Promise<BinderMutation> {
   const path =
     `/api/household-users/${command.owner_id}/binder/entries/${command.entry_id}` as const
 
-  const result = await requestOpenHome(
+  return saveChange(
     command.action === "edit"
       ? {
           path,
@@ -94,30 +63,11 @@ export async function writeBinder(
             language: command.language,
             note: command.note,
           },
-          timeoutMs: 5000,
+          schema: binderEntry,
         }
-      : { path, method: "DELETE", timeoutMs: 5000 }
+      : { path, method: "DELETE" },
+    resourceFailure
   )
-
-  if (result.state !== "received")
-    return { state: "failed", reason: result.state }
-
-  const { response } = result
-
-  if (!response.ok)
-    return { state: "failed", reason: writeFailure(response.status) }
-
-  if (command.action === "remove")
-    return response.status === 204
-      ? { state: "saved" }
-      : { state: "failed", reason: "unavailable" }
-
-  try {
-    if (binderEntry.safeParse(await response.json()).success)
-      return { state: "saved" }
-  } catch {}
-
-  return { state: "failed", reason: "unavailable" }
 }
 
 export async function readCardPrices(input: {
@@ -132,7 +82,7 @@ export async function readCardPrices(input: {
     cardPrices
   )
 
-  return result.state === "read"
+  return result.state === "available"
     ? { state: "read", points: result.data.prices }
     : { state: "unavailable" }
 }
@@ -156,28 +106,17 @@ export async function searchBinderCards(input: {
 
   if (!response.ok) return { state: "failed" }
 
-  try {
-    const parsed = cardSearchResponse.safeParse(await response.json())
+  const resultSet = await decodeJson(response, cardSearchResponse)
 
-    if (parsed.success)
-      return parsed.data.cards.length === 0
-        ? { state: "unlisted" }
-        : { state: "found", cards: parsed.data.cards }
-  } catch {}
+  if (resultSet === undefined) return { state: "failed" }
 
-  return { state: "failed" }
+  return resultSet.cards.length === 0
+    ? { state: "unlisted" }
+    : { state: "found", cards: resultSet.cards }
 }
 
 function additionFailure(status: number): AddFailure {
-  if (status === 400 || status === 422) return "invalid"
-
-  if (status === 404) return "not-found"
-
-  if (status === 409) return "conflict"
-
-  if (status === 503) return "catalogue"
-
-  return "unavailable"
+  return status === 503 ? "catalogue" : resourceFailure(status)
 }
 
 const addition = z.object({ entry: binderEntry, replayed: z.boolean() })
@@ -185,72 +124,29 @@ const addition = z.object({ entry: binderEntry, replayed: z.boolean() })
 export async function addBinderEntry(
   command: BinderAddition
 ): Promise<BinderAddReceipt> {
-  const result = await requestOpenHome({
-    path: "/api/binder/entries",
-    method: "POST",
-    json: command,
-    timeoutMs: 15000,
-  })
-
-  if (result.state !== "received")
-    return { state: "failed", reason: result.state }
-
-  if (!result.response.ok)
-    return { state: "failed", reason: additionFailure(result.response.status) }
-
-  try {
-    if (addition.safeParse(await result.response.json()).success)
-      return { state: "saved" }
-  } catch {}
-
-  return { state: "failed", reason: "unavailable" }
+  return saveChange(
+    {
+      path: "/api/binder/entries",
+      method: "POST",
+      json: command,
+      schema: addition,
+    },
+    additionFailure,
+    15000
+  )
 }
-
-const imageLimit = 2 * 1024 * 1024
 
 export async function readCardImage(input: {
   card: string
 }): Promise<Response> {
-  const headers = {
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy":
-      "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-  }
-
-  const failed = (status: number): Response =>
-    new Response(null, {
-      status,
-      headers: { ...headers, "Cache-Control": "no-store" },
-    })
-
   const parsed = cardId.safeParse(input.card)
 
-  if (!parsed.success) return failed(404)
+  if (!parsed.success) return imageFailure(404)
 
-  const result = await requestOpenHome({
+  return readImage({
     path: `/api/binder/cards/${parsed.data}/image`,
-    method: "GET",
-    timeoutMs: 12000,
-  })
-
-  if (result.state !== "received") return failed(503)
-  const { response } = result
-
-  if (!response.ok || response.headers.get("content-type") !== "image/avif") {
-    await response.body?.cancel()
-
-    return failed(response.status === 404 ? 404 : 503)
-  }
-
-  const body = await readBoundedBody(response, imageLimit)
-
-  if (body === undefined) return failed(503)
-
-  return new Response(body, {
-    headers: {
-      ...headers,
-      "Cache-Control": "private, max-age=86400",
-      "Content-Type": "image/avif",
-    },
+    types: ["image/avif"],
+    limit: 2 * 1024 * 1024,
+    cacheControl: "private, max-age=86400",
   })
 }

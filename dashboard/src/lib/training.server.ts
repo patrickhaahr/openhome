@@ -1,12 +1,11 @@
 import "@tanstack/react-start/server-only"
-import { z } from "zod"
-import { requestOpenHome } from "./openhome.server"
-import { trainingDayOn } from "./workout"
+import { copenhagenDay, shiftDay } from "./calendar"
+import { createReader } from "./openhome.server"
 import {
   metricTrend,
   noopWorkoutDetail,
   recoveryDay,
-  shiftDay,
+  recoveryPoint,
   trainingContext,
   stripDays,
   trendDays,
@@ -14,49 +13,20 @@ import {
   type RecoveryDay,
   type TrendMetric,
   type TrainingRead,
+  type TrainingFailure,
   type TrainingSearch,
   type TrainingState,
 } from "./training"
 
-async function read<T>(
-  path: `/api/${string}`,
-  schema: z.ZodType<T>,
-  query?: Record<string, string>
-): Promise<TrainingRead<T>> {
-  const result = await requestOpenHome({
-    path,
-    method: "GET",
-    timeoutMs: 5000,
-    query,
-  })
+const read = createReader((status): TrainingFailure => {
+  if (status === 422) return "too-large"
 
-  if (result.state !== "received")
-    return { state: "unavailable", reason: result.state }
-  const response = result.response
+  if (status === 404) return "not-found"
 
-  if (!response.ok) {
-    const reason =
-      response.status === 422
-        ? "too-large"
-        : response.status === 404
-          ? "not-found"
-          : response.status === 400 || response.status === 409
-            ? "invalid"
-            : "unavailable"
+  if (status === 400 || status === 409) return "invalid"
 
-    return { state: "unavailable", reason }
-  }
-
-  try {
-    const parsed = schema.safeParse(await response.json())
-
-    return parsed.success
-      ? { state: "available", data: parsed.data }
-      : { state: "unavailable", reason: "unavailable" }
-  } catch {
-    return { state: "unavailable", reason: "unavailable" }
-  }
-}
+  return "unavailable"
+})
 
 export function noopDetailPath(
   selection: NoopSelection
@@ -77,8 +47,7 @@ function minDay(a: string, b: string): string {
 
 export async function readRecoveryDays(
   from: string,
-  to: string,
-  skip?: string
+  to: string
 ): Promise<TrainingState["week"]> {
   const days: string[] = []
 
@@ -87,20 +56,39 @@ export async function readRecoveryDays(
     next <= to && days.length < 90;
     next = shiftDay(next, 1)
   )
-    if (next !== skip) days.push(next)
+    days.push(next)
 
-  return Promise.all(
-    days.map(async (day) => ({
-      day,
-      recovery: await read(`/api/training/days/${day}/recovery`, recoveryDay),
-    }))
+  const end = days.at(-1)
+
+  if (end === undefined) return []
+
+  const range = await read(
+    `/api/training/recovery/${from}/${end}`,
+    recoveryPoint.array()
   )
+
+  if (range.state === "unavailable")
+    return days.map((day) => ({ day, recovery: range }))
+
+  const points = new Map(range.data.map((point) => [point.day, point]))
+
+  return days.map((day) => {
+    const data = points.get(day)
+
+    return {
+      day,
+      recovery:
+        data === undefined
+          ? { state: "unavailable", reason: "not-found" }
+          : { state: "available", data },
+    }
+  })
 }
 
 export async function readTraining(
   search: TrainingSearch
 ): Promise<TrainingState> {
-  const today = trainingDayOn(new Date())
+  const today = copenhagenDay(new Date())
   const day = search.day ?? today
   const from = shiftDay(day, -6)
   const weekEnd = day >= today ? day : minDay(today, shiftDay(day, 13))
@@ -119,16 +107,13 @@ export async function readTraining(
 
   const trendFrom = shiftDay(day, 1 - trendDays)
 
-  const recoveryOn = (weekDay: string) =>
-    read(`/api/training/days/${weekDay}/recovery`, recoveryDay)
-
   const trend = (metric: TrendMetric) =>
     read(`/api/training/trends/${metric}/${trendFrom}/${day}`, metricTrend)
 
-  const [others, recovery, hrv, restingHr, sleep, context, selectedDetail] =
+  const [week, recovery, hrv, restingHr, sleep, context, selectedDetail] =
     await Promise.all([
-      readRecoveryDays(weekStart, weekEnd, day),
-      recoveryOn(day),
+      readRecoveryDays(weekStart, weekEnd),
+      read(`/api/training/days/${day}/recovery`, recoveryDay),
       trend("hrv"),
       trend("resting_heart_rate"),
       trend("sleep_duration"),
@@ -140,9 +125,7 @@ export async function readTraining(
     day,
     today,
     recovery,
-    week: [...others, { day, recovery }].sort((a, b) =>
-      a.day.localeCompare(b.day)
-    ),
+    week: week.map((entry) => (entry.day === day ? { day, recovery } : entry)),
     trends: { hrv, resting_heart_rate: restingHr, sleep_duration: sleep },
     context,
     detail: selectedDetail,
@@ -151,7 +134,7 @@ export async function readTraining(
 
 export async function readRecoveryToday(): Promise<TrainingRead<RecoveryDay>> {
   return read(
-    `/api/training/days/${trainingDayOn(new Date())}/recovery`,
+    `/api/training/days/${copenhagenDay(new Date())}/recovery`,
     recoveryDay
   )
 }

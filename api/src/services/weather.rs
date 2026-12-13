@@ -8,6 +8,7 @@ use url::Url;
 
 mod provider;
 
+use super::upstream::RefreshSchedule;
 use provider::ProviderForecast;
 
 const TTL: chrono::Duration = chrono::Duration::minutes(15);
@@ -140,39 +141,15 @@ struct Cache {
     refresh: RefreshSchedule,
 }
 
-#[derive(Default)]
-enum RefreshSchedule {
-    #[default]
-    Unattempted,
-    Scheduled {
-        at: DateTime<Utc>,
-    },
-    Backoff {
-        until: DateTime<Utc>,
-    },
-}
-
-impl RefreshSchedule {
-    fn is_due(&self, now: DateTime<Utc>) -> bool {
-        match self {
-            Self::Unattempted => true,
-            Self::Scheduled { at } => now >= *at,
-            Self::Backoff { until } => now >= *until,
-        }
-    }
-}
-
 impl Cache {
     fn finish_refresh(&mut self, result: Result<Forecast, ()>, now: DateTime<Utc>) {
         match result {
             Ok(forecast) => {
-                self.refresh = RefreshSchedule::Scheduled {
-                    at: forecast.valid_until,
-                };
+                self.refresh = RefreshSchedule::Scheduled(forecast.valid_until);
                 self.forecast = Some(forecast);
             }
             Err(()) => {
-                self.refresh = RefreshSchedule::Backoff { until: now + RETRY };
+                self.refresh = RefreshSchedule::Backoff(now + RETRY);
             }
         }
     }

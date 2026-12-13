@@ -1,6 +1,15 @@
 import "@tanstack/react-start/server-only"
 import { z } from "zod"
-import { readBoundedBody, requestOpenHome } from "./openhome.server"
+import {
+  imageFailure,
+  readImage,
+  decodeJson,
+  requestOpenHome,
+  readResource as read,
+  resourceFailure,
+  saveChange,
+  type Change,
+} from "./openhome.server"
 import {
   householdUser,
   wishlist,
@@ -9,7 +18,6 @@ import {
   wishlistMetadataRequest,
   type WishlistMetadataResult,
   type WishlistCommand,
-  type WishlistFailure,
   type WishlistMutation,
   type WishlistState,
 } from "./wishlist"
@@ -28,50 +36,13 @@ export async function previewWishlistUrl(
     return { state: "failed", reason: result.state }
 
   if (!result.response.ok)
-    return { state: "failed", reason: reason(result.response.status) }
+    return { state: "failed", reason: resourceFailure(result.response.status) }
 
-  try {
-    const parsed = wishlistMetadata.safeParse(await result.response.json())
+  const data = await decodeJson(result.response, wishlistMetadata)
 
-    if (parsed.success) return { state: "preview", data: parsed.data }
-  } catch {}
-
-  return { state: "failed", reason: "unavailable" }
-}
-
-function reason(status: number): WishlistFailure {
-  if (status === 400 || status === 422) return "invalid"
-
-  if (status === 404) return "not-found"
-
-  if (status === 409) return "conflict"
-
-  return "unavailable"
-}
-
-async function read<T>(
-  path: `/api/${string}`,
-  schema: z.ZodType<T>
-): Promise<
-  { state: "read"; data: T } | { state: "unavailable"; reason: WishlistFailure }
-> {
-  const result = await requestOpenHome({ path, method: "GET", timeoutMs: 5000 })
-
-  if (result.state !== "received")
-    return { state: "unavailable", reason: result.state }
-
-  if (!result.response.ok)
-    return { state: "unavailable", reason: reason(result.response.status) }
-
-  try {
-    const parsed = schema.safeParse(await result.response.json())
-
-    return parsed.success
-      ? { state: "read", data: parsed.data }
-      : { state: "unavailable", reason: "unavailable" }
-  } catch {
-    return { state: "unavailable", reason: "unavailable" }
-  }
+  return data === undefined
+    ? { state: "failed", reason: "unavailable" }
+    : { state: "preview", data }
 }
 
 export async function readWishlists(): Promise<WishlistState> {
@@ -80,9 +51,9 @@ export async function readWishlists(): Promise<WishlistState> {
     read("/api/wishlists", wishlist.array()),
   ])
 
-  if (owners.state !== "read") return owners
+  if (owners.state !== "available") return owners
 
-  if (lists.state !== "read") return lists
+  if (lists.state !== "available") return lists
 
   const results = await Promise.all(
     lists.data.map((list) =>
@@ -93,18 +64,11 @@ export async function readWishlists(): Promise<WishlistState> {
   const items = []
 
   for (const result of results) {
-    if (result.state !== "read") return result
+    if (result.state !== "available") return result
     items.push(...result.data)
   }
 
   return { state: "available", owners: owners.data, lists: lists.data, items }
-}
-
-type WishlistOperation = {
-  path: `/api/${string}`
-  method: "POST" | "PATCH" | "DELETE"
-  json?: Record<string, string | number | null | undefined>
-  schema?: z.ZodType
 }
 
 function details(
@@ -115,7 +79,7 @@ function details(
   return { title, url, image_url, notes, price, quantity, priority }
 }
 
-function operation(command: WishlistCommand): WishlistOperation {
+function operation(command: WishlistCommand): Change {
   switch (command.kind) {
     case "create-owner":
       return {
@@ -185,29 +149,7 @@ function operation(command: WishlistCommand): WishlistOperation {
 export async function writeWishlist(
   command: WishlistCommand
 ): Promise<WishlistMutation> {
-  const { schema, ...request } = operation(command)
-  const result = await requestOpenHome({ ...request, timeoutMs: 5000 })
-
-  if (result.state !== "received")
-    return { state: "failed", reason: result.state }
-
-  if (!result.response.ok)
-    return { state: "failed", reason: reason(result.response.status) }
-
-  if (request.method === "DELETE")
-    return result.response.status === 204
-      ? { state: "saved" }
-      : { state: "failed", reason: "unavailable" }
-
-  try {
-    if (
-      schema !== undefined &&
-      schema.safeParse(await result.response.json()).success
-    )
-      return { state: "saved" }
-  } catch {}
-
-  return { state: "failed", reason: "unavailable" }
+  return saveChange(operation(command), resourceFailure)
 }
 
 const wishImageInput = z.object({
@@ -225,52 +167,20 @@ const wishImageTypes = [
   "image/svg+xml",
 ]
 
-const wishImageLimit = 5 * 1024 * 1024
-
 export async function readWishImage(input: {
   owner: string
   list: string
   item: string
 }): Promise<Response> {
-  const headers = {
-    "Cache-Control": "private, max-age=3600",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy":
-      "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-  }
-
-  const failed = (status: number): Response =>
-    new Response(null, {
-      status,
-      headers: { ...headers, "Cache-Control": "no-store" },
-    })
-
   const parsed = wishImageInput.safeParse(input)
 
-  if (!parsed.success) return failed(404)
+  if (!parsed.success) return imageFailure(404)
   const { owner, list, item } = parsed.data
 
-  const result = await requestOpenHome({
+  return readImage({
     path: `/api/household-users/${owner}/wishlists/${list}/items/${item}/image`,
-    method: "GET",
-    timeoutMs: 12000,
-  })
-
-  if (result.state !== "received") return failed(503)
-  const response = result.response
-  const contentType = response.headers.get("content-type") ?? ""
-
-  if (!response.ok || !wishImageTypes.includes(contentType)) {
-    await response.body?.cancel()
-
-    return failed(response.status === 404 ? 404 : 503)
-  }
-
-  const body = await readBoundedBody(response, wishImageLimit)
-
-  if (body === undefined) return failed(503)
-
-  return new Response(body, {
-    headers: { ...headers, "Content-Type": contentType },
+    types: wishImageTypes,
+    limit: 5 * 1024 * 1024,
+    cacheControl: "private, max-age=3600",
   })
 }

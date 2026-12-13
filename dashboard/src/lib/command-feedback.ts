@@ -1,10 +1,10 @@
-import type { ConnectionState } from "./connection"
+import type { ConnectionFailure } from "./connection"
 
 export type ControlLayout = "quick" | "full"
 
 export type SetupFailure = Exclude<
-  ConnectionState,
-  "connected" | "unreachable" | "unavailable"
+  ConnectionFailure,
+  "unreachable" | "unavailable"
 >
 
 export type Device = "light" | "TV" | "speaker"
@@ -15,7 +15,7 @@ function capitalized(device: Device): string {
 
 export function connectionPausedMessages(
   device: Device
-): Record<Exclude<ConnectionState, "connected">, string> {
+): Record<ConnectionFailure, string> {
   const commands = `${capitalized(device)} commands`
 
   return {
@@ -65,7 +65,7 @@ export function keyOutcome<C extends string>(
   return state.result.state === "accepted" ? "accepted" : "failed"
 }
 
-const connectionTags: Record<Exclude<ConnectionState, "connected">, string> = {
+const connectionTags: Record<ConnectionFailure, string> = {
   "missing-configuration": "Not set up",
   "invalid-configuration": "Check setup",
   "rejected-credential": "Key rejected",
@@ -87,7 +87,7 @@ export type FailureReason = keyof typeof commandTags
 
 function isConnectionFailure(
   reason: FailureReason
-): reason is Exclude<ConnectionState, "connected"> {
+): reason is ConnectionFailure {
   return reason in connectionTags
 }
 

@@ -2,16 +2,12 @@ package com.patrickhaahr.openhome.ui.setup
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
@@ -23,7 +19,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -35,14 +33,14 @@ import androidx.compose.ui.unit.dp
 import com.patrickhaahr.openhome.setup.SetupProgress
 import com.patrickhaahr.openhome.ui.FieldShape
 import com.patrickhaahr.openhome.ui.FormField
-import com.patrickhaahr.openhome.ui.Spoken
+import com.patrickhaahr.openhome.ui.PanelShape
 import com.patrickhaahr.openhome.ui.appViewModel
+import com.patrickhaahr.openhome.ui.design.ActionButton
 import com.patrickhaahr.openhome.ui.design.Glyph
 import com.patrickhaahr.openhome.ui.design.GlyphKey
 import com.patrickhaahr.openhome.ui.design.KeyTone
-import com.patrickhaahr.openhome.ui.design.OpenHomeMark
-import com.patrickhaahr.openhome.ui.design.SlabKey
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.design.Valley
+import com.patrickhaahr.openhome.ui.theme.Palette
 import com.patrickhaahr.openhome.ui.theme.Type
 
 @Composable
@@ -57,6 +55,7 @@ private fun SetupScreen(viewModel: SetupViewModel, showInterruptedNotice: Boolea
     val progress = (submission as? SetupSubmission.Working)?.progress
     val error = (submission as? SetupSubmission.Failed)?.message
     val isWorking = submission is SetupSubmission.Working
+    val action = if (error == null) "Connect and download" else "Try again"
     var apiKeyVisible by remember { mutableStateOf(false) }
 
     Column(
@@ -64,16 +63,19 @@ private fun SetupScreen(viewModel: SetupViewModel, showInterruptedNotice: Boolea
             Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
-                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 22.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
     ) {
-        Spacer(Modifier.height(32.dp))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { OpenHomeMark(Modifier.size(168.dp)) }
-        Spacer(Modifier.height(48.dp))
-        Spoken("Connect to OpenHome", isHeading = true)
-        Spoken("Your Exercises, Workouts, Profile and Body Weight download once, then stay on this device.")
+        Valley(Modifier.clip(PanelShape))
+        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Connect to OpenHome", style = Type.Title, color = Palette.Ink, modifier = Modifier.semantics { heading() })
+            Text(
+                "Your Exercises, Workouts, Profile and Body Weight download once, then stay on this device.",
+                style = Type.Body,
+                color = Palette.Muted,
+            )
+        }
 
         if (showInterruptedNotice && error == null && !isWorking) {
             Notice(
@@ -97,6 +99,7 @@ private fun SetupScreen(viewModel: SetupViewModel, showInterruptedNotice: Boolea
             value = viewModel.apiKey,
             onValueChange = { viewModel.apiKey = it },
             label = "API Key",
+            hint = "Enter your key",
             glyph = Glyph.Key,
             enabled = !isWorking,
             capitalization = KeyboardCapitalization.None,
@@ -119,10 +122,11 @@ private fun SetupScreen(viewModel: SetupViewModel, showInterruptedNotice: Boolea
         if (error != null) Notice(text = error, isError = true)
         if (progress != null) ProgressLine(progress)
 
-        SlabKey(
-            if (error == null) Glyph.Arrow else Glyph.Refresh,
-            if (error == null) "Connect and download" else "Try again",
+        ActionButton(
+            if (error == null) Glyph.Download else Glyph.Refresh,
+            action,
             viewModel::submit,
+            label = if (isWorking) "Connecting…" else action,
             modifier = Modifier.fillMaxWidth(),
             enabled = !isWorking,
         )
@@ -134,11 +138,11 @@ private fun Notice(text: String, isError: Boolean) {
     Text(
         text = text,
         style = Type.Body,
-        color = if (isError) Lit.Alarm else Lit.Ink,
+        color = if (isError) Palette.Alarm else Palette.Ink,
         modifier =
             Modifier
                 .fillMaxWidth()
-                .background(if (isError) Lit.AlarmDeep else Lit.Slab, FieldShape)
+                .background(if (isError) Palette.AlarmDeep else Palette.Panel, FieldShape)
                 .padding(16.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite },
     )
@@ -147,27 +151,16 @@ private fun Notice(text: String, isError: Boolean) {
 @Composable
 private fun ProgressLine(progress: SetupProgress) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-        val fraction =
-            (progress as? SetupProgress.DownloadingWorkouts)
-                ?.takeIf { it.total > 0 }
-                ?.let { it.done.toFloat() / it.total }
-        if (fraction != null) {
-            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().height(8.dp), color = Lit.Lamp, trackColor = Lit.Raised)
-        } else {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(8.dp), color = Lit.Lamp, trackColor = Lit.Raised)
-        }
-        Spoken(
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(8.dp), color = Palette.Sun, trackColor = Palette.Raised)
+        Text(
             when (progress) {
                 SetupProgress.CheckingConnection -> "Checking your Base URL and API Key"
-                SetupProgress.ListingWorkouts -> "Finding your Workouts"
-                is SetupProgress.DownloadingWorkouts -> "Downloading Workouts: ${progress.done} of ${progress.total}"
-                SetupProgress.DownloadingLibraryAndProfile -> "Downloading Library, Profile and Body Weight"
+                SetupProgress.Downloading -> "Downloading fitness history"
                 SetupProgress.Saving -> "Saving on this device"
             },
-            live = true,
+            style = Type.Label,
+            color = Palette.Ink,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
-        if (progress is SetupProgress.DownloadingWorkouts) {
-            Text("${progress.done}/${progress.total}", style = Type.Figure, color = Lit.Ink)
-        }
     }
 }

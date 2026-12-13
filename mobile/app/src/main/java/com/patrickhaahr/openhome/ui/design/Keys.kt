@@ -16,12 +16,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,11 +47,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.patrickhaahr.openhome.ui.theme.Lit
+import androidx.compose.ui.unit.sp
+import com.patrickhaahr.openhome.ui.theme.Palette
 import com.patrickhaahr.openhome.ui.theme.Type
 
 object Motion {
@@ -56,12 +65,13 @@ object Motion {
 }
 
 enum class KeyTone(val fill: Color, val ink: Color) {
-    Lamp(Lit.Lamp, Lit.OnLamp),
-    Slab(Lit.Slab, Lit.Ink),
-    Raised(Lit.Raised, Lit.Ink),
-    Bare(Color.Transparent, Lit.Ink),
-    Quiet(Color.Transparent, Lit.Muted),
-    Alarm(Lit.AlarmDeep, Lit.Alarm),
+    Sun(Palette.Sun, Palette.OnSun),
+    Panel(Palette.Panel, Palette.Ink),
+    Confirmed(Palette.Pine, Palette.Mint),
+    Raised(Palette.Raised, Palette.Ink),
+    Bare(Color.Transparent, Palette.Ink),
+    Quiet(Color.Transparent, Palette.Muted),
+    Alarm(Palette.AlarmDeep, Palette.Alarm),
 }
 
 fun Modifier.pressable(source: MutableInteractionSource, depth: Float = 0.94f): Modifier =
@@ -150,32 +160,78 @@ fun FigureKey(
                 .background(tone.fill.copy(alpha = tone.fill.alpha * alpha), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Text(figure, style = Type.Name, color = tone.ink.copy(alpha = alpha))
+            Text(
+                figure,
+                style = Type.Name,
+                color = tone.ink.copy(alpha = alpha),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 17.sp),
+                modifier = Modifier.padding(horizontal = 4.dp).clearAndSetSemantics {},
+            )
         }
     }
 }
 
 @Composable
-fun SlabKey(
-    glyph: Glyph,
+fun ActionButton(
+    glyph: Glyph?,
     description: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tone: KeyTone = KeyTone.Lamp,
+    tone: KeyTone = KeyTone.Sun,
     enabled: Boolean = true,
-    height: Dp = 72.dp,
+    label: String = description,
+    compact: Boolean = false,
 ) {
-    val fill by animateColorAsState(if (enabled) tone.fill else Lit.Raised, tween(Motion.PANEL), label = "slab fill")
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(height / 2)
-    Box(
+    val fill by animateColorAsState(if (enabled) tone.fill else Palette.Raised, tween(Motion.QUICK), label = "button")
+    val ink = if (enabled) tone.ink else Palette.Faint
+    val shape = RoundedCornerShape(if (compact) 12.dp else 16.dp)
+    Row(
         modifier
-            .heightIn(min = height)
-            .widthIn(min = height)
-            .key(description, onClick, enabled, shape, depth = 0.97f)
-            .background(fill, shape),
-        contentAlignment = Alignment.Center,
+            .heightIn(min = if (compact) 48.dp else 56.dp)
+            .widthIn(min = 48.dp)
+            .key(description, onClick, enabled, shape, depth = 0.98f)
+            .background(fill)
+            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
-        GlyphIcon(glyph, tint = if (enabled) tone.ink else Lit.Muted, size = 32.dp)
+        glyph?.let { GlyphIcon(it, tint = ink, size = if (compact) 18.dp else 22.dp) }
+        Text(
+            text = label,
+            style = if (compact) Type.Label else Type.Name,
+            color = ink,
+            textAlign = TextAlign.Center,
+            modifier = if (label == description) Modifier.clearAndSetSemantics {} else Modifier,
+        )
+    }
+}
+
+@Composable
+fun Choice(
+    label: String,
+    checked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    glyph: Glyph? = null,
+    description: String = label,
+    enabled: Boolean = true,
+) {
+    val ink = if (checked) Palette.OnSun else Palette.Ink
+    val fill by animateColorAsState(if (checked) Palette.Sun else Palette.Raised, tween(Motion.QUICK), label = "choice")
+    Row(
+        modifier
+            .heightIn(min = 48.dp)
+            .key(description, onClick, enabled, shape = RoundedCornerShape(12.dp))
+            .background(fill)
+            .semantics { stateDescription = if (checked) "Selected" else "Not selected" }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
+        glyph?.let { GlyphIcon(it, tint = ink, size = 18.dp) }
+        Text(label, style = Type.Label, color = ink, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -215,13 +271,13 @@ fun CommandHalo(phase: CommandPhase, pulse: Int, modifier: Modifier, content: @C
         if (phase == CommandPhase.Sending) SendingArc(Modifier.fillMaxSize())
         if (phase == CommandPhase.Failed) {
             Canvas(Modifier.fillMaxSize()) {
-                drawCircle(Lit.Alarm, radius = size.minDimension / 2f - 1.dp.toPx(), style = Stroke(2.dp.toPx()))
+                drawCircle(Palette.Alarm, radius = size.minDimension / 2f - 1.dp.toPx(), style = Stroke(2.dp.toPx()))
             }
         }
         if (ripple.value < 1f) {
             Canvas(Modifier.fillMaxSize()) {
                 drawCircle(
-                    Lit.Lamp.copy(alpha = 1f - ripple.value),
+                    Palette.Sun.copy(alpha = 1f - ripple.value),
                     radius = size.minDimension / 2f * (1f + ripple.value * 0.35f),
                     style = Stroke(3.dp.toPx()),
                 )
@@ -231,7 +287,7 @@ fun CommandHalo(phase: CommandPhase, pulse: Int, modifier: Modifier, content: @C
 }
 
 @Composable
-fun SendingArc(modifier: Modifier = Modifier, color: Color = Lit.Lamp, stroke: Dp = 3.dp) {
+fun SendingArc(modifier: Modifier = Modifier, color: Color = Palette.Sun, stroke: Dp = 3.dp) {
     val spin = rememberInfiniteTransition(label = "sending")
     val angle by spin.animateFloat(
         0f,
@@ -278,18 +334,4 @@ class CommandTracker {
 @Composable
 fun MarkDot(color: Color, modifier: Modifier = Modifier, size: Dp = 8.dp) {
     Box(modifier.size(size).background(color, CircleShape))
-}
-
-@Composable
-fun Monogram(name: String, modifier: Modifier = Modifier, color: Color = Lit.Ink) {
-    Text(monogramOf(name), style = Type.Small, color = color, modifier = modifier)
-}
-
-fun monogramOf(name: String): String {
-    val parts = name.split(' ', '-', '/').filter { it.isNotBlank() }
-    return when {
-        parts.size >= 2 -> "${parts[0].first()}${parts[1].first()}"
-        name.length >= 2 -> name.take(2)
-        else -> name
-    }.uppercase()
 }

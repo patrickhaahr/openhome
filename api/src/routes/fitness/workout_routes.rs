@@ -1,3 +1,4 @@
+use anyhow::Context;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -6,17 +7,10 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::workout_detail::{WorkoutDetail, get_workout_detail};
-use super::{WORKOUT_REPLAY, accepted_target, double_option, parse_client_revision, validate_date};
+use super::workout_detail::{WorkoutDetail, WorkoutHistory, get_workout_detail, read_workouts};
+use super::{History, HistoryQuery, Receipt, WORKOUT_REPLAY, parse_client_revision, validate_date};
 use crate::error::{AppError, Result};
-use crate::services::nutrition::meal_logs::parse_request_id;
-
-#[derive(Debug, Deserialize)]
-pub struct ListWorkouts {
-    from: Option<String>,
-    to: Option<String>,
-    limit: Option<i64>,
-}
+use crate::services::request::Patch;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct SetInput {
@@ -42,11 +36,14 @@ struct WorkoutExerciseInput {
     sets: Vec<SetInput>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CreateWorkout {
+    #[serde(skip_serializing)]
     request_id: Option<String>,
     date: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<String>,
     exercises: Vec<WorkoutExerciseInput>,
 }
@@ -55,18 +52,11 @@ pub struct CreateWorkout {
 pub struct UpdateWorkout {
     client_revision: Option<i64>,
     date: Option<String>,
-    #[serde(default, with = "double_option")]
-    name: Option<Option<String>>,
-    #[serde(default, with = "double_option")]
-    notes: Option<Option<String>>,
+    #[serde(default)]
+    name: Patch<String>,
+    #[serde(default)]
+    notes: Patch<String>,
     exercises: Option<Vec<WorkoutExerciseInput>>,
-}
-
-#[derive(Debug, serde::Serialize)]
-pub struct WorkoutSummary {
-    id: i64,
-    date: String,
-    name: Option<String>,
 }
 
 fn validate_set(set: &SetInput) -> Result<()> {
@@ -101,6 +91,7 @@ async fn insert_exercises(
     workout_id: i64,
     exercises: Vec<WorkoutExerciseInput>,
 ) -> Result<()> {
+    let mut sets = Vec::new();
     for entry in exercises {
         let exercise_row = sqlx::query!(
             r#"
@@ -118,35 +109,36 @@ async fn insert_exercises(
             sqlx::Error::Database(db_err) if db_err.is_foreign_key_violation() => {
                 AppError::Unprocessable(format!("Exercise with id {} not found", entry.exercise_id))
             }
-            other => {
-                AppError::Internal(anyhow::anyhow!("Failed to insert exercise entry: {other}"))
-            }
+            other => anyhow::Error::new(other)
+                .context("Failed to insert exercise entry")
+                .into(),
         })?;
-        let workout_exercise_id = exercise_row.last_insert_rowid();
+        let id = exercise_row.last_insert_rowid();
+        sets.extend(entry.sets.into_iter().map(|set| (id, set)));
+    }
 
-        for set in entry.sets {
-            sqlx::query!(
-                r#"
-                INSERT INTO sets (workout_exercise_id, set_number, reps, weight_kg, duration_seconds, rpe, notes)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
-                "#,
-                workout_exercise_id,
-                set.set_number,
-                set.reps,
-                set.weight_kg,
-                set.duration_seconds,
-                set.rpe,
-                set.notes
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to insert set: {e}")))?;
-        }
+    for batch in sets.chunks(128) {
+        sqlx::QueryBuilder::new(
+            "INSERT INTO sets (workout_exercise_id, set_number, reps, weight_kg, duration_seconds, rpe, notes) ",
+        )
+        .push_values(batch, |mut row, (entry, set)| {
+            row.push_bind(*entry)
+                .push_bind(set.set_number)
+                .push_bind(set.reps)
+                .push_bind(set.weight_kg)
+                .push_bind(set.duration_seconds)
+                .push_bind(set.rpe)
+                .push_bind(&set.notes);
+        })
+        .build()
+        .execute(&mut *tx)
+        .await
+        .context("Failed to insert workout sets")?;
     }
     Ok(())
 }
 
-pub fn workout_router() -> Router<crate::AppState> {
+pub(super) fn workout_router() -> Router<crate::AppState> {
     Router::new()
         .route("/api/workouts", get(list_workouts).post(create_workout))
         .route(
@@ -157,35 +149,17 @@ pub fn workout_router() -> Router<crate::AppState> {
         )
 }
 
-pub(super) async fn list_workouts(
+async fn list_workouts(
     State(state): State<crate::AppState>,
-    Query(params): Query<ListWorkouts>,
-) -> Result<Json<Vec<WorkoutSummary>>> {
-    let limit = params.limit.unwrap_or(100).clamp(1, 500);
-    let workouts = sqlx::query_as!(
-        WorkoutSummary,
-        r#"
-        SELECT CAST(id AS INTEGER)  AS id,
-               CAST(date AS TEXT)   AS date,
-               name
-        FROM workouts
-        WHERE ($1 IS NULL OR date >= $1)
-          AND ($2 IS NULL OR date <= $2)
-        ORDER BY date DESC, id DESC
-        LIMIT $3
-        "#,
-        params.from,
-        params.to,
-        limit
-    )
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to list workouts: {e}")))?;
-
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<WorkoutHistory>> {
+    let mut tx = state.db.begin().await?;
+    let workouts = read_workouts(&mut tx, History::Page(query)).await?;
+    tx.commit().await?;
     Ok(Json(workouts))
 }
 
-pub(super) async fn get_workout(
+async fn get_workout(
     State(state): State<crate::AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<WorkoutDetail>> {
@@ -193,39 +167,9 @@ pub(super) async fn get_workout(
     Ok(Json(workout))
 }
 
-struct WorkoutReceipt {
-    request_id: String,
-    request: String,
-}
-
-impl WorkoutReceipt {
-    fn of(request_id: &str, date: &str, payload: &CreateWorkout) -> Result<Self> {
-        #[derive(Serialize)]
-        struct Normalized<'a> {
-            date: &'a str,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            name: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            notes: Option<&'a str>,
-            exercises: &'a [WorkoutExerciseInput],
-        }
-        let request = serde_json::to_string(&Normalized {
-            date,
-            name: payload.name.as_deref(),
-            notes: payload.notes.as_deref(),
-            exercises: &payload.exercises,
-        })
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to encode receipt: {e}")))?;
-        Ok(Self {
-            request_id: parse_request_id(request_id).map_err(AppError::Validation)?,
-            request,
-        })
-    }
-}
-
 async fn replay_workout(
     state: &crate::AppState,
-    receipt: &WorkoutReceipt,
+    receipt: &Receipt,
 ) -> Result<Option<WorkoutDetail>> {
     let Some(stored) = sqlx::query!(
         "SELECT workout_id, request FROM workout_receipts WHERE request_id = $1",
@@ -233,30 +177,21 @@ async fn replay_workout(
     )
     .fetch_optional(&state.db)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to read workout receipt: {e}")))?
+    .context("Failed to read workout receipt")?
     else {
         return Ok(None);
     };
-    let workout_id = accepted_target(
-        &stored.request,
-        stored.workout_id,
-        &receipt.request,
-        &WORKOUT_REPLAY,
-    )?;
+    let workout_id = receipt.target(&stored.request, stored.workout_id, &WORKOUT_REPLAY)?;
     get_workout_detail(state, workout_id).await.map(Some)
 }
 
-pub(super) async fn create_workout(
+async fn create_workout(
     State(state): State<crate::AppState>,
-    Json(payload): Json<CreateWorkout>,
+    Json(mut payload): Json<CreateWorkout>,
 ) -> Result<(StatusCode, Json<WorkoutDetail>)> {
-    let date = validate_date(&payload.date)?;
+    payload.date = validate_date(&payload.date)?;
     validate_workout_exercises(&payload.exercises)?;
-    let receipt = payload
-        .request_id
-        .as_deref()
-        .map(|request_id| WorkoutReceipt::of(request_id, &date, &payload))
-        .transpose()?;
+    let receipt = Receipt::for_create(payload.request_id.as_deref(), &payload)?;
     if let Some(receipt) = &receipt
         && let Some(workout) = replay_workout(&state, receipt).await?
     {
@@ -267,20 +202,20 @@ pub(super) async fn create_workout(
         .db
         .begin()
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to start transaction: {e}")))?;
+        .context("Failed to start transaction")?;
 
     let workout_id = sqlx::query!(
         r#"
         INSERT INTO workouts (date, name, notes)
         VALUES ($1, $2, $3)
         "#,
-        date,
+        payload.date,
         payload.name,
         payload.notes
     )
     .execute(&mut *tx)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to create workout: {e}")))?
+    .context("Failed to create workout")?
     .last_insert_rowid();
 
     if let Some(receipt) = &receipt {
@@ -297,11 +232,11 @@ pub(super) async fn create_workout(
         )
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to store receipt: {e}")))?;
+        .context("Failed to store receipt")?;
         if claimed.is_none() {
-            tx.rollback().await.map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("Failed to roll back transaction: {e}"))
-            })?;
+            tx.rollback()
+                .await
+                .context("Failed to roll back transaction")?;
             let workout = replay_workout(&state, receipt).await?.ok_or_else(|| {
                 AppError::Conflict("Retry receipt unavailable; list workouts first".into())
             })?;
@@ -310,15 +245,13 @@ pub(super) async fn create_workout(
     }
 
     insert_exercises(&mut tx, workout_id, payload.exercises).await?;
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to commit transaction: {e}")))?;
+    tx.commit().await.context("Failed to commit transaction")?;
 
     let workout = get_workout_detail(&state, workout_id).await?;
     Ok((StatusCode::CREATED, Json(workout)))
 }
 
-pub(super) async fn update_workout(
+async fn update_workout(
     State(state): State<crate::AppState>,
     Path(id): Path<i64>,
     Json(payload): Json<UpdateWorkout>,
@@ -333,12 +266,10 @@ pub(super) async fn update_workout(
         .db
         .begin()
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to start transaction: {e}")))?;
+        .context("Failed to start transaction")?;
 
-    let name_set = payload.name.is_some();
-    let name = payload.name.flatten();
-    let notes_set = payload.notes.is_some();
-    let notes = payload.notes.flatten();
+    let (name_set, name) = payload.name.into_parts();
+    let (notes_set, notes) = payload.notes.into_parts();
     let result = sqlx::query!(
         r#"
         UPDATE workouts
@@ -360,12 +291,12 @@ pub(super) async fn update_workout(
     )
     .execute(&mut *tx)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to update workout: {e}")))?;
+    .context("Failed to update workout")?;
 
     if result.rows_affected() == 0 {
-        tx.rollback().await.map_err(|e| {
-            AppError::Internal(anyhow::anyhow!("Failed to roll back transaction: {e}"))
-        })?;
+        tx.rollback()
+            .await
+            .context("Failed to roll back transaction")?;
         return get_workout_detail(&state, id).await.map(Json);
     }
 
@@ -373,26 +304,24 @@ pub(super) async fn update_workout(
         sqlx::query!("DELETE FROM workout_exercises WHERE workout_id = $1", id)
             .execute(&mut *tx)
             .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to replace exercises: {e}")))?;
+            .context("Failed to replace exercises")?;
         insert_exercises(&mut tx, id, exercises).await?;
     }
 
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to commit transaction: {e}")))?;
+    tx.commit().await.context("Failed to commit transaction")?;
 
     let workout = get_workout_detail(&state, id).await?;
     Ok(Json(workout))
 }
 
-pub(super) async fn delete_workout(
+async fn delete_workout(
     State(state): State<crate::AppState>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
     let result = sqlx::query!("DELETE FROM workouts WHERE id = $1", id)
         .execute(&state.db)
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to delete workout: {e}")))?;
+        .context("Failed to delete workout")?;
 
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound(format!(

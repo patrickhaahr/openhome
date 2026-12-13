@@ -2,27 +2,17 @@ pub const MAX_ROUTE_POINTS: usize = 300;
 
 pub type Fix = [f64; 2];
 
-#[must_use]
-pub fn decode(encoded: &str) -> Option<Vec<Fix>> {
+pub fn decode(encoded: &str) -> impl Iterator<Item = Fix> {
     let bytes = encoded.as_bytes();
     let mut at = 0;
     let (mut lat, mut lon) = (0_i64, 0_i64);
-    let mut fixes = Vec::new();
-    while at < bytes.len() {
-        let Some(d_lat) = signed(bytes, &mut at) else {
-            break;
-        };
-        let Some(d_lon) = signed(bytes, &mut at) else {
-            break;
-        };
-        lat += d_lat;
-        lon += d_lon;
-        let fix = [lat as f64 / 1e5, lon as f64 / 1e5];
-        if (-90.0..=90.0).contains(&fix[0]) && (-180.0..=180.0).contains(&fix[1]) {
-            fixes.push(fix);
-        }
-    }
-    (!fixes.is_empty()).then_some(fixes)
+    std::iter::from_fn(move || {
+        lat += signed(bytes, &mut at)?;
+        lon += signed(bytes, &mut at)?;
+        Some([lat as f64 / 1e5, lon as f64 / 1e5])
+    })
+    .fuse()
+    .filter(|[lat, lon]| (-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon))
 }
 
 fn signed(bytes: &[u8], at: &mut usize) -> Option<i64> {
@@ -63,8 +53,8 @@ mod tests {
 
     const GOOGLE_EXAMPLE: &str = "_p~iF~ps|U_ulLnnqC_mqNvxq`@";
 
-    fn same(actual: Option<Vec<Fix>>, expected: &[Fix]) {
-        let actual = actual.expect("a route");
+    fn same(actual: impl Iterator<Item = Fix>, expected: &[Fix]) {
+        let actual: Vec<_> = actual.collect();
         assert_eq!(actual.len(), expected.len());
         for (fix, want) in actual.iter().zip(expected) {
             assert!((fix[0] - want[0]).abs() < 1e-6 && (fix[1] - want[1]).abs() < 1e-6);
@@ -89,9 +79,9 @@ mod tests {
 
     #[test]
     fn rejects_text_that_is_not_a_polyline() {
-        assert_eq!(decode(""), None);
-        assert_eq!(decode("route-stand-in"), None);
-        assert_eq!(decode("\u{7f}\u{1}"), None);
+        assert_eq!(decode("").next(), None);
+        assert_eq!(decode("route-stand-in").next(), None);
+        assert_eq!(decode("\u{7f}\u{1}").next(), None);
     }
 
     #[test]

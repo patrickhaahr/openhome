@@ -1,6 +1,5 @@
 import "@tanstack/react-start/server-only"
-import { z } from "zod"
-import { requestOpenHome } from "./openhome.server"
+import { readResponse, saveChange, requestOpenHome } from "./openhome.server"
 import {
   bodyWeight,
   profile,
@@ -19,25 +18,6 @@ function failure(status: number): BodyFailure {
   if (status === 400 || status === 422) return "invalid"
 
   return "unavailable"
-}
-
-async function parse<T>(
-  response: Response,
-  schema: z.ZodType<T>
-): Promise<
-  { state: "read"; data: T } | { state: "failed"; reason: BodyFailure }
-> {
-  if (!response.ok) return { state: "failed", reason: failure(response.status) }
-
-  try {
-    const parsed = schema.safeParse(await response.json())
-
-    return parsed.success
-      ? { state: "read", data: parsed.data }
-      : { state: "failed", reason: "unavailable" }
-  } catch {
-    return { state: "failed", reason: "unavailable" }
-  }
 }
 
 export async function readBodyProfile(range: BodyRange): Promise<BodyState> {
@@ -64,15 +44,13 @@ export async function readBodyProfile(range: BodyRange): Promise<BodyState> {
     return { state: "unavailable", reason: historyResult.state }
 
   const [configuration, history] = await Promise.all([
-    parse(profileResult.response, profile),
-    parse(historyResult.response, bodyWeight.array()),
+    readResponse(profileResult.response, profile, failure),
+    readResponse(historyResult.response, bodyWeight.array(), failure),
   ])
 
-  if (configuration.state === "failed")
-    return { state: "unavailable", reason: configuration.reason }
+  if (configuration.state === "unavailable") return configuration
 
-  if (history.state === "failed")
-    return { state: "unavailable", reason: history.reason }
+  if (history.state === "unavailable") return history
 
   return {
     state: "available",
@@ -86,20 +64,13 @@ export async function writeBodyProfile(
 ): Promise<BodyMutation> {
   const { kind, ...json } = command
 
-  const result = await requestOpenHome({
-    path: kind === "profile" ? "/api/profile" : "/api/body_weight",
-    method: kind === "profile" ? "PATCH" : "POST",
-    json,
-    timeoutMs: 5000,
-  })
-
-  if (result.state !== "received")
-    return { state: "failed", reason: result.state }
-
-  const receipt =
-    kind === "profile"
-      ? await parse(result.response, profile)
-      : await parse(result.response, bodyWeight)
-
-  return receipt.state === "read" ? { state: "saved" } : receipt
+  return saveChange(
+    {
+      path: kind === "profile" ? "/api/profile" : "/api/body_weight",
+      method: kind === "profile" ? "PATCH" : "POST",
+      json,
+      schema: kind === "profile" ? profile : bodyWeight,
+    },
+    failure
+  )
 }

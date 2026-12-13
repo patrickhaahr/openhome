@@ -4,7 +4,9 @@ import { createServer, type Server } from "node:http"
 import { createServer as createSocket } from "node:net"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { constants, zstdCompressSync } from "node:zlib"
 import { z } from "zod"
+import { copenhagenDay, shiftDay } from "../src/lib/calendar"
 import {
   isNormalForm,
   json,
@@ -12,8 +14,8 @@ import {
   type Json,
 } from "../src/lib/demo/date-shift"
 import { isDemoRoute, requestKey } from "../src/lib/demo/snapshot"
-import { shiftDay, stripDays, trainingContext } from "../src/lib/training"
-import { exercise, trainingDayOn, workoutSummary } from "../src/lib/workout"
+import { stripDays, trainingContext } from "../src/lib/training"
+import { exercise, workoutDetail } from "../src/lib/workout"
 
 type Recorded = Map<string, Json>
 
@@ -27,7 +29,7 @@ const repoDir = join(dashboardDir, "..")
 
 const apiBinary = join(repoDir, "api/target/debug/examples/dashboard_preview")
 
-const outputPath = join(dashboardDir, "src/lib/demo/snapshot.json")
+const outputPath = join(dashboardDir, "src/lib/demo/snapshot.json.zst")
 
 const trainingSeed = join(
   repoDir,
@@ -104,6 +106,7 @@ async function startRecordingProxy(
       if (
         incoming.method === "GET" &&
         isDemoRoute(url.pathname) &&
+        !url.pathname.startsWith("/api/training/recovery/") &&
         response.status === 200
       )
         recorded.set(
@@ -179,11 +182,13 @@ function search(params: Record<string, string>): string {
 
 function unmovable(recorded: Recorded): Json[] {
   const found: Json[] = []
+  const stringValue = z.string()
+  const numberValue = z.number()
 
   for (const body of recorded.values())
     mapJson(body, (_key, value) => {
-      const text = z.string().safeParse(value)
-      const number = z.number().safeParse(value)
+      const text = stringValue.safeParse(value)
+      const number = numberValue.safeParse(value)
 
       if (
         (text.success && !isNormalForm(text.data)) ||
@@ -202,7 +207,7 @@ function stopAll(cleanups: ReadonlyArray<() => void>): void {
 }
 
 async function main(): Promise<void> {
-  const capturedOn = trainingDayOn(new Date())
+  const capturedOn = copenhagenDay(new Date())
 
   const recorded: Recorded = new Map()
 
@@ -233,6 +238,7 @@ async function main(): Promise<void> {
 
     cleanups.push(() => proxy.server.close())
 
+    const recordedApi = `http://127.0.0.1:${proxy.port}`
     const dashboardPort = await freePort()
 
     const dashboard = `http://127.0.0.1:${dashboardPort}`
@@ -250,7 +256,7 @@ async function main(): Promise<void> {
       ],
       dashboardDir,
       {
-        OPENHOME_API_URL: `http://127.0.0.1:${proxy.port}`,
+        OPENHOME_API_URL: recordedApi,
         API_KEY: apiKey,
       }
     )
@@ -292,7 +298,7 @@ async function main(): Promise<void> {
     for (let shown = historyStep; ; shown += historyStep) {
       await visit(`/workout${search({ shown: String(shown) })}`)
 
-      const history = workoutSummary.array().safeParse(
+      const history = workoutDetail.array().safeParse(
         recorded.get(
           requestKey({
             path: "/api/workouts",
@@ -304,9 +310,11 @@ async function main(): Promise<void> {
       if (!history.success || history.data.length <= shown) break
     }
 
-    const library = exercise
-      .array()
-      .parse(recorded.get(requestKey({ path: "/api/exercises", query: {} })))
+    const response = await fetch(`${recordedApi}/api/exercises`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    })
+
+    const library = exercise.array().parse(await response.json())
 
     for (const period of progressPeriods) {
       await visit(`/workout${search({ view: "progress", period })}`)
@@ -322,7 +330,7 @@ async function main(): Promise<void> {
         `/workout${search({ view: "body", from: shiftDay(capturedOn, -reach) })}`
       )
 
-    if (trainingDayOn(new Date()) !== capturedOn)
+    if (copenhagenDay(new Date()) !== capturedOn)
       throw new Error("The Copenhagen day changed during the capture; rerun it")
 
     const strange = unmovable(recorded)
@@ -332,13 +340,15 @@ async function main(): Promise<void> {
         `Values the date shift cannot move: ${JSON.stringify(strange.slice(0, 3))}`
       )
 
-    const lines = [...recorded]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, body]) => `${JSON.stringify(key)}:${JSON.stringify(body)}`)
+    const responses = Object.fromEntries(
+      [...recorded].sort(([a], [b]) => b.localeCompare(a))
+    )
 
     await writeFile(
       outputPath,
-      `{"capturedOn":${JSON.stringify(capturedOn)},"responses":{\n${lines.join(",\n")}\n}}\n`
+      zstdCompressSync(JSON.stringify({ capturedOn, responses }), {
+        params: { [constants.ZSTD_c_compressionLevel]: 19 },
+      })
     )
     console.log(`Recorded ${recorded.size} responses captured on ${capturedOn}`)
   } finally {

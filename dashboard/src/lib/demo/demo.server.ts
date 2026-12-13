@@ -1,6 +1,7 @@
 import "@tanstack/react-start/server-only"
+import { zstdDecompressSync } from "node:zlib"
 import { getCookie } from "@tanstack/react-start/server"
-import { trainingDayOn } from "../workout"
+import { copenhagenDay } from "../calendar"
 import { dataModeCookieName, parseDataMode, type DataMode } from "./data-mode"
 import type { Json } from "./date-shift"
 import {
@@ -13,9 +14,15 @@ import {
 
 let loaded: Promise<Snapshot> | undefined
 
-function loadSnapshot(): Promise<Snapshot> {
-  loaded ??= import("./snapshot.json").then((module) =>
-    snapshotFile.parse(module.default)
+export function loadSnapshot(): Promise<Snapshot> {
+  loaded ??= import("./snapshot.json.zst?url&inline").then(
+    ({ default: url }) => {
+      const bytes = Buffer.from(url.slice(url.indexOf(",") + 1), "base64")
+
+      return snapshotFile.parse(
+        JSON.parse(zstdDecompressSync(bytes).toString())
+      )
+    }
   )
 
   return loaded
@@ -47,7 +54,7 @@ export async function answerDemo(
   const answer = answerFromSnapshot(
     await loadSnapshot(),
     request,
-    trainingDayOn(new Date())
+    copenhagenDay(new Date())
   )
 
   return answer.state === "found"

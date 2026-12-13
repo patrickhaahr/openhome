@@ -292,7 +292,10 @@ class ProfileAndBodyWeightTest {
         app.tap("Use OpenHome's")
 
         assertRecorded(today, "79 kg")
-        waitUntil("The refusal should be settled") { !app.showsTextContaining(DATE_TAKEN) && !app.showsTextContaining(PENDING) }
+        waitUntil("The refusal should be settled and the local value replaced") {
+            !app.showsTextContaining(DATE_TAKEN) && !app.showsTextContaining(PENDING) &&
+                !app.showsTextContaining("82.4 kg")
+        }
         app.assertAbsent("82.4 kg")
         assertEquals(
             listOf(

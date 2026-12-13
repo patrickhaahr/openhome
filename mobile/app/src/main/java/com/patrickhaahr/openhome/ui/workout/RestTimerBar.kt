@@ -5,10 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,10 +21,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,7 +35,6 @@ import com.patrickhaahr.openhome.fitness.REST_STEP_SECONDS
 import com.patrickhaahr.openhome.fitness.RestTimer
 import com.patrickhaahr.openhome.fitness.RestTimers
 import com.patrickhaahr.openhome.ui.ScreenMargin
-import com.patrickhaahr.openhome.ui.Spoken
 import com.patrickhaahr.openhome.ui.appViewModel
 import com.patrickhaahr.openhome.ui.design.FigureKey
 import com.patrickhaahr.openhome.ui.design.Glyph
@@ -42,7 +42,7 @@ import com.patrickhaahr.openhome.ui.design.GlyphIcon
 import com.patrickhaahr.openhome.ui.design.GlyphKey
 import com.patrickhaahr.openhome.ui.design.KeyTone
 import com.patrickhaahr.openhome.ui.design.Motion
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
 import com.patrickhaahr.openhome.ui.theme.Type
 import kotlin.math.ceil
 import kotlin.math.max
@@ -60,7 +60,7 @@ import kotlinx.coroutines.launch
 
 private const val MILLIS_PER_SECOND = 1_000L
 private const val SECONDS_PER_MINUTE = 60L
-private val KEY = 44.dp
+private val KEY = 48.dp
 
 private sealed interface RestDisplay {
     val exerciseId: Long
@@ -109,18 +109,18 @@ private class RestTimerViewModel(private val timers: RestTimers, private val sav
 }
 
 @Composable
-fun RestTimerBar(modifier: Modifier = Modifier) {
+fun RestTimerBar() {
     val viewModel = appViewModel { RestTimerViewModel(it.restTimers, it.saveScope) }
     val display by viewModel.display.collectAsStateWithLifecycle()
     when (val current = display) {
         null -> Unit
-        is RestDisplay.Running -> RunningBar(current, viewModel, modifier)
-        is RestDisplay.Over -> OverBar(current, viewModel, modifier)
+        is RestDisplay.Running -> RunningBar(current, viewModel)
+        is RestDisplay.Over -> OverBar(current, viewModel)
     }
 }
 
 @Composable
-private fun RunningBar(rest: RestDisplay.Running, viewModel: RestTimerViewModel, modifier: Modifier) {
+private fun RunningBar(rest: RestDisplay.Running, viewModel: RestTimerViewModel) {
     var longest by remember(rest.exerciseId) { mutableLongStateOf(rest.remainingSeconds) }
     longest = max(longest, rest.remainingSeconds)
     val left by animateFloatAsState(
@@ -128,48 +128,65 @@ private fun RunningBar(rest: RestDisplay.Running, viewModel: RestTimerViewModel,
         tween(Motion.PANEL, easing = Motion.Ease),
         label = "rest left",
     )
-    Column(Modifier.fillMaxWidth().background(Lit.Slab).then(modifier)) {
-        Canvas(Modifier.fillMaxWidth().height(4.dp)) {
-            drawRect(Lit.Lamp, Offset.Zero, Size(size.width * left, size.height))
+    Column(Modifier.fillMaxWidth().background(Palette.Panel)) {
+        Canvas(Modifier.fillMaxWidth().height(3.dp)) {
+            drawRect(Palette.Line)
+            drawRect(Palette.Mint, Offset.Zero, Size(size.width * left, size.height))
         }
-        Row(
-            Modifier.fillMaxWidth().padding(start = ScreenMargin + 4.dp, end = ScreenMargin, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(formatRest(rest.remainingSeconds), style = Type.Display, color = Lit.Lamp)
-            Spoken("Rest · ${rest.exerciseName}")
-            Spacer(Modifier.weight(1f))
-            FigureKey("−15", "Less rest", { viewModel.adjust(rest.exerciseId, -REST_STEP_SECONDS) }, size = KEY + 8.dp)
-            FigureKey("+15", "More rest", { viewModel.adjust(rest.exerciseId, REST_STEP_SECONDS) }, size = KEY + 8.dp)
-            GlyphKey(Glyph.Skip, "Skip rest", viewModel::end, size = KEY + 8.dp)
-            OffKey("Turn off rest for ${rest.exerciseName}") { viewModel.turnOff(rest.exerciseId) }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+            val stacked = maxWidth < 204.dp + 86.dp * LocalDensity.current.fontScale
+            val label = "Rest · ${rest.exerciseName}"
+            val time = formatRest(rest.remainingSeconds)
+            if (stacked) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(time, style = Type.Figure, color = Palette.Mint)
+                        Text(label, style = Type.Label, color = Palette.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    RestActions(rest, viewModel, Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                        Text(label, style = Type.Small, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(time, style = Type.Title, color = Palette.Mint)
+                    }
+                    RestActions(rest, viewModel)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun OffKey(description: String, onClick: () -> Unit) {
-    GlyphKey(Glyph.TimerOff, description, onClick, tone = KeyTone.Quiet, size = KEY)
+private fun RestActions(rest: RestDisplay.Running, viewModel: RestTimerViewModel, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
+        FigureKey("−15", "Less rest", { viewModel.adjust(rest.exerciseId, -REST_STEP_SECONDS) }, size = KEY)
+        FigureKey("+15", "More rest", { viewModel.adjust(rest.exerciseId, REST_STEP_SECONDS) }, size = KEY)
+        GlyphKey(Glyph.Skip, "Skip rest", viewModel::end, tone = KeyTone.Confirmed, size = KEY)
+        GlyphKey(
+            Glyph.TimerOff, "Turn off rest for ${rest.exerciseName}",
+            { viewModel.turnOff(rest.exerciseId) }, tone = KeyTone.Quiet, size = KEY,
+        )
+    }
 }
 
 @Composable
-private fun OverBar(rest: RestDisplay.Over, viewModel: RestTimerViewModel, modifier: Modifier) {
+private fun OverBar(rest: RestDisplay.Over, viewModel: RestTimerViewModel) {
     Row(
-        Modifier
-            .fillMaxWidth()
-            .background(Lit.Lamp)
-            .then(modifier)
-            .padding(start = ScreenMargin + 4.dp, end = ScreenMargin, top = 10.dp, bottom = 10.dp),
+        Modifier.fillMaxWidth().background(Palette.Pine).padding(horizontal = ScreenMargin, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(Modifier.semantics { contentDescription = "Rest over"; liveRegion = LiveRegionMode.Polite }) {
-            GlyphIcon(Glyph.Timer, tint = Lit.OnLamp, size = 36.dp)
+        GlyphIcon(Glyph.Timer, tint = Palette.Mint, size = 28.dp)
+        Column(Modifier.weight(1f)) {
+            Text("Rest over", style = Type.Name, color = Palette.Mint, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Text(
+                rest.exerciseName, style = Type.Caption, color = Palette.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { contentDescription = "Rest · ${rest.exerciseName}" },
+            )
         }
-        Spoken("Rest · ${rest.exerciseName}")
-        Spacer(Modifier.weight(1f))
-        GlyphKey(Glyph.Check, "Dismiss rest", viewModel::end, tone = KeyTone.Slab, size = 52.dp)
+        GlyphKey(Glyph.Check, "Dismiss rest", viewModel::end, tone = KeyTone.Panel, size = KEY)
     }
 }
 

@@ -1,7 +1,10 @@
-use crate::recovery_support::{
-    COMPUTED, DERIVED, IMPORTED, SEP_20, absent, covered_mirror, daily, measured, night_a, night_b,
-    real_computed_days, real_imported_days, real_mirror, sleep,
+use super::mirror::test_app_with_noop_db;
+use super::recovery_support::{
+    API_KEY, COMPUTED, DERIVED, IMPORTED, SEP_20, absent, covered_mirror, daily, measured, night_a,
+    night_b, real_computed_days, real_imported_days, real_mirror, sleep,
 };
+use crate::common::send_request;
+use axum::http::StatusCode;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
@@ -181,12 +184,46 @@ async fn a_scored_computed_night_replaces_a_bare_imported_sleep_total() {
     )];
 
     let bare = covered_mirror(
-        &[daily("2026-09-20", json!({"totalSleepMin": 455.0}))],
-        &computed,
+        &[
+            daily("2026-09-20", json!({"totalSleepMin": 455.0})),
+            daily("2026-09-21", json!({"totalSleepMin": 400.0})),
+            daily(
+                "2026-09-22",
+                json!({"totalSleepMin": 400.0, "disturbances":3}),
+            ),
+        ],
+        &[
+            computed[0].clone(),
+            daily("2026-09-21", json!({"totalSleepMin": 380.0})),
+            daily(
+                "2026-09-22",
+                json!({"totalSleepMin": 380.0, "efficiency": 0.9}),
+            ),
+            daily(
+                "2026-09-23",
+                json!({"totalSleepMin": 380.0, "deepMin":60.0, "disturbances":3}),
+            ),
+        ],
         &[],
         &[],
     )
     .await;
+    let both_bare = bare.recovery_day("2026-09-21").await;
+    assert_eq!(
+        both_bare["sleep"]["total"],
+        measured(json!(400.0), "min", IMPORTED)
+    );
+    let replaced = bare.recovery_day("2026-09-22").await;
+    assert_eq!(replaced["sleep"]["disturbances"], absent("count"));
+    let computed_only = bare.recovery_day("2026-09-23").await;
+    assert_eq!(
+        computed_only["sleep"]["deep"],
+        measured(json!(60.0), "min", COMPUTED)
+    );
+    assert_eq!(
+        computed_only["sleep"]["disturbances"],
+        measured(json!(3), "count", COMPUTED)
+    );
     let sleep = bare.recovery_day("2026-09-20").await["sleep"].clone();
     assert_eq!(sleep["total"], measured(json!(430.0), "min", COMPUTED));
     assert_eq!(
@@ -243,6 +280,80 @@ async fn rest_scores_the_night_against_the_need_and_regularity_of_the_nights_bef
         body["derived_scores"]["rest"],
         measured(json!(90.83), "score_0_100", DERIVED)
     );
+}
+
+#[tokio::test]
+async fn recovery_range_matches_each_day_without_journal_or_sleep_details() {
+    let history: Vec<Value> = (0..=3)
+        .map(|ago| {
+            let start = SEP_20 - ago * 86_400;
+            sleep(
+                start,
+                start + 8 * 3600,
+                json!({"efficiency": 1.0, "userEdited": ago == 0}),
+            )
+        })
+        .collect();
+    let nights: Vec<_> = (19..=20)
+        .map(|day| {
+            daily(
+                &format!("2026-09-{day}"),
+                json!({
+                    "respRateBpm": 14.5, "skinTempDevC": -0.5, "steps": 0,
+                    "totalSleepMin": 480.0, "efficiency": 1.0, "deepMin": 90.0, "remMin": 100.0,
+                    "recovery": 0.0, "strain": 3.1
+                }),
+            )
+        })
+        .collect();
+    let imported = daily(
+        "2026-09-20",
+        json!({"steps": 150, "totalSleepMin": 20.0, "efficiency": 0.5}),
+    );
+    let mirror = covered_mirror(&[imported], &nights, &[], &history).await;
+    let app = test_app_with_noop_db(mirror.db.clone()).await;
+    let path = "/api/training/recovery/2026-09-18/2026-09-21";
+    let (status, series) = send_request(app.clone(), path, Some(API_KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    assert_eq!(series.as_array().unwrap().len(), 4);
+    for (index, point) in series.as_array().unwrap().iter().enumerate() {
+        let day = mirror
+            .recovery_day(&format!("2026-09-{}", index + 18))
+            .await;
+        assert_eq!(
+            *point,
+            json!({
+                "day": day["day"],
+                "skin_temp_deviation": day["skin_temp_deviation"],
+                "respiratory_rate": day["respiratory_rate"],
+                "steps": day["steps"],
+                "derived_scores": day["derived_scores"]
+            })
+        );
+    }
+    assert_eq!(
+        series[2]["derived_scores"]["rest"],
+        measured(json!(95.83), "score_0_100", DERIVED)
+    );
+    assert_ne!(
+        series[1]["derived_scores"]["rest"],
+        series[2]["derived_scores"]["rest"]
+    );
+    assert_eq!(
+        send_request(app.clone(), path, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    for invalid in [
+        "2026-10-01/2026-09-20",
+        "2026-01-01/2026-04-01",
+        "2026-02-29/2026-03-01",
+    ] {
+        let path = format!("/api/training/recovery/{invalid}");
+        assert_eq!(
+            send_request(app.clone(), &path, Some(API_KEY)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 }
 
 #[tokio::test]

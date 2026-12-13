@@ -1,4 +1,4 @@
-use crate::support::{
+use super::support::{
     MAX_ATTEMPTS, NORTH_EAST, NORTH_WEST, ORIGIN, SOUTH_EAST, SOUTH_WEST, answer_seed, app, demo,
     distances, generate, ok, provider, rectangle, square, trip, walk,
 };

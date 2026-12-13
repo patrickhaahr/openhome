@@ -2,19 +2,17 @@ package com.patrickhaahr.openhome.ui.workout
 
 import android.database.SQLException
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -26,10 +24,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -38,27 +34,24 @@ import androidx.lifecycle.withResumed
 import com.patrickhaahr.openhome.fitness.CorrectionDraft
 import com.patrickhaahr.openhome.fitness.CorrectionEntry
 import com.patrickhaahr.openhome.fitness.CorrectionSave
-import com.patrickhaahr.openhome.fitness.CorrectionSet
 import com.patrickhaahr.openhome.fitness.PickedExercise
-import com.patrickhaahr.openhome.fitness.SetCheck
 import com.patrickhaahr.openhome.fitness.SetDraft
+import com.patrickhaahr.openhome.fitness.SetField
 import com.patrickhaahr.openhome.fitness.WorkoutCorrections
+import com.patrickhaahr.openhome.ui.DateField
 import com.patrickhaahr.openhome.ui.DayPicker
-import com.patrickhaahr.openhome.ui.EmptyState
 import com.patrickhaahr.openhome.ui.FormField
+import com.patrickhaahr.openhome.ui.Panel
 import com.patrickhaahr.openhome.ui.ProblemText
 import com.patrickhaahr.openhome.ui.ScreenHeader
 import com.patrickhaahr.openhome.ui.ScreenMargin
-import com.patrickhaahr.openhome.ui.Slab
+import com.patrickhaahr.openhome.ui.UnavailableScreen
 import com.patrickhaahr.openhome.ui.appViewModel
+import com.patrickhaahr.openhome.ui.design.ActionButton
 import com.patrickhaahr.openhome.ui.design.Glyph
-import com.patrickhaahr.openhome.ui.design.GlyphIcon
 import com.patrickhaahr.openhome.ui.design.GlyphKey
 import com.patrickhaahr.openhome.ui.design.KeyTone
-import com.patrickhaahr.openhome.ui.design.SlabKey
-import com.patrickhaahr.openhome.ui.design.key as tappable
-import com.patrickhaahr.openhome.ui.formatDay
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
 import com.patrickhaahr.openhome.ui.theme.Type
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,8 +59,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-
-private val SET_NUMBER_WIDTH = 24.dp
 
 @Serializable
 private data class CorrectionForm(
@@ -160,7 +151,7 @@ fun WorkoutCorrectionRoute(
     }
 
     if (workoutGone) {
-        EmptyState(title = "Workout not found", message = "This Workout isn't saved on this device.", glyph = Glyph.Rewind)
+        UnavailableScreen(title = "Workout not found", message = "This Workout isn't saved on this device.", glyph = Glyph.Rewind)
     }
     form?.let { current ->
         CorrectionContent(
@@ -201,12 +192,12 @@ private fun CorrectionContent(
             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            ScreenHeader(title = "Edit Workout", glyph = Glyph.Pencil, subtitle = "Saves on this device first, then syncs")
+            ScreenHeader(title = "Edit Workout", subtitle = "Saves on this device first, then syncs")
             Column(
                 modifier = Modifier.padding(horizontal = ScreenMargin),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                DateKey(draft.date) { choosingDate = true }
+                DateField(draft.date, { choosingDate = true }, Modifier.fillMaxWidth())
                 FormField(
                     value = draft.name,
                     onValueChange = { text -> onChange { it.copy(name = text) } },
@@ -232,13 +223,15 @@ private fun CorrectionContent(
                     )
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = ScreenMargin), horizontalArrangement = Arrangement.End) {
-                GlyphKey(Glyph.Plus, "Add Exercise", onAddExercise, tone = KeyTone.Slab, size = 64.dp)
-            }
+            ActionButton(
+                Glyph.Plus, "Add Exercise", onAddExercise,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenMargin),
+                tone = KeyTone.Raised,
+            )
             Spacer(Modifier.height(4.dp))
         }
         problem?.let { ProblemText(it, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)) }
-        SlabKey(
+        ActionButton(
             Glyph.Check,
             "Save Changes",
             {
@@ -257,41 +250,14 @@ private fun CorrectionContent(
         )
     }
     if (confirmingDiscard) {
-        KeyDialog(
-            onDismiss = { confirmingDiscard = false },
+        ConfirmDiscard(
             title = "Discard your changes?",
             message = "This Workout stays as it was saved.",
-            glyph = Glyph.Pencil,
-            confirm = {
-                GlyphKey(
-                    Glyph.Trash,
-                    "Discard changes",
-                    {
-                        confirmingDiscard = false
-                        onDiscard()
-                    },
-                    tone = KeyTone.Alarm,
-                )
-            },
-            dismiss = { GlyphKey(Glyph.Back, "Keep editing", { confirmingDiscard = false }) },
+            confirm = "Discard changes",
+            keep = "Keep editing",
+            onDismiss = { confirmingDiscard = false },
+            onConfirm = onDiscard,
         )
-    }
-}
-
-@Composable
-private fun DateKey(date: String, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .tappable(formatDay(date), onClick, shape = com.patrickhaahr.openhome.ui.FieldShape, depth = 0.98f)
-            .background(Lit.Slab, com.patrickhaahr.openhome.ui.FieldShape)
-            .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        GlyphIcon(Glyph.Calendar, tint = Lit.Lamp, size = 26.dp)
-        Text(formatDay(date), style = Type.Name, color = Lit.Ink)
     }
 }
 
@@ -306,104 +272,55 @@ private fun EntryCard(
 ) {
     val name = entry.exerciseName
     val selectedMeasure = entry.sets.map { it.values.measure }.distinct().singleOrNull()
-    Slab(Modifier.fillMaxWidth().padding(horizontal = ScreenMargin), padding = 12.dp, arrangement = Arrangement.spacedBy(8.dp)) {
-        Text(text = name, style = Type.Figure, color = Lit.Ink, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
-        entry.notes?.let { Text(text = it, style = Type.Body, color = Lit.Muted, modifier = Modifier.padding(start = 4.dp)) }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Panel(Modifier.fillMaxWidth().padding(horizontal = ScreenMargin), padding = 12.dp, arrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = name, style = Type.Figure, color = Palette.Ink, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
+        entry.notes?.let { Text(text = it, style = Type.Body, color = Palette.Muted, modifier = Modifier.padding(start = 4.dp)) }
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             MeasureSwitch(selectedMeasure, name) { measure -> onChange { it.settingMeasure(entry.key, measure) } }
-            Spacer(Modifier.weight(1f))
-            if (!isFirst) GlyphKey(Glyph.ArrowUp, "Move $name up", { onChange { it.movingEntry(entry.key, -1) } }, tone = KeyTone.Quiet, size = 48.dp)
-            if (!isLast) GlyphKey(Glyph.ArrowDown, "Move $name down", { onChange { it.movingEntry(entry.key, 1) } }, tone = KeyTone.Quiet, size = 48.dp)
-            GlyphKey(Glyph.Trash, "Remove $name", { onChange { it.removingEntry(entry.key) } }, tone = KeyTone.Quiet, size = 48.dp)
+            Row {
+                if (!isFirst) GlyphKey(Glyph.ArrowUp, "Move $name up", { onChange { it.movingEntry(entry.key, -1) } }, tone = KeyTone.Quiet, size = 48.dp)
+                if (!isLast) GlyphKey(Glyph.ArrowDown, "Move $name down", { onChange { it.movingEntry(entry.key, 1) } }, tone = KeyTone.Quiet, size = 48.dp)
+                GlyphKey(Glyph.Trash, "Remove $name", { onChange { it.removingEntry(entry.key) } }, tone = KeyTone.Quiet, size = 48.dp)
+            }
         }
         entry.sets.forEachIndexed { index, set ->
             key(set.key) {
-                SetRow(
-                    label = "$name set ${index + 1}",
-                    number = index + 1,
-                    set = set,
+                SetEditor(
+                    exercise = name,
+                    number = index + 1L,
+                    draft = set.values,
                     showMissing = showMissing,
-                    onValues = { change -> onChange { it.updatingSet(entry.key, set.key, change) } },
-                    onRemove =
-                        if (entry.sets.size > 1) {
-                            { onChange { it.removingSet(entry.key, set.key) } }
-                        } else {
-                            null
-                        },
-                )
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            GlyphKey(Glyph.Plus, "Add set to $name", { onChange { it.addingSet(entry.key) } }, tone = KeyTone.Raised, size = 52.dp)
-        }
-    }
-}
-
-@Composable
-private fun SetRow(
-    label: String,
-    number: Int,
-    set: CorrectionSet,
-    showMissing: Boolean,
-    onValues: ((SetDraft) -> SetDraft) -> Unit,
-    onRemove: (() -> Unit)?,
-) {
-    val values = set.values
-    val problem = values.check() as? SetCheck.Problem
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = number.toString(),
-                style = Type.Name,
-                color = Lit.Muted,
-                modifier = Modifier.width(SET_NUMBER_WIDTH),
-            )
-            if (values.measure.usesReps) {
-                ValueField(values.reps, "$label reps", "×", KeyboardType.Number) { text -> onValues { it.copy(reps = text) } }
-            }
-            if (values.measure.usesSeconds) {
-                ValueField(values.durationSeconds, "$label seconds", "s", KeyboardType.Number) { text ->
-                    onValues { it.copy(durationSeconds = text) }
+                    onEdit = { field, text ->
+                        onChange { draft ->
+                            draft.updatingSet(entry.key, set.key) { it.editing(field, text) }
+                        }
+                    },
+                ) {
+                    if (entry.sets.size > 1) {
+                        GlyphKey(
+                            Glyph.Close, "Remove $name set ${index + 1}",
+                            { onChange { it.removingSet(entry.key, set.key) } }, tone = KeyTone.Quiet, size = 48.dp,
+                        )
+                    }
                 }
-            }
-            ValueField(values.addedWeightKg, "$label added kg", "kg", KeyboardType.Decimal) { text ->
-                onValues { it.copy(addedWeightKg = text) }
-            }
-            ValueField(values.rpe, "$label RPE", "rpe", KeyboardType.Number) { text -> onValues { it.copy(rpe = text) } }
-            if (onRemove != null) {
-                GlyphKey(Glyph.Close, "Remove $label", onRemove, tone = KeyTone.Quiet, size = 44.dp)
-            } else {
-                Spacer(Modifier.width(44.dp))
+                set.notes?.let { Text(it, style = Type.Caption, color = Palette.Muted, modifier = Modifier.padding(start = 32.dp)) }
             }
         }
-        if (problem != null && (!problem.isMissingValue || showMissing)) {
-            ProblemText(problem.message, Modifier.padding(start = SET_NUMBER_WIDTH, bottom = 4.dp))
-        }
-        set.notes?.let {
-            Text(text = it, style = Type.Body, color = Lit.Muted, modifier = Modifier.padding(start = SET_NUMBER_WIDTH + 6.dp, bottom = 4.dp))
-        }
+        ActionButton(
+            Glyph.Plus, "Add set to $name", { onChange { it.addingSet(entry.key) } },
+            Modifier.fillMaxWidth(), tone = KeyTone.Raised, label = "Add set", compact = true,
+        )
     }
 }
 
-@Composable
-private fun RowScope.ValueField(
-    value: String,
-    description: String,
-    unit: String,
-    keyboard: KeyboardType,
-    onValueChange: (String) -> Unit,
-) {
-    CompactValueField(
-        value = value,
-        onValueChange = onValueChange,
-        description = description,
-        unit = unit,
-        keyboard = keyboard,
-        highlighted = false,
-        modifier = Modifier.weight(1f),
-    )
-}
+private fun SetDraft.editing(field: SetField, text: String): SetDraft =
+    when (field) {
+        SetField.REPS -> copy(reps = text)
+        SetField.DURATION -> copy(durationSeconds = text)
+        SetField.ADDED_WEIGHT -> copy(addedWeightKg = text)
+        SetField.RPE -> copy(rpe = text)
+    }

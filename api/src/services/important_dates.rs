@@ -6,7 +6,7 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use self::figures::{Elapsed, Milestone, Next};
-use super::patch::Patch;
+use super::request::{Patch, calendar_date, parse_request_id, text};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportantDateError {
@@ -60,7 +60,7 @@ struct Row {
 
 impl Row {
     fn figure(self, on: NaiveDate) -> Result<ImportantDate> {
-        let date = parse_day(&self.date, "date")?;
+        let date = calendar_date(&self.date, "date").map_err(ImportantDateError::Validation)?;
         let elapsed = figures::elapsed(date, on);
         let next = figures::next(date, on);
         Ok(ImportantDate {
@@ -135,37 +135,10 @@ struct AdditionReceipt {
     show_when_idle: bool,
 }
 
-fn text(value: &str, field: &str, max: usize) -> Result<String> {
-    let value = value.trim();
-    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
-        return Err(ImportantDateError::Validation(format!(
-            "{field} must contain 1-{max} characters without control characters"
-        )));
-    }
-    Ok(value.to_owned())
-}
-
-fn parse_day(value: &str, field: &str) -> Result<NaiveDate> {
-    let shaped = value.len() == 10
-        && value.bytes().enumerate().all(|(i, c)| {
-            if i == 4 || i == 7 {
-                c == b'-'
-            } else {
-                c.is_ascii_digit()
-            }
-        });
-    match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
-        Ok(day) if shaped && !value.starts_with("0000") => Ok(day),
-        _ => Err(ImportantDateError::Validation(format!(
-            "{field} must be a real calendar date in YYYY-MM-DD (years 0001-9999)"
-        ))),
-    }
-}
-
 pub fn resolve_on(on: Option<&str>) -> Result<NaiveDate> {
     on.map_or_else(
         || Ok(figures::day_at(chrono::Utc::now())),
-        |value| parse_day(value, "on"),
+        |value| calendar_date(value, "on").map_err(ImportantDateError::Validation),
     )
 }
 
@@ -278,9 +251,10 @@ async fn previous(db: &SqlitePool, request_id: &str) -> Result<Option<AdditionRe
 }
 
 pub async fn add_date(db: &SqlitePool, mut request: AddDate) -> Result<Addition> {
-    request.title = text(&request.title, "title", 200)?;
-    request.request_id = text(&request.request_id, "request_id", 128)?;
-    parse_day(&request.date, "date")?;
+    request.title = text(&request.title, "title", 200).map_err(ImportantDateError::Validation)?;
+    request.request_id =
+        parse_request_id(&request.request_id).map_err(ImportantDateError::Validation)?;
+    calendar_date(&request.date, "date").map_err(ImportantDateError::Validation)?;
     let mut tagged: Vec<String> = request
         .person_ids
         .iter()
@@ -336,27 +310,28 @@ pub async fn add_date(db: &SqlitePool, mut request: AddDate) -> Result<Addition>
     })
 }
 
-fn required<T>(patch: Patch<T>, field: &str) -> Result<Option<T>> {
-    match patch {
-        Patch::Missing => Ok(None),
-        Patch::Value(Some(value)) => Ok(Some(value)),
-        Patch::Value(None) => Err(ImportantDateError::Validation(format!(
-            "{field} cannot be null"
-        ))),
-    }
-}
-
 pub async fn edit_date(db: &SqlitePool, id: &str, request: EditDate) -> Result<ImportantDate> {
-    let title = required(request.title, "title")?
-        .map(|value| text(&value, "title", 200))
+    let title = request
+        .title
+        .non_null("title", ImportantDateError::Validation)?
+        .map(|value| text(&value, "title", 200).map_err(ImportantDateError::Validation))
         .transpose()?;
-    let day = required(request.date, "date")?;
+    let day = request
+        .date
+        .non_null("date", ImportantDateError::Validation)?;
     if let Some(value) = &day {
-        parse_day(value, "date")?;
+        calendar_date(value, "date").map_err(ImportantDateError::Validation)?;
     }
-    let kind = required(request.kind, "kind")?;
-    let show_when_idle = required(request.show_when_idle, "show_when_idle")?;
-    let tagged = match required(request.person_ids, "person_ids")? {
+    let kind = request
+        .kind
+        .non_null("kind", ImportantDateError::Validation)?;
+    let show_when_idle = request
+        .show_when_idle
+        .non_null("show_when_idle", ImportantDateError::Validation)?;
+    let tagged = match request
+        .person_ids
+        .non_null("person_ids", ImportantDateError::Validation)?
+    {
         Some(ids) => Some(people(db, &ids).await?),
         None => None,
     };

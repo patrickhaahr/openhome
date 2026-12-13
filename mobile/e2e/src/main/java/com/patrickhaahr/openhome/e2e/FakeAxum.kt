@@ -4,7 +4,6 @@ import java.net.HttpURLConnection
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -79,8 +78,8 @@ class FakeAxum(
     fun backlightRequests(): List<Pair<String, String>> = backlightRequests.toList()
 
     private val server = MockWebServer()
-    internal val detailRequests = AtomicInteger()
-    internal val blockedDetails = CountDownLatch(1)
+    private val fitnessReads = CopyOnWriteArrayList<String>()
+    private val blockedSnapshot = CountDownLatch(1)
     internal val workouts = CopyOnWriteArrayList(workouts)
     internal val receipts = HashMap<String, Pair<Long, JsonObject>>()
     internal val deliveries = CopyOnWriteArrayList<String>()
@@ -116,10 +115,10 @@ class FakeAxum(
     internal var workoutCreates = WorkoutCreates.ANSWERED
 
     @Volatile
-    internal var failDetailsAfter: Int? = null
+    private var failSnapshot = false
 
     @Volatile
-    internal var releaseBlockedDetails: CountDownLatch? = null
+    private var releaseBlockedSnapshot: CountDownLatch? = null
 
     init {
         server.dispatcher =
@@ -132,12 +131,14 @@ class FakeAxum(
     val baseUrl: String
         get() = "http://127.0.0.1:${server.port}"
 
-    fun failWorkoutDetailsAfter(successes: Int) {
-        failDetailsAfter = successes
+    fun failSnapshots() {
+        failSnapshot = true
     }
 
+    fun setupReads(): List<String> = fitnessReads.toList()
+
     fun healthy() {
-        failDetailsAfter = null
+        failSnapshot = false
         workoutCreates = WorkoutCreates.ANSWERED
         exerciseCreates = ExerciseCreates.ANSWERED
         workoutEdits = WorkoutEdits.ANSWERED
@@ -210,15 +211,15 @@ class FakeAxum(
 
     fun workoutDeliveries(): List<String> = deliveries.toList()
 
-    fun holdWorkoutDetails(): CountDownLatch =
-        CountDownLatch(1).also { releaseBlockedDetails = it }
+    fun holdSnapshot(): CountDownLatch =
+        CountDownLatch(1).also { releaseBlockedSnapshot = it }
 
-    fun awaitHeldDetailRequest() {
-        check(blockedDetails.await(20, TimeUnit.SECONDS)) { "The app never requested a Workout detail" }
+    fun awaitHeldSnapshotRequest() {
+        check(blockedSnapshot.await(20, TimeUnit.SECONDS)) { "The app never requested the fitness snapshot" }
     }
 
     override fun close() {
-        releaseBlockedDetails?.countDown()
+        releaseBlockedSnapshot?.countDown()
         commandGate?.countDown()
         server.close()
     }
@@ -229,6 +230,11 @@ class FakeAxum(
         }
         val url = request.url
         val path = url.encodedPath
+        if (request.method == "GET" && (path == "/api/health" || path == "/api/fitness/snapshot" ||
+                path == "/api/exercises" || path == "/api/body_weight" || path == "/api/profile" ||
+                path == "/api/workouts" || path.startsWith("/api/workouts/"))) {
+            fitnessReads += path + (url.encodedQuery?.let { "?$it" } ?: "")
+        }
         return when {
             path == "/api/ir" -> if (tvStatusCode != 200) error(tvStatusCode, "IR unavailable") else ok(
                 buildJsonObject { put("remotes", buildJsonObject {
@@ -278,6 +284,24 @@ class FakeAxum(
                 }
             }
             path == "/api/health" -> ok(buildJsonObject { put("status", "ok") })
+            path == "/api/fitness/snapshot" && request.method == "GET" -> {
+                releaseBlockedSnapshot?.let {
+                    blockedSnapshot.countDown()
+                    it.await(60, TimeUnit.SECONDS)
+                }
+                val snapshot = buildJsonObject {
+                    put("exercises", exercisesJson())
+                    put("workouts", JsonArray(sortedWorkouts().map(::detailJson)))
+                    put("body_weight", JsonArray(sortedBodyWeight().map(::bodyWeightJson)))
+                    put("profile", profileJson())
+                }
+                if (failSnapshot) {
+                    MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+                        .body(snapshot.toString().dropLast(1)).build()
+                } else {
+                    ok(snapshot)
+                }
+            }
             path == "/api/exercises" && request.method == "POST" -> createExercise(request)
             path == "/api/exercises" -> ok(exercisesJson())
             path == "/api/profile" && request.method == "PATCH" -> editProfile(request)
@@ -288,11 +312,10 @@ class FakeAxum(
                 val to = url.queryParameter("to")
                 ok(
                     JsonArray(
-                        workouts
+                        sortedWorkouts()
                             .filter { to == null || it.date <= to }
-                            .sortedWith(compareByDescending<FixtureWorkout> { it.date }.thenByDescending { it.id })
                             .take(pageLimit(url.queryParameter("limit")))
-                            .map(::summaryJson),
+                            .map(::detailJson),
                     ),
                 )
             }
@@ -304,9 +327,8 @@ class FakeAxum(
                 val to = url.queryParameter("to")
                 ok(
                     JsonArray(
-                        bodyWeight
+                        sortedBodyWeight()
                             .filter { (from == null || it.date >= from) && (to == null || it.date <= to) }
-                            .sortedBy { it.date }
                             .take(pageLimit(url.queryParameter("limit")))
                             .map(::bodyWeightJson),
                     ),
@@ -315,6 +337,10 @@ class FakeAxum(
             else -> error(HttpURLConnection.HTTP_NOT_FOUND, "Not found")
         }
     }
+
+    private fun sortedWorkouts() = workouts.sortedWith(compareByDescending<FixtureWorkout> { it.date }.thenByDescending { it.id })
+
+    private fun sortedBodyWeight() = bodyWeight.sortedWith(compareBy<FixtureBodyWeight> { it.date }.thenBy { it.id })
 
     private fun exercisesJson() = JsonArray(exercises.map(::exerciseJson))
 

@@ -19,7 +19,7 @@ async fn main() -> anyhow::Result<()> {
         StreamableHttpServerConfig::default().with_allowed_hosts(config.allowed_hosts.clone());
     let sessions = http_config.cancellation_token.clone();
     let api = OpenHomeApi::new(config.api_url.clone(), config.api_key.clone())?;
-    let app = openhome_mcp::router(api, config.api_key.clone(), http_config);
+    let app = openhome_mcp::router(api, config.api_key, http_config);
 
     let listener = TcpListener::bind(config.bind_addr).await?;
     tracing::info!(

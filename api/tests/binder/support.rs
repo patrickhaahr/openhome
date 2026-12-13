@@ -1,14 +1,12 @@
-use crate::send_request_with_method::send_request_with_method;
-use crate::test_app_with_db::test_app_with_db;
+use crate::common::{API_KEY, test_app_with_db};
+pub use crate::common::{owner_id as owner, request as send};
 use axum::{
     Router,
     http::{Method, StatusCode},
 };
 use image::{ImageEncoder, Rgb, RgbImage, codecs::png::PngEncoder};
 use openhome_api::{
-    AppState,
-    auth::{ApiKey, auth_middleware},
-    routes,
+    AppState, auth, routes,
     services::{
         card_value::{DailyRates, Rate},
         exchange_rates,
@@ -137,38 +135,17 @@ pub async fn catalogue_requests(server: &MockServer) -> usize {
 }
 
 pub async fn app(server: &MockServer) -> (Router, AppState) {
-    crate::logs::install();
+    super::logs::install();
     let (_, state) = test_app_with_db().await;
     let catalogue = Optcg::new(server.uri().parse().unwrap()).unwrap();
-    let app = routes::wishlist::router(None)
-        .merge(routes::cards::router(catalogue.clone()))
-        .merge(routes::binder::router(catalogue))
-        .with_state(state.clone())
-        .layer(axum::middleware::from_fn(|request, next| {
-            auth_middleware(request, next, ApiKey::new("test-api-key".into()))
-        }));
+    let app = auth::protect(
+        routes::wishlist::router(None)
+            .merge(routes::cards::router(catalogue.clone()))
+            .merge(routes::binder::router(catalogue))
+            .with_state(state.clone()),
+        API_KEY,
+    );
     (app, state)
-}
-
-pub async fn send(
-    app: &Router,
-    method: Method,
-    uri: &str,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    send_request_with_method(app.clone(), uri, method, body, Some("test-api-key")).await
-}
-
-pub async fn owner(app: &Router, name: &str) -> String {
-    let (status, body) = send(
-        app,
-        Method::POST,
-        "/api/household-users",
-        Some(json!({"name": name})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    body["id"].as_str().unwrap().to_owned()
 }
 
 pub async fn add(app: &Router, body: Value) -> (StatusCode, Value) {

@@ -6,11 +6,11 @@ import com.patrickhaahr.openhome.api.ApiExercise
 import com.patrickhaahr.openhome.api.ApiExerciseCreate
 import com.patrickhaahr.openhome.api.ApiFailure
 import com.patrickhaahr.openhome.api.ApiProfileEdit
-import com.patrickhaahr.openhome.api.ApiSet
 import com.patrickhaahr.openhome.api.ApiWorkoutCreate
 import com.patrickhaahr.openhome.api.ApiWorkoutCreateEntry
 import com.patrickhaahr.openhome.api.ApiWorkoutEdit
 import com.patrickhaahr.openhome.api.OpenHomeApi
+import com.patrickhaahr.openhome.fitness.LoggedEntry
 import com.patrickhaahr.openhome.storage.OpenHomeDatabase
 import com.patrickhaahr.openhome.storage.OutboxEntity
 import com.patrickhaahr.openhome.storage.OutboxKind
@@ -31,16 +31,8 @@ data class QueuedWorkout(
     val date: String,
     val name: String?,
     val notes: String?,
-    val entries: List<QueuedEntry>,
+    val entries: List<LoggedEntry>,
     val clientRevision: Long? = null,
-)
-
-@Serializable
-data class QueuedEntry(
-    val localExerciseId: Long,
-    val orderIndex: Long,
-    val sets: List<ApiSet>,
-    val notes: String? = null,
 )
 
 @Serializable
@@ -336,8 +328,6 @@ class FitnessOutbox(private val database: OpenHomeDatabase) {
             is ApiFailure.Unauthorized -> Delivery.Retry(SyncProblem.UNAUTHORIZED)
             is ApiFailure.Rejected ->
                 if (status in REFUSING_STATUSES) Delivery.Refused() else Delivery.Retry(SyncProblem.SERVER_ERROR)
-            is ApiFailure.UnreadableResponse,
-            is ApiFailure.HistoryCannotBePaged,
-            -> Delivery.Retry(SyncProblem.SERVER_ERROR)
+            is ApiFailure.UnreadableResponse -> Delivery.Retry(SyncProblem.SERVER_ERROR)
         }
 }

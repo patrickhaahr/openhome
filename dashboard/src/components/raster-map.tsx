@@ -132,7 +132,7 @@ export function RasterMap({
   useEffect(() => {
     const element = container.current
 
-    if (element === null) return
+    if (import.meta.env.SSR || element === null) return
 
     setView({ state: "loading" })
 

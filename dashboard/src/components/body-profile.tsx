@@ -4,6 +4,8 @@ import { GenderIntersexIcon } from "@phosphor-icons/react/dist/csr/GenderInterse
 import { HeartbeatIcon } from "@phosphor-icons/react/dist/csr/Heartbeat"
 import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple"
 import { RulerIcon } from "@phosphor-icons/react/dist/csr/Ruler"
+import { copenhagenDay, shiftDay } from "@/lib/calendar"
+import { fixedDecimal } from "@/lib/number-format"
 import { useIdleBlock } from "@/components/idle-block"
 import { Button } from "@/components/ui/button"
 import { WeightChart } from "@/components/weight-chart"
@@ -21,8 +23,6 @@ import {
   type BodyState,
   type BodyWeight,
 } from "@/lib/body-profile"
-import { shiftDay } from "@/lib/training"
-import { trainingDayOn } from "@/lib/workout"
 import {
   ProfileEditor,
   WeightEditor,
@@ -54,11 +54,6 @@ const birthDay = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "long",
   year: "numeric",
-})
-
-const oneDecimal = new Intl.NumberFormat("en-GB", {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
 })
 
 export function BodyProfile({
@@ -143,7 +138,7 @@ export function BodyProfile({
     }
   }
 
-  const [today] = useState(() => trainingDayOn(new Date()))
+  const [today] = useState(() => copenhagenDay(new Date()))
 
   const ranges = [
     { label: "1M", from: shiftDay(today, -30) },
@@ -430,7 +425,7 @@ function WeightFigure({
     >
       <span className="sr-only">Latest body weight, {last.date}: </span>
       <strong className="text-weight font-medium tracking-score">
-        {oneDecimal.format(last.weight_kg)}
+        {fixedDecimal.format(last.weight_kg)}
       </strong>
       <small className="text-lead font-medium text-muted-ink">kg</small>
       {history.length < 2 ? null : (
@@ -439,7 +434,7 @@ function WeightFigure({
             {directionMark(rounded)}
           </span>
           <span className="sr-only"> Change since {first.date}: </span>
-          {oneDecimal.format(Math.abs(rounded))}
+          {fixedDecimal.format(Math.abs(rounded))}
           <small className="text-small font-semibold text-muted-ink"> kg</small>
         </span>
       )}

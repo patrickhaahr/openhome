@@ -1,11 +1,10 @@
-use crate::mirror::Mirror;
-use crate::mirror::noop_workout;
-use crate::reference_run::IMPORTED;
-use crate::reference_run::PUSHED_AT;
-use crate::reference_run::SOURCE;
-use crate::reference_run::WORKOUT_WINDOW;
-use crate::send_request::send_request;
-use crate::send_request_with_method::send_request_with_method;
+use super::mirror::Mirror;
+use super::mirror::noop_workout;
+use super::reference_run::IMPORTED;
+use super::reference_run::PUSHED_AT;
+use super::reference_run::SOURCE;
+use super::reference_run::WORKOUT_WINDOW;
+use crate::common::{send_request, send_request_with_method};
 use axum::Router;
 use axum::http::Method;
 use axum::http::StatusCode;
@@ -16,7 +15,7 @@ use serde_json::json;
 pub(crate) const API_KEY: &str = "test-api-key";
 
 pub(crate) async fn app(mirror: &Mirror) -> Router {
-    crate::mirror::test_app_with_noop_db(mirror.db.clone()).await
+    super::mirror::test_app_with_noop_db(mirror.db.clone()).await
 }
 
 pub(crate) async fn detail(

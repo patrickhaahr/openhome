@@ -17,13 +17,13 @@ pub struct BedtimeSettings {
 #[serde(deny_unknown_fields)]
 pub struct BedtimeUpdate {
     #[serde(default)]
-    pub enabled: crate::services::patch::Patch<bool>,
+    pub enabled: crate::services::request::Patch<bool>,
     #[serde(default)]
-    pub start: crate::services::patch::Patch<String>,
+    pub start: crate::services::request::Patch<String>,
     #[serde(default)]
-    pub end: crate::services::patch::Patch<String>,
+    pub end: crate::services::request::Patch<String>,
     #[serde(default)]
-    pub brightness: crate::services::patch::Patch<Brightness>,
+    pub brightness: crate::services::request::Patch<Brightness>,
 }
 impl BedtimeUpdate {
     pub(super) fn supplied(&self) -> bool {
@@ -33,7 +33,7 @@ impl BedtimeUpdate {
             || self.brightness.supplied()
     }
     pub(super) fn apply(self, settings: &mut BedtimeSettings) -> crate::error::Result<()> {
-        use crate::{error::AppError, services::patch::Patch};
+        use crate::{error::AppError, services::request::Patch};
         fn field<T>(patch: Patch<T>, current: T) -> crate::error::Result<T> {
             match patch {
                 Patch::Missing => Ok(current),

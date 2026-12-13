@@ -116,7 +116,6 @@ _Avoid_: Macro split, macro ratios
 - A **Backlight Override** temporarily replaces the **Backlight Routine**.
 - **Bedtime Mode** supplies the red window within the **Backlight Routine**.
 - A **Protection Pause** leaves AdGuard Protection off only until its duration ends.
-- Each **Feed** contributes items to the **Compact Timeline**.
 - A **Workout** references Exercises from the exercise library and records their Sets.
 - A **NOOP Workout** remains distinct from a logged **Workout**.
 - A strap **NOOP Source** and its computed sibling may contribute observations for the same person and day.

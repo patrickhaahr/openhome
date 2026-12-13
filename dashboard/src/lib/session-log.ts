@@ -1,31 +1,26 @@
-import { trainingDayOn } from "./workout"
+import { copenhagenDay } from "./calendar"
 
-export type PairableWorkout = {
+type PairableWorkout = {
   readonly id: number
   readonly date: string
 }
 
-export type PairableStrap = {
+type PairableStrap = {
   readonly start: string
   readonly sport: string
   readonly duration_min: number | null
 }
 
-export type Session<W extends PairableWorkout, S extends PairableStrap> = {
-  readonly day: string
-  readonly workout: W | undefined
-  readonly strap: S | undefined
-}
+type Session<W, S> = { readonly day: string } & (
+  | { readonly workout: W; readonly strap: undefined }
+  | { readonly workout: W | undefined; readonly strap: S }
+)
 
 const movement =
   /\b(run|running|jog|jogging|walk|walking|hike|hiking|trek|cycle|cycling|bike|biking|ride|riding|swim|swimming|row|rowing|ski|skiing|skate|skating|commute)\b/i
 
 export function canPair(sport: string): boolean {
   return !movement.test(sport)
-}
-
-function dayOf(strap: PairableStrap): string {
-  return trainingDayOn(new Date(strap.start))
 }
 
 function earlier(a: PairableStrap, b: PairableStrap): number {
@@ -40,41 +35,44 @@ export function pairSessions<
   W extends PairableWorkout,
   S extends PairableStrap,
 >(workouts: ReadonlyArray<W>, straps: ReadonlyArray<S>): Array<Session<W, S>> {
-  const paired = new Map<S, W>()
-  const days = new Set(workouts.map((workout) => workout.date))
+  type Day = { logged: W[]; recorded: S[] }
 
-  for (const day of days) {
-    const logged = workouts
-      .filter((workout) => workout.date === day)
-      .sort((a, b) => a.id - b.id)
+  const days = new Map<string, Day>()
 
-    const candidates = straps
-      .filter((strap) => canPair(strap.sport) && dayOf(strap) === day)
+  function onDay(day: string): Day {
+    const group = days.get(day) ?? { logged: [], recorded: [] }
+
+    days.set(day, group)
+
+    return group
+  }
+
+  for (const workout of workouts) onDay(workout.date).logged.push(workout)
+
+  for (const strap of straps)
+    onDay(copenhagenDay(new Date(strap.start))).recorded.push(strap)
+
+  const sessions: Array<Session<W, S>> = []
+
+  for (const [day, { logged, recorded }] of days) {
+    logged.sort((a, b) => a.id - b.id)
+
+    const candidates = recorded
+      .filter((strap) => canPair(strap.sport))
       .sort(byLengthThenStart)
       .slice(0, logged.length)
       .sort(earlier)
 
-    for (const [position, strap] of candidates.entries()) {
-      const workout = logged[position]
+    const paired = new Map(candidates.map((strap, i) => [strap, logged[i]]))
+    const matched = new Set(paired.values())
 
-      if (workout !== undefined) paired.set(strap, workout)
-    }
+    for (const strap of recorded)
+      sessions.push({ day, workout: paired.get(strap), strap })
+
+    for (const workout of logged)
+      if (!matched.has(workout))
+        sessions.push({ day, workout, strap: undefined })
   }
-
-  const matched = new Set(paired.values())
-
-  const sessions: Array<Session<W, S>> = [
-    ...straps.map((strap) => ({
-      day: dayOf(strap),
-      workout: paired.get(strap),
-      strap,
-    })),
-    ...workouts.flatMap((workout) =>
-      matched.has(workout)
-        ? []
-        : [{ day: workout.date, workout, strap: undefined }]
-    ),
-  ]
 
   const clock = (session: Session<W, S>) =>
     session.strap === undefined ? 0 : Date.parse(session.strap.start)

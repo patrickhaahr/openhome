@@ -1,12 +1,13 @@
 use super::{
     Contents, KEY_NUTRIENTS, LogMeal, Logged, MealLog, MealLogError, PreparedPortion, Result,
     Selection, StoredPhoto, ValidPortion, Values, contents, eaten_at, find, insert_portions,
-    load_on, not_found, note, prepare, prepare_doses, request_id, utc_text,
+    load_on, not_found, note, prepare, prepare_doses, utc_text,
 };
 use crate::services::nutrition::food_database::FoodDatabase;
 use crate::services::nutrition::meal_photos::{MealPhotos, Upload};
 use crate::services::nutrition::meals;
 use crate::services::nutrition::supplements::{self, StoredDose};
+use crate::services::request::parse_request_id;
 use crate::services::training::calendar::CalendarDay;
 use chrono::Utc;
 use sqlx::SqlitePool;
@@ -85,7 +86,7 @@ pub async fn log_meal(
     photos: &MealPhotos,
     request: LogMeal,
 ) -> Result<Logged> {
-    let request_id = request_id(&request.request_id)?;
+    let request_id = parse_request_id(&request.request_id).map_err(MealLogError::Validation)?;
     let at = eaten_at(&request.eaten_at, Utc::now())?;
     let note = note(request.note)?;
     let contents = contents(

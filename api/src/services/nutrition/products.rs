@@ -1,3 +1,4 @@
+use crate::services::request::parse_request_id;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,6 @@ use super::open_food_facts::{LabelProduct, Lookup, OpenFoodFacts, ProviderError}
 use super::parameters;
 
 pub const SUGGESTED_FOODS: usize = 5;
-const MAX_REQUEST_ID_CHARS: usize = 128;
 const MIN_NAME_WORD_CHARS: usize = 4;
 
 #[derive(Debug, thiserror::Error)]
@@ -330,19 +330,6 @@ async fn suggest(foods: &FoodDatabase, label: &LabelProduct) -> Result<Vec<FoodS
     Ok(suggested)
 }
 
-fn request_id(value: &str) -> Result<String> {
-    let value = value.trim();
-    if value.is_empty()
-        || value.chars().count() > MAX_REQUEST_ID_CHARS
-        || value.chars().any(char::is_control)
-    {
-        return Err(ProductError::Validation(format!(
-            "request_id must contain 1-{MAX_REQUEST_ID_CHARS} characters without control characters"
-        )));
-    }
-    Ok(value.to_owned())
-}
-
 async fn replay(
     db: &SqlitePool,
     request_id: &str,
@@ -394,7 +381,7 @@ pub async fn link(
             "food_id must be a positive whole number from search_foods or suggested_foods".into(),
         ));
     }
-    let request_id = request_id(&request.request_id)?;
+    let request_id = parse_request_id(&request.request_id).map_err(ProductError::Validation)?;
     if let Some(linked) = replay(db, &request_id, &barcode, request.food_id).await? {
         return Ok(linked);
     }

@@ -1,6 +1,6 @@
-use crate::mirror::Mirror;
-use crate::mirror::Window;
-use crate::recovery_support::{COMPUTED, IMPORTED, SOURCE, covered_mirror, sleep};
+use super::mirror::Mirror;
+use super::mirror::Window;
+use super::recovery_support::{COMPUTED, IMPORTED, SOURCE, covered_mirror, sleep};
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;

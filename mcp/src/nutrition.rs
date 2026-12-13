@@ -11,7 +11,7 @@ mod meals;
 mod summary;
 mod supplements;
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct SearchFoodsRequest {
     /// Words of a Food's Danish or English name, e.g. `skyr`, `kyllingebryst` or `chicken breast`.
     pub query: String,
@@ -203,7 +203,7 @@ pub struct MealRequest {
     pub meal_id: String,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MealLogsRequest {
     /// One Europe/Copenhagen day, YYYY-MM-DD. Give either `day` or both `from` and `to`.
@@ -264,17 +264,7 @@ pub enum SummaryAggregation {
     Month,
 }
 
-impl SummaryAggregation {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Day => "day",
-            Self::Week => "week",
-            Self::Month => "month",
-        }
-    }
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NutritionSummaryRequest {
     /// First Europe/Copenhagen day of the range, YYYY-MM-DD, included.

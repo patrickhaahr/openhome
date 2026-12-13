@@ -1,11 +1,10 @@
 use super::{
     CheckedItem, EditMeal, Meal, MealError, Result, SaveMeal, Saved, UniqueName, check,
-    check_doses, check_items, doses, find, items, load_on, normalized, not_found, request_id,
-    validation,
+    check_doses, check_items, doses, find, items, load_on, normalized, not_found, validation,
 };
 use crate::services::nutrition::food_database::FoodDatabase;
 use crate::services::nutrition::supplements;
-use crate::services::patch::Patch;
+use crate::services::request::parse_request_id;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
@@ -91,7 +90,7 @@ async fn insert_items(
 }
 
 pub async fn save_meal(db: &SqlitePool, foods: &FoodDatabase, request: SaveMeal) -> Result<Saved> {
-    let request_id = request_id(&request.request_id)?;
+    let request_id = parse_request_id(&request.request_id).map_err(validation)?;
     let name = UniqueName::parse(&request.name, "name", "Meal").map_err(validation)?;
     let items = items(request.portions)?;
     let doses = doses(request.supplement_doses)?;
@@ -148,27 +147,25 @@ pub async fn save_meal(db: &SqlitePool, foods: &FoodDatabase, request: SaveMeal)
     })
 }
 
-fn required<T>(patch: Patch<T>, field: &str) -> Result<Option<T>> {
-    match patch {
-        Patch::Missing => Ok(None),
-        Patch::Value(Some(value)) => Ok(Some(value)),
-        Patch::Value(None) => Err(validation(format!("{field} cannot be null"))),
-    }
-}
-
 pub async fn update_meal(
     db: &SqlitePool,
     foods: &FoodDatabase,
     id: &str,
     edit: EditMeal,
 ) -> Result<Meal> {
-    let name = required(edit.name, "name")?
+    let name = edit
+        .name
+        .non_null("name", validation)?
         .map(|name| UniqueName::parse(&name, "name", "Meal").map_err(validation))
         .transpose()?;
-    let items = required(edit.portions, "portions")?
+    let items = edit
+        .portions
+        .non_null("portions", validation)?
         .map(items)
         .transpose()?;
-    let doses = required(edit.supplement_doses, "supplement_doses")?
+    let doses = edit
+        .supplement_doses
+        .non_null("supplement_doses", validation)?
         .map(doses)
         .transpose()?;
     let current = find(db, id).await?.ok_or_else(not_found)?;

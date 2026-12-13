@@ -1,18 +1,6 @@
 use super::sleep::StageSegment;
 use super::*;
 
-fn row(total: Option<f64>, efficiency: Option<f64>, stages: Option<f64>) -> DailyRow {
-    DailyRow {
-        total_sleep_min: total,
-        efficiency,
-        deep_min: stages,
-        rem_min: stages,
-        light_min: stages,
-        disturbances: Some(3),
-        ..DailyRow::default()
-    }
-}
-
 fn session(namespace: Namespace, start_ts: i64, stages_json: Option<&str>) -> SessionRow {
     SessionRow {
         namespace,
@@ -26,85 +14,6 @@ fn session(namespace: Namespace, start_ts: i64, stages_json: Option<&str>) -> Se
         start_ts_adjusted: None,
         staging_sparse: None,
     }
-}
-
-#[test]
-fn imported_values_win_and_computed_fills_nulls() {
-    let imported = DailyRow {
-        strain: Some(3.1),
-        ..DailyRow::default()
-    };
-    let computed = DailyRow {
-        strain: Some(0.0),
-        recovery: Some(61.0),
-        ..DailyRow::default()
-    };
-    let merged = merge_daily(Some(&imported), Some(&computed), false);
-    assert_eq!(merged.strain, Sourced::of(Some(3.1), Namespace::Imported));
-    assert_eq!(
-        merged.recovery,
-        Sourced::of(Some(61.0), Namespace::Computed)
-    );
-    assert_eq!(
-        merged.avg_hrv,
-        Sourced {
-            value: None,
-            source: None
-        }
-    );
-}
-
-#[test]
-fn a_scored_computed_night_replaces_a_bare_imported_total() {
-    let imported = row(Some(400.0), None, None);
-    let computed = DailyRow {
-        disturbances: None,
-        ..row(Some(380.0), Some(0.9), Some(60.0))
-    };
-    let merged = merge_daily(Some(&imported), Some(&computed), false);
-    assert_eq!(merged.total_sleep_min.value, Some(380.0));
-    assert_eq!(
-        merged.disturbances,
-        Sourced {
-            value: None,
-            source: None
-        }
-    );
-
-    let bare_computed = row(Some(380.0), None, None);
-    let merged = merge_daily(Some(&imported), Some(&bare_computed), false);
-    assert_eq!(merged.total_sleep_min.source, Some(Namespace::Imported));
-}
-
-#[test]
-fn an_edited_night_takes_the_computed_sleep_block() {
-    let imported = row(Some(400.0), Some(0.8), Some(50.0));
-    let computed = row(Some(380.0), None, Some(60.0));
-    let merged = merge_daily(Some(&imported), Some(&computed), true);
-    assert_eq!(merged.total_sleep_min.value, Some(380.0));
-    assert_eq!(
-        merged.efficiency,
-        Sourced {
-            value: None,
-            source: None
-        }
-    );
-    let merged = merge_daily(Some(&imported), Some(&computed), false);
-    assert_eq!(merged.efficiency.value, Some(0.8));
-}
-
-#[test]
-fn a_single_row_is_used_as_is() {
-    let computed = row(Some(380.0), None, Some(60.0));
-    let merged = merge_daily(None, Some(&computed), true);
-    assert_eq!(
-        merged.deep_min,
-        Sourced::of(Some(60.0), Namespace::Computed)
-    );
-    assert_eq!(
-        merged.disturbances,
-        Sourced::of(Some(3), Namespace::Computed)
-    );
 }
 
 #[test]
@@ -320,42 +229,4 @@ fn one_activity_recorded_twice_keeps_the_richer_row() {
         ..manual.clone()
     };
     assert_eq!(merge_workouts(vec![manual.clone(), copy]), [manual]);
-}
-
-#[test]
-fn a_detected_bout_shadowing_a_real_session_is_dropped() {
-    let real = workout(Namespace::Imported, 1_000, 4_000, "Calisthenics", "manual");
-    let shadow = WorkoutRow {
-        avg_hr: Some(120.0),
-        strain: Some(9.0),
-        ..workout(Namespace::Computed, 800, 4_200, "detected", "my-whoop-noop")
-    };
-    let separate = workout(
-        Namespace::Computed,
-        10_000,
-        11_000,
-        "detected",
-        "my-whoop-noop",
-    );
-    assert_eq!(
-        merge_workouts(vec![real.clone(), shadow.clone(), separate.clone()]),
-        [real, separate]
-    );
-    assert_eq!(merge_workouts(vec![shadow.clone()]), [shadow]);
-}
-
-#[test]
-fn workouts_are_ordered_by_start() {
-    let late = workout(Namespace::Imported, 5_000, 6_000, "Running", "manual");
-    let early = workout(
-        Namespace::Computed,
-        1_000,
-        2_000,
-        "detected",
-        "my-whoop-noop",
-    );
-    assert_eq!(
-        merge_workouts(vec![late.clone(), early.clone()]),
-        [early, late]
-    );
 }

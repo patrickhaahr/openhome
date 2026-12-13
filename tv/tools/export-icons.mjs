@@ -1,37 +1,38 @@
 import { createRequire } from "node:module";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 
 const requireDashboard = createRequire(new URL("../../dashboard/package.json", import.meta.url));
 const { createElement } = requireDashboard("react");
 const { renderToStaticMarkup } = requireDashboard("react-dom/server");
 const output = new URL("../private/icons/", import.meta.url);
+rmSync(output, { recursive: true, force: true });
 mkdirSync(output, { recursive: true });
+function render(name, size, svg) {
+  const png = fileURLToPath(new URL(`${name}.png`, output));
+  execFileSync("rsvg-convert", ["--width", size, "--height", size, "-o", png], { input: svg });
+}
+const neutral = "ecece6", active = "000000", muted = "9a9ea6";
+const score = [muted, "3ddc84", "ffcc33", "ff6b5e"];
 const glyphs = {
-  bulb: ["LightbulbFilament", "fill"], "bulb-off": ["Lightbulb", "regular"],
-  eye: ["Eye", "regular"],
-  bluetooth: ["Bluetooth", "regular"], optical: ["Waveform", "regular"],
-  charge: ["Lightning", "fill"], rest: ["Moon", "fill"], effort: ["Heartbeat", "fill"],
-  sun: ["Sun", "regular"], cloud: ["Cloud", "regular"], "cloud-sun": ["CloudSun", "regular"],
-  fog: ["CloudFog", "regular"], rain: ["CloudRain", "regular"], snow: ["CloudSnow", "regular"],
-  storm: ["CloudLightning", "regular"], unknown: ["Question", "regular"],
-  down: ["CaretDown", "regular"], up: ["CaretUp", "regular"], grid: ["SquaresFour", "regular"],
-  close: ["X", "regular"], stale: ["ClockCounterClockwise", "regular"],
-  warning: ["WarningCircle", "fill"], play: ["Play", "fill"], pause: ["Pause", "fill"],
+  bulb: ["LightbulbFilament", "fill", [active]], "bulb-off": ["Lightbulb"],
+  eye: ["Eye", "regular", [active, neutral]], bluetooth: ["Bluetooth"], optical: ["Waveform"],
+  charge: ["Lightning", "fill", score], rest: ["Moon", "fill", score],
+  effort: ["Heartbeat", "fill", [muted, "5b9dff"]],
+  sun: ["Sun"], cloud: ["Cloud"], "cloud-sun": ["CloudSun"], fog: ["CloudFog"],
+  rain: ["CloudRain"], snow: ["CloudSnow"], storm: ["CloudLightning"], unknown: ["Question"],
+  down: ["CaretDown", "regular", [muted]], stale: ["ClockCounterClockwise", "regular", [muted]],
+  warning: ["WarningCircle", "fill", ["ff8a7a"]],
+  close: ["X"], play: ["Play", "fill"], pause: ["Pause", "fill"],
 };
-const colours = ["ecece6", "000000", "3ddc84", "ffcc33", "ff6b5e", "5b9dff", "9a9ea6", "ff8a7a"];
-for (const [kind, [name, weight]] of Object.entries(glyphs)) {
+for (const [kind, [name, weight = "regular", colours = [neutral]]] of Object.entries(glyphs)) {
   const module = await import(new URL(`../../dashboard/node_modules/@phosphor-icons/react/dist/csr/${name}.es.js`, import.meta.url));
   for (const ink of colours) {
     const svg = renderToStaticMarkup(createElement(module[`${name}Icon`], { size: 256, weight, color: `#${ink}` }));
-    const stem = new URL(`${kind}-${ink}`, output);
-    writeFileSync(`${fileURLToPath(stem)}.svg`, svg);
-    const rendered = spawnSync("rsvg-convert", ["--width", "256", "--height", "256", `${fileURLToPath(stem)}.svg`, "-o", `${fileURLToPath(stem)}.png`], { stdio: "inherit" });
-    if (rendered.status !== 0) throw new Error(`Could not render ${kind}`);
+    render(`${kind}-${ink}`, "256", svg);
   }
 }
-console.log("Dashboard Phosphor icons exported for the TV.");
 
 function arc(radius, width, colour, start, end) {
   const point = (angle) => [150 + radius * Math.cos(angle * Math.PI / 180), 150 + radius * Math.sin(angle * Math.PI / 180)];
@@ -56,8 +57,5 @@ const rotor = [
   [88,1,"#00a9c1",-80,59], [88,1,"#0b68a0",80,260],
 ].map((args) => arc(...args)).join("");
 for (const [name, drawing] of [["agent-frame", frame], ["agent-rotor", rotor]]) {
-  const path = fileURLToPath(new URL(name, output));
-  writeFileSync(`${path}.svg`, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">${drawing}</svg>`);
-  const result = spawnSync("rsvg-convert", ["--width", "1024", "--height", "1024", `${path}.svg`, "-o", `${path}.png`], {stdio:"inherit"});
-  if (result.status !== 0) throw new Error(`Could not render ${name}`);
+  render(name, "1024", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">${drawing}</svg>`);
 }

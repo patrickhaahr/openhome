@@ -1,10 +1,15 @@
 import { useEffect, useReducer, useRef } from "react"
 import { Dialog } from "@base-ui/react/dialog"
 import { cva, type VariantProps } from "class-variance-authority"
+import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash"
 import { UsersThreeIcon } from "@phosphor-icons/react/dist/csr/UsersThree"
 import { XIcon } from "@phosphor-icons/react/dist/csr/X"
 import { useIdleBlock } from "@/components/idle-block"
-import { sheetScrim } from "@/components/sheet-parts"
+import {
+  sheetActions,
+  sheetConfirm,
+  sheetScrim,
+} from "@/components/sheet-parts"
 import { Button } from "@/components/ui/button"
 import { ViewTabs, viewTab } from "@/components/view-tabs"
 import { initial, type ListFeedback } from "@/lib/lists"
@@ -284,6 +289,73 @@ export function useSheetLifetime(): () => boolean {
   }, [])
 
   return () => mounted.current
+}
+
+export function DetailActions({
+  busy,
+  confirming,
+  setMode,
+  label,
+  question,
+  remove,
+  done,
+  children,
+}: {
+  busy: boolean
+  confirming: boolean
+  setMode: (mode: "delete" | "view") => void
+  label: string
+  question: string
+  remove: () => Promise<boolean>
+  done: () => void
+  children: React.ReactNode
+}): React.JSX.Element {
+  const alive = useSheetLifetime()
+
+  if (!confirming)
+    return (
+      <div className={sheetActions({ placement: "end" })}>
+        {children}
+        <Button
+          variant="destructive"
+          size="key"
+          disabled={busy}
+          onClick={() => setMode("delete")}
+        >
+          <TrashIcon size={18} aria-hidden="true" />
+          Delete
+        </Button>
+      </div>
+    )
+
+  return (
+    <div className={sheetConfirm} role="group" aria-label={label}>
+      <p>{question} This cannot be undone.</p>
+      <div className={sheetActions()}>
+        <Button
+          variant="destructive"
+          size="key"
+          disabled={busy}
+          onClick={() => {
+            void remove().then((saved) => {
+              if (saved && alive()) done()
+            })
+          }}
+        >
+          <TrashIcon size={18} aria-hidden="true" />
+          Delete for good
+        </Button>
+        <Button
+          variant="ghost"
+          size="key"
+          disabled={busy}
+          onClick={() => setMode("view")}
+        >
+          Keep it
+        </Button>
+      </div>
+    </div>
+  )
 }
 
 type Receipt<Reason extends string> =

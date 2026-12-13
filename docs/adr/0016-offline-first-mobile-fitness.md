@@ -49,13 +49,22 @@ Persist workout logging, exercise creation, workout-history edits, profile chang
   new change restarts the pass so retry backoff never delays it; replacing a pass
   in flight is safe because a delivered row is re-acknowledged by its `request_id`.
   The in-flight row marker is memory-only so it cannot outlive its sender.
-- **Paging the download.** Axum's list endpoints return one page (default 100,
-  clamped to 500). History is newest first and Body Weight oldest first, so
-  `OpenHomeApi` walks them with inclusive date boundaries because several rows can
-  share a date, and stops on a page that adds nothing new. A date holding more rows
-  than one page fails with `HistoryCannotBePaged` rather than losing rows.
-  Exercises download after Workouts so every referenced Exercise is listed, and
-  Workouts insert oldest first so local ids follow server order within a day.
+- **One snapshot for Setup.** After the connection check, Android requests
+  `GET /api/fitness/snapshot`. Axum reads `exercises`, `workouts`, `body_weight`
+  and `profile` in one SQLite transaction. Corrections made during Setup cannot
+  move a Workout between pages or change which Exercises it references.
+  The response contains every record, including days with more than 500 Workouts.
+  Android decodes the response stream off the UI thread, then inserts Workouts
+  oldest first to preserve the server's ordering within each day.
+- **Workout reads.** The snapshot, `GET /api/workouts` and individual reads use
+  the same complete Workout with ordered Exercise entries and Sets. The Dashboard
+  asks for the visible history plus one Workout to decide whether to offer more.
+  The regular Workout and Body Weight lists keep inclusive `from` and `to` dates.
+  Their default limit is 100 and their maximum is 500.
+  Axum encodes completed Workouts in batches so decoded Sets can be freed as
+  it reads the next batch. SQLite groups Sets by weight and returns that column
+  as a native number. Letting SQLite encode the weight inside its JSON aggregate
+  rounds some values, which would change a Workout on a later edit.
 - **Setup is atomic.** Setup downloads everything and commits it in one transaction
   with `COMPLETE` status, so an interruption leaves neither partial data nor a
   completion claim; a stopped `DOWNLOADING` attempt saved nothing and a retry

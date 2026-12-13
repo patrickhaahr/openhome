@@ -5,10 +5,6 @@ target
 .opencode
 gen/
 data
-!mobile-native/app/src/main/java/com/example/openhome/data/
-!mobile-native/app/src/main/java/com/example/openhome/data/**
-!mobile-native/app/src/test/java/com/example/openhome/data/
-!mobile-native/app/src/test/java/com/example/openhome/data/**
 package-lock.json
 .env
 .pio
@@ -19,9 +15,6 @@ openhome-data-reference.md
 .devenv*
 devenv.local.nix
 devenv.local.yaml
-
-# Android: machine-specific SDK paths (overriden by ANDROID_HOME in devenv)
-*/local.properties
 
 # direnv
 .direnv

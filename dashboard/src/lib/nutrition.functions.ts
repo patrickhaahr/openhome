@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start"
 import { setResponseHeader } from "@tanstack/react-start/server"
-import { trainingDayOn } from "./workout"
+import { copenhagenDay } from "./calendar"
 import {
   nutritionSearch,
   setGoalInput,
@@ -37,7 +37,7 @@ export async function loadNutritionDay(
   try {
     return await getNutritionDay({ data: search })
   } catch {
-    const today = trainingDayOn(new Date())
+    const today = copenhagenDay(new Date())
 
     return {
       day: search.day ?? today,
@@ -65,7 +65,7 @@ export async function loadNutritionSummary(
   } catch {
     return {
       ...choice,
-      today: trainingDayOn(new Date()),
+      today: copenhagenDay(new Date()),
       state: "unavailable",
       reason: "unreachable",
     }

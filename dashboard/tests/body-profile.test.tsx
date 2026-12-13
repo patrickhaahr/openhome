@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"settings":{"fetch":{"disableSameOriginPolicy":true}}}
+import { copenhagenDay, shiftDay } from "@/lib/calendar"
 
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
@@ -13,8 +14,6 @@ import {
   type BodyRange,
 } from "@/lib/body-profile"
 import { readBodyProfile, writeBodyProfile } from "@/lib/body-profile.server"
-import { shiftDay } from "@/lib/training"
-import { trainingDayOn } from "@/lib/workout"
 import { startAxumFixture } from "./support/axum-fixture"
 
 let fixture: Awaited<ReturnType<typeof startAxumFixture>>
@@ -226,7 +225,7 @@ test("logs decimal-comma Body Weight, rejects duplicates without replacing store
     "No body weight recorded in this date range."
   )
 
-  const today = trainingDayOn(new Date())
+  const today = copenhagenDay(new Date())
 
   const [old, recent, latest] = [
     shiftDay(today, -200),
@@ -309,7 +308,7 @@ test("invalid fields keep drafts and stored values; API validation also remains 
   expect(input("Height (cm)").value).toBe("181")
   expect(document.activeElement).toBe(input("Maximum heart rate (bpm)"))
   await type("Maximum heart rate (bpm)", "185")
-  await type("Birth date", shiftDay(trainingDayOn(new Date()), 1))
+  await type("Birth date", shiftDay(copenhagenDay(new Date()), 1))
   await click("Save profile")
   expect(document.activeElement).toBe(input("Birth date"))
   expect(container.textContent).toContain("not in the future")

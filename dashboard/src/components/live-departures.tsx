@@ -4,12 +4,7 @@ import {
   upcomingDepartures,
   type DeparturesRead,
 } from "@/lib/departures"
-
-type Polling =
-  | { state: "scheduled"; timer: ReturnType<typeof setTimeout> }
-  | { state: "reading" }
-  | { state: "hidden" }
-  | { state: "disposed" }
+import { pollWhileVisible } from "@/lib/poll-while-visible"
 
 const minuteMs = 60_000
 
@@ -52,88 +47,20 @@ export function LiveDepartures({
 
   useEffect(() => {
     let latest = initial
-    let polling: Polling = { state: "hidden" }
 
-    function enter(next: Polling): void {
-      if (polling.state === "disposed") {
-        if (next.state === "scheduled") clearTimeout(next.timer)
-
-        return
-      }
-
-      if (polling.state === "scheduled") clearTimeout(polling.timer)
-      polling = next
+    function update(next: DeparturesRead = latest): void {
+      const now = new Date()
+      latest = keepUpcoming(latest, next, now)
+      setSnapshot({ initial, departures: latest, now })
     }
 
-    function isReading(): boolean {
-      return polling.state === "reading"
-    }
+    update()
 
-    function isDisposed(): boolean {
-      return polling.state === "disposed"
-    }
-
-    function isHidden(): boolean {
-      return document.visibilityState === "hidden"
-    }
-
-    function show(): void {
-      setSnapshot({ initial, departures: latest, now: new Date() })
-    }
-
-    function park(): void {
-      if (isHidden()) {
-        enter({ state: "hidden" })
-
-        return
-      }
-
-      enter({
-        state: "scheduled",
-        timer: setTimeout(
-          () => {
-            void refresh()
-          },
-          minuteMs - (Date.now() % minuteMs)
-        ),
-      })
-    }
-
-    async function refresh(): Promise<void> {
-      if (isDisposed()) return
-
-      show()
-
-      if (isReading()) return
-      enter({ state: "reading" })
-
-      const result = await readDepartures().catch(() => unavailableDepartures)
-
-      if (isDisposed()) return
-
-      latest = keepUpcoming(latest, result, new Date())
-      show()
-      park()
-    }
-
-    function visibilityChanged(): void {
-      if (isHidden()) {
-        if (!isReading()) enter({ state: "hidden" })
-
-        return
-      }
-
-      void refresh()
-    }
-
-    show()
-    park()
-    document.addEventListener("visibilitychange", visibilityChanged)
-
-    return () => {
-      enter({ state: "disposed" })
-      document.removeEventListener("visibilitychange", visibilityChanged)
-    }
+    return pollWhileVisible(
+      () => readDepartures().catch(() => unavailableDepartures),
+      update,
+      () => minuteMs - (Date.now() % minuteMs)
+    )
   }, [initial, readDepartures])
 
   return children(snapshot.departures, snapshot.now)

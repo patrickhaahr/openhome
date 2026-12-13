@@ -2,9 +2,7 @@
 
 See [DESIGN.md](DESIGN.md) for the visual system.
 
-Native Kotlin Android is the supported mobile client after physical Pixel acceptance
-on 6 November 2026. The former Expo client has been removed. Existing API and Dashboard features
-and stored fitness data are unchanged.
+Native Kotlin Android is the supported mobile client. The former Expo client has been removed.
 The native release package is `com.patrickhaahr.openhome`; the debug package is
 `com.patrickhaahr.openhome.debug` and Expo is `com.example.openhome.expo`.
 These installs have separate app data; installing native does not migrate Expo's
@@ -24,13 +22,14 @@ Android `apksigner`. It does not use the Android debug certificate. Output:
 `mobile/app/build/outputs/apk/release/app-release.apk`. Verification prints the
 public signing certificate fingerprint, manifest package/version/SDK information
 and SHA-256 checksum, and rejects a debuggable or wrong-package APK.
-Debug lint/build remain `just mobile-lint mobile-build`; release preparation runs
-no instrumentation and contacts no device.
+Use `just mobile-release-unsigned` to lint and build the optimized APK without a
+signing identity. Release builds shrink code and resources with R8. Keep the
+matching `app/build/outputs/mapping/release/mapping.txt` with each distributed APK
+to decode stack traces. Debug builds use `just mobile-lint mobile-build`.
 
-Resource optimization is disabled in `gradle.properties`: AGP 9.5 with devenv's
-SDK AAPT2 produced optimization metadata without the resource archive, yielding
-an APK without its manifest. Packaging the linked resources directly preserves
-an installable APK; release verification catches a missing manifest.
+Both Gradle modules and the development shell use Build Tools 36.0.0, including
+the AAPT2 binary that optimizes resources. Release verification checks the packaged
+manifest before installation.
 
 Signing material lives outside git at
 `${XDG_DATA_HOME:-$HOME/.local/share}/openhome/android-release/`:
@@ -61,13 +60,16 @@ run `mobile-test` on a physical phone: instrumentation clears the debug app data
 ## First use and support
 
 Open OpenHome and complete Setup Flow with your Axum Base URL and API Key while
-online. The download makes History, Library, Profile and Body Weight available
-locally. Use HTTPS outside a trusted network. Keep pending work on the device:
-do not uninstall or clear app data before it has synchronized.
+online. Setup requires an API with `GET /api/fitness/snapshot`. It downloads
+History, Library, Profile and Body Weight together and saves them in one local
+transaction. An interrupted download can be retried from Setup. Use HTTPS
+outside a trusted network. Keep the app installed and its data intact while
+changes are waiting to synchronize.
 
-Workout opens first. Resume preserves the current session; Repeat Last Workout
+Workout opens first. Resume preserves the current session. Repeat Last Workout
 copies performance as unconfirmed sets. Confirm individual sets or Complete Exercise
-before finishing. History, Library and avatar-accessible Profile work offline.
+before finishing. Removing a performed set or an exercise containing one requires
+confirmation. History, Library and Profile work offline.
 Fitness saves locally and synchronizes automatically on Wi-Fi. A mobile-data
 connection alone leaves changes pending; an unreachable API leaves them on-device
 with feedback. Reopen the app on working Wi-Fi to check its synchronization status.
@@ -77,10 +79,6 @@ later. An acknowledgement does not confirm TV, Speaker or Lights state. Backligh
 shows intended, acknowledged and observed facts separately; refresh after an
 unknown outcome. Bedtime scheduling and TV Sync capture/recovery belong to Axum.
 
-The release is installed on the acceptance Pixel with invented fixture data
-retained. Its temporary fixture server is stopped;
-that installation is not configured for the household API. Do not discard real
-pending work to change servers. There is no supported in-app server-switch flow.
-
-See [acceptance and limitations](../docs/native-android-acceptance.md) before
-describing device/network coverage. Release installation alone is not acceptance.
+The app cannot switch servers after Setup. Protect any pending changes before
+changing installations. The [physical acceptance record](../docs/native-android-acceptance.md)
+covers an earlier build on a Pixel with a temporary server and invented data.

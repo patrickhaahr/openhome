@@ -1,10 +1,11 @@
-import { clock, noopButtonId } from "@/components/training-shared"
+import { copenhagenClock } from "@/lib/calendar"
+import { formatWhole } from "@/lib/number-format"
+import { noopButtonId } from "@/components/training-shared"
 import { BarbellIcon } from "@phosphor-icons/react/dist/csr/Barbell"
 import { BedIcon } from "@phosphor-icons/react/dist/csr/Bed"
 import { FootprintsIcon } from "@phosphor-icons/react/dist/csr/Footprints"
 import { HeartbeatIcon } from "@phosphor-icons/react/dist/csr/Heartbeat"
 import { PersonSimpleRunIcon } from "@phosphor-icons/react/dist/csr/PersonSimpleRun"
-import { formatWhole } from "@/lib/number-format"
 import { ringShare, shortDuration } from "@/lib/recovery-score"
 import { type NoopSelection, type TrainingContext } from "@/lib/training"
 
@@ -82,7 +83,7 @@ export function Sessions({
               </span>
               <span className="sr-only"> · </span>
               <span className="col-start-2 row-start-1 mr-1 justify-self-end text-small tabular-nums opacity-60">
-                {clock.format(new Date(workout.start))}
+                {copenhagenClock.format(new Date(workout.start))}
               </span>
               <span className="col-start-2 row-start-2 flex gap-4 text-control tabular-nums opacity-70">
                 {workout.duration_min === null ? null : (

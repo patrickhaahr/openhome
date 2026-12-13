@@ -304,9 +304,7 @@ export function HeartRateChart({
           className="max-h-60 overflow-auto tabular-nums"
         >
           {series.points.map((point) => (
-            <p key={point.t_s}>
-              +{point.t_s} s: {point.bpm} beats/min
-            </p>
+            <p key={point.t_s}>{`+${point.t_s} s: ${point.bpm} beats/min`}</p>
           ))}
         </div>
       </details>

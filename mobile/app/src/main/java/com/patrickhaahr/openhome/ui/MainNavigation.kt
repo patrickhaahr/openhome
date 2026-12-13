@@ -1,7 +1,6 @@
 package com.patrickhaahr.openhome.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,18 +9,21 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -30,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -57,7 +60,8 @@ import com.patrickhaahr.openhome.ui.home.TvRemoteScreen
 import com.patrickhaahr.openhome.ui.profile.EditProfileRoute
 import com.patrickhaahr.openhome.ui.profile.ProfileRoute
 import com.patrickhaahr.openhome.ui.profile.RecordBodyWeightRoute
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
+import com.patrickhaahr.openhome.ui.theme.Type
 import com.patrickhaahr.openhome.ui.workout.ActiveWorkoutRoute
 import com.patrickhaahr.openhome.ui.workout.CorrectionExercisePickerRoute
 import com.patrickhaahr.openhome.ui.workout.ExercisePickerRoute
@@ -72,7 +76,7 @@ import com.patrickhaahr.openhome.ui.workout.WorkoutRoute
 import kotlinx.serialization.Serializable
 
 private const val TRANSITION_MILLIS = 220
-private val RISE = 24.dp
+private val RISE = 10.dp
 private const val PICKED_EXERCISE = "pickedExercise"
 
 @Serializable
@@ -153,10 +157,10 @@ fun MainNavigation() {
     val rise = with(LocalDensity.current) { RISE.roundToPx() }
 
     Scaffold(
-        containerColor = Lit.Ground,
+        containerColor = Palette.Ground,
         bottomBar = {
-            Column {
-                RestTimerBar(if (inTab) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
+            Column(Modifier.background(Palette.Ground).windowInsetsPadding(WindowInsets.navigationBars)) {
+                RestTimerBar()
                 if (inTab) {
                     BottomTabs(destination, onSelect = { tab -> navController.openTab(tab, destination) })
                 }
@@ -166,7 +170,7 @@ fun MainNavigation() {
         NavHost(
             navController = navController,
             startDestination = WorkoutTab,
-            modifier = Modifier.padding(padding),
+            modifier = Modifier.padding(padding).consumeWindowInsets(padding),
             enterTransition = {
                 fadeIn(tween(TRANSITION_MILLIS)) + slideInVertically(tween(TRANSITION_MILLIS, easing = Motion.Ease)) { rise }
             },
@@ -339,26 +343,22 @@ fun MainNavigation() {
 
 @Composable
 private fun BottomTabs(destination: NavDestination?, onSelect: (Tab) -> Unit) {
+    HorizontalDivider(color = Palette.Panel)
     Row(
-        Modifier
-            .fillMaxWidth()
-            .background(Lit.Ground)
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = ScreenMargin, vertical = 8.dp),
+        Modifier.fillMaxWidth().selectableGroup().padding(horizontal = ScreenMargin, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Tab.entries.forEach { tab ->
             val selected = destination.isIn(tab)
-            val share by animateFloatAsState(if (selected) 1.7f else 1f, tween(Motion.PANEL, easing = Motion.Ease), label = "tab share")
-            val fill by animateColorAsState(if (selected) Lit.Raised else Lit.Ground, tween(Motion.PANEL), label = "tab fill")
-            val ink by animateColorAsState(if (selected) Lit.Lamp else Lit.Muted, tween(Motion.PANEL), label = "tab ink")
+            val fill by animateColorAsState(if (selected) Palette.Glow else Palette.Ground, tween(Motion.QUICK), label = "tab fill")
+            val ink by animateColorAsState(if (selected) Palette.Sun else Palette.Muted, tween(Motion.QUICK), label = "tab ink")
             val source = remember { MutableInteractionSource() }
-            Box(
+            Row(
                 Modifier
-                    .weight(share)
-                    .height(60.dp)
+                    .weight(1f)
+                    .heightIn(min = 50.dp)
                     .pressable(source, depth = 0.97f)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(16.dp))
                     .background(fill)
                     .selectable(
                         selected = selected,
@@ -366,10 +366,13 @@ private fun BottomTabs(destination: NavDestination?, onSelect: (Tab) -> Unit) {
                         role = Role.Tab,
                         interactionSource = source,
                         indication = LocalIndication.current,
-                    ).semantics { contentDescription = tab.label },
-                contentAlignment = Alignment.Center,
+                    ).semantics { contentDescription = tab.label }
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                GlyphIcon(tab.glyph, tint = ink, size = 28.dp)
+                GlyphIcon(tab.glyph, tint = ink, size = 23.dp)
+                Text(tab.label, color = ink, style = Type.Name, modifier = Modifier.clearAndSetSemantics {})
             }
         }
     }

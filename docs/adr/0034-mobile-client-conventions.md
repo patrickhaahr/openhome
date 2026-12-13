@@ -28,9 +28,9 @@ on without showing why.
   without Sets, but logging requires a row. Decimal commas are accepted because
   phone keyboards type them. A new Body Weight on an already recorded date is a
   conflict.
-- **Appearance.** System bars are always dark, because the app has no light
-  appearance. A word replaced by a symbol stays available to assistive technology
-  through a 1 dp element, because Android omits nodes with no size.
+- **Appearance.** System bars match the dark app theme. Icon buttons expose
+  their action through Compose semantics. Tabs expose selection and performed
+  Sets expose their checked state to assistive technology.
 - **Build.** The devenv Android SDK is read-only, so AGP cannot fetch another
   version and the SDK level follows devenv's. Device tests clear app data, so the
   debug build has its own application id to keep them away from a real install.

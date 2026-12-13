@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io;
 
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -8,11 +7,9 @@ use crate::error::{AppError, Result};
 
 use super::calendar::{self, CalendarDay, TIME_ZONE_NAME, days};
 use super::noop_merge::{self, WorkoutOrigin, WorkoutRow};
-use super::noop_source::{
-    self, COMPUTED_DEVICE_ID, Coverage, DaySync, Freshness, IMPORTED_DEVICE_ID,
-};
+use super::noop_source::{self, COMPUTED_DEVICE_ID, DaySync, IMPORTED_DEVICE_ID, SyncRange};
 use super::recovery::{
-    self, BEATS_PER_MINUTE, MILLISECONDS, MINUTES, Measurement, NoopCoverage, RECOVERY_STREAMS,
+    self, DailyMetrics, Measurement, NoopCoverage, NoopMetric, RECOVERY_STREAMS,
 };
 use super::trend::{self, BODY_WEIGHT_SOURCE, KILOGRAMS};
 use super::workouts::{self, WORKOUT_STREAMS, WorkoutCoverage};
@@ -98,70 +95,46 @@ pub async fn training_context(
     from_day: CalendarDay,
     to_day: CalendarDay,
 ) -> Result<TrainingContext> {
-    let mut logged = logged_workouts(db, from_day, to_day).await?;
-    let mut body_weights = trend::body_weights(db, from_day, to_day).await?;
-    let installation = noop_source::active_installation(noop_db).await?;
-    let (recovery_pushed, workouts_pushed) = match &installation {
-        Some(installation) => (
-            noop_source::last_push_at(noop_db, installation, &RECOVERY_STREAMS).await?,
-            noop_source::last_push_at(noop_db, installation, &WORKOUT_STREAMS).await?,
-        ),
-        None => (None, None),
-    };
-
+    let (mut logged, mut body_weights, installation) = tokio::try_join!(
+        logged_workouts(db, from_day, to_day),
+        trend::body_weights(db, from_day, to_day),
+        noop_source::active_installation(noop_db),
+    )?;
+    let current = installation.as_ref();
+    let (recovery_sync, workout_sync, metrics, mut workouts) = tokio::try_join!(
+        SyncRange::load(noop_db, current, &RECOVERY_STREAMS, from_day, to_day),
+        SyncRange::load(noop_db, current, &WORKOUT_STREAMS, from_day, to_day),
+        DailyMetrics::load(noop_db, current, from_day, to_day, true),
+        workouts::noop_workout_rows(noop_db, current, from_day, to_day),
+    )?;
     let mut context_days = Vec::new();
     for day in days(from_day, to_day) {
         let key = day.to_string();
         let body_weight = body_weights.remove(&key);
-        let mut entry = ContextDay {
-            day: key.clone(),
+        let daily = metrics.resolve(&key);
+        context_days.push(ContextDay {
             workouts: logged.remove(&key).unwrap_or_default(),
-            noop_workouts: Vec::new(),
+            day: key,
+            noop_workouts: noop_merge::merge_workouts(workouts.remove(&day).unwrap_or_default())
+                .iter()
+                .map(noop_workout)
+                .collect::<Result<_>>()?,
             body_weight: Measurement {
                 value: body_weight,
                 unit: KILOGRAMS,
                 source: body_weight.map(|_| BODY_WEIGHT_SOURCE),
             },
-            sleep_duration: missing(MINUTES),
-            resting_hr: missing(BEATS_PER_MINUTE),
-            hrv_rmssd: missing(MILLISECONDS),
+            sleep_duration: NoopMetric::SleepDuration.measurement(&daily),
+            resting_hr: NoopMetric::RestingHeartRate.measurement(&daily),
+            hrv_rmssd: NoopMetric::Hrv.measurement(&daily),
             noop: ContextDaySync {
-                recovery: DaySync {
-                    freshness: Freshness::Unknown,
-                    coverage: NoopCoverage {
-                        daily_metrics: Coverage::Unknown,
-                        sleep_sessions: Coverage::Unknown,
-                    },
-                },
-                workouts: DaySync {
-                    freshness: Freshness::Unknown,
-                    coverage: WorkoutCoverage {
-                        workouts: Coverage::Unknown,
-                    },
-                },
+                recovery: recovery::day_sync(&recovery_sync, day),
+                workouts: workouts::day_sync(&workout_sync, day),
             },
-        };
-        if let Some(installation) = &installation {
-            let measurements = recovery::training_measurements(noop_db, installation, day).await?;
-            entry.sleep_duration = measurements.sleep_duration;
-            entry.resting_hr = measurements.resting_hr;
-            entry.hrv_rmssd = measurements.hrv_rmssd;
-            entry.noop_workouts = noop_merge::merge_workouts(
-                workouts::noop_workout_rows(noop_db, installation, day).await?,
-            )
-            .iter()
-            .map(noop_workout)
-            .collect::<Result<_>>()?;
-
-            entry.noop = ContextDaySync {
-                recovery: recovery::day_sync(noop_db, installation, recovery_pushed, day).await?,
-                workouts: workouts::day_sync(noop_db, installation, workouts_pushed, day).await?,
-            };
-        }
-        context_days.push(entry);
+        });
     }
 
-    let context = TrainingContext {
+    Ok(TrainingContext {
         from_day: from_day.to_string(),
         to_day: to_day.to_string(),
         time_zone: TIME_ZONE_NAME,
@@ -170,43 +143,12 @@ pub async fn training_context(
             imported_device_id: IMPORTED_DEVICE_ID,
             computed_device_id: COMPUTED_DEVICE_ID,
             last_push_at: PushWatermarks {
-                recovery: recovery_pushed.map(calendar::iso),
-                workouts: workouts_pushed.map(calendar::iso),
+                recovery: recovery_sync.last_push_at.map(calendar::iso),
+                workouts: workout_sync.last_push_at.map(calendar::iso),
             },
         },
         days: context_days,
-    };
-    if !serializes_within(&context, MAX_RESPONSE_BYTES)? {
-        return Err(AppError::Unprocessable(format!(
-            "The Training Context from {from_day} to {to_day} is larger than \
-             {MAX_RESPONSE_BYTES} bytes; refusing to return a truncated block"
-        )));
-    }
-    Ok(context)
-}
-
-fn serializes_within(value: &impl Serialize, limit: usize) -> Result<bool> {
-    struct Budget(usize);
-
-    impl io::Write for Budget {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_sub(buf.len())
-                .ok_or_else(|| io::Error::other("over budget"))?;
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    match serde_json::to_writer(Budget(limit), value) {
-        Ok(()) => Ok(true),
-        Err(err) if err.is_io() => Ok(false),
-        Err(err) => Err(anyhow::Error::from(err).into()),
-    }
+    })
 }
 
 async fn logged_workouts(
@@ -244,8 +186,7 @@ async fn logged_workouts(
         limit
     )
     .fetch_all(db)
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
     if rows.len() > MAX_LOGGED_ENTRIES {
         return Err(AppError::Unprocessable(format!(
             "The Workouts logged from {from_day} to {to_day} have more than {MAX_LOGGED_ENTRIES} \
@@ -286,15 +227,7 @@ async fn logged_workouts(
     Ok(by_day)
 }
 
-const fn missing(unit: &'static str) -> Measurement<f64> {
-    Measurement {
-        value: None,
-        unit,
-        source: None,
-    }
-}
-
-fn noop_workout(row: &WorkoutRow) -> Result<NoopWorkoutSummary> {
+pub(super) fn noop_workout(row: &WorkoutRow) -> Result<NoopWorkoutSummary> {
     Ok(NoopWorkoutSummary {
         start: calendar::iso_from_unix(row.start_ts)?,
         end: calendar::iso_from_unix(row.end_ts)?,
@@ -306,16 +239,4 @@ fn noop_workout(row: &WorkoutRow) -> Result<NoopWorkoutSummary> {
         steps: row.steps,
         source: row.device_id.clone(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn size_budget_includes_its_limit() {
-        assert!(serializes_within(&"abcd", 6).unwrap());
-        assert!(!serializes_within(&"abcd", 5).unwrap());
-        assert!(!serializes_within(&vec!["abcd"; 1000], 6).unwrap());
-    }
 }

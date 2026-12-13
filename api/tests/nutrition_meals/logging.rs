@@ -1,5 +1,5 @@
-use crate::dataset_v2::second_dataset;
-use crate::support::{Api, SKYR, UNLINKED, by_name, product_at, protein_bowl};
+use super::support::{Api, SKYR, UNLINKED, by_name, product_at, protein_bowl};
+use crate::food_workbook::dataset_v2::second_dataset;
 use axum::{http::Method, http::StatusCode};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -245,14 +245,14 @@ async fn a_product_whose_linked_food_left_the_food_database_must_be_relinked_bef
 
     api.reimport(
         "3",
-        crate::builder::workbook(
-            &crate::dataset_v1::parameters("g/100g"),
+        crate::food_workbook::builder::workbook(
+            &crate::food_workbook::dataset_v1::parameters("g/100g"),
             &[
-                crate::builder::SyntheticFood {
+                crate::food_workbook::builder::SyntheticFood {
                     id: 2,
-                    ..crate::dataset_v2::rye_bread()
+                    ..crate::food_workbook::dataset_v2::rye_bread()
                 },
-                crate::dataset_v1::skyr(12.0),
+                crate::food_workbook::dataset_v1::skyr(12.0),
             ],
         ),
     )
@@ -307,14 +307,14 @@ async fn a_meal_whose_food_left_the_food_database_must_be_updated_before_it_is_l
 
     api.reimport(
         "3",
-        crate::builder::workbook(
-            &crate::dataset_v1::parameters("g/100g"),
+        crate::food_workbook::builder::workbook(
+            &crate::food_workbook::dataset_v1::parameters("g/100g"),
             &[
-                crate::builder::SyntheticFood {
+                crate::food_workbook::builder::SyntheticFood {
                     id: 2,
-                    ..crate::dataset_v2::rye_bread()
+                    ..crate::food_workbook::dataset_v2::rye_bread()
                 },
-                crate::dataset_v1::skyr(12.0),
+                crate::food_workbook::dataset_v1::skyr(12.0),
             ],
         ),
     )

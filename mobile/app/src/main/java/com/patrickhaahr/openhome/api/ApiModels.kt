@@ -16,10 +16,11 @@ data class ApiExercise(
 )
 
 @Serializable
-data class ApiWorkoutSummary(
-    val id: Long,
-    val date: String,
-    val name: String? = null,
+data class ApiFitnessSnapshot(
+    val exercises: List<ApiExercise>,
+    val workouts: List<ApiWorkoutDetail>,
+    @SerialName("body_weight") val bodyWeight: List<ApiBodyWeight>,
+    val profile: ApiProfile,
 )
 
 @Serializable

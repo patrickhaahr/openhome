@@ -1,8 +1,9 @@
 # API cache lifecycle dispositions
 
 Scope: [#244](https://github.com/patrickhaahr/openhome/issues/244), within
-API phase #241 and epic #240. These caches remain independent; they have
-different failure and concurrency contracts.
+API phase #241 and epic #240. Weather and Departures share only the
+`RefreshSchedule` deadline check in `api/src/services/upstream.rs`. Each cache
+owns its refresh policy, failure handling and concurrency.
 
 ## Weather: explicit refresh admission
 
@@ -37,20 +38,6 @@ This preserves the existing behavior for queued reads, long provider calls and
 wall-clock changes. Hourly selection still advances on each projection without
 rewriting the cached forecast. No second internal freshness enum duplicates
 the public projection. See also [ADR 0006](adr/0006-weather-provider-and-cache.md).
-
-## Docker: retain timestamp invalidation
-
-`DockerCache` in `api/src/lib.rs` and `api/src/routes/docker.rs` already express
-the policy directly. An absent `last_updated` is invalid; a timestamp is stale
-only when its age is **greater than** five seconds (equality remains a hit).
-Successful start, stop and restart clear the timestamp; failed actions leave it
-alone. Successful list fetches replace the containers and timestamp.
-
-Listing releases the cache lock before provider IO, so concurrent misses can
-fetch independently. Failures/timeouts return errors without serving cached
-containers or installing backoff. An already-running list can repopulate after
-an action invalidates the timestamp. Retain this existing ordering rather than
-adding generation fences or Weather-style coalescing in a lifecycle refactor.
 
 ## Photo metadata: retain timestamp and membership checks
 
