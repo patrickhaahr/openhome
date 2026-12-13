@@ -180,7 +180,7 @@ discards every stored Card, image and unlisted-code marker.
 Run `devenv shell -- just api-check mcp-check`. The domain proof is
 `api/tests/binder/cards.rs`: authenticated HTTP on migrated SQLite against a loopback
 catalogue (first lookup, cached lookup, unlisted and malformed codes, each
-failure kind, image serving). `api/tests/binder/binder.rs` covers additions, owner
+failure kind, image serving). `api/tests/binder/entries.rs` covers additions, owner
 clarification, merging, unlisted cards, outages and ordering,
 `api/tests/binder/retries.rs` covers receipts and simultaneous retries, and the
 Card Code ordering unit test is in `api/src/services/binder.rs`.
@@ -188,7 +188,7 @@ Card Code ordering unit test is in `api/src/services/binder.rs`.
 flags, the ECB refresh and its failures against a synthetic ECB server.
 `api/tests/binder/edits.rs` covers partial updates, validation, the language
 collision, wrong owners, deletion and the Household User cascade.
-`mcp/tests/binder.rs` drives `search_cards`, `add_binder_entry`, `binder_entries`,
+`mcp/tests/adapter/binder.rs` drives `search_cards`, `add_binder_entry`, `binder_entries`,
 `update_binder_entry` and `delete_binder_entry` through the real Streamable HTTP
 adapter. `dashboard/tests/binder.test.tsx` renders the card sheet: its details,
 edits, removal with confirmation and failure recovery, and

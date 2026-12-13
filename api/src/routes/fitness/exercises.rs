@@ -1,3 +1,4 @@
+use anyhow::Context;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -5,23 +6,26 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{EXERCISE_REPLAY, accepted_target, double_option};
+use super::{EXERCISE_REPLAY, Receipt};
 use crate::error::{AppError, Result};
 use crate::services::exercise_progress::{self, CombinedProgress, Period, Selection};
-use crate::services::nutrition::meal_logs::parse_request_id;
+use crate::services::request::Patch;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ListExercises {
     category: Option<String>,
     muscle_group: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CreateExercise {
+    #[serde(skip_serializing)]
     request_id: Option<String>,
     name: String,
     category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     muscle_group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     equipment: Option<String>,
 }
 
@@ -29,10 +33,10 @@ pub struct CreateExercise {
 pub struct UpdateExercise {
     name: Option<String>,
     category: Option<String>,
-    #[serde(default, with = "double_option")]
-    muscle_group: Option<Option<String>>,
-    #[serde(default, with = "double_option")]
-    equipment: Option<Option<String>>,
+    #[serde(default)]
+    muscle_group: Patch<String>,
+    #[serde(default)]
+    equipment: Patch<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -58,7 +62,7 @@ fn map_db_error(e: sqlx::Error, name: &str) -> AppError {
         sqlx::Error::Database(db_err) if db_err.is_unique_violation() => {
             AppError::Conflict(format!("Exercise '{name}' already exists"))
         }
-        other => AppError::Internal(anyhow::anyhow!("Database error: {other}")),
+        other => AppError::from(other),
     }
 }
 
@@ -66,6 +70,13 @@ pub(super) async fn list_exercises(
     State(state): State<crate::AppState>,
     Query(params): Query<ListExercises>,
 ) -> Result<Json<Vec<Exercise>>> {
+    read_exercises(&state.db, params).await.map(Json)
+}
+
+pub(super) async fn read_exercises<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    params: ListExercises,
+) -> Result<Vec<Exercise>> {
     let exercises = sqlx::query_as!(
         Exercise,
         r#"
@@ -78,11 +89,11 @@ pub(super) async fn list_exercises(
         params.category,
         params.muscle_group
     )
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to list exercises: {e}")))?;
+    .context("Failed to list exercises")?;
 
-    Ok(Json(exercises))
+    Ok(exercises)
 }
 
 pub(super) async fn get_exercise(
@@ -104,60 +115,22 @@ async fn fetch_exercise(state: &crate::AppState, id: i64) -> Result<Exercise> {
     )
     .fetch_optional(&state.db)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to fetch exercise: {e}")))?
+    .context("Failed to fetch exercise")?
     .ok_or_else(|| AppError::NotFound(format!("Exercise with id {id} not found")))
 }
 
-struct ExerciseReceipt {
-    request_id: String,
-    request: String,
-}
-
-impl ExerciseReceipt {
-    fn of(request_id: &str, payload: &CreateExercise) -> Result<Self> {
-        #[derive(Serialize)]
-        struct Normalized<'a> {
-            name: &'a str,
-            category: &'a str,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            muscle_group: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            equipment: Option<&'a str>,
-        }
-        let request = serde_json::to_string(&Normalized {
-            name: &payload.name,
-            category: &payload.category,
-            muscle_group: payload.muscle_group.as_deref(),
-            equipment: payload.equipment.as_deref(),
-        })
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to encode receipt: {e}")))?;
-        Ok(Self {
-            request_id: parse_request_id(request_id).map_err(AppError::Validation)?,
-            request,
-        })
-    }
-}
-
-async fn replay_exercise(
-    state: &crate::AppState,
-    receipt: &ExerciseReceipt,
-) -> Result<Option<Exercise>> {
+async fn replay_exercise(state: &crate::AppState, receipt: &Receipt) -> Result<Option<Exercise>> {
     let Some(stored) = sqlx::query!(
         "SELECT exercise_id, request FROM exercise_receipts WHERE request_id = $1",
         receipt.request_id
     )
     .fetch_optional(&state.db)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to read exercise receipt: {e}")))?
+    .context("Failed to read exercise receipt")?
     else {
         return Ok(None);
     };
-    let exercise_id = accepted_target(
-        &stored.request,
-        stored.exercise_id,
-        &receipt.request,
-        &EXERCISE_REPLAY,
-    )?;
+    let exercise_id = receipt.target(&stored.request, stored.exercise_id, &EXERCISE_REPLAY)?;
     fetch_exercise(state, exercise_id).await.map(Some)
 }
 
@@ -166,11 +139,7 @@ pub(super) async fn create_exercise(
     Json(payload): Json<CreateExercise>,
 ) -> Result<(StatusCode, Json<Exercise>)> {
     validate_category(&payload.category)?;
-    let receipt = payload
-        .request_id
-        .as_deref()
-        .map(|request_id| ExerciseReceipt::of(request_id, &payload))
-        .transpose()?;
+    let receipt = Receipt::for_create(payload.request_id.as_deref(), &payload)?;
     if let Some(receipt) = &receipt
         && let Some(exercise) = replay_exercise(&state, receipt).await?
     {
@@ -181,7 +150,7 @@ pub(super) async fn create_exercise(
         .db
         .begin()
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to start transaction: {e}")))?;
+        .context("Failed to start transaction")?;
 
     let inserted = sqlx::query_as!(
         Exercise,
@@ -200,9 +169,9 @@ pub(super) async fn create_exercise(
     let exercise = match inserted {
         Ok(exercise) => exercise,
         Err(error) => {
-            tx.rollback().await.map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("Failed to roll back transaction: {e}"))
-            })?;
+            tx.rollback()
+                .await
+                .context("Failed to roll back transaction")?;
             if let Some(receipt) = &receipt
                 && let Some(exercise) = replay_exercise(&state, receipt).await?
             {
@@ -226,20 +195,18 @@ pub(super) async fn create_exercise(
         )
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to store receipt: {e}")))?;
+        .context("Failed to store receipt")?;
         if claimed.is_none() {
-            tx.rollback().await.map_err(|e| {
-                AppError::Internal(anyhow::anyhow!("Failed to roll back transaction: {e}"))
-            })?;
+            tx.rollback()
+                .await
+                .context("Failed to roll back transaction")?;
             let exercise = replay_exercise(&state, receipt).await?.ok_or_else(|| {
                 AppError::Conflict("Retry receipt unavailable; list exercises first".into())
             })?;
             return Ok((StatusCode::OK, Json(exercise)));
         }
     }
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to commit transaction: {e}")))?;
+    tx.commit().await.context("Failed to commit transaction")?;
 
     Ok((StatusCode::CREATED, Json(exercise)))
 }
@@ -253,10 +220,8 @@ pub(super) async fn update_exercise(
         validate_category(category)?;
     }
 
-    let muscle_group_set = payload.muscle_group.is_some();
-    let muscle_group = payload.muscle_group.flatten();
-    let equipment_set = payload.equipment.is_some();
-    let equipment = payload.equipment.flatten();
+    let (muscle_group_set, muscle_group) = payload.muscle_group.into_parts();
+    let (equipment_set, equipment) = payload.equipment.into_parts();
     let exercise = sqlx::query_as!(
         Exercise,
         r#"
@@ -297,7 +262,9 @@ pub(super) async fn delete_exercise(
                     "Exercise with id {id} is used by logged workouts and cannot be deleted"
                 ))
             }
-            other => AppError::Internal(anyhow::anyhow!("Failed to delete exercise: {other}")),
+            other => anyhow::Error::new(other)
+                .context("Failed to delete exercise")
+                .into(),
         })?;
 
     if result.rows_affected() == 0 {
@@ -336,19 +303,7 @@ pub(super) async fn exercise_progress(
     Path(id): Path<i64>,
     Query(params): Query<ProgressQuery>,
 ) -> Result<Json<ExerciseProgress>> {
-    let exercise = sqlx::query_as!(
-        Exercise,
-        r#"
-        SELECT id, name, category, muscle_group, equipment
-        FROM exercises
-        WHERE id = $1
-        "#,
-        id
-    )
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to fetch exercise: {e}")))?
-    .ok_or_else(|| AppError::NotFound(format!("Exercise with id {id} not found")))?;
+    let exercise = fetch_exercise(&state, id).await?;
 
     let data = sqlx::query_as!(
         ProgressPoint,
@@ -375,7 +330,7 @@ pub(super) async fn exercise_progress(
     )
     .fetch_all(&state.db)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to compute progress: {e}")))?;
+    .context("Failed to compute progress")?;
 
     Ok(Json(ExerciseProgress { exercise, data }))
 }

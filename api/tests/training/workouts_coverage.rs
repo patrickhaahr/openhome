@@ -1,7 +1,7 @@
-use crate::mirror::Mirror;
-use crate::mirror::Window;
-use crate::mirror::noop_workout;
-use crate::workouts_support::{
+use super::mirror::Mirror;
+use super::mirror::Window;
+use super::mirror::noop_workout;
+use super::workouts_support::{
     API_KEY, COMPUTED, IMPORTED, PULL_UP, REAL_PUSH_AT, REAL_STARTS, SOURCE, app, log_workout,
     mirror_with, real_noop_workout, workouts, workouts_on,
 };

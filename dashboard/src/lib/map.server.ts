@@ -1,5 +1,5 @@
 import "@tanstack/react-start/server-only"
-import { requestOpenHome } from "./openhome.server"
+import { decodeJson, requestOpenHome } from "./openhome.server"
 import { mapOriginRead, unavailableMapOrigin, type MapOriginRead } from "./map"
 
 export async function readMapOrigin(): Promise<MapOriginRead> {
@@ -12,11 +12,7 @@ export async function readMapOrigin(): Promise<MapOriginRead> {
   if (result.state !== "received" || !result.response.ok)
     return unavailableMapOrigin
 
-  try {
-    const parsed = mapOriginRead.safeParse(await result.response.json())
-
-    return parsed.success ? parsed.data : unavailableMapOrigin
-  } catch {
-    return unavailableMapOrigin
-  }
+  return (
+    (await decodeJson(result.response, mapOriginRead)) ?? unavailableMapOrigin
+  )
 }

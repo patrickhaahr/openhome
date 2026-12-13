@@ -60,11 +60,10 @@ fn personalized_need_hours(nightly_hours: &[f64]) -> f64 {
     if nights.len() < MIN_NEED_NIGHTS {
         return DEFAULT_NEED_HOURS.clamp(NEED_FLOOR_HOURS, MAX_NEED_HOURS);
     }
-    let position = 0.75 * (nights.len() - 1) as f64;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let low = position as usize;
+    let quarters = 3 * (nights.len() - 1);
+    let low = quarters / 4;
     let high = (low + 1).min(nights.len() - 1);
-    let quartile = nights[low] + (position - low as f64) * (nights[high] - nights[low]);
+    let quartile = nights[low] + (quarters % 4) as f64 / 4.0 * (nights[high] - nights[low]);
     quartile.clamp(NEED_FLOOR_HOURS, MAX_NEED_HOURS)
 }
 
@@ -103,48 +102,76 @@ fn composite_of_night(
     ))
 }
 
-pub(super) async fn rest_score(
-    pool: &SqlitePool,
-    installation: &Installation,
-    day: CalendarDay,
-    daily: &ResolvedDaily,
-) -> Result<Option<f64>> {
-    if composite_of_night(daily, DEFAULT_NEED_HOURS, None).is_none() {
-        return Ok(None);
-    }
-    let nights = history_hours(pool, installation, day).await?;
-    let recent = &nights[nights.len().saturating_sub(CONSISTENCY_NIGHTS)..];
-    Ok(composite_of_night(
-        daily,
-        personalized_need_hours(&nights),
-        sleep_consistency(recent),
-    ))
+#[derive(sqlx::FromRow)]
+struct Session {
+    start: i64,
+    end_ts: i64,
+    efficiency: Option<f64>,
 }
 
-async fn history_hours(
-    pool: &SqlitePool,
-    installation: &Installation,
-    day: CalendarDay,
-) -> Result<Vec<f64>> {
-    let until = day.start().timestamp();
-    let from = until - HISTORY_DAYS as i64 * 86_400;
-    let rows: Vec<(i64, Option<i64>, i64, Option<f64>)> = sqlx::query_as(
-        "SELECT start_ts, start_ts_adjusted, end_ts, efficiency FROM sleep_session \
-         WHERE source_id = ? AND device_id IN (?, ?) AND end_ts >= ? AND end_ts < ? \
-         ORDER BY end_ts LIMIT ?",
-    )
-    .bind(&installation.source_id)
-    .bind(IMPORTED_DEVICE_ID)
-    .bind(COMPUTED_DEVICE_ID)
-    .bind(from)
-    .bind(until)
-    .bind(HISTORY_ROW_LIMIT)
-    .fetch_all(pool)
-    .await
-    .map_err(anyhow::Error::from)?;
-    let mut longest = std::collections::BTreeMap::<String, (i64, f64)>::new();
-    for (start_ts, adjusted, end, efficiency) in rows {
-        let start = adjusted.unwrap_or(start_ts);
+pub(super) struct History<'a> {
+    pool: &'a SqlitePool,
+    installation: &'a Installation,
+    until: i64,
+    sessions: Option<Vec<Session>>,
+}
+
+impl<'a> History<'a> {
+    pub fn new(
+        pool: &'a SqlitePool,
+        installation: &'a Installation,
+        last_day: CalendarDay,
+    ) -> Self {
+        Self {
+            pool,
+            installation,
+            until: last_day.start().timestamp(),
+            sessions: None,
+        }
+    }
+
+    pub async fn score(&mut self, day: CalendarDay, daily: &ResolvedDaily) -> Result<Option<f64>> {
+        if composite_of_night(daily, DEFAULT_NEED_HOURS, None).is_none() {
+            return Ok(None);
+        }
+        let until = day.start().timestamp();
+        let from = until - HISTORY_DAYS as i64 * 86_400;
+        let rows = match &self.sessions {
+            Some(rows) if rows.len() < HISTORY_ROW_LIMIT as usize || rows[0].end_ts >= from => rows,
+            _ => self.sessions.insert(sqlx::query_as(
+                "SELECT coalesce(start_ts_adjusted, start_ts) AS start, end_ts, efficiency FROM sleep_session \
+                 WHERE source_id = ? AND device_id IN (?, ?) AND end_ts >= ? AND end_ts < ? \
+                 ORDER BY end_ts LIMIT ?",
+            )
+            .bind(&self.installation.source_id)
+            .bind(IMPORTED_DEVICE_ID)
+            .bind(COMPUTED_DEVICE_ID)
+            .bind(from)
+            .bind(self.until)
+            .bind(HISTORY_ROW_LIMIT)
+            .fetch_all(self.pool)
+            .await?),
+        };
+        let start = rows.partition_point(|session| session.end_ts < from);
+        let end = rows.partition_point(|session| session.end_ts < until);
+        let nights = history_hours(&rows[start..end]);
+        let recent = &nights[nights.len().saturating_sub(CONSISTENCY_NIGHTS)..];
+        Ok(composite_of_night(
+            daily,
+            personalized_need_hours(&nights),
+            sleep_consistency(recent),
+        ))
+    }
+}
+
+fn history_hours(rows: &[Session]) -> Vec<f64> {
+    let mut longest = std::collections::BTreeMap::<CalendarDay, (i64, f64)>::new();
+    for &Session {
+        start,
+        end_ts: end,
+        efficiency,
+    } in rows
+    {
         if end <= start {
             continue;
         }
@@ -152,7 +179,7 @@ async fn history_hours(
         let Some(midpoint) = chrono::DateTime::from_timestamp(start + span / 2, 0) else {
             continue;
         };
-        let key = CalendarDay::of(midpoint).to_string();
+        let key = CalendarDay::of(midpoint);
         if span > longest.get(&key).map_or(0, |(longest, _)| *longest) {
             let efficiency = efficiency
                 .filter(|e| *e > 0.0 && *e <= 1.0)
@@ -160,7 +187,7 @@ async fn history_hours(
             longest.insert(key, (span, span as f64 / 3600.0 * efficiency));
         }
     }
-    Ok(longest.into_values().map(|(_, hours)| hours).collect())
+    longest.into_values().map(|(_, hours)| hours).collect()
 }
 
 #[cfg(test)]

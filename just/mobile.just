@@ -15,10 +15,14 @@ mobile-lint:
 mobile-release-key-init:
     bash mobile/tools/release.sh init
 
+[group('mobile')]
+[working-directory: 'mobile']
+mobile-release-unsigned:
+    ./gradlew --console=plain :app:lintRelease :app:assembleRelease
+
 # Lint and build the release variant, then align, sign and verify without a device
 [group('mobile')]
-mobile-release:
-    cd mobile && ./gradlew --console=plain :app:lintRelease :app:assembleRelease
+mobile-release: mobile-release-unsigned
     bash mobile/tools/release.sh sign
     just mobile-release-verify
 

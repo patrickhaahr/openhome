@@ -90,13 +90,6 @@ internal fun bodyWeightJson(entry: FixtureBodyWeight) =
         put("weight_kg", entry.weightKg)
     }
 
-internal fun summaryJson(workout: FixtureWorkout) =
-    buildJsonObject {
-        put("id", workout.id)
-        put("date", workout.date)
-        put("name", workout.name)
-    }
-
 internal fun FakeAxum.detailJson(workout: FixtureWorkout): JsonObject =
     buildJsonObject {
         put("id", workout.id)
@@ -118,10 +111,10 @@ internal fun FakeAxum.detailJson(workout: FixtureWorkout): JsonObject =
                                 buildJsonObject {
                                     put("id", entry.exerciseId)
                                     put("name", JsonPrimitive(exercises.first { it.id == entry.exerciseId }.name))
-                                    put("category", "calisthenics")
+                                    put("category", exercises.first { it.id == entry.exerciseId }.category)
                                 },
                             )
-                            put("sets", JsonArray(entry.sets.map(::setJson)))
+                            put("sets", JsonArray(entry.sets.sortedBy { it.setNumber }.map(::setJson)))
                         },
                     )
                 }

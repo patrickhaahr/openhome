@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { shortDate, shortMonth } from "./calendar"
 
 export const MAX_ALBUMS = 24
 
@@ -203,14 +204,8 @@ export function onThisDayWall(read: OnThisDayResult): WallRead {
   }
 }
 
-const dayFormat = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  timeZone: "UTC",
-})
-
 export function formatMonthDay(date: string): string {
-  return dayFormat.format(new Date(`2000-${date}T00:00:00Z`))
+  return shortDate.format(new Date(`2000-${date}T00:00:00Z`))
 }
 
 export const ALL_PHOTOS = "all"
@@ -261,11 +256,6 @@ const monthFormat = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 })
 
-const monthOnly = new Intl.DateTimeFormat("en-GB", {
-  month: "short",
-  timeZone: "UTC",
-})
-
 export function monthSpan(
   first: string | null,
   last: string | null
@@ -277,7 +267,7 @@ export function monthSpan(
   if (first === last) return monthFormat.format(start)
 
   if (first.slice(0, 4) === last.slice(0, 4))
-    return `${monthOnly.format(start)} – ${monthFormat.format(end)}`
+    return `${shortMonth.format(start)} – ${monthFormat.format(end)}`
 
   return `${monthFormat.format(start)} – ${monthFormat.format(end)}`
 }

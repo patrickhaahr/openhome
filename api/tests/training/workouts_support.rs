@@ -1,8 +1,7 @@
-use crate::mirror::Mirror;
-use crate::mirror::Window;
-use crate::mirror::noop_workout;
-use crate::send_request::send_request;
-use crate::send_request_with_method::send_request_with_method;
+use super::mirror::Mirror;
+use super::mirror::Window;
+use super::mirror::noop_workout;
+use crate::common::{send_request, send_request_with_method};
 use axum::Router;
 use axum::http::Method;
 use axum::http::StatusCode;
@@ -53,7 +52,7 @@ pub(crate) async fn mirror_with(
 }
 
 pub(crate) async fn app(mirror: &Mirror) -> Router {
-    crate::mirror::test_app_with_noop_db(mirror.db.clone()).await
+    super::mirror::test_app_with_noop_db(mirror.db.clone()).await
 }
 
 pub(crate) async fn log_workout(app: &Router, workout: Value) -> i64 {

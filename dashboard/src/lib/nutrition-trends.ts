@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { shortDate, shortMonth, weekdayDate } from "./calendar"
 import { formatWhole } from "./number-format"
 import type { NutritionFailure } from "./nutrition"
 
@@ -164,28 +165,10 @@ export type NutritionSummaryState = TrendsChoice & {
     | { readonly state: "unavailable"; readonly reason: NutritionFailure }
   )
 
-const shortDay = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  day: "numeric",
-  month: "short",
-})
-
-const weekdayDay = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  weekday: "short",
-  day: "numeric",
-  month: "short",
-})
-
 const monthYear = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
   month: "long",
   year: "numeric",
-})
-
-const shortMonth = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  month: "short",
 })
 
 function noon(day: string): Date {
@@ -195,7 +178,7 @@ function noon(day: string): Date {
 export function axisLabel(period: SummaryPeriod, by: Aggregation): string {
   return by === "month"
     ? shortMonth.format(noon(period.start))
-    : shortDay.format(noon(period.start))
+    : shortDate.format(noon(period.start))
 }
 
 export function periodName(period: SummaryPeriod, by: Aggregation): string {
@@ -208,9 +191,9 @@ export function periodName(period: SummaryPeriod, by: Aggregation): string {
 function calendarName(start: string, by: Aggregation): string {
   switch (by) {
     case "day":
-      return weekdayDay.format(noon(start))
+      return weekdayDate.format(noon(start))
     case "week":
-      return `Week of ${shortDay.format(noon(start))}`
+      return `Week of ${shortDate.format(noon(start))}`
     case "month":
       return monthYear.format(noon(start))
   }

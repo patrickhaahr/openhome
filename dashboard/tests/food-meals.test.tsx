@@ -2,9 +2,9 @@
 // @vitest-environment-options {"settings":{"fetch":{"disableSameOriginPolicy":true}}}
 import { act } from "react"
 import { expect, test, vi } from "vitest"
-import { mealTime, shiftDay } from "@/lib/nutrition"
+import { copenhagenDay, shiftDay } from "@/lib/calendar"
+import { mealTime } from "@/lib/nutrition"
 import { readMealPhoto, readNutritionDay } from "@/lib/nutrition.server"
-import { trainingDayOn } from "@/lib/workout"
 import { startAxumFixture } from "./support/axum-fixture"
 import {
   container,
@@ -23,7 +23,7 @@ test("a backfilled meal shows on its own earlier day, which can step forward aga
     portions: [{ food_id: 907, grams: 200 }],
   })
 
-  const today = trainingDayOn(new Date())
+  const today = copenhagenDay(new Date())
 
   await render(await readNutritionDay({ day: yesterday.day }))
 
@@ -54,7 +54,7 @@ test("the Day view stays whole while the Food database is importing or OpenHome 
   const data = await readNutritionDay({ day: "2026-01-15" })
   expect(data).toEqual({
     day: "2026-01-15",
-    today: trainingDayOn(new Date()),
+    today: copenhagenDay(new Date()),
     state: "food-database-unavailable",
     database: "importing",
   })

@@ -1,6 +1,9 @@
-use axum::{Router, routing::get};
+use anyhow::Context;
+use axum::{Json, Router, extract::State, routing::get};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, Result};
+use crate::services::request::parse_request_id;
 
 mod body_weight;
 mod exercises;
@@ -8,32 +11,86 @@ mod profile;
 mod workout_detail;
 mod workout_routes;
 
-pub use body_weight::{BodyWeightEntry, CreateBodyWeight, ListBodyWeight};
-use body_weight::{create_body_weight, list_body_weight};
-pub use exercises::{
-    CombinedProgressQuery, CreateExercise, Exercise, ExerciseProgress, ListExercises,
-    ProgressQuery, UpdateExercise,
-};
+use body_weight::{BodyWeightEntry, create_body_weight, list_body_weight};
 use exercises::{
-    combined_progress, create_exercise, delete_exercise, exercise_progress, get_exercise,
+    Exercise, combined_progress, create_exercise, delete_exercise, exercise_progress, get_exercise,
     list_exercises, update_exercise,
 };
-pub use profile::{Profile, UpdateProfile};
-use profile::{get_profile, update_profile};
-pub use workout_detail::WorkoutDetail;
-pub use workout_routes::workout_router;
-pub use workout_routes::{CreateWorkout, ListWorkouts, UpdateWorkout, WorkoutSummary};
+use profile::{Profile, get_profile, update_profile};
+use workout_detail::WorkoutHistory;
 
-fn accepted_target(
-    stored_request: &str,
-    stored_target: Option<i64>,
-    request: &str,
-    wording: &ReplayWording,
-) -> Result<i64> {
-    if stored_request != request {
-        return Err(AppError::Conflict(wording.changed.into()));
+#[derive(Deserialize)]
+struct HistoryQuery {
+    from: Option<String>,
+    to: Option<String>,
+    limit: Option<i64>,
+}
+
+enum History {
+    All,
+    Page(HistoryQuery),
+}
+
+impl History {
+    fn bounds(self) -> (Option<String>, Option<String>, i64) {
+        match self {
+            Self::All => (None, None, -1),
+            Self::Page(query) => (
+                query.from,
+                query.to,
+                query.limit.unwrap_or(100).clamp(1, 500),
+            ),
+        }
     }
-    stored_target.ok_or_else(|| AppError::Conflict(wording.cleared.into()))
+}
+
+#[derive(Serialize)]
+struct FitnessSnapshot {
+    exercises: Vec<Exercise>,
+    workouts: WorkoutHistory,
+    body_weight: Vec<BodyWeightEntry>,
+    profile: Profile,
+}
+
+async fn snapshot(State(state): State<crate::AppState>) -> Result<Json<FitnessSnapshot>> {
+    let mut tx = state.db.begin().await?;
+    let snapshot = FitnessSnapshot {
+        exercises: exercises::read_exercises(&mut *tx, exercises::ListExercises::default()).await?,
+        workouts: workout_detail::read_workouts(&mut tx, History::All).await?,
+        body_weight: body_weight::read_body_weight(&mut *tx, History::All).await?,
+        profile: profile::read_profile(&mut *tx).await?,
+    };
+    tx.commit().await?;
+    Ok(Json(snapshot))
+}
+
+struct Receipt {
+    request_id: String,
+    request: String,
+}
+
+impl Receipt {
+    fn for_create(request_id: Option<&str>, payload: &impl Serialize) -> Result<Option<Self>> {
+        let Some(request_id) = request_id else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            request_id: parse_request_id(request_id).map_err(AppError::Validation)?,
+            request: serde_json::to_string(payload).context("Failed to encode receipt")?,
+        }))
+    }
+
+    fn target(
+        &self,
+        stored_request: &str,
+        stored_target: Option<i64>,
+        wording: &ReplayWording,
+    ) -> Result<i64> {
+        if stored_request != self.request {
+            return Err(AppError::Conflict(wording.changed.into()));
+        }
+        stored_target.ok_or_else(|| AppError::Conflict(wording.cleared.into()))
+    }
 }
 
 struct ReplayWording {
@@ -63,47 +120,6 @@ fn parse_client_revision(revision: Option<i64>) -> Result<Option<i64>> {
     Ok(revision)
 }
 
-mod double_option {
-    use serde::{Deserialize, Deserializer, de};
-    use std::marker::PhantomData;
-
-    pub fn deserialize<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-    where
-        D: Deserializer<'de>,
-        Option<T>: Deserialize<'de>,
-    {
-        struct Visitor<T>(PhantomData<T>);
-
-        impl<'de, T> de::Visitor<'de> for Visitor<T>
-        where
-            Option<T>: Deserialize<'de>,
-        {
-            type Value = Option<Option<T>>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an optional value")
-            }
-
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(Some(None))
-            }
-
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(Some(None))
-            }
-
-            fn visit_some<D>(self, d: D) -> Result<Self::Value, D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                Option::<T>::deserialize(d).map(Some)
-            }
-        }
-
-        deserializer.deserialize_option(Visitor(PhantomData))
-    }
-}
-
 fn validate_date(date: &str) -> Result<String> {
     let parsed = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map_err(|_| AppError::Validation(format!("Invalid date '{date}': must be YYYY-MM-DD")))?;
@@ -112,6 +128,7 @@ fn validate_date(date: &str) -> Result<String> {
 
 pub fn router() -> Router<crate::AppState> {
     Router::new()
+        .route("/api/fitness/snapshot", get(snapshot))
         .route("/api/exercises", get(list_exercises).post(create_exercise))
         .route(
             "/api/exercises/{id}",
@@ -121,41 +138,10 @@ pub fn router() -> Router<crate::AppState> {
         )
         .route("/api/exercises/progress", get(combined_progress))
         .route("/api/exercises/{id}/progress", get(exercise_progress))
-        .merge(workout_router())
-        .merge(metrics_router())
-}
-
-pub fn metrics_router() -> Router<crate::AppState> {
-    Router::new()
+        .merge(workout_routes::workout_router())
         .route(
             "/api/body_weight",
             get(list_body_weight).post(create_body_weight),
         )
         .route("/api/profile", get(get_profile).patch(update_profile))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde::Deserialize;
-
-    #[derive(Debug, Deserialize)]
-    struct PatchSubject {
-        name: Option<String>,
-        #[serde(default, with = "double_option")]
-        clearable: Option<Option<String>>,
-    }
-
-    #[test]
-    fn double_option_distinguishes_absent_and_null() {
-        let s: PatchSubject = serde_json::from_str(r#"{"name": "x"}"#).unwrap();
-        assert_eq!(s.clearable, None);
-        assert_eq!(s.name, Some("x".to_string()));
-
-        let s: PatchSubject = serde_json::from_str(r#"{"name": "x", "clearable": null}"#).unwrap();
-        assert_eq!(s.clearable, Some(None));
-
-        let s: PatchSubject = serde_json::from_str(r#"{"name": "x", "clearable": "y"}"#).unwrap();
-        assert_eq!(s.clearable, Some(Some("y".to_string())));
-    }
 }

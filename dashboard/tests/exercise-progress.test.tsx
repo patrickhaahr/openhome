@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"settings":{"fetch":{"disableSameOriginPolicy":true}}}
+import { copenhagenDay } from "@/lib/calendar"
 
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
@@ -8,7 +9,7 @@ import { z } from "zod"
 import { ExerciseProgress } from "@/components/exercise-progress"
 import type { ProgressSearch } from "@/lib/exercise-progress"
 import { readProgress } from "@/lib/exercise-progress.server"
-import { exercise, trainingDayOn } from "@/lib/workout"
+import { exercise } from "@/lib/workout"
 import { startAxumFixture } from "./support/axum-fixture"
 
 let fixture: Awaited<ReturnType<typeof startAxumFixture>>
@@ -47,7 +48,7 @@ afterEach(async () => {
 })
 
 function daysAgo(days: number): string {
-  const today = Date.parse(`${trainingDayOn(new Date())}T00:00:00Z`)
+  const today = Date.parse(`${copenhagenDay(new Date())}T00:00:00Z`)
 
   return new Date(today - days * 86_400_000).toISOString().slice(0, 10)
 }

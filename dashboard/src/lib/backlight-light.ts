@@ -1,3 +1,5 @@
+import { copenhagenClock } from "./calendar"
+
 type Rgb = { red: number; green: number; blue: number }
 
 export type Hsv = { hue: number; saturation: number; value: number }
@@ -117,13 +119,6 @@ export function clockArc(
 
   return `M ${start.x} ${start.y} A ${radius} ${radius} 0 ${large} 1 ${end.x} ${end.y}`
 }
-
-const copenhagenClock = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Europe/Copenhagen",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-})
 
 export function copenhagenMinutes(at: Date): number {
   return clockMinutes(copenhagenClock.format(at))

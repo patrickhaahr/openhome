@@ -15,10 +15,10 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
 
 private const val GRID = 24f
-private const val STROKE = 2.1f
+private const val STROKE = 1.9f
 
 private const val DISC_8 = "M12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6z"
 private const val CLOUD = "M7 18.5a4.5 4.5 0 0 1-.5-9A6 6 0 0 1 18 9a4.8 4.8 0 0 1-.5 9.5z"
@@ -26,7 +26,7 @@ private const val RAYS =
     "M12 2.5v2 M12 19.5v2 M2.5 12h2 M19.5 12h2 M5.3 5.3l1.4 1.4 M17.3 17.3l1.4 1.4 M5.3 18.7l1.4-1.4 M17.3 6.7l1.4-1.4"
 
 enum class Glyph(val path: String, val filled: Boolean = false) {
-    Barbell("M3 9.5v5 M21 9.5v5 M6.5 6v12 M17.5 6v12 M6.5 12h11"),
+    Barbell("M2 10v4 M22 10v4 M4.5 6.5h3v11h-3z M16.5 6.5h3v11h-3z M7.5 12h9"),
     Rings("M8 3v7 M16 3v7 M8 10a3.4 3.4 0 1 0 0 6.8a3.4 3.4 0 1 0 0-6.8z M16 10a3.4 3.4 0 1 0 0 6.8a3.4 3.4 0 1 0 0-6.8z"),
     House("M3.5 11.5L12 4l8.5 7.5 M6 9.5V20h12V9.5 M10 20v-5.5h4V20"),
     Person("M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8z M4.5 20.5c1-4.2 4-6 7.5-6s6.5 1.8 7.5 6"),
@@ -46,7 +46,6 @@ enum class Glyph(val path: String, val filled: Boolean = false) {
     CloudDone("$CLOUD M9 13.5l2.2 2.2 4-4.2"),
     CloudUp("$CLOUD M12 16v-5 M9.5 13l2.5-2.5 2.5 2.5"),
     CloudWait("$CLOUD M9 14h.01 M12 14h.01 M15 14h.01"),
-    Wifi("M2.5 9.5a14 14 0 0 1 19 0 M5.5 13a9.5 9.5 0 0 1 13 0 M8.5 16.5a5 5 0 0 1 7 0 M12 20h.01"),
     Warn("M12 3.5l10 17H2z M12 10v4.5 M12 17.5h.01"),
     Key("M8 21a5 5 0 1 0 0-10a5 5 0 1 0 0 10z M11.5 12.5L20.5 3.5 M16 8l3.5 3.5"),
     Globe("M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18z M3 12h18 M12 3c3.5 3 3.5 15 0 18 M12 3c-3.5 3-3.5 15 0 18"),
@@ -63,13 +62,13 @@ enum class Glyph(val path: String, val filled: Boolean = false) {
     Down("M5.5 9l6.5 6.5L18.5 9"),
     Left("M15 5.5L8.5 12l6.5 6.5"),
     Right("M9 5.5l6.5 6.5L9 18.5"),
+    Previous("M20 12H4 M11 5l-7 7 7 7"),
     Back("M9 4.5l-5 5 5 5 M4 9.5h10.5a5 5 0 0 1 0 10H11"),
     Exit("M10 4H4v16h6 M21 12H9.5 M17 8l4 4-4 4"),
     Sliders("M4 7h8.5 M17 7h3 M4 17h3 M11.5 17H20 M14.7 4.5v5 M9.2 14.5v5"),
     Guide("M4 5.5h16 M4 12h16 M4 18.5h10"),
     Info("M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18z M12 11v5.5 M12 7.5h.01"),
     Remote("M7.5 2.5h9v19h-9z M12 6.5h.01 M10.2 11h3.6 M10.2 14.2h3.6 M10.2 17.4h3.6"),
-    Auto("M3.5 20.5L9 6h1.5L16 20.5 M5.5 15.5h8.5 M19.5 3v5 M17 5.5h5"),
     Moon("M20.5 14.5A8.8 8.8 0 1 1 9.5 3.5a7 7 0 0 0 11 11z"),
     Sun("M12 16.5a4.5 4.5 0 1 0 0-9a4.5 4.5 0 1 0 0 9z $RAYS"),
     Capture("M3.5 8V3.5H8 M16 3.5h4.5V8 M20.5 16v4.5H16 M8 20.5H3.5V16 $DISC_8"),
@@ -78,7 +77,6 @@ enum class Glyph(val path: String, val filled: Boolean = false) {
     Timer("M12 21.5a8 8 0 1 0 0-16a8 8 0 1 0 0 16z M12 9.5v4l2.5 1.5 M9 2.5h6"),
     TimerOff("M12 21.5a8 8 0 1 0 0-16a8 8 0 1 0 0 16z M9 2.5h6 M4 4l16 18"),
     Copy("M8.5 8.5h12v12h-12z M15.5 8.5v-5h-12v12h5"),
-    Gauge("M3.8 18.5a9.5 9.5 0 1 1 16.4 0 M12 14.5l4-5.5 M12 14.5h.01"),
     Kettlebell("M8.5 9a3.5 3.5 0 1 1 7 0 M7 9.5h10l3 11H4z"),
     Ruler("M2.5 8h19v8h-19z M6.5 8v3 M10.5 8v4.5 M14.5 8v3 M18.5 8v4.5"),
     Heart("M12 20.5s-8.5-5.2-8.5-11.2A4.7 4.7 0 0 1 12 6.5a4.7 4.7 0 0 1 8.5 2.8c0 6-8.5 11.2-8.5 11.2z"),
@@ -89,7 +87,6 @@ enum class Glyph(val path: String, val filled: Boolean = false) {
     Note("M5 3.5h14v17H5z M8.5 8.5h7 M8.5 12.5h7 M8.5 16.5h4"),
     ArrowUp("M12 20V4.5 M5.5 11l6.5-6.5 6.5 6.5"),
     ArrowDown("M12 4v15.5 M5.5 13l6.5 6.5 6.5-6.5"),
-    Arrow("M4 12h15.5 M13 5.5l6.5 6.5-6.5 6.5"),
     Play("M7 4l13 8-13 8z", filled = true),
     Skip("M5 5l10.5 7L5 19z M19.5 5v14"),
     Eye("M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z $DISC_8"),
@@ -101,7 +98,7 @@ enum class Glyph(val path: String, val filled: Boolean = false) {
 }
 
 @Composable
-fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Lit.Ink, size: Dp = 24.dp) {
+fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Palette.Ink, size: Dp = 24.dp) {
     Canvas(modifier.size(size)) {
         scale(this.size.minDimension / GRID, pivot = Offset.Zero) {
             drawPath(

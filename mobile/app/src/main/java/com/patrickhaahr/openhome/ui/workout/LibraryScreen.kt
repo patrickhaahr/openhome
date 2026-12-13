@@ -13,7 +13,7 @@ import com.patrickhaahr.openhome.sync.FitnessSyncStatus
 import com.patrickhaahr.openhome.sync.SyncStatus
 import com.patrickhaahr.openhome.ui.appViewModel
 import com.patrickhaahr.openhome.ui.design.Glyph
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
 import com.patrickhaahr.openhome.ui.theme.Type
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,7 +40,6 @@ fun LibraryRoute(onCreate: (String) -> Unit, onFix: (Long) -> Unit) {
     val rows by viewModel.rows.collectAsStateWithLifecycle()
     ExerciseBrowser(
         title = "Library",
-        glyph = Glyph.Stack,
         lookup = rows,
         exerciseOf = { it.exercise },
         onCreate = onCreate,
@@ -50,13 +49,14 @@ fun LibraryRoute(onCreate: (String) -> Unit, onFix: (Long) -> Unit) {
                 exercise = row.exercise,
                 onClick = refusal?.let { { onFix(row.exercise.id) } },
                 onClickLabel = "Fix Exercise",
+                actionGlyph = Glyph.Pencil,
             ) {
                 when {
                     refusal != null ->
                         Text(
                             text = exerciseRefusalMessage(refusal),
                             style = Type.Body,
-                            color = Lit.Alarm,
+                            color = Palette.Alarm,
                         )
                     row.sync != SyncStatus.Synced -> SyncStatusLine(row.sync)
                 }

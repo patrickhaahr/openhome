@@ -14,12 +14,7 @@ import {
 } from "vitest"
 import { z } from "zod"
 import { Workouts } from "@/components/workouts"
-import {
-  exercise,
-  workoutDetail,
-  workoutSummary,
-  type WorkoutSearch,
-} from "@/lib/workout"
+import { exercise, workoutDetail, type WorkoutSearch } from "@/lib/workout"
 import { readWorkouts } from "@/lib/workout.server"
 
 import { startAxumFixture } from "./support/axum-fixture"
@@ -55,6 +50,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
 
@@ -67,7 +63,7 @@ afterEach(async () => {
     })
 })
 
-const workoutRows = workoutSummary.array()
+const workoutRows = workoutDetail.array()
 
 async function api<T>(
   schema: z.ZodType<T>,
@@ -171,8 +167,16 @@ test("reviews reps, added weight, RPE and a bodyweight hold from history", async
       [{ reps: null, weight_kg: null, duration_seconds: 65, rpe: 6 }],
     ],
   ])
+  const requests = vi.spyOn(globalThis, "fetch")
   await render()
 
+  expect(
+    requests.mock.calls
+      .map(([url]) => new URL(url instanceof Request ? url.url : url).pathname)
+      .filter(
+        (path) => path.startsWith("/api/workouts") || path === "/api/exercises"
+      )
+  ).toEqual(["/api/workouts"])
   expect(titles()).toEqual(["Pull day"])
   expect(container.textContent).toContain("8 reps · +20 kg · RPE 8")
   expect(container.textContent).toContain("6 reps · +20 kg")
@@ -222,7 +226,18 @@ test("a logged workout and the strap's session on its day share one plate; the s
   await store("2026-09-30", "Mobility day")
   await store("2026-09-12", "Quiet day")
 
+  const requests = vi.spyOn(globalThis, "fetch")
+
   await render()
+
+  const paths = requests.mock.calls.map(
+    ([url]) => new URL(url instanceof Request ? url.url : url).pathname
+  )
+
+  const strap = paths.filter((path) => path.startsWith("/api/training/"))
+
+  expect(strap.length).toBeGreaterThan(0)
+  expect(new Set(strap)).toEqual(new Set(["/api/training/noop-workouts"]))
   expect(allTitles()).toHaveLength(4)
   expect(allTitles()[0]).toBe("Mobility day")
   expect(

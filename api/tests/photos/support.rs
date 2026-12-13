@@ -1,11 +1,10 @@
-use crate::test_app_with_db::test_app_with_db;
+use crate::common::test_app_with_db;
 use axum::Router;
 use axum::body::Body;
 use axum::body::to_bytes;
 use axum::http::Request;
 use axum::http::StatusCode;
-use openhome_api::auth::ApiKey;
-use openhome_api::auth::auth_middleware;
+use openhome_api::auth;
 use openhome_api::routes;
 use openhome_api::services::photos::PhotoService;
 use serde_json::Value;
@@ -38,11 +37,10 @@ pub(crate) async fn app_with(server: Option<&MockServer>, albums: &[&str]) -> Ro
         )
         .unwrap()
     });
-    routes::photos::router(service)
-        .with_state(state)
-        .layer(axum::middleware::from_fn(|req, next| {
-            auth_middleware(req, next, ApiKey::new("test-api-key".into()))
-        }))
+    auth::protect(
+        routes::photos::router(service).with_state(state),
+        "test-api-key",
+    )
 }
 
 pub(crate) async fn request(

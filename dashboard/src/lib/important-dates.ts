@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { ResourceFailure, SaveResult } from "./connection"
 import type { HouseholdUser } from "./wishlist"
 
 const count = z.number().int().nonnegative()
@@ -35,15 +36,7 @@ export const importantDates = z.object({
   dates: z.array(importantDate),
 })
 
-export type ImportantDateFailure =
-  | "missing-configuration"
-  | "invalid-configuration"
-  | "rejected-credential"
-  | "unreachable"
-  | "unavailable"
-  | "invalid"
-  | "conflict"
-  | "not-found"
+export type ImportantDateFailure = ResourceFailure
 
 export type ImportantDatesState =
   | {
@@ -78,9 +71,7 @@ export const importantDateCommand = z.discriminatedUnion("action", [
 
 export type ImportantDateCommand = z.infer<typeof importantDateCommand>
 
-export type ImportantDateMutation =
-  | { state: "saved" }
-  | { state: "failed"; reason: ImportantDateFailure }
+export type ImportantDateMutation = SaveResult<ImportantDateFailure>
 
 export const importantDateFailureMessage: Record<ImportantDateFailure, string> =
   {
@@ -167,17 +158,6 @@ export function idleMilestone(
   }
 
   return lead
-}
-
-const today = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Europe/Copenhagen",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-})
-
-export function copenhagenDay(instant: Date): string {
-  return today.format(instant)
 }
 
 export function datesFor(

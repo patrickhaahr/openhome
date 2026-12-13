@@ -1,7 +1,6 @@
-use crate::mirror::{Mirror, Window};
-use crate::send_request::send_request;
-use crate::test_app::test_app;
-use crate::test_app_with_db::test_app_with_db;
+use super::mirror::{Mirror, Window};
+use super::recovery_support::daily;
+use crate::common::{send_request, test_app, test_app_with_db};
 use axum::http::StatusCode;
 use chrono::Duration;
 use openhome_api::services::training::CalendarDay;
@@ -26,23 +25,6 @@ async fn trend(
         key,
     )
     .await
-}
-
-fn daily(day: &str, fields: Value) -> Value {
-    let mut data = json!({
-        "totalSleepMin": null, "efficiency": null, "deepMin": null, "remMin": null,
-        "lightMin": null, "disturbances": null, "restingHr": null, "avgHrv": null,
-        "recovery": null, "strain": null, "exerciseCount": null, "spo2Pct": null,
-        "skinTempDevC": null, "respRateBpm": null, "steps": null, "activeKcalEst": null,
-        "spo2Red": null, "spo2Ir": null,
-    });
-    let Value::Object(fields) = fields else {
-        panic!("fields must be a JSON object");
-    };
-    for (field, value) in fields {
-        data[&field] = value;
-    }
-    json!({"type":"record", "key":{"day":day}, "data":data})
 }
 
 async fn recovery_mirror() -> Mirror {
@@ -131,7 +113,7 @@ async fn body_weight_uses_only_daily_records_and_counts_partial_weeks() {
 #[tokio::test]
 async fn four_noop_metrics_preserve_sources_nulls_and_week_boundaries() {
     let mirror = recovery_mirror().await;
-    let app = crate::mirror::test_app_with_noop_db(mirror.db).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
     for (metric, unit, first, second, second_source) in [
         ("sleep_duration", "min", 420.0, 450.0, IMPORTED),
         ("resting_heart_rate", "beats/min", 50.0, 48.0, IMPORTED),
@@ -203,7 +185,7 @@ async fn edited_sleep_uses_the_computed_night_on_the_25_hour_dst_day() {
         .push(SOURCE, COMPUTED, starts, &[session], pushed)
         .await;
 
-    let app = crate::mirror::test_app_with_noop_db(mirror.db).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
     let (status, body) = trend(app, "sleep_duration", "2026-10-25", "2026-10-26", Some(KEY)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["daily_points"][0]["value"], 430.0);
@@ -217,7 +199,7 @@ async fn edited_sleep_uses_the_computed_night_on_the_25_hour_dst_day() {
 #[tokio::test]
 async fn late_push_turns_unknown_coverage_into_a_confirmed_measurement() {
     let mut mirror = Mirror::empty().await;
-    let app = crate::mirror::test_app_with_noop_db(mirror.db.clone()).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db.clone()).await;
     let read = || trend(app.clone(), "hrv", "2026-09-29", "2026-09-29", Some(KEY));
     let (status, before) = read().await;
     assert_eq!(status, StatusCode::OK);
@@ -269,7 +251,7 @@ async fn sleep_trend_returns_all_ninety_days_and_sparse_week_counts() {
         mirror.push(SOURCE, device, days, &[], pushed).await;
         mirror.push(SOURCE, device, starts, &[], pushed).await;
     }
-    let app = crate::mirror::test_app_with_noop_db(mirror.db).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
     let (status, body) = trend(app, "sleep_duration", "2026-06-01", "2026-08-29", Some(KEY)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let points = body["daily_points"].as_array().unwrap();

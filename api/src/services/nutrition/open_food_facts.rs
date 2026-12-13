@@ -7,13 +7,9 @@ use serde_json::Value;
 use url::Url;
 
 use super::parameters;
+use crate::services::upstream::{BodyError, USER_AGENT, bounded_body};
 
 pub const PRODUCTION_URL: &str = "https://world.openfoodfacts.org/";
-pub const USER_AGENT: &str = concat!(
-    "OpenHome/",
-    env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/patrickhaahr/openhome)"
-);
 pub const FIELDS: &str = "code,product_name,product_name_en,product_name_da,generic_name,brands,\
 categories_tags,nova_group,nutriments";
 const TIMEOUT: Duration = Duration::from_secs(4);
@@ -149,7 +145,7 @@ impl OpenFoodFacts {
             .join(&format!("api/v2/product/{barcode}"))
             .map_err(|_| ProviderError::Unavailable)?;
         url.query_pairs_mut().append_pair("fields", FIELDS);
-        let mut response = self
+        let response = self
             .client
             .get(url)
             .header(header::ACCEPT, "application/json")
@@ -164,18 +160,15 @@ impl OpenFoodFacts {
             }
             _ => {}
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        let bytes = bounded_body(response, MAX_BODY_BYTES)
             .await
-            .map_err(|error| unavailable("reading the body failed", &error))?
-        {
-            if bytes.len() + chunk.len() > MAX_BODY_BYTES {
-                tracing::warn!("Open Food Facts sent an oversized product");
-                return Err(ProviderError::Unavailable);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+            .map_err(|error| match error {
+                BodyError::Read(error) => unavailable("reading the body failed", &error),
+                BodyError::TooLarge => {
+                    tracing::warn!("Open Food Facts sent an oversized product");
+                    ProviderError::Unavailable
+                }
+            })?;
         let response: ProviderResponse = serde_json::from_slice(&bytes)
             .map_err(|error| unavailable("the product was not valid JSON", &error))?;
         let missing = response

@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{StatusCode, header},
+    http::{Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -124,7 +124,12 @@ pub struct OpenHomeApi {
 }
 
 impl OpenHomeApi {
-    pub fn new(base_url: Url, api_key: ApiKey) -> anyhow::Result<Self> {
+    pub fn new(mut base_url: Url, api_key: ApiKey) -> anyhow::Result<Self> {
+        base_url
+            .path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("OPENHOME_API_URL must be a base URL"))?
+            .pop_if_empty()
+            .push("api");
         let http = reqwest::Client::builder()
             .timeout(API_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
@@ -136,58 +141,62 @@ impl OpenHomeApi {
         })
     }
 
-    async fn get(&self, segments: &[&str]) -> CallToolResult {
-        self.request(reqwest::Method::GET, segments, None, &[])
-            .await
-    }
-
-    async fn post(&self, segments: &[&str], body: Value) -> CallToolResult {
-        self.request(reqwest::Method::POST, segments, Some(body), &[])
-            .await
-    }
-
-    async fn request(
-        &self,
-        method: reqwest::Method,
-        segments: &[&str],
-        body: Option<Value>,
-        query: &[(String, String)],
-    ) -> CallToolResult {
+    fn prepare(&self, method: Method, segments: &[&str]) -> Option<reqwest::RequestBuilder> {
         if segments
             .iter()
             .any(|segment| matches!(*segment, "." | ".."))
         {
+            return None;
+        }
+        let mut url = self.base_url.clone();
+        url.path_segments_mut().ok()?.extend(segments);
+        Some(
+            self.http
+                .request(method, url)
+                .bearer_auth(self.api_key.0.as_ref())
+                .header(header::ACCEPT, "application/json"),
+        )
+    }
+
+    fn get(&self, segments: &[&str]) -> impl Future<Output = CallToolResult> {
+        self.query(segments, &())
+    }
+
+    fn delete(&self, segments: &[&str]) -> impl Future<Output = CallToolResult> {
+        Self::send(self.prepare(Method::DELETE, segments), true)
+    }
+
+    fn query(
+        &self,
+        segments: &[&str],
+        query: &impl serde::Serialize,
+    ) -> impl Future<Output = CallToolResult> {
+        let request = self
+            .prepare(Method::GET, segments)
+            .map(|request| request.query(query));
+        Self::send(request, false)
+    }
+
+    fn request(
+        &self,
+        method: Method,
+        segments: &[&str],
+        body: &impl serde::Serialize,
+    ) -> impl Future<Output = CallToolResult> {
+        let request = self
+            .prepare(method, segments)
+            .map(|request| request.json(body));
+        Self::send(request, false)
+    }
+
+    async fn send(request: Option<reqwest::RequestBuilder>, deleting: bool) -> CallToolResult {
+        let Some(request) = request else {
             return CallToolResult::structured_error(json!({
                 "error": "Tool arguments must not be '.' or '..' path segments",
                 "status": 400,
             }));
-        }
-        let deleting = method == reqwest::Method::DELETE;
-        let mut url = self.base_url.clone();
-        url.path_segments_mut()
-            .expect("parse_api_url accepts only base URLs")
-            .pop_if_empty()
-            .extend(segments);
-        if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(
-                query
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value.as_str())),
-            );
-        }
-        let mut request = self
-            .http
-            .request(method, url)
-            .header(
-                header::AUTHORIZATION,
-                format!("{BEARER_PREFIX}{}", self.api_key.0),
-            )
-            .header(header::ACCEPT, "application/json");
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let response = request.send().await;
-        let response = match response {
+        };
+        let response = match request.send().await {
             Ok(response) => response,
             Err(err) => {
                 tracing::warn!(error = %err, "OpenHome API request failed");
@@ -198,16 +207,12 @@ impl OpenHomeApi {
             }
         };
         let status = response.status();
-        if deleting && status == reqwest::StatusCode::NO_CONTENT {
+        if deleting && status == StatusCode::NO_CONTENT {
             return CallToolResult::structured(json!({"deleted":true}));
         }
-        let body: Option<Value> = match response.bytes().await {
-            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-            Err(_) => None,
-        };
-        match body {
-            Some(body) if status.is_success() => CallToolResult::structured(object_body(body)),
-            Some(body) if body.get("error").is_some() => CallToolResult::structured_error(body),
+        match response.json::<Value>().await {
+            Ok(body) if status.is_success() => CallToolResult::structured(object_body(body)),
+            Ok(body) if body.get("error").is_some() => CallToolResult::structured_error(body),
             _ => CallToolResult::structured_error(json!({
                 "error": format!(
                     "The OpenHome API answered {status} without a JSON {}",
@@ -217,6 +222,10 @@ impl OpenHomeApi {
             })),
         }
     }
+}
+
+fn entry_path<'id>(owner: &'id str, collection: &'static str, entry: &'id str) -> [&'id str; 5] {
+    ["household-users", owner, collection, "entries", entry]
 }
 
 fn object_body(body: Value) -> Value {
@@ -259,7 +268,7 @@ impl OpenHomeTools {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn household_users(&self) -> CallToolResult {
-        self.api.get(&["api", "household-users"]).await
+        self.api.get(&["household-users"]).await
     }
 }
 

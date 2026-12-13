@@ -47,12 +47,11 @@ fun ExercisePickerRoute(onPicked: () -> Unit, onCreate: (String) -> Unit) {
     val exercises by viewModel.exercises.collectAsStateWithLifecycle()
     ExerciseBrowser(
         title = "Add Exercise",
-        glyph = Glyph.Plus,
         lookup = exercises,
         exerciseOf = { it },
         onCreate = onCreate,
         row = { exercise ->
-            ExerciseRow(exercise, onClick = { viewModel.add(exercise, onPicked) }, onClickLabel = "Add to Workout")
+            ExerciseRow(exercise, onClick = { viewModel.add(exercise, onPicked) }, onClickLabel = "Add to Workout", actionGlyph = Glyph.Plus)
         },
     )
 }
@@ -63,12 +62,11 @@ fun CorrectionExercisePickerRoute(onPicked: (Long) -> Unit) {
     val exercises by viewModel.exercises.collectAsStateWithLifecycle()
     ExerciseBrowser(
         title = "Add Exercise",
-        glyph = Glyph.Plus,
         lookup = exercises,
         exerciseOf = { it },
         onCreate = null,
         row = { exercise ->
-            ExerciseRow(exercise, onClick = { onPicked(exercise.id) }, onClickLabel = "Add to Workout")
+            ExerciseRow(exercise, onClick = { onPicked(exercise.id) }, onClickLabel = "Add to Workout", actionGlyph = Glyph.Plus)
         },
     )
 }

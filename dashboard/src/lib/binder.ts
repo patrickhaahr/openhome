@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { ConnectionState } from "./connection"
+import type { ConnectionFailure } from "./connection"
 import { personSearch } from "./lists"
 import type { HouseholdUser } from "./wishlist"
 
@@ -80,7 +80,7 @@ export const binderList = z.object({
   binder_values: binderValue.array(),
 })
 
-export type BinderFailure = Exclude<ConnectionState, "connected">
+export type BinderFailure = ConnectionFailure
 
 export type BinderState =
   | {

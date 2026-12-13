@@ -33,11 +33,6 @@ explain the choices below.
   copies. libaom, libavif and libdbus still build from the crates' vendored C.
   The api builds libaom with yasm because nasm 3 fails libaom 3.11's assembler
   probe.
-- **The Docker integration is opt-in through `DOCKER_ENABLED=true`.** The API
-  used to turn it on whenever `/var/run/docker.sock` existed. A host with a
-  podman-compatible socket passed that probe and then failed every request on
-  permissions, and no setting turned the integration off. `compose.yml` sets
-  the variable beside its socket mount.
 - **One environment file feeds all three services.** `API_KEY` has to reach
   the API, the MCP adapter and the Dashboard, and a single sops-nix secret is
   the least to manage. The cost is that the MCP adapter and the Dashboard also

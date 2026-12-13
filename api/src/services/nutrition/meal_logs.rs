@@ -26,11 +26,8 @@ pub use requests::{
 pub(super) use stored::{StoredLog, StoredPortion, StoredValue, key_totals, round};
 use stored::{StoredPhoto, vocabulary_unit};
 pub use validation::parse_day;
-pub(crate) use validation::parse_request_id;
 pub(super) use validation::{Item, check_grams, parse_item};
-use validation::{
-    ValidPortion, check_items, doses, eaten_at, note, portions, request_id, required, utc_text,
-};
+use validation::{ValidPortion, check_items, doses, eaten_at, note, portions, utc_text};
 pub use views::{
     KEY_NUTRIENTS, KeyNutrients, Logged, MealLog, MealLogs, PHOTO_PATH, Photo, PhotoThumbnail,
     Portion, PortionAmount, PortionProduct, Total,
@@ -40,7 +37,6 @@ pub const MAX_PORTIONS: usize = 50;
 pub const MAX_GRAMS: f64 = 5_000.0;
 pub const MAX_NOTE_CHARS: usize = 500;
 pub const MAX_RANGE_DAYS: i64 = 90;
-const MAX_REQUEST_ID_CHARS: usize = 128;
 const FUTURE_TOLERANCE_MINUTES: i64 = 5;
 
 #[derive(Debug, thiserror::Error)]

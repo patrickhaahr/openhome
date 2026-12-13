@@ -3,9 +3,15 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- A weight plate seen end on; its centre hole is the door of a house. -->
     <path
-        android:fillColor="#FFFFD60A"
-        android:fillType="evenOdd"
-        android:pathData="M54,24a30,30 0 1,0 0,60a30,30 0 1,0 0,-60z M54,42.1L64.4,51.4L64.4,63.3L43.6,63.3L43.6,51.4z" />
+        android:fillColor="#FFB484"
+        android:pathData="M30,54L51,31Q54,28 57,31L78,54Q81,58 77,61Q74,63 71,60L54,41L37,60Q34,63 31,61Q27,58 30,54Z" />
+    <path
+        android:fillColor="#FFE0AE"
+        android:pathData="M42,70a12,12 0,0 1,24 0Z" />
+    <path
+        android:strokeColor="#83E4C6"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:pathData="M34,76H74" />
 </vector>

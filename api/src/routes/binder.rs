@@ -5,11 +5,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use serde_json::json;
 
 use crate::{
     AppState,
-    error::AppError,
+    error::{AppError, destination_required, error_response},
+    routes::creation_response,
     services::{
         binder::{
             self, AddEntry, Addition, BinderEntry, BinderError, EditEntry, Entries, EntriesFilter,
@@ -66,12 +66,7 @@ async fn add_entry(
     Json(request): Json<AddEntry>,
 ) -> Result<(StatusCode, Json<Addition>), BinderError> {
     let addition = binder::add_entry(&state.db, &catalogue, request).await?;
-    let status = if addition.replayed {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
-    };
-    Ok((status, Json(addition)))
+    Ok(creation_response(addition.replayed, addition))
 }
 
 impl IntoResponse for BinderError {
@@ -80,28 +75,19 @@ impl IntoResponse for BinderError {
             Self::Validation(message) => AppError::Validation(message).into_response(),
             Self::NotFound(message) => AppError::NotFound(message).into_response(),
             Self::Conflict(message) => AppError::Conflict(message).into_response(),
-            Self::DestinationRequired { choices } => (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "Choose a Household User before adding a Binder Entry",
-                    "status": 409,
-                    "code": "binder_destination_required",
-                    "question": "Which household owner's Binder should receive this card?",
-                    "choices": choices,
-                })),
-            )
-                .into_response(),
-            Self::NotListed => (
+            Self::DestinationRequired { choices } => destination_required(
+                "binder_destination_required",
+                "Choose a Household User before adding a Binder Entry",
+                "Which household owner's Binder should receive this card?",
+                choices,
+            ),
+            Self::NotListed => error_response(
                 StatusCode::NOT_FOUND,
-                Json(json!({
-                    "error": "The catalogue does not list this card; search_cards its Card Code to see its variants",
-                    "status": 404,
-                    "code": "card_not_listed",
-                })),
-            )
-                .into_response(),
+                Some("card_not_listed"),
+                "The catalogue does not list this card; search_cards its Card Code to see its variants",
+            ),
             Self::Cards(error) => error.into_response(),
-            Self::Database(error) => AppError::Internal(error.into()).into_response(),
+            Self::Database(error) => AppError::from(error).into_response(),
         }
     }
 }

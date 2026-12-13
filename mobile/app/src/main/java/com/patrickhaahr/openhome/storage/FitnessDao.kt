@@ -168,7 +168,10 @@ interface FitnessDao {
     suspend fun insertWorkout(workout: WorkoutEntity): Long
 
     @Insert
-    suspend fun insertEntry(entry: WorkoutEntryEntity): Long
+    suspend fun insertWorkouts(workouts: List<WorkoutEntity>): List<Long>
+
+    @Insert
+    suspend fun insertEntries(entries: List<WorkoutEntryEntity>): List<Long>
 
     @Insert
     suspend fun insertSets(sets: List<WorkoutSetEntity>)

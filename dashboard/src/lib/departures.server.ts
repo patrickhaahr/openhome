@@ -1,6 +1,6 @@
 import "@tanstack/react-start/server-only"
 import type { DataMode } from "./demo/data-mode"
-import { requestOpenHome } from "./openhome.server"
+import { decodeJson, requestOpenHome } from "./openhome.server"
 import {
   demoStop,
   departuresRead,
@@ -25,11 +25,7 @@ export async function readDepartures(mode: DataMode): Promise<DeparturesRead> {
   if (result.state !== "received" || !result.response.ok)
     return unavailableDepartures
 
-  try {
-    const parsed = departuresRead.safeParse(await result.response.json())
-
-    return parsed.success ? parsed.data : unavailableDepartures
-  } catch {
-    return unavailableDepartures
-  }
+  return (
+    (await decodeJson(result.response, departuresRead)) ?? unavailableDepartures
+  )
 }

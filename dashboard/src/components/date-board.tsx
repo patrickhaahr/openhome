@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { cva } from "class-variance-authority"
 import { CalendarHeartIcon } from "@phosphor-icons/react/dist/csr/CalendarHeart"
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus"
+import { copenhagenDay } from "@/lib/calendar"
 import { OpenConnection } from "@/components/control-alert"
 import {
   DateAdd,
@@ -25,7 +26,6 @@ import {
 } from "@/components/list-parts"
 import { Button } from "@/components/ui/button"
 import {
-  copenhagenDay,
   datesFor,
   importantDateFailureMessage,
   type ImportantDate,

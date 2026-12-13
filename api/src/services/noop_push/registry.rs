@@ -66,7 +66,8 @@ pub struct Stream {
     pub delivery: Delivery,
     pub key: &'static [Column],
     pub data: &'static [Column],
-    pub upsert_sql: &'static str,
+    pub insert_sql: &'static str,
+    pub conflict_sql: &'static str,
 }
 
 impl Stream {
@@ -87,8 +88,8 @@ pub const STREAMS: [Stream; 12] = [
         delivery: Delivery::Append,
         key: TS_KEY,
         data: &[required("bpm", Integer)],
-        upsert_sql: "INSERT INTO hr_sample (source_id, device_id, ts, bpm) VALUES (?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, ts) DO UPDATE SET bpm = excluded.bpm",
+        insert_sql: "INSERT INTO hr_sample (source_id, device_id, ts, bpm)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, ts) DO UPDATE SET bpm = excluded.bpm",
     },
     Stream {
         name: "rrInterval",
@@ -103,10 +104,9 @@ pub const STREAMS: [Stream; 12] = [
             nullable("srcChannel", Integer),
             nullable("tsSuspect", Integer),
         ],
-        upsert_sql: "INSERT INTO rr_interval \
-             (source_id, device_id, ts, rr_ms, seq, ord, src_channel, ts_suspect) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, ts, rr_ms, seq) DO UPDATE SET \
+        insert_sql: "INSERT INTO rr_interval \
+             (source_id, device_id, ts, rr_ms, seq, ord, src_channel, ts_suspect)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, ts, rr_ms, seq) DO UPDATE SET \
              ord = excluded.ord, src_channel = excluded.src_channel, \
              ts_suspect = excluded.ts_suspect",
     },
@@ -115,9 +115,8 @@ pub const STREAMS: [Stream; 12] = [
         delivery: Delivery::Append,
         key: &[required("ts", Integer), required("kind", Text)],
         data: &[required("payloadJSON", Text)],
-        upsert_sql: "INSERT INTO event (source_id, device_id, ts, kind, payload_json) \
-             VALUES (?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, ts, kind) DO UPDATE SET \
+        insert_sql: "INSERT INTO event (source_id, device_id, ts, kind, payload_json)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, ts, kind) DO UPDATE SET \
              payload_json = excluded.payload_json",
     },
     Stream {
@@ -129,9 +128,8 @@ pub const STREAMS: [Stream; 12] = [
             nullable("mv", Integer),
             nullable("charging", Boolean),
         ],
-        upsert_sql: "INSERT INTO battery (source_id, device_id, ts, soc, mv, charging) \
-             VALUES (?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, ts) DO UPDATE SET \
+        insert_sql: "INSERT INTO battery (source_id, device_id, ts, soc, mv, charging)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, ts) DO UPDATE SET \
              soc = excluded.soc, mv = excluded.mv, charging = excluded.charging",
     },
     Stream {
@@ -139,9 +137,8 @@ pub const STREAMS: [Stream; 12] = [
         delivery: Delivery::Append,
         key: TS_KEY,
         data: &[required("red", Integer), required("ir", Integer)],
-        upsert_sql: "INSERT INTO spo2_sample (source_id, device_id, ts, red, ir) \
-             VALUES (?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, ts) DO UPDATE SET \
+        insert_sql: "INSERT INTO spo2_sample (source_id, device_id, ts, red, ir)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, ts) DO UPDATE SET \
              red = excluded.red, ir = excluded.ir",
     },
     Stream {
@@ -153,9 +150,8 @@ pub const STREAMS: [Stream; 12] = [
             nullable("aux1Raw", Real),
             nullable("aux2Raw", Real),
         ],
-        upsert_sql: "INSERT INTO skin_temp_sample (source_id, device_id, ts, raw, aux1_raw, aux2_raw) \
-             VALUES (?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, ts) DO UPDATE SET \
+        insert_sql: "INSERT INTO skin_temp_sample (source_id, device_id, ts, raw, aux1_raw, aux2_raw)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, ts) DO UPDATE SET \
              raw = excluded.raw, aux1_raw = excluded.aux1_raw, aux2_raw = excluded.aux2_raw",
     },
     Stream {
@@ -163,8 +159,8 @@ pub const STREAMS: [Stream; 12] = [
         delivery: Delivery::Append,
         key: TS_KEY,
         data: &[required("raw", Integer)],
-        upsert_sql: "INSERT INTO resp_sample (source_id, device_id, ts, raw) VALUES (?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, ts) DO UPDATE SET raw = excluded.raw",
+        insert_sql: "INSERT INTO resp_sample (source_id, device_id, ts, raw)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, ts) DO UPDATE SET raw = excluded.raw",
     },
     Stream {
         name: "gravitySample",
@@ -176,9 +172,8 @@ pub const STREAMS: [Stream; 12] = [
             required("z", Real),
             nullable("dynAccel", Real),
         ],
-        upsert_sql: "INSERT INTO gravity_sample (source_id, device_id, ts, x, y, z, dyn_accel) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, ts) DO UPDATE SET \
+        insert_sql: "INSERT INTO gravity_sample (source_id, device_id, ts, x, y, z, dyn_accel)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, ts) DO UPDATE SET \
              x = excluded.x, y = excluded.y, z = excluded.z, dyn_accel = excluded.dyn_accel",
     },
     Stream {
@@ -210,12 +205,11 @@ pub const STREAMS: [Stream; 12] = [
             nullable("spo2Red", Real),
             nullable("spo2Ir", Real),
         ],
-        upsert_sql: "INSERT INTO daily_metric (source_id, device_id, day, total_sleep_min, \
+        insert_sql: "INSERT INTO daily_metric (source_id, device_id, day, total_sleep_min, \
              efficiency, deep_min, rem_min, light_min, disturbances, resting_hr, avg_hrv, recovery, \
              strain, exercise_count, spo2_pct, skin_temp_dev_c, resp_rate_bpm, steps, \
-             active_kcal_est, spo2_red, spo2_ir) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, day) DO UPDATE SET \
+             active_kcal_est, spo2_red, spo2_ir)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, day) DO UPDATE SET \
              total_sleep_min = excluded.total_sleep_min, efficiency = excluded.efficiency, \
              deep_min = excluded.deep_min, rem_min = excluded.rem_min, \
              light_min = excluded.light_min, disturbances = excluded.disturbances, \
@@ -248,11 +242,10 @@ pub const STREAMS: [Stream; 12] = [
             nullable("sleepStateJSON", Text),
             nullable("stagingSparse", Boolean),
         ],
-        upsert_sql: "INSERT INTO sleep_session (source_id, device_id, start_ts, end_ts, \
+        insert_sql: "INSERT INTO sleep_session (source_id, device_id, start_ts, end_ts, \
              efficiency, resting_hr, avg_hrv, stages_json, user_edited, start_ts_adjusted, \
-             motion_json, sleep_state_json, staging_sparse) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, start_ts) DO UPDATE SET \
+             motion_json, sleep_state_json, staging_sparse)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, start_ts) DO UPDATE SET \
              end_ts = excluded.end_ts, efficiency = excluded.efficiency, \
              resting_hr = excluded.resting_hr, avg_hrv = excluded.avg_hrv, \
              stages_json = excluded.stages_json, user_edited = excluded.user_edited, \
@@ -284,11 +277,10 @@ pub const STREAMS: [Stream; 12] = [
             nullable("routePolyline", Text),
             nullable("steps", Integer),
         ],
-        upsert_sql: "INSERT INTO workout (source_id, device_id, start_ts, sport, end_ts, source, \
+        insert_sql: "INSERT INTO workout (source_id, device_id, start_ts, sport, end_ts, source, \
              duration_s, energy_kcal, avg_hr, max_hr, strain, distance_m, zones_json, notes, \
-             route_polyline, steps) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, start_ts, sport) DO UPDATE SET \
+             route_polyline, steps)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, start_ts, sport) DO UPDATE SET \
              end_ts = excluded.end_ts, source = excluded.source, \
              duration_s = excluded.duration_s, energy_kcal = excluded.energy_kcal, \
              avg_hr = excluded.avg_hr, max_hr = excluded.max_hr, strain = excluded.strain, \
@@ -311,9 +303,9 @@ pub const STREAMS: [Stream; 12] = [
             nullable("notes", Text),
             nullable("numericValue", Real),
         ],
-        upsert_sql: "INSERT INTO journal (source_id, device_id, day, question, answered_yes, \
-             notes, numeric_value) VALUES (?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (source_id, device_id, day, question) DO UPDATE SET \
+        insert_sql: "INSERT INTO journal (source_id, device_id, day, question, answered_yes, \
+             notes, numeric_value)",
+        conflict_sql: " ON CONFLICT (source_id, device_id, day, question) DO UPDATE SET \
              answered_yes = excluded.answered_yes, notes = excluded.notes, \
              numeric_value = excluded.numeric_value",
     },
@@ -342,15 +334,8 @@ mod tests {
     }
 
     #[test]
-    fn upserts_bind_scope_key_and_data_columns() {
+    fn keys_are_required_integers_or_text() {
         for stream in &STREAMS {
-            let placeholders = stream.upsert_sql.matches('?').count();
-            assert_eq!(
-                placeholders,
-                2 + stream.key.len() + stream.data.len(),
-                "{}",
-                stream.name
-            );
             assert!(stream.key.iter().all(|column| !column.nullable));
             assert!(
                 stream

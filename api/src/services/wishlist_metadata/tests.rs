@@ -39,18 +39,11 @@ async fn app_with_db(service: MetadataService) -> (Router, sqlx::SqlitePool) {
     let state = crate::AppState {
         db: db.clone(),
         noop_db: sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-        adguard_service: None,
-        docker_service: None,
-        ir_service: None,
-        switchbot_service: None,
-        docker_cache: std::sync::Arc::new(tokio::sync::Mutex::new(crate::DockerCache::default())),
     };
-    let key = crate::auth::ApiKey::new("test-api-key".into());
-    let router = crate::routes::wishlist::router_with_metadata(None, service)
-        .with_state(state)
-        .layer(axum::middleware::from_fn(move |request, next| {
-            crate::auth::auth_middleware(request, next, key.clone())
-        }));
+    let router = crate::auth::protect(
+        crate::routes::wishlist::router_with_metadata(None, service).with_state(state),
+        "test-api-key",
+    );
     (router, db)
 }
 
@@ -278,14 +271,17 @@ async fn streamed_html_without_content_length_still_obeys_the_byte_limit() {
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let source = Router::new().route(
-            "/stream",
-            axum::routing::get(|| async {
-                let chunks = futures_util::stream::iter([
-                    Ok::<_, std::io::Error>("x".repeat(524_288)),
-                    Ok("x".repeat(524_289)),
-                ]);
-                ([("Content-Type", "text/html")], Body::from_stream(chunks))
-            }),
+            "/stream/{extra}",
+            axum::routing::get(
+                |axum::extract::Path(extra): axum::extract::Path<usize>| async move {
+                    let title = "<title>Streamed title</title>";
+                    let chunks = futures_util::stream::iter([
+                        Ok::<_, std::io::Error>(title.to_owned()),
+                        Ok("x".repeat(MAX_BYTES - title.len() + extra)),
+                    ]);
+                    ([("Content-Type", "text/html")], Body::from_stream(chunks))
+                },
+            ),
         );
         axum::serve(listener, source).await.unwrap();
     });
@@ -296,10 +292,17 @@ async fn streamed_html_without_content_length_still_obeys_the_byte_limit() {
         )]),
         timeout: Some(Duration::from_secs(1)),
     };
-    let url = format!("http://shop.example.com:{}/stream", address.port());
-    let (status, result) = request(&app(service).await, payload(&url), "test-api-key").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["status"], "unavailable");
+    let app = app(service).await;
+    for (extra, expected_status, expected_title) in [
+        (0, "partial", json!("Streamed title")),
+        (1, "unavailable", Value::Null),
+    ] {
+        let url = format!("http://shop.example.com:{}/stream/{extra}", address.port());
+        let (status, result) = request(&app, payload(&url), "test-api-key").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["status"], expected_status);
+        assert_eq!(result["title"], expected_title);
+    }
     server.abort();
 }
 

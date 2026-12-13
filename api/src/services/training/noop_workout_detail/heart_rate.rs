@@ -1,9 +1,9 @@
+use anyhow::Context;
 use sqlx::SqlitePool;
 
-use crate::error::{AppError, Result};
+use crate::error::Result;
 
 use super::super::noop_merge::WorkoutRow;
-use super::super::noop_source::HrSample;
 
 use super::{
     BASE_BUCKET_S, ELIGIBILITY_FRACTION_OF_HR_MAX, ELIGIBILITY_LOOKBACK_S, END_WINDOW_S, HeartRate,
@@ -12,6 +12,12 @@ use super::{
     MIN_READING_SAMPLES, MIN_SUSTAINED_S, RECOVERY_BPM_RANGE, RecoveryMark, UnavailableReason,
     ZONE_LOWER_EDGES,
 };
+
+#[derive(serde::Deserialize)]
+pub(super) struct HrSample {
+    pub ts: i64,
+    pub bpm: i64,
+}
 
 pub(super) fn avg_pace(workout: &WorkoutRow) -> Option<f64> {
     let distance_km = workout.distance_m.filter(|&distance| distance > 0.0)? / 1000.0;
@@ -62,9 +68,7 @@ pub(super) async fn profile_hr_max(db: &SqlitePool) -> Result<Option<i64>> {
     let hr_max = sqlx::query_scalar!("SELECT hr_max_bpm FROM profile WHERE id = 1")
         .fetch_optional(db)
         .await
-        .map_err(|e| {
-            AppError::Internal(anyhow::anyhow!("Failed to read the Max Heart Rate: {e}"))
-        })?;
+        .context("Failed to read the Max Heart Rate")?;
     Ok(hr_max.flatten())
 }
 

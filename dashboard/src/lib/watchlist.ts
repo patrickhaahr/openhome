@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { ResourceFailure, SaveResult } from "./connection"
 import type { HouseholdUser } from "./wishlist"
 
 export const watchlistEntry = z.object({
@@ -20,16 +21,7 @@ export const watchlistEntry = z.object({
 
 export type WatchlistEntry = z.infer<typeof watchlistEntry>
 
-export type WatchlistFailure =
-  | "missing-configuration"
-  | "invalid-configuration"
-  | "rejected-credential"
-  | "unreachable"
-  | "unavailable"
-  | "invalid"
-  | "conflict"
-  | "not-found"
-  | "tmdb-unavailable"
+export type WatchlistFailure = ResourceFailure | "tmdb-unavailable"
 
 export type WatchlistState =
   | { state: "available"; owners: HouseholdUser[]; entries: WatchlistEntry[] }
@@ -72,9 +64,7 @@ export const watchlistCommand = z.discriminatedUnion("action", [
 
 export type WatchlistCommand = z.infer<typeof watchlistCommand>
 
-export type WatchlistMutation =
-  | { state: "saved" }
-  | { state: "failed"; reason: WatchlistFailure }
+export type WatchlistMutation = SaveResult<WatchlistFailure>
 
 export const watchlistFailureMessage: Record<WatchlistFailure, string> = {
   "missing-configuration":

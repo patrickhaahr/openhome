@@ -1,6 +1,6 @@
 import { createFileRoute, notFound } from "@tanstack/react-router"
 import { PageHead } from "@/components/page-head"
-import { features, type Feature } from "@/lib/features"
+import { features } from "@/lib/features"
 
 export const Route = createFileRoute("/$feature")({
   loader: ({ params }) => getFeature(params.feature).id,
@@ -39,10 +39,10 @@ function FeaturePage(): React.JSX.Element {
   )
 }
 
-function getFeature(id: string): Feature {
+function getFeature(id: string) {
   const feature = features.find((item) => item.id === id)
 
-  if (feature === undefined) throw notFound()
+  if (!feature || !("unavailable" in feature)) throw notFound()
 
   return feature
 }

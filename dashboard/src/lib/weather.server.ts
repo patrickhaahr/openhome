@@ -1,5 +1,5 @@
 import "@tanstack/react-start/server-only"
-import { requestOpenHome } from "./openhome.server"
+import { decodeJson, requestOpenHome } from "./openhome.server"
 import { unavailableWeather, weatherRead, type WeatherRead } from "./weather"
 
 export async function readWeather(): Promise<WeatherRead> {
@@ -12,11 +12,5 @@ export async function readWeather(): Promise<WeatherRead> {
   if (result.state !== "received" || !result.response.ok)
     return unavailableWeather
 
-  try {
-    const parsed = weatherRead.safeParse(await result.response.json())
-
-    return parsed.success ? parsed.data : unavailableWeather
-  } catch {
-    return unavailableWeather
-  }
+  return (await decodeJson(result.response, weatherRead)) ?? unavailableWeather
 }

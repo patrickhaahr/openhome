@@ -1,9 +1,9 @@
 use super::patch::Patch;
 use crate::OpenHomeTools;
+use reqwest::Method;
 use rmcp::schemars;
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -14,7 +14,7 @@ pub enum DateKind {
     Yearly,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportantDatesRequest {
     /// Europe/Copenhagen day YYYY-MM-DD to compute figures for; omit for today.
@@ -81,21 +81,7 @@ impl OpenHomeTools {
         &self,
         Parameters(request): Parameters<ImportantDatesRequest>,
     ) -> CallToolResult {
-        let mut query = Vec::new();
-        if let Some(on) = request.on {
-            query.push(("on".into(), on));
-        }
-        if let Some(idle) = request.show_when_idle {
-            query.push(("show_when_idle".into(), idle.to_string()));
-        }
-        self.api
-            .request(
-                reqwest::Method::GET,
-                &["api", "important-dates"],
-                None,
-                &query,
-            )
-            .await
+        self.api.query(&["important-dates"], &request).await
     }
 
     #[tool(
@@ -106,9 +92,7 @@ impl OpenHomeTools {
         &self,
         Parameters(request): Parameters<ImportantDateRequest>,
     ) -> CallToolResult {
-        self.api
-            .get(&["api", "important-dates", &request.date_id])
-            .await
+        self.api.get(&["important-dates", &request.date_id]).await
     }
 
     #[tool(
@@ -125,7 +109,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<AddImportantDateRequest>,
     ) -> CallToolResult {
         self.api
-            .post(&["api", "important-dates"], json!(request))
+            .request(Method::POST, &["important-dates"], &request)
             .await
     }
 
@@ -144,10 +128,9 @@ impl OpenHomeTools {
     ) -> CallToolResult {
         self.api
             .request(
-                reqwest::Method::PATCH,
-                &["api", "important-dates", &request.date_id],
-                Some(json!(request)),
-                &[],
+                Method::PATCH,
+                &["important-dates", &request.date_id],
+                &request,
             )
             .await
     }
@@ -166,12 +149,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<ImportantDateRequest>,
     ) -> CallToolResult {
         self.api
-            .request(
-                reqwest::Method::DELETE,
-                &["api", "important-dates", &request.date_id],
-                None,
-                &[],
-            )
+            .delete(&["important-dates", &request.date_id])
             .await
     }
 }

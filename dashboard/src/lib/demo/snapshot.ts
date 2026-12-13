@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { shiftDay } from "../calendar"
+import { recoveryPoint } from "../training"
 import {
   json,
   shiftJson,
@@ -108,6 +110,29 @@ function recordedBody(
   const direct = snapshot.responses[requestKey(request)]
 
   if (direct !== undefined) return direct
+
+  const [, from, to] =
+    /^\/api\/training\/recovery\/(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})$/.exec(
+      request.path
+    ) ?? []
+
+  if (from !== undefined && to !== undefined) {
+    const count = wholeDaysBetween(from, to) + 1
+
+    if (!(count >= 1 && count <= 90)) return undefined
+
+    const points = Array.from({ length: count }, (_, i) =>
+      shiftDay(from, i)
+    ).flatMap((day) => {
+      const row = recoveryPoint.safeParse(
+        snapshot.responses[`/api/training/days/${day}/recovery?`]
+      )
+
+      return row.success ? [row.data] : []
+    })
+
+    return points.length === 0 ? undefined : points
+  }
 
   const ids = request.query["exercise_ids"]?.split(",") ?? []
 

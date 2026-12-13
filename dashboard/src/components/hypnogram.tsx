@@ -1,6 +1,7 @@
 import { BedIcon } from "@phosphor-icons/react/dist/csr/Bed"
 import { HourglassMediumIcon } from "@phosphor-icons/react/dist/csr/HourglassMedium"
 import { SunIcon } from "@phosphor-icons/react/dist/csr/Sun"
+import { copenhagenClock } from "@/lib/calendar"
 import { clockDuration, spokenDuration } from "@/lib/recovery-score"
 import type { RecoveryDay } from "@/lib/training"
 import { clockTimes } from "@/components/training-shared"
@@ -24,13 +25,6 @@ const laneNames: Record<Stage, string> = {
 }
 
 const hour = 3_600_000
-
-const clock = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Europe/Copenhagen",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-})
 
 function hourTicks(from: number, to: number): readonly number[] {
   const span = to - from
@@ -84,7 +78,7 @@ export function Hypnogram({
       >
         <span>
           <BedIcon size={18} />
-          {clock.format(from)}
+          {copenhagenClock.format(from)}
         </span>
         {asleep === null ? null : (
           <span>
@@ -94,7 +88,7 @@ export function Hypnogram({
         )}
         <span>
           <SunIcon size={18} />
-          {clock.format(to)}
+          {copenhagenClock.format(to)}
         </span>
       </p>
       <div
@@ -169,15 +163,15 @@ export function Hypnogram({
             // SAFETY: CSSProperties omits custom properties; --from is a 0..1 share of the night.
             style={{ "--from": (time - from) / span } as React.CSSProperties}
           >
-            {clock.format(time)}
+            {copenhagenClock.format(time)}
           </span>
         ))}
       </p>
       <div className="sr-only">
         <table>
           <caption>
-            Sleep stages in order, asleep {clock.format(from)}, awake{" "}
-            {clock.format(to)}
+            Sleep stages in order, asleep {copenhagenClock.format(from)}, awake{" "}
+            {copenhagenClock.format(to)}
             {asleep === null ? "" : `, ${spokenDuration(asleep)} slept`}
           </caption>
           <thead>
@@ -192,8 +186,8 @@ export function Hypnogram({
             {segments.map((segment) => (
               <tr key={segment.start}>
                 <th scope="row">{laneNames[segment.stage]}</th>
-                <td>{clock.format(segment.begin)}</td>
-                <td>{clock.format(segment.finish)}</td>
+                <td>{copenhagenClock.format(segment.begin)}</td>
+                <td>{copenhagenClock.format(segment.finish)}</td>
                 <td>
                   {spokenDuration((segment.finish - segment.begin) / 60_000)}
                 </td>

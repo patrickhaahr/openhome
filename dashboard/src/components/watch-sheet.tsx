@@ -4,10 +4,9 @@ import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank"
 import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle"
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass"
 import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play"
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { PersonDisc, Segments, useSheetLifetime } from "@/components/list-parts"
+import { DetailActions, PersonDisc, Segments } from "@/components/list-parts"
 import {
   factTerm,
   factValue,
@@ -17,7 +16,6 @@ import {
   mediaMeta,
   sheetActions,
   sheetBody,
-  sheetConfirm,
   sheetName,
   sheetNotes,
   sheetOwner,
@@ -76,7 +74,6 @@ export function WatchDetail({
 }): React.JSX.Element {
   const id = useId()
   const [mode, setMode] = useState<"view" | "dates" | "find" | "delete">("view")
-  const alive = useSheetLifetime()
 
   const [added, setAdded] = useState(entry.date_added)
   const [completed, setCompleted] = useState(entry.completion_date ?? "")
@@ -254,67 +251,33 @@ export function WatchDetail({
           />
         </div>
       ) : null}
-      {mode === "delete" ? (
-        <div className={sheetConfirm} role="group" aria-label="Delete entry">
-          <p>
-            Delete “{entry.title}” from {owner.name}’s watchlist? This cannot be
-            undone.
-          </p>
-          <div className={sheetActions()}>
-            <Button
-              variant="destructive"
-              size="key"
-              disabled={busy}
-              onClick={() => {
-                void save(
-                  { action: "remove", ...target },
-                  `${entry.title} deleted.`
-                ).then((saved) => {
-                  if (saved && alive()) done()
-                })
-              }}
-            >
-              <TrashIcon size={18} aria-hidden="true" />
-              Delete for good
-            </Button>
-            <Button
-              variant="ghost"
-              size="key"
-              disabled={busy}
-              onClick={() => setMode("view")}
-            >
-              Keep it
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <div className={sheetActions({ placement: "end" })}>
-          {mode === "find" ? null : (
-            <Button
-              variant="outline"
-              size="key"
-              disabled={busy}
-              onClick={() => {
-                setQuery(entry.title)
-                finder.type(trimText(entry.title))
-                setMode("find")
-              }}
-            >
-              <MagnifyingGlassIcon size={18} aria-hidden="true" />
-              {entry.tmdb_id === null ? "Find details" : "Change details"}
-            </Button>
-          )}
+      <DetailActions
+        busy={busy}
+        confirming={mode === "delete"}
+        setMode={setMode}
+        label="Delete entry"
+        question={`Delete “${entry.title}” from ${owner.name}’s watchlist?`}
+        remove={() =>
+          save({ action: "remove", ...target }, `${entry.title} deleted.`)
+        }
+        done={done}
+      >
+        {mode === "find" ? null : (
           <Button
-            variant="destructive"
+            variant="outline"
             size="key"
             disabled={busy}
-            onClick={() => setMode("delete")}
+            onClick={() => {
+              setQuery(entry.title)
+              finder.type(trimText(entry.title))
+              setMode("find")
+            }}
           >
-            <TrashIcon size={18} aria-hidden="true" />
-            Delete
+            <MagnifyingGlassIcon size={18} aria-hidden="true" />
+            {entry.tmdb_id === null ? "Find details" : "Change details"}
           </Button>
-        </div>
-      )}
+        )}
+      </DetailActions>
       {entry.tmdb_id === null && mode !== "find" ? null : <TmdbCredits />}
     </div>
   )

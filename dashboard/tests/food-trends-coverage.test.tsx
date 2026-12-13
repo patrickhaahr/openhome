@@ -18,11 +18,10 @@ import {
   test,
   vi,
 } from "vitest"
+import { copenhagenDay, shiftDay } from "@/lib/calendar"
 import { FoodTrends } from "@/components/food-trends"
-import { shiftDay } from "@/lib/nutrition"
 import type { NutritionSummaryState } from "@/lib/nutrition-trends"
 import { readNutritionSummary } from "@/lib/nutrition.server"
-import { trainingDayOn } from "@/lib/workout"
 import { startAxumFixture } from "./support/axum-fixture"
 
 const apiKey = "synthetic-dashboard-api-key"
@@ -33,7 +32,7 @@ let root: Root
 
 let container: HTMLDivElement
 
-const today = trainingDayOn(new Date())
+const today = copenhagenDay(new Date())
 
 const FIRST_LOGGED_DAYS_AGO = 12
 

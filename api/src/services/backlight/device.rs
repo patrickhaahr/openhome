@@ -78,8 +78,7 @@ impl BacklightService {
             json
         )
         .execute(&self.db)
-        .await
-        .map_err(anyhow::Error::from)?;
+        .await?;
         *self.profile.lock().await = Some(profile);
         self.state.lock().await.profile_stored();
         Ok(())

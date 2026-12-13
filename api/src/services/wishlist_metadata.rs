@@ -6,6 +6,7 @@ use std::{
 };
 use url::{Host, Url};
 
+use super::upstream::bounded_body;
 use super::wishlist::WishlistError;
 
 const MAX_BYTES: usize = 1024 * 1024;
@@ -271,7 +272,7 @@ impl MetadataService {
                 .resolve_to_addrs(host, &addresses)
                 .build()
                 .map_err(|_| FetchError::Unavailable)?;
-            let mut response = client
+            let response = client
                 .get(url.clone())
                 .header("Accept", wanted.accept)
                 .header("Accept-Encoding", "identity")
@@ -309,23 +310,12 @@ impl MetadataService {
             if !response.status().is_success()
                 || !wanted.types.contains(&content_type.as_str())
                 || encoded
-                || response
-                    .content_length()
-                    .is_some_and(|length| length > wanted.max_bytes as u64)
             {
                 return Err(FetchError::Unavailable);
             }
-            let mut body = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
+            let body = bounded_body(response, wanted.max_bytes)
                 .await
-                .map_err(|_| FetchError::Unavailable)?
-            {
-                if chunk.len() > wanted.max_bytes - body.len() {
-                    return Err(FetchError::Unavailable);
-                }
-                body.extend_from_slice(&chunk);
-            }
+                .map_err(|_| FetchError::Unavailable)?;
             return Ok((url, content_type, body));
         }
         Err(FetchError::Unavailable)

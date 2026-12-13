@@ -1,7 +1,5 @@
-use crate::send_request::send_request;
-use crate::send_request_with_method::send_request_with_method;
-use crate::support::{ManualDevice, authenticated, select};
-use crate::test_app_with_db::test_app_with_db;
+use super::support::{ManualDevice, authenticated, select};
+use crate::common::{send_request, send_request_with_method, test_app_with_db};
 use axum::Router;
 use axum::http::Method;
 use axum::http::StatusCode;

@@ -92,23 +92,32 @@ pub(super) async fn upsert(
     device_id: &str,
     records: &[Record],
 ) -> Result<(), sqlx::Error> {
-    for record in records {
-        let mut query = sqlx::query(stream.upsert_sql)
-            .bind(source_id)
-            .bind(device_id);
-        for value in &record.key {
-            query = value.bind(query);
-        }
-        for value in &record.data {
-            query = match value {
-                DataValue::Null => query.bind(None::<i64>),
-                DataValue::Integer(value) => query.bind(*value),
-                DataValue::Real(value) => query.bind(*value),
-                DataValue::Text(value) => query.bind(value.as_str()),
-                DataValue::Boolean(value) => query.bind(*value),
-            };
-        }
-        query.execute(&mut *conn).await?;
+    let rows_per_query = 999 / (2 + stream.key.len() + stream.data.len());
+    for chunk in records.chunks(rows_per_query) {
+        sqlx::QueryBuilder::new(stream.insert_sql)
+            .push_values(chunk, |mut row, record| {
+                row.push_bind(source_id).push_bind(device_id);
+                for key in &record.key {
+                    match key {
+                        KeyValue::Integer(value) => row.push_bind(*value),
+                        KeyValue::Text(value) => row.push_bind(value.as_str()),
+                    };
+                }
+                for value in &record.data {
+                    match value {
+                        DataValue::Null => row.push_bind(None::<i64>),
+                        DataValue::Integer(value) => row.push_bind(*value),
+                        DataValue::Real(value) => row.push_bind(*value),
+                        DataValue::Text(value) => row.push_bind(value.as_str()),
+                        DataValue::Boolean(value) => row.push_bind(*value),
+                    };
+                }
+            })
+            .push(stream.conflict_sql)
+            .build()
+            .persistent(chunk.len() == rows_per_query || chunk.len() == 1)
+            .execute(&mut *conn)
+            .await?;
     }
     Ok(())
 }

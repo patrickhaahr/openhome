@@ -92,6 +92,12 @@ impl CalendarDay {
         self.next().start()
     }
 
+    pub fn from_timestamp(seconds: i64) -> anyhow::Result<Self> {
+        from_unix(seconds)
+            .map(Self::of)
+            .ok_or_else(|| anyhow::anyhow!("NOOP timestamp {seconds} is out of range"))
+    }
+
     #[must_use]
     pub fn of(instant: DateTime<Utc>) -> Self {
         Self(instant.with_timezone(&TIME_ZONE).date_naive())

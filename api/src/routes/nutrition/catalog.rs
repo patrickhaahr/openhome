@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::routes::creation_response;
 use crate::services::nutrition::food_database::{Food, FoodDatabase, FoodError, FoodSearch};
 use crate::services::nutrition::nova::{ClassifiedFood, ClassifyFood};
 use crate::services::nutrition::open_food_facts::OpenFoodFacts;
@@ -82,10 +83,5 @@ pub(super) async fn link_product(
     let Json(request) =
         request.map_err(|rejection| ProductError::Validation(rejection.body_text()))?;
     let linked = products::link(&state.db, &foods, &labels, request).await?;
-    let status = if linked.created {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
-    };
-    Ok((status, Json(linked)))
+    Ok(creation_response(!linked.created, linked))
 }

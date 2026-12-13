@@ -6,11 +6,10 @@ use axum::{
     routing::get,
 };
 use serde::Deserialize;
-use serde_json::json;
 
 use crate::{
     AppState,
-    error::AppError,
+    error::{AppError, error_response},
     services::{
         cards::{self, CardCode, CardId, CardsError, Search},
         optcg::Optcg,
@@ -83,21 +82,17 @@ async fn image(
 impl IntoResponse for CardsError {
     fn into_response(self) -> Response {
         match self {
-            Self::DataUnavailable => (
+            Self::DataUnavailable => error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "code": "card_data_unavailable",
-                    "error": "The card catalogue is unavailable; try again later",
-                    "status": 503,
-                })),
-            )
-                .into_response(),
+                Some("card_data_unavailable"),
+                "The card catalogue is unavailable; try again later",
+            ),
             Self::Validation(message) => AppError::Validation(message).into_response(),
             Self::NotFound(message) => AppError::NotFound(message).into_response(),
             Self::Encoder => {
                 AppError::Internal(anyhow::anyhow!("card image encoding failed")).into_response()
             }
-            Self::Database(error) => AppError::Internal(error.into()).into_response(),
+            Self::Database(error) => AppError::from(error).into_response(),
         }
     }
 }

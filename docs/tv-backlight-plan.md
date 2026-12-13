@@ -128,8 +128,6 @@ operation governed by the repository deployment workflow.
   servo wall-switch command; backlight control must not silently redefine it.
 - The API container has no declared host BlueZ/D-Bus access. Host Bluetooth tests
   succeeded, but the final container access and cross-build remain to be proven.
-- The RSS background task is an elapsed-time refresher, not an existing durable
-  wall-clock automation engine.
 - TV power is not observed by the current IR integration. Bedtime overriding
   viewing removes TV-power telemetry as a prerequisite for the requested routine.
 

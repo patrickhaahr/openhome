@@ -1,23 +1,26 @@
 package com.patrickhaahr.openhome.ui.workout
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -28,10 +31,9 @@ import com.patrickhaahr.openhome.fitness.WorkoutSummary
 import com.patrickhaahr.openhome.sync.FitnessSyncStatus
 import com.patrickhaahr.openhome.sync.SyncStatus
 import com.patrickhaahr.openhome.ui.EmptyState
+import com.patrickhaahr.openhome.ui.FieldShape
 import com.patrickhaahr.openhome.ui.ScreenHeader
 import com.patrickhaahr.openhome.ui.ScreenMargin
-import com.patrickhaahr.openhome.ui.SlabShape
-import com.patrickhaahr.openhome.ui.Spoken
 import com.patrickhaahr.openhome.ui.appViewModel
 import com.patrickhaahr.openhome.ui.dayOfMonth
 import com.patrickhaahr.openhome.ui.design.Glyph
@@ -39,16 +41,14 @@ import com.patrickhaahr.openhome.ui.design.GlyphIcon
 import com.patrickhaahr.openhome.ui.design.key
 import com.patrickhaahr.openhome.ui.formatDay
 import com.patrickhaahr.openhome.ui.formatMonth
+import com.patrickhaahr.openhome.ui.formatWeekday
 import com.patrickhaahr.openhome.ui.pluralize
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
 import com.patrickhaahr.openhome.ui.theme.Type
-import com.patrickhaahr.openhome.ui.yearOf
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-
-private val DAY_COLUMN = 64.dp
 
 private class HistoryRowModel(val workout: WorkoutSummary, val sync: SyncStatus)
 
@@ -68,8 +68,6 @@ fun HistoryRoute(onOpenWorkout: (Long) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             title = "History",
-            glyph = Glyph.Rewind,
-            figure = workouts?.size?.toString(),
             subtitle = workouts?.let { "${pluralize(it.size, "Workout")} on this device" },
         )
         when (val rows = workouts) {
@@ -83,13 +81,13 @@ fun HistoryRoute(onOpenWorkout: (Long) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     itemsIndexed(rows, key = { _, row -> row.workout.id }) { index, row ->
-                        val year = yearOf(row.workout.date)
-                        if (index > 0 && year != yearOf(rows[index - 1].workout.date) && year != null) {
+                        val date = row.workout.date
+                        if (index == 0 || date.take(7) != rows[index - 1].workout.date.take(7)) {
                             Text(
-                                year.toString(),
-                                style = Type.Title,
-                                color = Lit.Lamp,
-                                modifier = Modifier.padding(start = 4.dp, top = 28.dp, bottom = 8.dp),
+                                formatMonth(date),
+                                style = Type.Name,
+                                color = Palette.Sun,
+                                modifier = Modifier.padding(top = if (index == 0) 4.dp else 16.dp, bottom = 6.dp).semantics { heading() },
                             )
                         }
                         HistoryRow(row, onClick = { onOpenWorkout(row.workout.id) })
@@ -102,30 +100,44 @@ fun HistoryRoute(onOpenWorkout: (Long) -> Unit) {
 @Composable
 private fun HistoryRow(row: HistoryRowModel, onClick: () -> Unit) {
     val workout = row.workout
+    val date = formatDay(workout.date)
+    val setCount = pluralize(workout.setCount, "Set")
+    val summary = listOfNotNull(workout.exerciseNames, setCount).joinToString(" · ")
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 76.dp)
-                .key("Open ${formatDay(workout.date)}", onClick, shape = SlabShape, depth = 0.98f)
-                .padding(horizontal = 4.dp, vertical = 10.dp),
+                .key("Open $date", onClick, shape = FieldShape, depth = 0.98f)
+                .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.width(DAY_COLUMN)) {
-            Text(dayOfMonth(workout.date), style = Type.Title, color = Lit.Ink)
-            Text(formatMonth(workout.date), style = Type.Small, color = Lit.Muted)
+        Column(
+            Modifier.width(54.dp).background(Palette.Panel, FieldShape).padding(vertical = 7.dp).semantics { contentDescription = date },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(formatWeekday(workout.date), style = Type.Small, color = Palette.Muted)
+            Text(dayOfMonth(workout.date), style = Type.Figure, color = Palette.Ink)
         }
-        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Spoken(formatDay(workout.date))
-            workout.name?.let { Text(it, style = Type.Name, color = Lit.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            workout.exerciseNames?.let {
-                Text(it, style = Type.Body, color = Lit.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(workout.name ?: date, style = Type.Name, color = Palette.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = workout.exerciseNames ?: setCount,
+                style = Type.Caption,
+                color = Palette.Muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { contentDescription = summary },
+            )
             if (row.sync != SyncStatus.Synced) SyncStatusLine(row.sync)
         }
-        Spoken(listOfNotNull(workout.exerciseNames, pluralize(workout.setCount, "Set")).joinToString(separator = " · "))
-        Text(workout.setCount.toString(), style = Type.Figure, color = Lit.Ink)
-        Spacer(Modifier.width(6.dp))
-        GlyphIcon(Glyph.Check, tint = Lit.Lamp, size = 18.dp)
+        if (workout.exerciseNames != null) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(workout.setCount.toString(), style = Type.Name, color = Palette.Mint)
+                Text(if (workout.setCount == 1) "set" else "sets", style = Type.Small, color = Palette.Muted)
+            }
+        }
+        GlyphIcon(Glyph.Right, tint = Palette.Faint, size = 17.dp)
     }
+    HorizontalDivider(color = Palette.Panel)
 }

@@ -22,23 +22,52 @@ api-lint:
 api-test:
     cargo test
 
-# Run one API test by exact name (just api-test-one my_test)
+# Run an API test by its full name or a unique module suffix
 [group('api')]
-[working-directory: 'api']
-api-test-one name:
-    cargo test {{name}} -- --exact
+api-test-one name: (_api-test-exact name "")
 
-# Run one API unit test without rebuilding every integration-test binary
+# Run one API unit test without rebuilding the integration tests
 [group('api')]
-[working-directory: 'api']
-api-test-unit name:
-    cargo test --lib {{name}} -- --exact
+api-test-unit name: (_api-test-exact name "--lib")
 
-# Run one API integration-test binary: a tests/NAME.rs file or tests/NAME/ directory (just api-test-integration nutrition_meals)
+[working-directory: 'api']
+[positional-arguments]
+_api-test-exact name target:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tests=$(cargo test --quiet ${2:+"$2"} -- --list)
+    matches=()
+    while read -r name kind; do
+        if [[ $kind == test && ($name == "$1:" || $name == *"::$1:") ]]; then
+            matches+=("${name%:}")
+        fi
+    done <<< "$tests"
+    if [[ ${#matches[@]} != 1 ]]; then
+        echo "Expected one API test named $1, found ${#matches[@]}: ${matches[*]}" >&2
+        exit 1
+    fi
+    cargo test ${2:+"$2"} -- --exact "${matches[0]}"
+
+# Run an integration suite, for example training or fitness::workouts
 [group('api')]
 [working-directory: 'api']
+[positional-arguments]
 api-test-integration name:
-    cargo test --test {{name}}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$1" in
+        integration) exec cargo test --test integration ;;
+        fitness_*) suite="fitness::${1#fitness_}" ;;
+        exercise_progress) suite=fitness::exercise_progress ;;
+        training_exercise_history) suite=training::exercise_history ;;
+        health_check|adguard|ir|switchbot|weather|departures|map|important_dates) suite="home::$1" ;;
+        watchlist_tmdb) suite=watchlist::tmdb ;;
+        food_database) suite=food_workbook::food_database ;;
+        *) suite="$1" ;;
+    esac
+    tests=$(cargo test --quiet --test integration -- --list)
+    [[ $'\n'$tests == *$'\n'"$suite::"* ]] || { echo "Unknown API suite: $1" >&2; exit 1; }
+    cargo test --test integration -- "$suite::"
 
 # Run the Axum API server
 [group('api')]

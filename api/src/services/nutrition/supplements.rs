@@ -1,4 +1,4 @@
-use crate::services::patch::Patch;
+use crate::services::request::Patch;
 use serde::{Deserialize, Serialize};
 
 mod doses;

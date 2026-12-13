@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { shortDate } from "./calendar"
+import { oneDecimal } from "./number-format"
 import type { WorkoutFailure } from "./workout"
 
 const id = z.number().int()
@@ -149,14 +151,12 @@ export const metricPolicy: Record<ChartedLine["metric"], string> = {
     "Best Epley estimate from positive added loads at 1–10 reps each day; one rep uses the lifted load. Added load only: body weight is excluded, so this is not total strength for bodyweight movements. Unweighted sets and other rep ranges are excluded. Estimates assume a near-maximal set; they are not tested maximums.",
 }
 
-const kilograms = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 })
-
 export function metricLabel(line: ChartedLine): string {
   return metricLabels[line.metric]
 }
 
 export function rawValue(line: ChartedLine, value: number): string {
-  if (line.metric === "estimated_1rm") return `${kilograms.format(value)} kg`
+  if (line.metric === "estimated_1rm") return `${oneDecimal.format(value)} kg`
 
   if (line.metric === "repetitions")
     return `${value} ${value === 1 ? "rep" : "reps"}`
@@ -274,12 +274,6 @@ export function chartScale({
 export function isGap(earlier: string, later: string): boolean {
   return dayNumber(later) - dayNumber(earlier) > gapDays
 }
-
-const shortDate = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  timeZone: "UTC",
-})
 
 export function shortDay(day: string): string {
   return shortDate.format(new Date(`${day}T00:00:00Z`))

@@ -150,7 +150,19 @@ test("draws the selected day as rings, a week of days, its night and body, and i
   })
 
   expect(stored.status).toBe(201)
+  const requests = vi.spyOn(globalThis, "fetch")
   await render()
+
+  const paths = requests.mock.calls.map(
+    ([url]) => new URL(url instanceof Request ? url.url : url).pathname
+  )
+
+  expect(paths.filter((path) => path.endsWith("/recovery"))).toEqual([
+    "/api/training/days/2026-09-30/recovery",
+  ])
+  expect(
+    paths.filter((path) => path.startsWith("/api/training/recovery/"))
+  ).toHaveLength(1)
 
   expect(ring("Charge")).toBe("Charge: 78 % recovery")
   expect(ring("Rest")).toBe("Rest: 87 % rest")

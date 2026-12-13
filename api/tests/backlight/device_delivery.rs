@@ -1,6 +1,5 @@
-use crate::send_request::send_request;
-use crate::support::{RecoveringDevice, authenticated, select, wait_for_mode};
-use crate::test_app_with_db::test_app_with_db;
+use super::support::{RecoveringDevice, authenticated, select, wait_for_mode};
+use crate::common::{send_request, test_app_with_db};
 use axum::http::StatusCode;
 use openhome_api::services::backlight::BacklightService;
 

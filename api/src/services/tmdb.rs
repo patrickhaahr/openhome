@@ -4,6 +4,7 @@ use reqwest::{Client, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
+use super::upstream::bounded_body;
 use super::watchlist::{MediaKind, WatchlistError};
 
 #[derive(Clone)]
@@ -71,18 +72,9 @@ impl TmdbService {
         if !response.status().is_success() {
             return Err(WatchlistError::ProviderUnavailable);
         }
-        let mut response = response;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        let bytes = bounded_body(response, 1024 * 1024)
             .await
-            .map_err(|_| WatchlistError::ProviderUnavailable)?
-        {
-            if bytes.len() + chunk.len() > 1024 * 1024 {
-                return Err(WatchlistError::ProviderUnavailable);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+            .map_err(|_| WatchlistError::ProviderUnavailable)?;
         serde_json::from_slice(&bytes).map_err(|_| WatchlistError::ProviderUnavailable)
     }
 

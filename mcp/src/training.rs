@@ -189,7 +189,7 @@ impl OpenHomeTools {
         Parameters(TrainingContextRequest { from_day, to_day }): Parameters<TrainingContextRequest>,
     ) -> CallToolResult {
         self.api
-            .get(&["api", "training", "context", &from_day, &to_day])
+            .get(&["training", "context", &from_day, &to_day])
             .await
     }
 
@@ -210,14 +210,7 @@ impl OpenHomeTools {
         }): Parameters<MetricTrendRequest>,
     ) -> CallToolResult {
         self.api
-            .get(&[
-                "api",
-                "training",
-                "trends",
-                metric.as_str(),
-                &from_day,
-                &to_day,
-            ])
+            .get(&["training", "trends", metric.as_str(), &from_day, &to_day])
             .await
     }
 
@@ -234,7 +227,7 @@ impl OpenHomeTools {
         Parameters(SleepRecentRequest { n }): Parameters<SleepRecentRequest>,
     ) -> CallToolResult {
         self.api
-            .get(&["api", "training", "sleep", "recent", &n.to_string()])
+            .get(&["training", "sleep", "recent", &n.to_string()])
             .await
     }
 
@@ -256,7 +249,6 @@ impl OpenHomeTools {
     ) -> CallToolResult {
         self.api
             .get(&[
-                "api",
                 "training",
                 "exercises",
                 &exercise_name,
@@ -279,9 +271,7 @@ impl OpenHomeTools {
         &self,
         Parameters(RecoveryOnDayRequest { day }): Parameters<RecoveryOnDayRequest>,
     ) -> CallToolResult {
-        self.api
-            .get(&["api", "training", "days", &day, "recovery"])
-            .await
+        self.api.get(&["training", "days", &day, "recovery"]).await
     }
 
     #[tool(
@@ -296,9 +286,7 @@ impl OpenHomeTools {
         &self,
         Parameters(WorkoutsOnDayRequest { day }): Parameters<WorkoutsOnDayRequest>,
     ) -> CallToolResult {
-        self.api
-            .get(&["api", "training", "days", &day, "workouts"])
-            .await
+        self.api.get(&["training", "days", &day, "workouts"]).await
     }
 
     #[tool(
@@ -317,7 +305,7 @@ impl OpenHomeTools {
             sport,
         }): Parameters<NoopWorkoutDetailRequest>,
     ) -> CallToolResult {
-        let mut segments = vec!["api", "training", "noop-workouts", &source, &start];
+        let mut segments = vec!["training", "noop-workouts", &source, &start];
         segments.extend(sport.as_deref());
         self.api.get(&segments).await
     }

@@ -4,16 +4,22 @@ import android.database.SQLException
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,16 +46,14 @@ import com.patrickhaahr.openhome.storage.SetMeasure
 import com.patrickhaahr.openhome.ui.DayPicker
 import com.patrickhaahr.openhome.ui.EmptyState
 import com.patrickhaahr.openhome.ui.ScreenMargin
-import com.patrickhaahr.openhome.ui.Slab
-import com.patrickhaahr.openhome.ui.Spoken
+import com.patrickhaahr.openhome.ui.UnavailableScreen
 import com.patrickhaahr.openhome.ui.appViewModel
+import com.patrickhaahr.openhome.ui.design.ActionButton
 import com.patrickhaahr.openhome.ui.design.Glyph
 import com.patrickhaahr.openhome.ui.design.GlyphIcon
-import com.patrickhaahr.openhome.ui.design.GlyphKey
 import com.patrickhaahr.openhome.ui.design.KeyTone
-import com.patrickhaahr.openhome.ui.design.SlabKey
-import com.patrickhaahr.openhome.ui.design.key
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
+import com.patrickhaahr.openhome.ui.theme.Type
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -185,7 +189,7 @@ fun ActiveWorkoutRoute(onAddExercise: () -> Unit, onFinished: () -> Unit, onDisc
         ActiveLookup.Loading -> Unit
         is ActiveLookup.Loaded ->
             when (val workout = current.workout) {
-                null -> EmptyState(title = "No Active Workout", message = "Start one from the Workout tab.", glyph = Glyph.Barbell)
+                null -> UnavailableScreen(title = "No Active Workout", message = "Start one from the Workout tab.", glyph = Glyph.Barbell)
                 else ->
                     ActiveWorkoutContent(
                         workout = workout,
@@ -226,52 +230,65 @@ private fun ActiveWorkoutContent(
         }
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
-        SessionBar(
-            workout = workout,
-            saveState = saveState,
-            viewModel = viewModel,
-            onChooseDate = { choosingDate = true },
-            onDiscard = { confirmingDiscard = true },
-            onFinish = {
-                if (workout.hasOnlyConfirmedSets()) {
-                    viewModel.finish(omitUnchecked = false, onFinished)
-                } else {
-                    reviewingFinish = true
-                }
-            },
-        )
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            if (current == null) {
-                item {
-                    Box(Modifier.fillParentMaxHeight(0.8f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        GlyphKey(Glyph.Plus, "Add Exercise", onAddExercise, tone = KeyTone.Lamp, size = 220.dp, glyphSize = 72.dp)
+    val shownAt = remember(current?.id) { SystemClock.uptimeMillis() }
+    val complete: @Composable () -> Unit = {
+        current?.let { CompleteExerciseButton(it, viewModel, shownAt, Modifier.padding(horizontal = ScreenMargin, vertical = 8.dp)) }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+        val inlineCompletion = maxHeight < 320.dp
+        val emptyHeight = maxHeight * 0.65f
+        Column(Modifier.fillMaxSize()) {
+            SessionBar(
+                workout = workout,
+                saveState = saveState,
+                onDiscard = { confirmingDiscard = true },
+                onFinish = {
+                    if (workout.hasOnlyConfirmedSets()) {
+                        viewModel.finish(omitUnchecked = false, onFinished)
+                    } else {
+                        reviewingFinish = true
                     }
-                }
-            } else {
-                item {
-                    ExerciseRail(
-                        workout.entries,
-                        current,
-                        onGoTo = viewModel::goToEntry,
-                        onAddExercise = onAddExercise,
-                        modifier = Modifier.padding(horizontal = ScreenMargin),
-                    )
+                },
+            )
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                item(key = "details") { SessionDetails(workout, viewModel) { choosingDate = true } }
+                if (current == null) {
+                    item {
+                        Box(Modifier.fillMaxWidth().heightIn(min = emptyHeight), contentAlignment = Alignment.Center) {
+                            EmptyState(
+                                title = "Choose your first exercise",
+                                message = "Pick from your Library or create an exercise. Your sets are saved as you go.",
+                                glyph = Glyph.Barbell,
+                            ) {
+                                ActionButton(Glyph.Plus, "Add Exercise", onAddExercise)
+                            }
+                        }
+                    }
+                } else {
+                    item {
+                        ExerciseRail(
+                            workout.entries,
+                            current,
+                            onGoTo = viewModel::goToEntry,
+                            onAddExercise = onAddExercise,
+                            modifier = Modifier.padding(horizontal = ScreenMargin),
+                        )
+                    }
+                    item(key = current.id) {
+                        ExerciseFocus(current, previousPerformance, refusedSets, viewModel)
+                    }
+                    if (inlineCompletion) item(key = "complete") { complete() }
                 }
             }
-            if (current != null) {
-                item(key = current.id) {
-                    ExerciseFocus(current, previousPerformance, refusedSets, viewModel)
-                }
+            if (!inlineCompletion && current != null) {
+                HorizontalDivider(color = Palette.Line)
+                complete()
             }
-        }
-        current?.let {
-            CompleteExerciseButton(it, viewModel, Modifier.padding(horizontal = ScreenMargin, vertical = 8.dp))
         }
     }
 
@@ -293,29 +310,48 @@ private fun ActiveWorkoutContent(
         )
     }
     if (confirmingDiscard) {
-        KeyDialog(
-            onDismiss = { confirmingDiscard = false },
+        ConfirmDiscard(
             title = "Discard this Workout?",
             message = "Its Exercises and Sets will be deleted from this device.",
-            glyph = Glyph.Trash,
-            confirm = {
-                GlyphKey(
-                    Glyph.Trash,
-                    "Discard",
-                    {
-                        confirmingDiscard = false
-                        viewModel.discard(onDiscarded)
-                    },
-                    tone = KeyTone.Alarm,
-                )
-            },
-            dismiss = { GlyphKey(Glyph.Back, "Keep logging", { confirmingDiscard = false }) },
+            confirm = "Discard",
+            onDismiss = { confirmingDiscard = false },
+            onConfirm = { viewModel.discard(onDiscarded) },
         )
     }
 }
 
 internal fun ActiveWorkout.hasOnlyConfirmedSets(): Boolean =
     entries.isNotEmpty() && entries.all { entry -> entry.sets.all { it.completed } }
+
+@Composable
+internal fun ConfirmDiscard(
+    title: String,
+    message: String,
+    confirm: String,
+    keep: String = "Keep logging",
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    KeyDialog(
+        onDismiss = onDismiss,
+        title = title,
+        message = message,
+        glyph = Glyph.Trash,
+        confirm = {
+            ActionButton(
+                Glyph.Trash,
+                confirm,
+                {
+                    onDismiss()
+                    onConfirm()
+                },
+                tone = KeyTone.Alarm,
+                compact = true,
+            )
+        },
+        dismiss = { ActionButton(null, keep, onDismiss, tone = KeyTone.Quiet, compact = true) },
+    )
+}
 
 @Composable
 internal fun KeyDialog(
@@ -329,12 +365,12 @@ internal fun KeyDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Lit.Slab,
-        icon = { GlyphIcon(glyph, tint = Lit.Lamp, size = 48.dp) },
-        title = { Spoken(title) },
+        containerColor = Palette.Panel,
+        icon = { GlyphIcon(glyph, tint = if (glyph == Glyph.Trash) Palette.Alarm else Palette.Sun, size = 32.dp) },
+        title = { Text(title, style = Type.Figure, color = Palette.Ink) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Spoken(message)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(message, style = Type.Body, color = Palette.Muted)
                 content()
             }
         },
@@ -346,23 +382,20 @@ internal fun KeyDialog(
 private const val COMPLETE_GUARD_MILLIS = 400L
 
 @Composable
-private fun CompleteExerciseButton(entry: ActiveEntry, viewModel: ActiveWorkoutViewModel, modifier: Modifier) {
+private fun CompleteExerciseButton(entry: ActiveEntry, viewModel: ActiveWorkoutViewModel, shownAt: Long, modifier: Modifier) {
     val focusManager = LocalFocusManager.current
-    val shownAt = remember(entry.id) { SystemClock.uptimeMillis() }
     val onClick = {
         if (SystemClock.uptimeMillis() - shownAt >= COMPLETE_GUARD_MILLIS) {
             focusManager.clearFocus()
             viewModel.completeExercise(entry.id)
         }
     }
-    Box(modifier.fillMaxWidth()) {
-        SlabKey(
-            Glyph.CheckDouble,
-            "Complete ${entry.exerciseName}",
-            onClick,
-            modifier = Modifier.fillMaxWidth(),
-            tone = if (entry.sets.all { it.completed }) KeyTone.Raised else KeyTone.Lamp,
-        )
-        Spoken("Complete Exercise", Modifier.align(Alignment.Center))
-    }
+    ActionButton(
+        Glyph.CheckDouble,
+        "Complete ${entry.exerciseName}",
+        onClick,
+        modifier = modifier.fillMaxWidth(),
+        tone = if (entry.sets.all { it.completed }) KeyTone.Confirmed else KeyTone.Sun,
+        label = "Complete Exercise",
+    )
 }

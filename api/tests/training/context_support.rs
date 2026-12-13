@@ -1,6 +1,6 @@
-use crate::mirror::Mirror;
-use crate::mirror::Window;
-use crate::send_request::send_request;
+use super::mirror::Mirror;
+use super::mirror::Window;
+use crate::common::send_request;
 use axum::Router;
 use axum::http::StatusCode;
 use chrono::Duration;
@@ -25,43 +25,8 @@ pub(crate) fn at(text: &str, offset: Duration) -> i64 {
     (day(text).start() + offset).timestamp()
 }
 
-pub(crate) fn daily(day: &str, fields: Value) -> Value {
-    let mut data = json!({
-        "totalSleepMin": null, "efficiency": null, "deepMin": null, "remMin": null,
-        "lightMin": null, "disturbances": null, "restingHr": null, "avgHrv": null,
-        "recovery": null, "strain": null, "exerciseCount": null, "spo2Pct": null,
-        "skinTempDevC": null, "respRateBpm": null, "steps": null, "activeKcalEst": null,
-        "spo2Red": null, "spo2Ir": null,
-    });
-    let Value::Object(fields) = fields else {
-        panic!("fields must be a JSON object");
-    };
-    for (field, value) in fields {
-        data[&field] = value;
-    }
-    json!({"type": "record", "key": {"day": day}, "data": data})
-}
-
-pub(crate) fn noop_workout(
-    start_ts: i64,
-    end_ts: i64,
-    sport: &str,
-    source: &str,
-    fields: Value,
-) -> Value {
-    let mut data = json!({
-        "endTs": end_ts, "source": source, "durationS": null, "energyKcal": null, "avgHr": null,
-        "maxHr": null, "strain": null, "distanceM": null, "zonesJSON": null, "notes": null,
-        "routePolyline": null, "steps": null,
-    });
-    let Value::Object(fields) = fields else {
-        panic!("fields must be a JSON object");
-    };
-    for (field, value) in fields {
-        data[&field] = value;
-    }
-    json!({"type": "record", "key": {"startTs": start_ts, "sport": sport}, "data": data})
-}
+pub(crate) use super::mirror::noop_workout;
+pub(crate) use super::recovery_support::daily;
 
 pub(crate) async fn mirror(
     from: &'static str,

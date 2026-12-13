@@ -1,5 +1,6 @@
 import { z } from "zod"
-import { binderEntry, cardId, type BinderFailure } from "./binder"
+import type { ResourceFailure, SaveResult } from "./connection"
+import { binderEntry, cardId } from "./binder"
 
 export const cardVariant = z.object({
   id: cardId,
@@ -53,16 +54,9 @@ export function additionOf(value: Draft): BinderAddition {
   }
 }
 
-export type AddFailure =
-  | BinderFailure
-  | "invalid"
-  | "conflict"
-  | "not-found"
-  | "catalogue"
+export type AddFailure = ResourceFailure | "catalogue"
 
-export type BinderAddReceipt =
-  | { state: "saved" }
-  | { state: "failed"; reason: AddFailure }
+export type BinderAddReceipt = SaveResult<AddFailure>
 
 export const binderAddFailureMessage: Record<AddFailure, string> = {
   "missing-configuration":

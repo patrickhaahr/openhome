@@ -1,19 +1,7 @@
-const clock = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Europe/Copenhagen",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-})
-
-const longDay = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  weekday: "short",
-  day: "numeric",
-  month: "short",
-})
+import { copenhagenClock, weekdayDate } from "./calendar"
 
 export function clockTime(instant: string): string {
-  return clock.format(new Date(instant))
+  return copenhagenClock.format(new Date(instant))
 }
 
 export function pace(secondsPerKm: number): string {
@@ -25,7 +13,7 @@ export function pace(secondsPerKm: number): string {
 export function dayLabel(day: string): string {
   const date = new Date(`${day}T00:00:00Z`)
 
-  return Number.isNaN(date.getTime()) ? day : longDay.format(date)
+  return Number.isNaN(date.getTime()) ? day : weekdayDate.format(date)
 }
 
 export type SportKind = "strength" | "run" | "walk" | "ride" | "other"

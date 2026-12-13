@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { copenhagenDay } from "@/lib/calendar"
 import { IdleOverlay } from "@/components/idle-overlay"
 import {
-  copenhagenDay,
   dealPages,
   seedOf,
   slideSource,

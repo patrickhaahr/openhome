@@ -1,8 +1,8 @@
 # Upstream adapter boundaries
 
 Axum talks to several third-party services (ECB, Open Food Facts, DTU Data,
-OPTCG, TMDB, shops, RSS feeds). The adapters share a few rules that keep a
-slow, hostile or chatty upstream from leaking into OpenHome or its logs.
+OPTCG, TMDB and shops). The adapters share a few rules that keep a slow,
+hostile or chatty upstream from leaking into OpenHome or its logs.
 
 - **One bounded read.** Each call is one request with a timeout and a byte cap
   that holds even when `Content-Length` is missing or wrong. It follows no
@@ -11,14 +11,11 @@ slow, hostile or chatty upstream from leaking into OpenHome or its logs.
   DTU Data serves its workbook through a short redirect to its object store, so
   `food_database/import.rs` follows up to five, under a 64 MiB cap that leaves
   headroom over the 6.1 workbook (about 12.6 MB). The wishlist fetcher follows
-  up to three, vetting each hop. The RSS feed fetcher caps the body at 2 MiB.
+  up to three, vetting each hop.
 - **Opaque failures.** Every upstream failure becomes one `Unavailable`
   outcome. Upstream text is logged at most, never returned, so no provider
   message can reach a client or Hermes. Import failures say only that the food
-  database is unavailable. An RSS refresh stores and returns one of
-  `unavailable`, `too_large` or `not_a_feed`, never upstream text, and logs its transport
-  and parse failures as only the feed id and a fixed failure category because a feed URL can carry a token
-  that upstream error text may echo.
+  database is unavailable.
 - **Upstream-specific meaning stays in the adapter.** Open Food Facts v2
   answers an unknown barcode with `status: 0`, usually with a 404, and that
   means not found. The OPTCG catalogue answers an unlisted code with its own
@@ -29,14 +26,12 @@ slow, hostile or chatty upstream from leaking into OpenHome or its logs.
 - **Identify politely, without personal data.** Open Food Facts requests name
   the app, its version and its public repository in the `User-Agent`, and
   carry no email address or other personal contact.
-- **No server-side request forgery.** Feed URLs reject `localhost`,
-  `*.localhost` and `*.local`, because they resolve to the host or the LAN.
-  The wishlist fetcher goes further (ADR 0007, `docs/wishlists.md`): pinning
-  the vetted DNS answers stops DNS rebinding. It sends no cookies, asks for
-  `identity` encoding, and accepts only global unicast addresses, excluding
-  special-use, documentation and 6to4 (`2002::/16`) ranges. No runtime setting
-  bypasses these checks; only test builds map vetted demo hosts to loopback
-  responders.
+- **No server-side request forgery.** The wishlist fetcher (ADR 0007,
+  `docs/wishlists.md`) pins the vetted DNS answers to stop DNS rebinding. It
+  sends no cookies, asks for `identity` encoding, and accepts only global
+  unicast addresses, excluding special-use, documentation and 6to4
+  (`2002::/16`) ranges. No runtime setting bypasses these checks. Only test
+  builds map vetted demo hosts to loopback responders.
 - **Private coordinates stay out of logs.** Raw request errors from the
   weather provider contain the coordinate-bearing URL, so they are not logged.
   A routing response may append elevation to each coordinate, and only

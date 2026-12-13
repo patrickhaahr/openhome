@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::mirror::{Mirror, Window, noop_workout};
+use super::mirror::{Mirror, Window, noop_workout};
 
 pub const SOURCE: &str = "81906e30-187d-4546-8f8a-9949b82d62fa";
 pub const IMPORTED: &str = "my-whoop";

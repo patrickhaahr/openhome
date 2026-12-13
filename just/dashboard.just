@@ -183,8 +183,12 @@ dashboard-install:
 dashboard-add-package package *args:
     bun add {{quote(package)}} {{args}}
 
+[group('dashboard')]
+[working-directory: 'dashboard']
+dashboard-remove-package +packages:
+    bun remove {{packages}}
+
 # Run the dashboard's TanStack Intent CLI (just dashboard-intent list; just dashboard-intent load <package>#<skill>)
-# Calls the package CLI directly: @tanstack/devtools also ships an `intent` bin that shadows it.
 [group('dashboard')]
 [working-directory: 'dashboard']
 [positional-arguments]

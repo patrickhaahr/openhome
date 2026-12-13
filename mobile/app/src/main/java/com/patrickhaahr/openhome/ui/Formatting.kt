@@ -8,7 +8,7 @@ import java.time.format.DateTimeParseException
 
 private val DAY_FORMAT = DateTimeFormatter.ofPattern("EEE, d MMM yyyy")
 private val SHORT_DAY_FORMAT = DateTimeFormatter.ofPattern("d MMM")
-private val MONTH_FORMAT = DateTimeFormatter.ofPattern("MMM")
+private val MONTH_FORMAT = DateTimeFormatter.ofPattern("MMMM yyyy")
 private val WEEKDAY_FORMAT = DateTimeFormatter.ofPattern("EEE")
 private const val DAY_DIGITS = 2
 
@@ -22,8 +22,6 @@ fun formatWeekday(isoDay: String): String = formatted(isoDay, WEEKDAY_FORMAT)
 
 fun dayOfMonth(isoDay: String): String =
     runCatching { LocalDate.parse(isoDay).dayOfMonth.toString().padStart(DAY_DIGITS, '0') }.getOrDefault(isoDay)
-
-fun yearOf(isoDay: String): Int? = runCatching { LocalDate.parse(isoDay).year }.getOrNull()
 
 private fun formatted(isoDay: String, format: DateTimeFormatter): String =
     try {

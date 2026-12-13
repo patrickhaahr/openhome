@@ -1,35 +1,56 @@
 # Mobile design
 
-## Idea
+## Home at dusk
 
-**The hole in a weight plate is the door of the house.** One app for lifting and for the home, in a dark
-house with one lamp: everything is black until it is lit, and only light is yellow.
+A lit cabin sits beside a lake at dusk. Its roof, horizon and low sun form the launcher mark.
+The wider landscape welcomes you at setup and returns above your next Workout. The cabin
+windows and primary actions share a warm apricot. Once you start logging or using a remote,
+the artwork gives way to the controls.
 
-- **The mark** is that plate, end on, with a house-shaped hole.
-- **The Workout screen is the plate**, larger than the phone and hanging off its right edge, with the last
-  Workout's Exercises cast into the rim. Tapping it repeats them. An unfinished Workout turns it dark, and it
-  lights one segment per Set confirmed.
-- **A confirmed Set lights up.** The whole row turns yellow; nothing else on the screen is as bright.
-- **The Backlight is drawn as itself**: a dark TV with the requested light behind it. This is the one place
-  colours other than yellow and gradients are allowed, because the colour is the thing.
+## Screen hierarchy
 
-## Words
+- The two bottom tabs are **Workout** and **Home**. Each keeps its own navigation history.
+  Profile is available from both roots. A back arrow follows the same path as Android Back,
+  including the confirmation for a changed Workout correction.
+- Training leads with one action. Resume an Active Workout, repeat the last Workout or
+  start empty. The History and Library links show the size of the collections on this device.
+- In an Active Workout, show local save status near Finish. Give each Exercise a named
+  shortcut and a confirmed Set count. Keep the current Exercise, previous performance,
+  measures and editable Sets together. A performed Set gets a check and a mint surface.
+  The running rest timer sits above navigation and names its Exercise.
+- Use the same Exercise rows, filters and numeric fields for choosing, logging and correcting.
+  Show units on the field even after typing. Missing values and invalid values need different
+  feedback. Keep destructive decisions explicit.
+- Profile leads with the latest Body Weight. The line shows up to 60 entries in recording
+  sequence, oldest first. The list preserves exact values, dates and per-entry sync actions.
 
-Symbols first. A word stays on screen only when it is data (an Exercise, a date, a Muscle Group) or when
-something went wrong (one line, the rest a tap away). **Every removed word moves to the accessibility name,
-not away**: `Spoken` and key descriptions keep the full sentence, which TalkBack reads and the device tests
-find. Never remove a label without giving its control a description.
+## Visual system
 
-## System
+Use the tokens in `ui/theme/Theme.kt`. The ground is midnight blue `#0D1422`, panels are
+`#192438` and raised controls are `#26344B`. Use apricot `#FFB484` for the main action and
+selection, mint `#83E4C6` for confirmation, lilac `#C0B8FF` for supporting symbols and rose
+`#FF9C9C` for errors or destructive choices. Pair colour with text, shape or an icon.
 
-- **Colour** (`ui/theme/Theme.kt`): ground `#000`; surfaces step up by lightness alone (`Slab`, `Raised`,
-  `Lifted`), with no borders or shadows; `Lamp` `#FFD60A` is the only accent; `Alarm` only for failure.
-- **Type**: Familjen Grotesk with tabular figures, the same face as the Dashboard and the TV. Five sizes, from
-  `Giant` for the one number a screen is about down to `Small` for units.
-- **Symbols** (`ui/design/Glyph.kt`): the app's own set, on one 24-unit grid with one stroke and round ends.
-  One meaning per symbol.
-- **Keys** (`ui/design/Keys.kt`): discs and capsules at least 44 dp; press depth and a haptic tick throughout.
-- **Commands are not states**: a sent command draws on its key (arc while sending, a ring on
-  acknowledgement, a shake and red ring on failure) and nothing ever says on or off.
-- **Motion**: one ease, `cubic-bezier(.2,.7,.1,1)`; screens rise 24 dp; the plate rolls in once. Nothing else
-  moves at rest except a Backlight effect, which is what that effect does.
+Familjen Grotesk uses tabular figures for weights, times and counts. Use the large face for
+a single reading, semibold headings to separate tasks, and regular text for explanations.
+Draw symbols on the 24-unit grid in `ui/design/Glyph.kt` with rounded ends.
+
+Keep 18 dp at the screen edges, 22 dp corners on grouped surfaces and smaller corners on
+their controls. Aim for at least 48 dp per touch target. Group related buttons within thumb
+reach. Use the available width for Set fields and let groups reflow as space decreases or
+text grows. Centre the app within 600 dp on wider displays. Forms must scroll with the keyboard.
+
+## Feedback and accessibility
+
+Keep action names visible wherever a symbol alone would be ambiguous. A shorter visual label
+can carry a longer accessible name that identifies the Exercise, Set or device. Preserve the
+field label inside the editable control, the checked state of Sets and switches, and the
+selected tab. Give errors a readable summary with access to the full message.
+
+Show local persistence and sync separately. A saved Workout can still be waiting for Wi-Fi
+or need attention. Keep the retry or correction link with the relevant message.
+
+Lights, TV and Speaker send commands without reporting live state. A sending arc, a ring
+on acknowledgement and a shake on failure belong to the key that was pressed. Show the
+outcome in words. The Backlight preview depicts the intended selection. Keep the server
+acknowledgement, last observation, its freshness and automatic control status separate.

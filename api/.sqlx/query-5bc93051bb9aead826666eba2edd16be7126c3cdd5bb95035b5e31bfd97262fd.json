@@ -1,0 +1,56 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT we.id AS \"id!\", we.workout_id, we.order_index, we.notes,\n               e.id AS \"exercise_id!\", e.name, e.category\n        FROM workout_exercises we\n        JOIN exercises e ON e.id = we.exercise_id\n        WHERE we.workout_id IN (SELECT value FROM json_each($1))\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "workout_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "order_index",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "notes",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "exercise_id!",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "name",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "category",
+        "ordinal": 6,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "5bc93051bb9aead826666eba2edd16be7126c3cdd5bb95035b5e31bfd97262fd"
+}

@@ -50,8 +50,7 @@ pub async fn exercise_history(
         name
     )
     .fetch_all(db)
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
     let exercise = match matches.as_slice() {
         [] => {
             return Err(AppError::NotFound(format!(
@@ -101,8 +100,7 @@ pub async fn exercise_history(
         limit
     )
     .fetch_all(db)
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
     if rows.len() > MAX_HISTORY_ROWS {
         return Err(AppError::Unprocessable(format!(
             "Exercise history has more than {MAX_HISTORY_ROWS} Set rows; refusing to return a truncated result"

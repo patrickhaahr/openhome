@@ -1,5 +1,5 @@
-use crate::mirror::{Mirror, Window};
-use crate::send_request::send_request;
+use super::mirror::{Mirror, Window};
+use crate::common::send_request;
 use axum::http::StatusCode;
 use chrono::{Duration, Utc};
 use openhome_api::services::training::calendar::{CalendarDay, iso};
@@ -11,33 +11,24 @@ const IMPORTED: &str = "my-whoop";
 const COMPUTED: &str = "my-whoop-noop";
 
 fn daily(day: &str, total: f64) -> Value {
-    json!({
-        "type": "record", "key": {"day": day}, "data": {
-            "totalSleepMin": total, "efficiency": 0.8, "deepMin": 60.0,
-            "remMin": null, "lightMin": null, "disturbances": null,
-            "restingHr": null, "avgHrv": null, "recovery": null,
-            "strain": null, "exerciseCount": null, "spo2Pct": null,
-            "skinTempDevC": null, "respRateBpm": null, "steps": null,
-            "activeKcalEst": null, "spo2Red": null, "spo2Ir": null
-        }
-    })
+    super::recovery_support::daily(
+        day,
+        json!({"totalSleepMin":total, "efficiency":0.8, "deepMin":60.0}),
+    )
 }
 
 fn sleep(start_ts: i64, end_ts: i64, edited: bool) -> Value {
     let stages =
         edited.then(|| json!([{"start":start_ts,"end":end_ts,"stage":"light"}]).to_string());
-    json!({
-        "type": "record", "key": {"startTs": start_ts}, "data": {
-            "endTs": end_ts, "efficiency": null, "restingHr": null,
-            "avgHrv": null, "stagesJSON": stages, "userEdited": edited,
-            "startTsAdjusted": null, "motionJSON": null,
-            "sleepStateJSON": null, "stagingSparse": null
-        }
-    })
+    super::recovery_support::sleep(
+        start_ts,
+        end_ts,
+        json!({"stagesJSON":stages,"userEdited":edited}),
+    )
 }
 
 async fn recent(mirror: &Mirror, count: &str, key: Option<&str>) -> (StatusCode, Value) {
-    let app = crate::mirror::test_app_with_noop_db(mirror.db.clone()).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db.clone()).await;
     send_request(app, &format!("/api/training/sleep/recent/{count}"), key).await
 }
 
@@ -200,7 +191,7 @@ async fn journal_changes_do_not_affect_recent_sleep_or_training_context() {
             &accepted,
         )
         .await;
-    let app = crate::mirror::test_app_with_noop_db(mirror.db.clone()).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db.clone()).await;
     let paths = [
         "/api/training/sleep/recent/1".to_owned(),
         format!("/api/training/context/{today}/{today}"),

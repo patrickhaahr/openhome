@@ -29,7 +29,7 @@ comment-list *paths:
 # Remove API, MCP and CLI Rust build artifacts (next build recompiles)
 [group('build')]
 clean:
-    rm -rf api/target mcp/target cli/target
+    rm -rf target api/target mcp/target cli/target
     @echo "Rust targets wiped; rebuild will take a while."
 
 # Show this help grouped by area

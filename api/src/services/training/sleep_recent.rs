@@ -1,4 +1,3 @@
-use chrono::Utc;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
@@ -24,10 +23,14 @@ pub struct SleepNight {
 }
 
 pub async fn recent_sleep_nights(pool: &SqlitePool, count: u8) -> Result<RecentSleepNights> {
-    let mut day = CalendarDay::of(Utc::now());
+    let mut day = CalendarDay::today();
+    let from = day
+        .checked_sub_days(u64::from(count.saturating_sub(1)))
+        .expect("recent days are representable");
+    let mut history = recovery::Nights::load(pool, from, day).await?;
     let mut nights = Vec::with_capacity(count as usize);
     for _ in 0..count {
-        let night = recovery::night(pool, day).await?;
+        let night = history.take(day)?;
         nights.push(SleepNight {
             wake_day: day.to_string(),
             wake_day_start: calendar::iso(day.start()),

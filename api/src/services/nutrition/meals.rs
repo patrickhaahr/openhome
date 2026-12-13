@@ -1,7 +1,7 @@
 use crate::services::nutrition::food_database::FoodError;
 use crate::services::nutrition::meal_logs::{Item, PortionProduct};
 use crate::services::nutrition::supplements::{DoseRequest, DoseSummary, SupplementError};
-use crate::services::patch::Patch;
+use crate::services::request::Patch;
 use serde::{Deserialize, Serialize};
 
 mod read;
@@ -15,7 +15,6 @@ use validate::{CheckedItem, check, check_doses, check_items, doses, items, norma
 pub use write::{delete_meal, save_meal, update_meal};
 
 pub const MAX_NAME_CHARS: usize = 100;
-const MAX_REQUEST_ID_CHARS: usize = 128;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MealError {
@@ -128,17 +127,4 @@ impl UniqueName {
 
 fn validation(message: String) -> MealError {
     MealError::Validation(message)
-}
-
-fn request_id(value: &str) -> Result<String> {
-    let value = value.trim();
-    if value.is_empty()
-        || value.chars().count() > MAX_REQUEST_ID_CHARS
-        || value.chars().any(char::is_control)
-    {
-        return Err(validation(format!(
-            "request_id must contain 1-{MAX_REQUEST_ID_CHARS} characters without control characters"
-        )));
-    }
-    Ok(value.to_owned())
 }

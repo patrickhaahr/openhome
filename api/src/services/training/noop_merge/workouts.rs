@@ -30,12 +30,19 @@ impl WorkoutOrigin {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+impl From<String> for WorkoutOrigin {
+    fn from(source: String) -> Self {
+        Self::classify(&source)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct WorkoutRow {
     pub device_id: String,
     pub start_ts: i64,
     pub end_ts: i64,
     pub sport: String,
+    #[sqlx(try_from = "String")]
     pub origin: WorkoutOrigin,
     pub duration_s: Option<f64>,
     pub energy_kcal: Option<f64>,
@@ -103,7 +110,7 @@ pub fn merge_workouts(rows: Vec<WorkoutRow>) -> Vec<WorkoutRow> {
             continue;
         }
         for kept_row in &mut kept {
-            if kept_row.sport_key() == row.sport_key() && kept_row.mostly_overlaps(&row) {
+            if kept_row.mostly_overlaps(&row) && kept_row.sport_key() == row.sport_key() {
                 if preferred(&row, kept_row) {
                     *kept_row = row;
                 }

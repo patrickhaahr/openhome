@@ -1,4 +1,4 @@
-{ pkgs, lib, config, inputs, ... }:
+{ pkgs, lib, ... }:
 
 {
   # https://devenv.sh/languages/
@@ -19,9 +19,8 @@
     cmake
     yasm
 
-    # Expo / React Native
     bun
-    watchman
+    nodejs
 
     # Firmware / PlatformIO (`pio`)
     platformio
@@ -41,18 +40,14 @@
   ];
 
   # https://devenv.sh/integrations/android/
-  # Versions match React Native 0.86: compileSdk/targetSdk 36, NDK 27.1
+  languages.java.jdk.package = pkgs.jdk17;
   android = {
     enable = true;
-    reactNative.enable = true;
     platforms.version = [ "36" ];
-    # safe-area-context uses AGP's default Build Tools 35 alongside Expo's 36.
-    buildTools.version = [ "35.0.0" "36.0.0" ];
-    ndk = {
-      enable = true;
-      version = [ "27.1.12297006" ];
-    };
-    # Flip this on when you want a headless emulator (large download)
+    buildTools.version = [ "36.0.0" ];
+    ndk.enable = false;
+    cmake.version = [ ];
+    extras = [ ];
     emulator.enable = true;
   };
 

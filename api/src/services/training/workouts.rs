@@ -1,14 +1,14 @@
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::SqlitePool;
+use std::collections::BTreeMap;
 
 use crate::error::{AppError, Result};
 
 use super::calendar::{self, CalendarDay, TIME_ZONE_NAME};
 use super::noop_merge::{self, WorkoutOrigin, WorkoutRow};
 use super::noop_source::{
-    self, COMPUTED_DEVICE_ID, Coverage, DaySync, IMPORTED_DEVICE_ID, Installation, NoopSync, Rows,
-    Stream,
+    self, COMPUTED_DEVICE_ID, Coverage, DaySync, IMPORTED_DEVICE_ID, Installation, NoopSync,
+    Stream, SyncRange,
 };
 
 pub const MAX_LOGGED_ROWS: usize = 500;
@@ -82,26 +82,14 @@ pub async fn workouts_on_day(
     day: CalendarDay,
 ) -> Result<WorkoutsOnDay> {
     let workouts = logged_workouts(db, day).await?;
-    let (noop_workouts, noop) = match noop_source::active_installation(noop_db).await? {
-        None => (
-            Vec::new(),
-            NoopSync::unsynced(WorkoutCoverage {
-                workouts: Coverage::Unknown,
-            }),
-        ),
-        Some(installation) => {
-            let last_push_at =
-                noop_source::last_push_at(noop_db, &installation, &WORKOUT_STREAMS).await?;
-            let day_sync = day_sync(noop_db, &installation, last_push_at, day).await?;
-            let noop_workouts =
-                noop_merge::merge_workouts(noop_workout_rows(noop_db, &installation, day).await?)
-                    .iter()
-                    .map(noop_workout)
-                    .collect::<Result<_>>()?;
-            let sync = NoopSync::synced(installation, last_push_at, day_sync);
-            (noop_workouts, sync)
-        }
-    };
+    let installation = noop_source::active_installation(noop_db).await?;
+    let sync = SyncRange::load(noop_db, installation.as_ref(), &WORKOUT_STREAMS, day, day).await?;
+    let mut rows = noop_workout_rows(noop_db, installation.as_ref(), day, day).await?;
+    let noop_workouts = noop_merge::merge_workouts(rows.remove(&day).unwrap_or_default())
+        .iter()
+        .map(noop_workout)
+        .collect::<Result<_>>()?;
+    let noop = workout_sync(installation.as_ref(), &sync, day);
     Ok(WorkoutsOnDay {
         day: day.to_string(),
         time_zone: TIME_ZONE_NAME,
@@ -113,19 +101,23 @@ pub async fn workouts_on_day(
     })
 }
 
-pub(super) async fn day_sync(
-    pool: &SqlitePool,
-    installation: &Installation,
-    last_push_at: Option<DateTime<Utc>>,
+pub(super) fn workout_sync(
+    installation: Option<&Installation>,
+    sync: &SyncRange,
     day: CalendarDay,
-) -> Result<DaySync<WorkoutCoverage>> {
-    let rows = [Rows::Workouts(day)];
-    Ok(DaySync {
-        freshness: noop_source::freshness(pool, installation, last_push_at, day, &rows).await?,
-        coverage: WorkoutCoverage {
-            workouts: noop_source::coverage(pool, installation, rows[0], None).await?,
-        },
-    })
+) -> NoopSync<WorkoutCoverage> {
+    NoopSync::new(installation, sync.last_push_at, day_sync(sync, day))
+}
+
+pub(super) fn day_sync(sync: &SyncRange, day: CalendarDay) -> DaySync<WorkoutCoverage> {
+    let DaySync {
+        freshness,
+        coverage,
+    } = sync.day(day);
+    DaySync {
+        freshness,
+        coverage: WorkoutCoverage { workouts: coverage },
+    }
 }
 
 async fn logged_workouts(db: &SqlitePool, day: CalendarDay) -> Result<Vec<LoggedWorkout>> {
@@ -160,8 +152,7 @@ async fn logged_workouts(db: &SqlitePool, day: CalendarDay) -> Result<Vec<Logged
         limit
     )
     .fetch_all(db)
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
     if rows.len() > MAX_LOGGED_ROWS {
         return Err(AppError::Unprocessable(format!(
             "The Workouts logged on {day} have more than {MAX_LOGGED_ROWS} Set rows; refusing to \
@@ -224,29 +215,16 @@ async fn logged_workouts(db: &SqlitePool, day: CalendarDay) -> Result<Vec<Logged
 
 pub(super) async fn noop_workout_rows(
     pool: &SqlitePool,
-    installation: &Installation,
-    day: CalendarDay,
-) -> Result<Vec<WorkoutRow>> {
-    #[derive(sqlx::FromRow)]
-    struct Record {
-        device_id: String,
-        start_ts: i64,
-        end_ts: i64,
-        sport: String,
-        source: String,
-        duration_s: Option<f64>,
-        energy_kcal: Option<f64>,
-        avg_hr: Option<f64>,
-        max_hr: Option<f64>,
-        strain: Option<f64>,
-        distance_m: Option<f64>,
-        steps: Option<i64>,
-        notes: Option<String>,
-        has_zones: bool,
-    }
-
-    let records: Vec<Record> = sqlx::query_as(
-        "SELECT device_id, start_ts, end_ts, sport, source, duration_s, energy_kcal, avg_hr, \
+    installation: Option<&Installation>,
+    from: CalendarDay,
+    to: CalendarDay,
+) -> Result<BTreeMap<CalendarDay, Vec<WorkoutRow>>> {
+    let mut days: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let Some(installation) = installation else {
+        return Ok(days);
+    };
+    let records: Vec<WorkoutRow> = sqlx::query_as(
+        "SELECT device_id, start_ts, end_ts, sport, source AS origin, duration_s, energy_kcal, avg_hr, \
                 max_hr, strain, distance_m, steps, notes, \
                 COALESCE(zones_json, '') != '' AS has_zones \
          FROM workout \
@@ -255,44 +233,27 @@ pub(super) async fn noop_workout_rows(
                   device_id, start_ts, sport LIMIT ?",
     )
     .bind(&installation.source_id)
-    .bind(day.start().timestamp())
-    .bind(day.end().timestamp())
+    .bind(from.start().timestamp())
+    .bind(to.end().timestamp())
     .bind(IMPORTED_DEVICE_ID)
     .bind(COMPUTED_DEVICE_ID)
-    .bind(MAX_NOOP_WORKOUTS as i64 + 1)
+    .bind((from.days_until(to) + 1) * MAX_NOOP_WORKOUTS as i64 + 1)
     .fetch_all(pool)
-    .await
-    .map_err(anyhow::Error::from)?;
-    if records.len() > MAX_NOOP_WORKOUTS {
-        return Err(AppError::Unprocessable(format!(
-            "More than {MAX_NOOP_WORKOUTS} NOOP workouts start on {day}; refusing to return a \
-             truncated day"
-        )));
+    .await?;
+    for record in records {
+        let day = CalendarDay::from_timestamp(record.start_ts)?;
+        let rows = days.entry(day).or_default();
+        if rows.len() == MAX_NOOP_WORKOUTS {
+            return Err(AppError::Unprocessable(format!(
+                "More than {MAX_NOOP_WORKOUTS} NOOP workouts start on {day}; refusing to return a \
+                 truncated day"
+            )));
+        }
+        calendar::from_unix(record.end_ts)
+            .ok_or_else(|| anyhow::anyhow!("NOOP timestamp {} is out of range", record.end_ts))?;
+        rows.push(record);
     }
-    records
-        .into_iter()
-        .map(|record| {
-            calendar::from_unix(record.end_ts).ok_or_else(|| {
-                anyhow::anyhow!("NOOP timestamp {} is out of range", record.end_ts)
-            })?;
-            Ok(WorkoutRow {
-                device_id: record.device_id,
-                start_ts: record.start_ts,
-                end_ts: record.end_ts,
-                origin: WorkoutOrigin::classify(&record.source),
-                sport: record.sport,
-                duration_s: record.duration_s,
-                energy_kcal: record.energy_kcal,
-                avg_hr: record.avg_hr,
-                max_hr: record.max_hr,
-                strain: record.strain,
-                distance_m: record.distance_m,
-                steps: record.steps,
-                notes: record.notes,
-                has_zones: record.has_zones,
-            })
-        })
-        .collect()
+    Ok(days)
 }
 
 fn noop_workout(row: &WorkoutRow) -> Result<NoopWorkout> {

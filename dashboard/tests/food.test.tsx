@@ -3,9 +3,9 @@
 import { act } from "react"
 import { expect, test } from "vitest"
 import { z } from "zod"
-import { mealTime, shiftDay, type DoseUnit } from "@/lib/nutrition"
+import { copenhagenDay, shiftDay } from "@/lib/calendar"
+import { mealTime, type DoseUnit } from "@/lib/nutrition"
 import { readNutritionDay } from "@/lib/nutrition.server"
-import { trainingDayOn } from "@/lib/workout"
 import {
   addedSupplements,
   apiKey,
@@ -38,7 +38,7 @@ test("opens on today with the day's Meal Logs in time order, totals, all nutrien
   })
 
   const today = await readNutritionDay({})
-  expect(today.day).toBe(trainingDayOn(new Date()))
+  expect(today.day).toBe(copenhagenDay(new Date()))
   const data = await readNutritionDay({ day: earlier.day })
   expect(data.state).toBe("available")
   await render(data)

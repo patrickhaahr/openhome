@@ -2,7 +2,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use super::{patch::Patch, tmdb::TmdbService, wishlist::HouseholdUser};
+use super::{
+    request::{Patch, calendar_date, parse_request_id, text},
+    tmdb::TmdbService,
+    wishlist::HouseholdUser,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WatchlistError {
@@ -106,16 +110,6 @@ impl AdditionReceipt {
     }
 }
 
-fn text(value: &str, field: &str, max: usize) -> Result<String> {
-    let value = value.trim();
-    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
-        return Err(WatchlistError::Validation(format!(
-            "{field} must contain 1-{max} characters without control characters"
-        )));
-    }
-    Ok(value.to_owned())
-}
-
 pub async fn entries(db: &SqlitePool, filter: EntriesFilter) -> Result<Vec<WatchlistEntry>> {
     Ok(sqlx::query_as!(WatchlistEntry,
         "SELECT id, owner_id, kind AS \"kind: MediaKind\", title, status AS \"status: WatchStatus\", date_added, completion_date, tmdb_id, overview, poster_path, release_date FROM watchlist_entries WHERE (? IS NULL OR owner_id = ?) AND (? IS NULL OR status = ?) ORDER BY date_added DESC, id", filter.owner_id, filter.owner_id, filter.status, filter.status)
@@ -140,8 +134,9 @@ pub async fn add_entry(
     mut request: AddEntry,
     provider: Option<&TmdbService>,
 ) -> Result<Addition> {
-    request.title = text(&request.title, "title", 500)?;
-    request.request_id = text(&request.request_id, "request_id", 128)?;
+    request.title = text(&request.title, "title", 500).map_err(WatchlistError::Validation)?;
+    request.request_id =
+        parse_request_id(&request.request_id).map_err(WatchlistError::Validation)?;
     if let Some(receipt) = previous(db, &request.request_id).await? {
         return receipt.replay(db, &request).await;
     }
@@ -255,25 +250,6 @@ fn today() -> String {
         .to_string()
 }
 
-fn calendar_date(value: String, field: &str) -> Result<String> {
-    if value.len() != 10
-        || value.starts_with("0000")
-        || chrono::NaiveDate::parse_from_str(&value, "%Y-%m-%d").is_err()
-        || !value.bytes().enumerate().all(|(i, c)| {
-            if i == 4 || i == 7 {
-                c == b'-'
-            } else {
-                c.is_ascii_digit()
-            }
-        })
-    {
-        return Err(WatchlistError::Validation(format!(
-            "{field} must be a real calendar date in YYYY-MM-DD (years 0001-9999)"
-        )));
-    }
-    Ok(value)
-}
-
 pub async fn edit_entry(
     db: &SqlitePool,
     owner_id: &str,
@@ -281,28 +257,24 @@ pub async fn edit_entry(
     request: EditEntry,
 ) -> Result<WatchlistEntry> {
     let current = entry(db, owner_id, id).await?;
-    let status = match request.status {
-        Patch::Missing => current.status,
-        Patch::Value(Some(value)) => value,
-        Patch::Value(None) => {
-            return Err(WatchlistError::Validation("status cannot be null".into()));
-        }
-    };
-    let date_added = match request.date_added {
-        Patch::Missing => current.date_added.clone(),
-        Patch::Value(Some(value)) => calendar_date(value, "date_added")?,
-        Patch::Value(None) => {
-            return Err(WatchlistError::Validation(
-                "date_added cannot be null".into(),
-            ));
-        }
-    };
+    let status = request
+        .status
+        .non_null("status", WatchlistError::Validation)?
+        .unwrap_or(current.status);
+    let date_added = request
+        .date_added
+        .non_null("date_added", WatchlistError::Validation)?;
+    if let Some(value) = &date_added {
+        calendar_date(value, "date_added").map_err(WatchlistError::Validation)?;
+    }
+    let date_added = date_added.as_ref().unwrap_or(&current.date_added);
     let completion_date = match (status, request.completion_date) {
         (WatchStatus::Completed, Patch::Missing) => {
             Some(current.completion_date.clone().unwrap_or_else(today))
         }
         (WatchStatus::Completed, Patch::Value(Some(value))) => {
-            Some(calendar_date(value, "completion_date")?)
+            calendar_date(&value, "completion_date").map_err(WatchlistError::Validation)?;
+            Some(value)
         }
         (WatchStatus::Completed, Patch::Value(None)) => {
             return Err(WatchlistError::Validation(
@@ -318,7 +290,7 @@ pub async fn edit_entry(
     };
     if completion_date
         .as_ref()
-        .is_some_and(|completed| completed < &date_added)
+        .is_some_and(|completed| completed < date_added)
     {
         return Err(WatchlistError::Validation(
             "completion_date cannot precede date_added; correct the dates together".into(),

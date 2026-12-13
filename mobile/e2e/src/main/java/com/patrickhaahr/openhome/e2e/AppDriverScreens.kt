@@ -74,10 +74,16 @@ fun AppDriver.assertBottomTabs(vararg expected: String, selected: String) {
         }
     tabs.forEach { assertTrue("Tabs belong along the bottom", it.visibleBounds.top > device.displayHeight * 8 / 10) }
     assertEquals(expected.toList(), tabs.sortedBy { it.visibleBounds.left }.map { it.contentDescription })
-    assertTrue(
-        "Expected $selected to become the selected tab",
-        device.wait(Until.hasObject(By.selected(true).desc(selected)), TIMEOUT_MS),
-    )
+    expected.forEach { name ->
+        assertTrue(
+            "Expected $name to be ${if (name == selected) "selected" else "unselected"}",
+            awaitUntil(TIMEOUT_MS) {
+                val label = device.findObject(By.pkg(APP_PACKAGE).desc(name))
+                val control = label?.parent
+                control != null && control.isSelected == (name == selected)
+            },
+        )
+    }
 }
 
 fun AppDriver.assertNoBottomTabs() {

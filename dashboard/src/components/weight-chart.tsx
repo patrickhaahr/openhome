@@ -1,21 +1,7 @@
 import { useEffect, useRef, useState } from "react"
+import { shortDate, shortMonth } from "@/lib/calendar"
+import { fixedDecimal } from "@/lib/number-format"
 import type { BodyWeight } from "@/lib/body-profile"
-
-const kilograms = new Intl.NumberFormat("en-GB", {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
-})
-
-const shortDate = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  day: "numeric",
-  month: "short",
-})
-
-const monthName = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  month: "short",
-})
 
 const defaultWidth = 840
 
@@ -148,7 +134,7 @@ export function WeightChart({
   cursor.setUTCMonth(cursor.getUTCMonth() + 1)
 
   while (cursor.getTime() <= last) {
-    months.push({ at: cursor.getTime(), label: monthName.format(cursor) })
+    months.push({ at: cursor.getTime(), label: shortMonth.format(cursor) })
     cursor.setUTCMonth(cursor.getUTCMonth() + 1)
   }
 
@@ -204,7 +190,7 @@ export function WeightChart({
             x={width - 16}
             y={y(kg) - 8}
           >
-            {kilograms.format(kg)}
+            {fixedDecimal.format(kg)}
           </text>
         ))}
         {months.map((month) => (
@@ -251,7 +237,7 @@ export function WeightChart({
               y={lightest.y + 24}
               textAnchor="middle"
             >
-              {kilograms.format(lightest.entry.weight_kg)}
+              {fixedDecimal.format(lightest.entry.weight_kg)}
             </text>
           </g>
         ) : null}
@@ -281,7 +267,7 @@ export function WeightChart({
         {shown === undefined ? null : (
           <>
             <strong className="text-figure-sm font-semibold tracking-workout-figure">
-              {kilograms.format(shown.entry.weight_kg)}
+              {fixedDecimal.format(shown.entry.weight_kg)}
             </strong>
             <span className="text-muted-ink">
               {shortDate.format(new Date(time(shown.entry.date)))}

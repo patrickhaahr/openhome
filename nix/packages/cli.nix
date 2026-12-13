@@ -7,8 +7,15 @@
 rustPlatform.buildRustPackage {
   pname = "openhome";
   inherit ((lib.importTOML ../../cli/Cargo.toml).package) version;
-  src = ../../cli;
-  cargoHash = "sha256-K1dwtDDPgax+txLfOIl1i1wQQ6aIuw9s/Dam0NjN7kI=";
+  src = lib.fileset.toSource {
+    root = ../../cli;
+    fileset = lib.fileset.unions [
+      ../../cli/Cargo.toml
+      ../../cli/Cargo.lock
+      ../../cli/src
+    ];
+  };
+  cargoLock.lockFile = ../../cli/Cargo.lock;
   nativeBuildInputs = [ pkg-config ];
   buildInputs = [ aws-lc ];
   doCheck = false;

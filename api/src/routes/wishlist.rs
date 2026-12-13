@@ -5,11 +5,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, patch},
 };
-use serde_json::json;
 
 use crate::{
     AppState,
-    error::AppError,
+    error::{AppError, destination_required},
+    routes::creation_response,
     services::wishlist::{self, AddItem, CreateHouseholdUser, CreateWishlist, WishlistError},
     services::wishlist_metadata::{FetchError, MetadataPreview, MetadataRequest, MetadataService},
 };
@@ -171,19 +171,19 @@ impl IntoResponse for WishlistError {
             Self::Validation(message) => AppError::Validation(message).into_response(),
             Self::NotFound(message) => AppError::NotFound(message).into_response(),
             Self::Conflict(message) => AppError::Conflict(message).into_response(),
-            Self::DestinationRequired { choices } => (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "Choose a Wishlist, or create a named list for the intended Household User first",
-                    "status": 409,
-                    "code": "wishlist_destination_required",
-                    "question": "Which household owner's wishlist should receive this item?",
-                    "choices": choices,
-                })),
-            ).into_response(),
-            Self::Database(sqlx::Error::Database(error)) if error.is_unique_violation() =>
-                AppError::Conflict("This name already exists for the household or list owner".into()).into_response(),
-            Self::Database(error) => AppError::Internal(error.into()).into_response(),
+            Self::DestinationRequired { choices } => destination_required(
+                "wishlist_destination_required",
+                "Choose a Wishlist, or create a named list for the intended Household User first",
+                "Which household owner's wishlist should receive this item?",
+                choices,
+            ),
+            Self::Database(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                AppError::Conflict(
+                    "This name already exists for the household or list owner".into(),
+                )
+                .into_response()
+            }
+            Self::Database(error) => AppError::from(error).into_response(),
         }
     }
 }
@@ -233,10 +233,5 @@ async fn add_item(
     Json(request): Json<AddItem>,
 ) -> Result<(StatusCode, Json<wishlist::Addition>), WishlistError> {
     let result = wishlist::add_item(&state.db, request, default_list.as_deref()).await?;
-    let status = if result.replayed {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
-    };
-    Ok((status, Json(result)))
+    Ok(creation_response(result.replayed, result))
 }

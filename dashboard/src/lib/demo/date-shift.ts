@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { shiftDay } from "../training"
+import { shiftDay } from "../calendar"
 
 export const json = z.json()
 
@@ -8,8 +8,6 @@ export type Json = z.infer<typeof json>
 const text = z.string()
 
 const zone = "Europe/Copenhagen"
-
-const unshiftedKeys: ReadonlySet<string> = new Set(["birth_date"])
 
 const dayText = /^\d{4}-\d{2}-\d{2}$/
 
@@ -108,10 +106,12 @@ export function mapJson(
 }
 
 export function shiftJson(body: Json, days: number): Json {
+  if (days === 0) return body
+
   return mapJson(body, (key, value) => {
     const found = text.safeParse(value)
 
-    return found.success && !unshiftedKeys.has(key)
+    return found.success && key !== "birth_date"
       ? shiftText(found.data, days)
       : value
   })

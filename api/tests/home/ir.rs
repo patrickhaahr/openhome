@@ -1,0 +1,208 @@
+use crate::common::{send_request, send_request_with_method};
+use axum::Router;
+use http::StatusCode;
+use openhome_api::{auth, routes, services::ir::IrService};
+use serde_json::json;
+use wiremock::matchers::{body_string, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn app(host: Option<&str>) -> Router {
+    let service = host.map(|url| IrService::new(url).unwrap());
+    auth::protect(routes::ir::router(service), "test-api-key")
+}
+
+#[tokio::test]
+async fn test_status_endpoint_returns_503_when_service_not_configured() {
+    let app = app(None);
+
+    let (status, body) = send_request(app, "/api/ir", Some("test-api-key")).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "IR service is not configured");
+}
+
+#[tokio::test]
+async fn test_send_endpoint_returns_400_when_command_missing() {
+    let app = app(None);
+
+    let (status, body) = send_request_with_method(
+        app,
+        "/api/ir/edifier",
+        http::Method::POST,
+        Some(json!({})),
+        Some("test-api-key"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "command is required");
+}
+
+#[tokio::test]
+async fn test_status_endpoint_returns_device_status() {
+    let mock_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/remotes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "remotes": {
+                "edifier": ["bluetooth", "optical", "mute", "volume-up", "volume-down", "power"],
+                "lgtv": ["power", "home", "hdmi-1"]
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+
+    let app = app(Some(&mock_server.uri()));
+
+    let (status, body) = send_request(app, "/api/ir", Some("test-api-key")).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["message"], "IR remote ready");
+    assert_eq!(
+        body["remotes"],
+        json!({
+            "edifier": ["bluetooth", "optical", "mute", "volume-up", "volume-down", "power"],
+            "lgtv": ["power", "home", "hdmi-1"]
+        })
+    );
+}
+
+#[tokio::test]
+async fn test_status_endpoint_returns_503_when_device_is_unavailable() {
+    let mock_server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/remotes"))
+        .respond_with(
+            ResponseTemplate::new(503).set_body_json(json!({ "error": "IR bridge offline" })),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let app = app(Some(&mock_server.uri()));
+
+    let (status, body) = send_request(app, "/api/ir", Some("test-api-key")).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "IR bridge offline");
+}
+
+#[tokio::test]
+async fn test_send_endpoint_proxies_command_to_device() {
+    let mock_server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/remotes/edifier"))
+        .and(body_string("command=mute"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "message": "Sent command: mute" })),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let app = app(Some(&mock_server.uri()));
+
+    let (status, body) = send_request_with_method(
+        app,
+        "/api/ir/edifier",
+        http::Method::POST,
+        Some(json!({ "command": "mute" })),
+        Some("test-api-key"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["message"], "Sent command: mute");
+}
+
+#[tokio::test]
+async fn test_lgtv_send_endpoint_proxies_command_to_remote_resource() {
+    let mock_server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/remotes/lgtv"))
+        .and(body_string("command=hdmi-1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "message": "Sent command: hdmi-1" })),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let app = app(Some(&mock_server.uri()));
+
+    let (status, body) = send_request_with_method(
+        app,
+        "/api/ir/lgtv",
+        http::Method::POST,
+        Some(json!({ "command": "hdmi-1" })),
+        Some("test-api-key"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["message"], "Sent command: hdmi-1");
+}
+
+#[tokio::test]
+async fn test_send_endpoint_rejects_get_requests() {
+    let mock_server = MockServer::start().await;
+    let app = app(Some(&mock_server.uri()));
+
+    let (status, _) =
+        send_request(app, "/api/ir/edifier?command=power", Some("test-api-key")).await;
+
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn test_send_endpoint_returns_404_for_unknown_command() {
+    let mock_server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/remotes/edifier"))
+        .and(body_string("command=party"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({ "error": "Unknown command" })),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let app = app(Some(&mock_server.uri()));
+
+    let (status, body) = send_request_with_method(
+        app,
+        "/api/ir/edifier",
+        http::Method::POST,
+        Some(json!({ "command": "party" })),
+        Some("test-api-key"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "Unknown command");
+}
+
+#[tokio::test]
+async fn bridge_validation_failures_reach_the_caller() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/remotes/edifier"))
+        .and(body_string("command=invalid"))
+        .respond_with(
+            ResponseTemplate::new(400).set_body_json(json!({"error":"Unsupported command"})),
+        )
+        .mount(&server)
+        .await;
+
+    let (status, body) = send_request_with_method(
+        app(Some(&format!("{}/", server.uri()))),
+        "/api/ir/edifier",
+        http::Method::POST,
+        Some(json!({"command":"invalid"})),
+        Some("test-api-key"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Unsupported command");
+}

@@ -36,12 +36,11 @@ route.
   added later cannot make an earlier receipt mismatch its own retry. A Meal
   Log made by Meal name stores the lowercased name and overrides, so a retry
   replays after the Meal is edited.
-- **PATCH distinguishes null.** PATCH bodies must tell an absent field from an
-  explicit null. serde reports a present null through `visit_none`, and an
-  absent field never reaches the deserializer. Fitness routes therefore use the
-  `double_option` deserializer (`routes/fitness.rs`), and nutrition uses
-  `Patch<T>` (`services/patch.rs`), which defaults to `Missing`. Both map absent
-  to keep, null to clear and a value to set.
+- **PATCH distinguishes null.** An absent field in `Patch<T>` keeps the stored
+  value. An explicit null clears a nullable field and fails validation for a
+  required field. Fitness, Nutrition and household services share these rules
+  in `services/request.rs`. The same module checks request IDs before a write
+  or replay.
 - **Text dates sort.** Dates are stored as zero-padded `YYYY-MM-DD`, even though
   chrono parses unpadded fields. `CalendarDay::parse` rejects any other
   spelling, and fitness dates are re-formatted into the padded form before they

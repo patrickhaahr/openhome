@@ -1,6 +1,7 @@
 package com.patrickhaahr.openhome.e2e
 
 import java.time.LocalDate
+import org.junit.Assert.assertEquals
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -54,6 +55,7 @@ class SetupFlowTest {
                 ),
             )
         app.completeSetup(api)
+        assertEquals(listOf("/api/health", "/api/fitness/snapshot"), api.setupReads())
         app.assertVisible("620 Workouts on this device")
         app.assertVisible("2 Exercises in your Library")
 
@@ -86,34 +88,46 @@ class SetupFlowTest {
 
     @Test
     fun failedDownloadSavesNothingAndRetrySucceeds() {
-        val workouts = manyWorkouts(count = 30)
+        val workouts = manyWorkouts(count = 101)
         val api = serve(FakeAxum(mapOf(1L to "Pull-Up", 2L to "Planche Hold"), workouts))
-        api.failWorkoutDetailsAfter(successes = 10)
+        api.failSnapshots()
 
         app.submitSetup(api.baseUrl, API_KEY)
         app.assertTextContaining("Download stopped, so nothing was saved.")
         app.assertAbsent("Last Workout")
 
+        api.healthy()
+        val weight = FixtureBodyWeight(1L, "2024-01-01", 80.0)
+        val duplicate = FixtureBodyWeight(2L, "2024-01-01", 81.0)
+        api.bodyWeight.addAll(listOf(weight, duplicate))
         app.submitSetup(api.baseUrl, API_KEY)
-        app.assertTextContaining("Download stopped, so nothing was saved.")
+        app.assertVisible("Couldn't save your data on this device. Nothing was saved. Try again.")
         app.assertAbsent("Last Workout")
 
         app.relaunch()
         app.assertOnSetup()
         app.assertTextContaining("The last download didn't finish")
 
-        api.healthy()
+        api.bodyWeight.remove(duplicate)
         app.completeSetup(api)
-        app.assertVisible("30 Workouts on this device")
+        assertEquals(List(3) { listOf("/api/health", "/api/fitness/snapshot") }.flatten(), api.setupReads())
+        app.assertVisible("101 Workouts on this device")
+        assertRetriedHistory(101)
+        app.pressBackButton()
+        app.pressBackButton()
+        app.assertOnWorkoutTab()
+        app.tapDescription("Open Profile")
+        app.scrollDownUntilVisible("80 kg")
     }
 
     @Test
     fun processKilledDuringDownloadDoesNotCompleteSetup() {
         val api = serve(FakeAxum(mapOf(1L to "Pull-Up", 2L to "Planche Hold"), manyWorkouts(count = 5)))
-        val release = api.holdWorkoutDetails()
+        val release = api.holdSnapshot()
 
         app.submitSetup(api.baseUrl, API_KEY)
-        api.awaitHeldDetailRequest()
+        api.awaitHeldSnapshotRequest()
+        app.assertVisible("Downloading fitness history")
 
         app.relaunch()
         app.assertOnSetup()
@@ -121,7 +135,9 @@ class SetupFlowTest {
 
         release.countDown()
         app.completeSetup(api)
+        assertEquals(List(2) { listOf("/api/health", "/api/fitness/snapshot") }.flatten(), api.setupReads())
         app.assertVisible("5 Workouts on this device")
+        assertRetriedHistory(5)
     }
 
     @Test
@@ -129,6 +145,7 @@ class SetupFlowTest {
         val api = serve(FakeAxum())
 
         app.completeSetup(api)
+        assertEquals(listOf("/api/health", "/api/fitness/snapshot"), api.setupReads())
         app.assertVisible("No Workouts yet")
         app.assertVisible("0 Workouts on this device")
 
@@ -141,12 +158,26 @@ class SetupFlowTest {
         app.assertVisible("Not set")
         app.assertVisible("No Body Weight recorded yet.")
     }
+
+    private fun assertRetriedHistory(count: Int) {
+        app.relaunch()
+        app.assertOnWorkoutTab()
+        app.assertVisible("$count Workouts on this device")
+        app.assertVisible("2 Exercises in your Library")
+        app.tap("History")
+        app.assertVisible("$count Workouts on this device")
+        app.tap("Workout %03d".format(count))
+        app.assertVisible("Pull-Up")
+        app.assertVisible("8 reps · Bodyweight")
+        app.assertVisible("6 reps · +12.5 kg")
+        app.assertVisible("20 s · Bodyweight")
+    }
 }
 
 private fun manyWorkouts(count: Int): List<FixtureWorkout> {
     var date = LocalDate.of(2024, 1, 1)
     return (1..count).map { number ->
-        if (number % 10 != 0) date = date.plusDays(1)
+        if (number > 501) date = date.plusDays(1)
         FixtureWorkout(
             id = number.toLong(),
             date = date.toString(),

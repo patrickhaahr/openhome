@@ -1,4 +1,4 @@
-use crate::builder::{MACRO, SyntheticFood, SyntheticParameter, parameter, workbook};
+use super::builder::{MACRO, SyntheticFood, SyntheticParameter, parameter, workbook};
 
 pub const FACTORS: (&str, &str) = ("Faktorer m.m.", "Factors etc.");
 

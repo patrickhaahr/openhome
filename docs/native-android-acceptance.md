@@ -1,9 +1,9 @@
 # Native Android acceptance
 
 Epic #226's scoped native app passed independent physical release acceptance on
-6 November 2026. Native Kotlin Android is now the supported mobile client; Expo
-is deprecated for new development, with its source/build recipes retained.
-No API/Dashboard functionality or existing fitness data was removed.
+6 November 2026. This record covers the builds identified below. The
+[current design](../mobile/DESIGN.md) and [fitness snapshot](adr/0016-offline-first-mobile-fitness.md)
+came later. Native Kotlin Android is the supported mobile client.
 
 ## Accepted artifact and journey
 
@@ -37,7 +37,7 @@ Dashboard and deployment checks. Signed release lint/build, alignment, signature
 manifest and package verification passed. Narrow API receipt/revision integration
 tests and existing app tests supplied complementary contract evidence.
 
-The current emulator inventory contained 64 tests. Five setup cases passed before
+The emulator suite at the time contained 64 tests. Five setup cases passed before
 device-support shutdown/refresh failed. The user explicitly waived the remaining
 59 in favor of physical release acceptance. Earlier focused passing test batches
 were reused against unchanged code; this is not a claim of one green full suite.

@@ -1,4 +1,5 @@
-import { capsLabel, clock, clockTimes } from "@/components/training-shared"
+import { copenhagenClock } from "@/lib/calendar"
+import { capsLabel, clockTimes } from "@/components/training-shared"
 import { BedIcon } from "@phosphor-icons/react/dist/csr/Bed"
 import { HourglassMediumIcon } from "@phosphor-icons/react/dist/csr/HourglassMedium"
 import { MoonIcon } from "@phosphor-icons/react/dist/csr/Moon"
@@ -177,8 +178,8 @@ function SleepSessionList({
     <ul className="sr-only">
       {sessions.map((session) => (
         <li key={`${session.source}/${session.start}`}>
-          {clock.format(new Date(session.start))} to{" "}
-          {clock.format(new Date(session.end))},{" "}
+          {copenhagenClock.format(new Date(session.start))} to{" "}
+          {copenhagenClock.format(new Date(session.end))},{" "}
           {spokenDuration(session.duration_min)}
           {session.user_edited ? " · User edited" : ""}
           {session.staging_sparse === true ? " · Sparse staging" : ""}
@@ -212,7 +213,7 @@ function SleepClock({
         <span>
           <BedIcon size={18} aria-hidden="true" />
           <span className="sr-only">Asleep </span>
-          {clock.format(new Date(main.start))}
+          {copenhagenClock.format(new Date(main.start))}
         </span>
         {asleep === null ? null : (
           <span>
@@ -224,7 +225,7 @@ function SleepClock({
         <span>
           <SunIcon size={18} aria-hidden="true" />
           <span className="sr-only">Awake </span>
-          {clock.format(new Date(main.end))}
+          {copenhagenClock.format(new Date(main.end))}
         </span>
       </p>
       <div
@@ -254,8 +255,8 @@ function SleepClock({
         className="flex justify-between text-caption text-muted-ink tabular-nums"
         aria-hidden="true"
       >
-        <span>{clock.format(new Date(from))}</span>
-        <span>{clock.format(new Date(to))}</span>
+        <span>{copenhagenClock.format(new Date(from))}</span>
+        <span>{copenhagenClock.format(new Date(to))}</span>
       </p>
       <SleepSessionList sessions={sessions} />
     </div>

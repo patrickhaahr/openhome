@@ -94,7 +94,7 @@ in
           `api/.env.example`. The store is world-readable, so secrets and
           private values belong in {option}`services.openhome.environmentFile`.
           Variables another option owns (`DATABASE_URL`, `API_BIND_ADDR`,
-          `DOCKER_ENABLED`, `BACKLIGHT_*`) cannot be set here.
+          `BACKLIGHT_*`) cannot be set here.
         '';
       };
       backlight = {
@@ -125,10 +125,6 @@ in
           '';
         };
       };
-      docker.enable = mkEnableOption ''
-        the Docker integration. The API then joins the `docker` group to reach
-        the daemon's socket
-      '';
     };
 
     mcp = {

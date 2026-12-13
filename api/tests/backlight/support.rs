@@ -1,11 +1,8 @@
-use crate::send_request::send_request;
-use crate::send_request_with_method::send_request_with_method;
-use crate::test_app_with_db::test_app_with_db;
+use crate::common::{send_request, send_request_with_method, test_app_with_db};
 use axum::Router;
 use axum::http::Method;
 use axum::http::StatusCode;
-use openhome_api::auth::ApiKey;
-use openhome_api::auth::auth_middleware;
+use openhome_api::auth;
 use openhome_api::routes;
 use openhome_api::services::backlight::BacklightService;
 
@@ -14,11 +11,10 @@ pub(crate) async fn app() -> Router {
     let service = BacklightService::new(state.db.clone(), None, None)
         .await
         .unwrap();
-    routes::backlight::router(service)
-        .with_state(state)
-        .layer(axum::middleware::from_fn(|req, next| {
-            auth_middleware(req, next, ApiKey::new("test-api-key".into()))
-        }))
+    auth::protect(
+        routes::backlight::router(service).with_state(state),
+        "test-api-key",
+    )
 }
 
 pub(crate) struct ManualDevice {
@@ -60,11 +56,10 @@ impl openhome_api::services::backlight::GattTransport for ManualDevice {
 }
 
 pub(crate) fn authenticated(service: BacklightService, state: openhome_api::AppState) -> Router {
-    routes::backlight::router(service)
-        .with_state(state)
-        .layer(axum::middleware::from_fn(|req, next| {
-            auth_middleware(req, next, ApiKey::new("test-api-key".into()))
-        }))
+    auth::protect(
+        routes::backlight::router(service).with_state(state),
+        "test-api-key",
+    )
 }
 
 pub(crate) async fn select(

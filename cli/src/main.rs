@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use reqwest::{Method, blocking::Client};
+use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
 const DEFAULT_API_URL: &str = "https://openhome.haahr.me";
@@ -186,110 +186,52 @@ enum Adguard {
     },
 }
 
-struct Request {
-    method: Method,
-    path: String,
-    body: Option<Value>,
-}
+fn request(client: &Client, cli: &Cli) -> RequestBuilder {
+    let base = cli.url.trim_end_matches('/');
+    let get = |path: &str| client.get(format!("{base}{path}"));
+    let post = |path: &str, body: Value| client.post(format!("{base}{path}")).json(&body);
+    let select = |body: Value| {
+        client
+            .put(format!("{base}/api/backlight/selection"))
+            .json(&body)
+    };
 
-fn selection(body: Value) -> Request {
-    Request {
-        method: Method::PUT,
-        path: "/api/backlight/selection".into(),
-        body: Some(body),
-    }
-}
-
-fn request(command: &Command) -> Request {
-    match command {
+    match &cli.command {
+        Command::Health => get("/api/health"),
+        Command::Departures { stop: None } => get("/api/departures"),
+        Command::Departures { stop: Some(stop) } => get(&format!("/api/departures?stop={stop}")),
+        Command::Lights { state } => post(
+            match state {
+                LightState::On => "/api/lights/on",
+                LightState::Off => "/api/lights/off",
+            },
+            json!({}),
+        ),
+        Command::Ir { action } => match action {
+            Ir::Status => get("/api/ir"),
+            Ir::Edifier { command } => post("/api/ir/edifier", json!({ "command": command })),
+            Ir::LgTv { command } => post("/api/ir/lgtv", json!({ "command": command })),
+        },
+        Command::Adguard { action } => match action {
+            Adguard::Status => get("/api/adguard/status"),
+            Adguard::Enable => post("/api/adguard/enable", json!({})),
+            Adguard::Disable => post("/api/adguard/disable", json!({})),
+            Adguard::Pause { minutes } => post("/api/adguard/pause", json!({ "minutes": minutes })),
+        },
         Command::Backlight { action } => match action {
-            Backlight::Status => Request {
-                method: Method::GET,
-                path: "/api/backlight".into(),
-                body: None,
-            },
-            Backlight::Off => selection(json!({"mode": "off"})),
-            Backlight::Automatic => Request {
-                method: Method::POST,
-                path: "/api/backlight/automatic".into(),
-                body: Some(json!({})),
-            },
-            Backlight::Tv { brightness } => selection(match brightness {
+            Backlight::Status => get("/api/backlight"),
+            Backlight::Off => select(json!({"mode": "off"})),
+            Backlight::Automatic => post("/api/backlight/automatic", json!({})),
+            Backlight::Tv { brightness } => select(match brightness {
                 Some(brightness) => json!({"mode": "tv-sync", "brightness": brightness}),
                 None => json!({"mode": "tv-sync"}),
             }),
-            Backlight::Red { brightness } => selection(color_selection(RED, *brightness)),
-            Backlight::Color { rgb, brightness } => selection(color_selection(*rgb, *brightness)),
-            Backlight::Inactivity { seconds } => Request {
-                method: if seconds.is_some() {
-                    Method::POST
-                } else {
-                    Method::GET
-                },
-                path: "/api/backlight/inactivity".into(),
-                body: seconds.map(|seconds| json!({"seconds":seconds})),
-            },
-        },
-        Command::Departures { stop } => Request {
-            method: Method::GET,
-            path: match stop {
-                Some(stop) => format!("/api/departures?stop={stop}"),
-                None => "/api/departures".into(),
-            },
-            body: None,
-        },
-        Command::Health => Request {
-            method: Method::GET,
-            path: "/api/health".into(),
-            body: None,
-        },
-        Command::Lights { state } => Request {
-            method: Method::POST,
-            path: match state {
-                LightState::On => "/api/lights/on",
-                LightState::Off => "/api/lights/off",
-            }
-            .into(),
-            body: Some(json!({})),
-        },
-        Command::Ir { action } => match action {
-            Ir::Status => Request {
-                method: Method::GET,
-                path: "/api/ir".into(),
-                body: None,
-            },
-            Ir::Edifier { command } => Request {
-                method: Method::POST,
-                path: "/api/ir/edifier".into(),
-                body: Some(json!({ "command": command })),
-            },
-            Ir::LgTv { command } => Request {
-                method: Method::POST,
-                path: "/api/ir/lgtv".into(),
-                body: Some(json!({ "command": command })),
-            },
-        },
-        Command::Adguard { action } => match action {
-            Adguard::Status => Request {
-                method: Method::GET,
-                path: "/api/adguard/status".into(),
-                body: None,
-            },
-            Adguard::Enable => Request {
-                method: Method::POST,
-                path: "/api/adguard/enable".into(),
-                body: Some(json!({})),
-            },
-            Adguard::Disable => Request {
-                method: Method::POST,
-                path: "/api/adguard/disable".into(),
-                body: Some(json!({})),
-            },
-            Adguard::Pause { minutes } => Request {
-                method: Method::POST,
-                path: "/api/adguard/pause".into(),
-                body: Some(json!({ "minutes": minutes })),
-            },
+            Backlight::Red { brightness } => select(color_selection(RED, *brightness)),
+            Backlight::Color { rgb, brightness } => select(color_selection(*rgb, *brightness)),
+            Backlight::Inactivity { seconds: None } => get("/api/backlight/inactivity"),
+            Backlight::Inactivity {
+                seconds: Some(seconds),
+            } => post("/api/backlight/inactivity", json!({"seconds": seconds})),
         },
     }
 }
@@ -307,7 +249,6 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let api_key = api_key()?;
-    let request = request(&cli.command);
 
     let client = Client::builder()
         .timeout(Duration::from_secs(
@@ -319,24 +260,16 @@ fn run() -> Result<()> {
         ))
         .build()
         .context("failed to create HTTP client")?;
-    let url = format!("{}{}", cli.url.trim_end_matches('/'), request.path);
-    let mut builder = client.request(request.method, url);
-    if let Some(body) = request.body {
-        builder = builder
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body.to_string());
-    }
-    let response = builder
+    let response = request(&client, &cli)
         .bearer_auth(&api_key)
         .send()
         .context("request failed")?;
     let status = response.status();
-    let body = response.text().context("failed to read API response")?;
     if !status.is_success() {
         bail!("API returned {status}");
     }
 
-    let json: Value = serde_json::from_str(&body).context("API returned malformed JSON")?;
+    let json: Value = response.json().context("API returned malformed JSON")?;
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(&mut stdout, &json).context("failed to write response")?;
     writeln!(stdout).context("failed to write response")?;

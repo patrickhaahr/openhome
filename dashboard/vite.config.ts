@@ -9,7 +9,7 @@ const config = defineConfig({
   plugins: [
     tailwindcss(),
     tanstackStart(),
-    nitro({ preset: "bun" }),
+    nitro({ preset: "bun", minify: true }),
     viteReact(),
   ],
 })

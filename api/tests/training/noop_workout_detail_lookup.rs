@@ -1,14 +1,15 @@
-use crate::mirror::Mirror;
-use crate::mirror::noop_workout;
-use crate::noop_workout_detail_support::{
+use super::mirror::Mirror;
+use super::mirror::noop_workout;
+use super::noop_workout_detail_support::{
     API_KEY, app, detail, detail_of, mirror_with, workouts_on,
 };
-use crate::reference_run;
-use crate::reference_run::COMPUTED;
-use crate::reference_run::IMPORTED;
-use crate::reference_run::PUSHED_AT;
-use crate::reference_run::SOURCE;
-use crate::reference_run::WORKOUT_WINDOW;
+use super::reference_run;
+use super::reference_run::COMPUTED;
+use super::reference_run::IMPORTED;
+use super::reference_run::PUSHED_AT;
+use super::reference_run::SOURCE;
+use super::reference_run::WORKOUT_WINDOW;
+use crate::common::send_request;
 use axum::http::StatusCode;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -41,6 +42,40 @@ async fn repeats_the_listed_workout_and_its_training_day_sync() {
     }
     assert_eq!(body["noop"], day["noop"]);
     assert!(!body.to_string().contains("route-stand-in"), "{body}");
+}
+
+#[tokio::test]
+async fn the_strap_log_preserves_detail_and_limits_for_each_training_day() {
+    let app = app(&reference_run::mirror().await).await;
+    let path = "/api/training/noop-workouts?from=2026-09-26&to=2026-09-27";
+    assert_eq!(
+        send_request(app.clone(), path, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, log) = send_request(app.clone(), path, Some(API_KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{log}");
+    let context = send_request(
+        app.clone(),
+        "/api/training/context/2026-09-26/2026-09-27",
+        Some(API_KEY),
+    )
+    .await
+    .1;
+    let mut entry = context["days"][1]["noop_workouts"][0].clone();
+    entry["detail"] = detail_of(&app, IMPORTED, reference_run::START).await;
+    assert_eq!(log, json!([entry]));
+    for (from, to, status) in [
+        ("2026-09-27", "2026-09-26", StatusCode::BAD_REQUEST),
+        ("2026-09-01", "2026-11-30", StatusCode::BAD_REQUEST),
+        ("2026-06-29", "2026-09-26", StatusCode::OK),
+    ] {
+        let path = format!("/api/training/noop-workouts?from={from}&to={to}");
+        let (actual, body) = send_request(app.clone(), &path, Some(API_KEY)).await;
+        assert_eq!(actual, status, "{body}");
+        if status.is_success() {
+            assert_eq!(body, json!([]));
+        }
+    }
 }
 
 #[tokio::test]
@@ -119,7 +154,7 @@ async fn opens_only_workouts_in_the_merged_list() {
     }
 
     let (status, _) = detail(
-        &crate::mirror::test_app_with_noop_db(Mirror::empty().await.db).await,
+        &super::mirror::test_app_with_noop_db(Mirror::empty().await.db).await,
         IMPORTED,
         "2026-09-26T18:00:00+02:00",
         Some(API_KEY),
@@ -193,7 +228,13 @@ async fn rejects_oversized_workouts_and_days_instead_of_truncating() {
     let long = noop_workout(1_790_402_400, 1_790_488_801, "Hiking", "manual", json!({}));
     let exactly_a_day = noop_workout(1_790_406_000, 1_790_492_400, "Walking", "manual", json!({}));
     let long_app = app(&mirror_with(&[long, exactly_a_day]).await).await;
-    detail_of(&long_app, IMPORTED, "2026-09-26T09:00:00+02:00").await;
+    let valid = detail_of(&long_app, IMPORTED, "2026-09-26T09:00:00+02:00").await;
+    let path = "/api/training/noop-workouts?from=2026-09-26&to=2026-09-26";
+    let (status, entries) = send_request(long_app.clone(), path, Some(API_KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{entries}");
+    assert_eq!(entries[0]["sport"], "Hiking");
+    assert_eq!(entries[0].get("detail"), Some(&Value::Null));
+    assert_eq!(entries[1]["detail"], valid);
     let (status, body) = detail(
         &long_app,
         IMPORTED,
@@ -218,6 +259,12 @@ async fn rejects_oversized_workouts_and_days_instead_of_truncating() {
         })
         .collect();
     let crowded_app = app(&mirror_with(&crowded).await).await;
+    assert_eq!(
+        send_request(crowded_app.clone(), path, Some(API_KEY))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let (status, body) = detail(
         &crowded_app,
         IMPORTED,

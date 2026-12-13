@@ -14,8 +14,10 @@ pub mod workouts;
 pub use calendar::CalendarDay;
 pub use context::{TrainingContext, training_context};
 pub use exercise_history::{ExerciseHistory, exercise_history};
-pub use noop_workout_detail::{NoopWorkoutDetail, noop_workout_detail};
-pub use recovery::{RecoveryDay, recovery_day};
+pub use noop_workout_detail::{
+    NoopLogEntry, NoopWorkoutDetail, noop_workout_detail, noop_workout_log,
+};
+pub use recovery::{RecoveryDay, RecoveryPoint, recovery_day, recovery_range};
 pub use sleep_recent::{RecentSleepNights, recent_sleep_nights};
 pub use trend::{Metric, MetricTrend, metric_trend};
 pub use workouts::{WorkoutsOnDay, workouts_on_day};

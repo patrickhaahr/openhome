@@ -1,14 +1,10 @@
 package com.patrickhaahr.openhome.fitness
 
 import androidx.room.withTransaction
-import com.patrickhaahr.openhome.api.ApiSet
 import com.patrickhaahr.openhome.storage.OpenHomeDatabase
 import com.patrickhaahr.openhome.storage.SetMeasure
-import com.patrickhaahr.openhome.storage.WorkoutEntryEntity
-import com.patrickhaahr.openhome.storage.WorkoutSetEntity
 import com.patrickhaahr.openhome.sync.FitnessOutbox
 import com.patrickhaahr.openhome.sync.FitnessSyncScheduler
-import com.patrickhaahr.openhome.sync.QueuedEntry
 import com.patrickhaahr.openhome.sync.QueuedWorkout
 import kotlinx.serialization.Serializable
 
@@ -139,59 +135,27 @@ class WorkoutCorrections(
                 if (!draft.hasSets && stored.entries.any { it.sets.isNotEmpty() }) {
                     return@withTransaction CorrectionSave.NoSetsLeft
                 }
-                val entries = draft.toQueuedEntries() ?: return@withTransaction CorrectionSave.InvalidSets
+                val entries = draft.toLoggedEntries() ?: return@withTransaction CorrectionSave.InvalidSets
                 val revision = stored.workout.clientRevision + 1
                 val name = draft.name.trim().ifEmpty { null }
                 val notes = draft.notes.trim().ifEmpty { null }
                 dao.updateWorkoutDetails(workoutId, draft.date, name, notes, revision)
                 dao.deleteEntriesOf(workoutId)
-                entries.forEach { store(workoutId, it) }
+                dao.storeEntries(entries.map { workoutId to it })
                 outbox.enqueueWorkoutCorrection(workoutId, QueuedWorkout(draft.date, name, notes, entries, revision))
                 CorrectionSave.Saved
             }
         if (saved == CorrectionSave.Saved) scheduler.schedule()
         return saved
     }
-
-    private suspend fun store(workoutId: Long, entry: QueuedEntry) {
-        val entryId =
-            dao.insertEntry(
-                WorkoutEntryEntity(
-                    workoutId = workoutId,
-                    exerciseId = entry.localExerciseId,
-                    orderIndex = entry.orderIndex,
-                    notes = entry.notes,
-                ),
-            )
-        dao.insertSets(
-            entry.sets.map {
-                WorkoutSetEntity(
-                    entryId = entryId,
-                    setNumber = it.setNumber,
-                    reps = it.reps,
-                    weightKg = it.weightKg,
-                    durationSeconds = it.durationSeconds,
-                    rpe = it.rpe,
-                    notes = it.notes,
-                )
-            },
-        )
-    }
 }
 
-private fun CorrectionDraft.toQueuedEntries(): List<QueuedEntry>? =
+private fun CorrectionDraft.toLoggedEntries(): List<LoggedEntry>? =
     entries.mapIndexed { entryIndex, entry ->
         val sets =
             entry.sets.mapIndexed { setIndex, set ->
                 val valid = set.values.check() as? SetCheck.Valid ?: return null
-                ApiSet(
-                    setNumber = setIndex + 1L,
-                    reps = valid.reps,
-                    weightKg = valid.addedWeightKg,
-                    durationSeconds = valid.durationSeconds,
-                    rpe = valid.rpe,
-                    notes = set.notes,
-                )
+                valid.toApiSet(setIndex, set.notes)
             }
-        QueuedEntry(entry.exerciseId, entryIndex.toLong(), sets, entry.notes)
+        LoggedEntry(entry.exerciseId, entryIndex.toLong(), sets, entry.notes)
     }

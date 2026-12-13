@@ -1,9 +1,8 @@
-use crate::builder::sha256;
-use crate::dataset_v2::second_dataset;
-use crate::send_request_with_method::send_request_with_method;
-use crate::support::{Nutrition, app, at, breakfast, open, photos};
+use super::support::{Nutrition, at, breakfast};
+use crate::common::send_request_with_method;
+use crate::food_workbook::dataset_v2::second_dataset;
+use crate::food_workbook::{importing, nutrition_app};
 use axum::{http::Method, http::StatusCode};
-use openhome_api::services::nutrition::food_database::DatasetPin;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
@@ -258,17 +257,9 @@ async fn while_the_food_database_is_unavailable_logs_stay_readable_and_editable(
     let api = Nutrition::start().await;
     let meal_log = api.logged(breakfast("breakfast-1")).await;
     let id = meal_log["id"].as_str().unwrap().to_owned();
-    let pin = DatasetPin {
-        version: "2".into(),
-        url: format!("{}/files/never.xlsx", api.server.uri())
-            .parse()
-            .unwrap(),
-        sha256: sha256(b"never served"),
-    };
-    let (foods, import) = open(&api.dir, pin).await;
-    assert!(import.is_some());
+    let foods = importing(&api.server, &api.dir).await;
     let importing = Nutrition {
-        app: app(foods, photos(&api.dir), api.state.clone()),
+        app: nutrition_app(&api.dir, foods, api.state.clone(), None),
         ..api
     };
 

@@ -33,28 +33,27 @@ ir-clean:
     pio run --target clean
 
 switchbot-port := env_var_or_default('UPLOAD_PORT', '/dev/ttyUSB0')
-switchbot-core-dir := '.platformio'
 
 # Compile the ESP32 SwitchBot firmware
 [group('firmware')]
 [working-directory: 'firmware/switchbot']
 switchbot-build:
-    PLATFORMIO_CORE_DIR={{switchbot-core-dir}} pio run
+    pio run
 
 # Upload the SwitchBot firmware to UPLOAD_PORT (default /dev/ttyUSB0)
 [group('firmware')]
 [working-directory: 'firmware/switchbot']
 switchbot-flash:
-    PLATFORMIO_CORE_DIR={{switchbot-core-dir}} pio run --target upload --upload-port {{switchbot-port}}
+    pio run --target upload --upload-port {{switchbot-port}}
 
 # Open the SwitchBot serial monitor on UPLOAD_PORT
 [group('firmware')]
 [working-directory: 'firmware/switchbot']
 switchbot-monitor:
-    PLATFORMIO_CORE_DIR={{switchbot-core-dir}} pio device monitor --port {{switchbot-port}}
+    pio device monitor --port {{switchbot-port}}
 
 # Remove SwitchBot build artifacts
 [group('firmware')]
 [working-directory: 'firmware/switchbot']
 switchbot-clean:
-    PLATFORMIO_CORE_DIR={{switchbot-core-dir}} pio run --target clean
+    pio run --target clean

@@ -5,12 +5,12 @@ import {
   useRef,
   useState,
 } from "react"
+import { shiftDay, weekdayDate } from "@/lib/calendar"
 import { DayRings } from "@/components/score-ring"
 import { chargeBand, ringShare } from "@/lib/recovery-score"
 import {
-  shiftDay,
   stripDays,
-  type RecoveryDay,
+  type RecoveryPoint,
   type TrainingRead,
   type TrainingState,
 } from "@/lib/training"
@@ -24,13 +24,6 @@ const weekday = new Intl.DateTimeFormat("en-GB", {
   weekday: "narrow",
 })
 
-const dayLabel = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  weekday: "short",
-  day: "numeric",
-  month: "short",
-})
-
 function calendar(day: string, format: Intl.DateTimeFormat): string {
   return format.format(new Date(`${day}T00:00:00Z`))
 }
@@ -41,7 +34,7 @@ type DayReadings = {
   readonly effort: number | null
 }
 
-export function readings(read: TrainingRead<RecoveryDay>): DayReadings {
+export function readings(read: TrainingRead<RecoveryPoint>): DayReadings {
   if (read.state === "unavailable")
     return { charge: null, rest: null, effort: null }
 
@@ -222,7 +215,7 @@ export function DayStrip({
               aria-pressed={current}
               data-today={entry.day === today}
               disabled={disabled}
-              aria-label={`${calendar(entry.day, dayLabel)}: ${spokenReadings(values)}`}
+              aria-label={`${calendar(entry.day, weekdayDate)}: ${spokenReadings(values)}`}
               onClick={() => choose(entry.day, current)}
             >
               <span

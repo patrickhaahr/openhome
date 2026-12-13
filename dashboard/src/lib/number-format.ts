@@ -1,6 +1,15 @@
-const oneDecimal = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 })
+export const oneDecimal = new Intl.NumberFormat("en-GB", {
+  maximumFractionDigits: 1,
+})
 
-const wholeNumber = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 })
+export const wholeNumber = new Intl.NumberFormat("en-GB", {
+  maximumFractionDigits: 0,
+})
+
+export const fixedDecimal = new Intl.NumberFormat("en-GB", {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+})
 
 export function formatDecimal(value: number): string {
   return oneDecimal.format(value).replace("-", "−")
@@ -11,10 +20,7 @@ export function formatWhole(value: number): string {
 }
 
 export function formatSigned(value: number): string {
-  const text = new Intl.NumberFormat("en-GB", {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  }).format(Math.abs(value))
+  const text = fixedDecimal.format(Math.abs(value))
 
   if (Number(text) === 0) return text
 

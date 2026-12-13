@@ -264,7 +264,8 @@ class OfflineExerciseTest {
         assertEquals(1, api.workoutDeliveries().size)
 
         app.relaunch()
-        app.assertVisible("2 Workouts on this device")
+        app.assertOnWorkoutTab()
+        app.assertVisibleBelow("2 Workouts on this device")
         app.tapBelow("History")
         app.assertVisible(WAITING_FOR_EXERCISE)
         app.tap("Blocked session")

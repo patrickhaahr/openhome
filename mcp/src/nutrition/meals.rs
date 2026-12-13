@@ -1,5 +1,5 @@
+use reqwest::Method;
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
-use serde_json::json;
 
 use super::{MealRequest, SaveMealRequest, UpdateMealRequest};
 use crate::OpenHomeTools;
@@ -37,7 +37,7 @@ impl OpenHomeTools {
         annotations(title = "Meals", read_only_hint = true, open_world_hint = false)
     )]
     async fn meals(&self) -> CallToolResult {
-        self.api.get(&["api", "nutrition", "meals"]).await
+        self.api.get(&["nutrition", "meals"]).await
     }
 
     #[tool(
@@ -52,7 +52,7 @@ impl OpenHomeTools {
     )]
     async fn save_meal(&self, Parameters(request): Parameters<SaveMealRequest>) -> CallToolResult {
         self.api
-            .post(&["api", "nutrition", "meals"], json!(request))
+            .request(Method::POST, &["nutrition", "meals"], &request)
             .await
     }
 
@@ -72,10 +72,9 @@ impl OpenHomeTools {
     ) -> CallToolResult {
         self.api
             .request(
-                reqwest::Method::PATCH,
-                &["api", "nutrition", "meals", &request.meal_id],
-                Some(json!(request)),
-                &[],
+                Method::PATCH,
+                &["nutrition", "meals", &request.meal_id],
+                &request,
             )
             .await
     }
@@ -94,13 +93,6 @@ impl OpenHomeTools {
         &self,
         Parameters(MealRequest { meal_id }): Parameters<MealRequest>,
     ) -> CallToolResult {
-        self.api
-            .request(
-                reqwest::Method::DELETE,
-                &["api", "nutrition", "meals", &meal_id],
-                None,
-                &[],
-            )
-            .await
+        self.api.delete(&["nutrition", "meals", &meal_id]).await
     }
 }

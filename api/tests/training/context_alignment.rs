@@ -1,9 +1,9 @@
-use crate::context_support::{
+use super::context_support::{
     API_KEY, COMPUTED, IMPORTED, SOURCE, at, context_ok, daily, day, mirror, noop_workout, sync,
 };
-use crate::mirror::Mirror;
-use crate::mirror::Window;
-use crate::send_request_with_method::send_request_with_method;
+use super::mirror::Mirror;
+use super::mirror::Window;
+use crate::common::send_request_with_method;
 use axum::Router;
 use axum::http::Method;
 use axum::http::StatusCode;
@@ -69,7 +69,7 @@ async fn aligns_logged_training_body_weight_and_recovery_by_day() {
         "2026-10-02T02:00:00.000Z",
     )
     .await;
-    let app = crate::mirror::test_app_with_noop_db(mirror.db).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
     post(
         &app,
         "/api/body_weight",
@@ -207,7 +207,7 @@ async fn aligns_logged_training_body_weight_and_recovery_by_day() {
 
 #[tokio::test]
 async fn keeps_logged_training_when_noop_has_never_pushed() {
-    let app = crate::mirror::test_app_with_noop_db(Mirror::empty().await.db).await;
+    let app = super::mirror::test_app_with_noop_db(Mirror::empty().await.db).await;
     let workout = log_workout(
         &app,
         json!({"date": "2026-09-29", "name": "Legs", "notes": null, "exercises": []}),
@@ -255,7 +255,7 @@ async fn reports_recovery_and_workout_freshness_separately() {
             )
             .await;
     }
-    let app = crate::mirror::test_app_with_noop_db(mirror.db).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
 
     let body = context_ok(&app, "2026-09-28", "2026-09-29").await;
     assert_eq!(body["noop"]["installation_id"], SOURCE);
@@ -315,11 +315,63 @@ async fn edited_sleep_selects_the_computed_night() {
             "2026-09-17T02:00:00.000Z",
         )
         .await;
-    let app = crate::mirror::test_app_with_noop_db(mirror.db).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
 
     let body = context_ok(&app, "2026-09-15", "2026-09-15").await;
     assert_eq!(
         body["days"][0]["sleep_duration"],
         measurement(Some(102.25), "min", Some(COMPUTED))
     );
+}
+
+#[tokio::test]
+async fn each_day_requires_unbroken_coverage_at_its_own_cutoff() {
+    let mut mirror = Mirror::empty().await;
+    let first = day("2026-10-25");
+    let second = first.next();
+    let split = first.start().timestamp() + 3600;
+    for device in [IMPORTED, COMPUTED] {
+        for (start, end, accepted) in [
+            (first.start().timestamp(), split, "2026-10-25T18:00:00.000Z"),
+            (
+                split,
+                second.start().timestamp(),
+                "2026-10-26T09:00:00.000Z",
+            ),
+            (
+                second.start().timestamp() + i64::from(device == COMPUTED),
+                second.end().timestamp(),
+                "2026-10-27T09:00:00.000Z",
+            ),
+            (
+                second.end().timestamp(),
+                second.next().end().timestamp(),
+                "2026-10-28T09:00:00.000Z",
+            ),
+        ] {
+            mirror
+                .push(
+                    SOURCE,
+                    device,
+                    Window::WorkoutStarts(start, end),
+                    &[],
+                    accepted,
+                )
+                .await;
+        }
+    }
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
+    let body = context_ok(&app, "2026-10-25", "2026-10-26").await;
+    assert_eq!(
+        body["noop"]["last_push_at"]["workouts"],
+        "2026-10-28T10:00:00+01:00"
+    );
+    for (index, freshness, coverage) in [(0, "partial", "covered"), (1, "unknown", "unknown")] {
+        assert_eq!(
+            body["days"][index]["noop"]["workouts"],
+            json!({
+                "freshness": freshness, "coverage": {"workouts": coverage},
+            })
+        );
+    }
 }

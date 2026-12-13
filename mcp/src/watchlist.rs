@@ -1,9 +1,9 @@
 use super::patch::Patch;
 use crate::OpenHomeTools;
+use reqwest::Method;
 use rmcp::schemars;
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -32,7 +32,7 @@ pub struct AddWatchlistEntryRequest {
     pub tmdb_id: Option<i64>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchWatchlistTitlesRequest {
     #[schemars(description = "Movie or whole series; searched separately on TMDB.")]
@@ -58,7 +58,7 @@ pub enum WatchStatus {
     Completed,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WatchlistEntriesRequest {
     /// Omit for all owners, or use a stable ID from `household_users`.
@@ -97,26 +97,7 @@ impl OpenHomeTools {
         &self,
         Parameters(request): Parameters<WatchlistEntriesRequest>,
     ) -> CallToolResult {
-        let mut query = Vec::new();
-        if let Some(owner) = request.owner_id {
-            query.push(("owner_id".into(), owner));
-        }
-        if let Some(status) = request.status {
-            let value = match status {
-                WatchStatus::Planned => "planned",
-                WatchStatus::Watching => "watching",
-                WatchStatus::Completed => "completed",
-            };
-            query.push(("status".into(), value.into()));
-        }
-        self.api
-            .request(
-                reqwest::Method::GET,
-                &["api", "watchlist", "entries"],
-                None,
-                &query,
-            )
-            .await
+        self.api.query(&["watchlist", "entries"], &request).await
     }
 
     #[tool(
@@ -127,21 +108,7 @@ impl OpenHomeTools {
         &self,
         Parameters(request): Parameters<SearchWatchlistTitlesRequest>,
     ) -> CallToolResult {
-        let kind = match request.kind {
-            MediaKind::Movie => "movie",
-            MediaKind::Series => "series",
-        };
-        self.api
-            .request(
-                reqwest::Method::GET,
-                &["api", "watchlist", "search"],
-                None,
-                &[
-                    ("kind".into(), kind.into()),
-                    ("query".into(), request.query),
-                ],
-            )
-            .await
+        self.api.query(&["watchlist", "search"], &request).await
     }
 
     #[tool(
@@ -158,7 +125,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<AddWatchlistEntryRequest>,
     ) -> CallToolResult {
         self.api
-            .post(&["api", "watchlist", "entries"], json!(request))
+            .request(Method::POST, &["watchlist", "entries"], &request)
             .await
     }
 
@@ -171,14 +138,11 @@ impl OpenHomeTools {
         Parameters(request): Parameters<WatchlistEntryRequest>,
     ) -> CallToolResult {
         self.api
-            .get(&[
-                "api",
-                "household-users",
+            .get(&crate::entry_path(
                 &request.owner_id,
                 "watchlist",
-                "entries",
                 &request.entry_id,
-            ])
+            ))
             .await
     }
 
@@ -197,17 +161,9 @@ impl OpenHomeTools {
     ) -> CallToolResult {
         self.api
             .request(
-                reqwest::Method::PATCH,
-                &[
-                    "api",
-                    "household-users",
-                    &request.owner_id,
-                    "watchlist",
-                    "entries",
-                    &request.entry_id,
-                ],
-                Some(json!(request)),
-                &[],
+                Method::PATCH,
+                &crate::entry_path(&request.owner_id, "watchlist", &request.entry_id),
+                &request,
             )
             .await
     }
@@ -226,19 +182,11 @@ impl OpenHomeTools {
         Parameters(request): Parameters<WatchlistEntryRequest>,
     ) -> CallToolResult {
         self.api
-            .request(
-                reqwest::Method::DELETE,
-                &[
-                    "api",
-                    "household-users",
-                    &request.owner_id,
-                    "watchlist",
-                    "entries",
-                    &request.entry_id,
-                ],
-                None,
-                &[],
-            )
+            .delete(&crate::entry_path(
+                &request.owner_id,
+                "watchlist",
+                &request.entry_id,
+            ))
             .await
     }
 }

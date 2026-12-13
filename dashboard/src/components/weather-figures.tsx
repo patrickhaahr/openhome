@@ -8,11 +8,10 @@ import { CloudSunIcon } from "@phosphor-icons/react/dist/csr/CloudSun"
 import { QuestionIcon } from "@phosphor-icons/react/dist/csr/Question"
 import { SunIcon } from "@phosphor-icons/react/dist/csr/Sun"
 import type { Icon } from "@phosphor-icons/react/dist/lib/types"
+import { oneDecimal } from "@/lib/number-format"
 import type { WeatherRead } from "@/lib/weather"
 
 export type Days = Extract<WeatherRead, { state: "fresh" }>["forecast"]["days"]
-
-const number = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 })
 
 const weekday = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Europe/Copenhagen",
@@ -22,7 +21,7 @@ const weekday = new Intl.DateTimeFormat("en-GB", {
 export function value(amount: number | null | undefined, unit: string): string {
   return amount === null || amount === undefined
     ? "Unavailable"
-    : `${number.format(amount)} ${unit}`
+    : `${oneDecimal.format(amount)} ${unit}`
 }
 
 export function Measure({
@@ -41,7 +40,7 @@ export function Measure({
 
   return (
     <>
-      {number.format(amount)}{" "}
+      {oneDecimal.format(amount)}{" "}
       <span className="align-baseline text-unit tracking-normal">{unit}</span>
     </>
   )

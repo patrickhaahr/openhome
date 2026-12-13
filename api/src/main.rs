@@ -1,4 +1,4 @@
-use axum::Router;
+use anyhow::Context;
 use tokio::net::TcpListener;
 use tokio::signal;
 use tower_http::trace::TraceLayer;
@@ -7,7 +7,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use openhome_api::auth;
 use openhome_api::routes;
 use openhome_api::services::{
-    adguard, backlight, departures, docker, ecb, exchange_rates, feed, ir, map, noop_push,
+    adguard, backlight, departures, ecb, exchange_rates, ir, map, noop_push,
     nutrition::food_database, price_refresh, route_loop, switchbot, weather,
 };
 
@@ -22,8 +22,7 @@ async fn main() -> anyhow::Result<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let database_url =
-        std::env::var("DATABASE_URL").expect("DATABASE_URL environment variable must be set");
+    let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL must be set")?;
     let db = openhome_api::db::connect_sqlite(&database_url).await?;
 
     sqlx::migrate!("./migrations").run(&db).await?;
@@ -86,21 +85,6 @@ async fn main() -> anyhow::Result<()> {
         route_loop::ProviderEndpoint::parse(non_empty_env("OPENROUTESERVICE_URL").as_deref())?,
     )?;
 
-    let docker_service =
-        match docker::DockerIntegration::parse(non_empty_env("DOCKER_ENABLED").as_deref())? {
-            docker::DockerIntegration::Enabled => {
-                let service = docker::DockerService::new().map_err(|err| {
-                    anyhow::anyhow!("Docker integration is enabled but unusable: {err}")
-                })?;
-                tracing::info!("Docker integration enabled");
-                Some(service)
-            }
-            docker::DockerIntegration::Disabled => {
-                tracing::info!("DOCKER_ENABLED is not true, Docker integration disabled");
-                None
-            }
-        };
-
     let adguard_service = if adguard_host.is_empty() {
         tracing::warn!("ADGUARD_HOST not set, AdGuard integration disabled");
         None
@@ -138,31 +122,15 @@ async fn main() -> anyhow::Result<()> {
     .await?;
 
     tokio::spawn(backlight_service.clone().run_routine());
-    let state = openhome_api::AppState {
-        db,
-        noop_db: noop_db.clone(),
-        adguard_service,
-        docker_service,
-        ir_service,
-        switchbot_service,
-        docker_cache: std::sync::Arc::new(tokio::sync::Mutex::new(
-            openhome_api::DockerCache::default(),
-        )),
-    };
-
-    let api_key = auth::ApiKey::new(
-        std::env::var("API_KEY").expect("API_KEY environment variable must be set"),
-    );
-    let api_key_clone = api_key.clone();
-
+    let api_key = std::env::var("API_KEY").context("API_KEY must be set")?;
     let push_token = noop_push::PushToken::new(
-        std::env::var("NOOP_PUSH_TOKEN").expect("NOOP_PUSH_TOKEN environment variable must be set"),
+        std::env::var("NOOP_PUSH_TOKEN").context("NOOP_PUSH_TOKEN must be set")?,
     )?;
     if push_token.matches(api_key.as_str()) {
         anyhow::bail!("NOOP_PUSH_TOKEN must differ from API_KEY");
     }
     let push_state = routes::noop_push::PushState {
-        db: noop_db,
+        db: noop_db.clone(),
         token: push_token,
     };
     tracing::info!(
@@ -173,18 +141,10 @@ async fn main() -> anyhow::Result<()> {
     let catalogue = openhome_api::services::optcg::Optcg::new(url::Url::parse(
         openhome_api::services::optcg::PRODUCTION_URL,
     )?)?;
-    let app = Router::new()
-        .merge(routes::health::router())
-        .merge(routes::feeds::router())
-        .merge(routes::fitness::router())
-        .merge(routes::timeline::router())
-        .merge(routes::adguard::router())
-        .merge(routes::docker::router())
-        .merge(routes::ir::router())
+    let app = routes::health::router()
+        .merge(routes::fitness_and_training())
         .merge(routes::map::router(map_origin))
         .merge(routes::route_loop::router(loop_planner))
-        .merge(routes::switchbot::router())
-        .merge(routes::training::router())
         .merge(routes::cards::router(catalogue.clone()))
         .merge(routes::binder::router(catalogue.clone()))
         .merge(routes::watchlist::router(
@@ -221,17 +181,20 @@ async fn main() -> anyhow::Result<()> {
                 )?,
             )?,
         ))
-        .with_state(state.clone())
-        .layer(axum::middleware::from_fn(move |req, next| {
-            openhome_api::auth::auth_middleware(req, next, api_key_clone.clone())
-        }))
+        .with_state(openhome_api::AppState {
+            db: db.clone(),
+            noop_db,
+        })
+        .merge(routes::adguard::router(adguard_service))
+        .merge(routes::ir::router(ir_service))
+        .merge(routes::switchbot::router(switchbot_service));
+    let app = auth::protect(app, &api_key)
         .merge(routes::noop_push::router(push_state))
         .layer(TraceLayer::new_for_http());
 
-    tokio::spawn(feed::run_scheduler(state.db.clone()));
-    tokio::spawn(price_refresh::run_scheduler(state.db.clone(), catalogue));
+    tokio::spawn(price_refresh::run_scheduler(db.clone(), catalogue));
     tokio::spawn(exchange_rates::run_scheduler(
-        state.db.clone(),
+        db,
         ecb::Ecb::new(
             url::Url::parse(ecb::RECENT_URL)?,
             url::Url::parse(ecb::HISTORY_URL)?,

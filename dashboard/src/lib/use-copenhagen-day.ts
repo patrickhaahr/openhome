@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { copenhagenDay } from "./important-dates"
+import { copenhagenDay } from "./calendar"
 
 export function useCopenhagenDay(): string {
   const [day, setDay] = useState(() => copenhagenDay(new Date()))

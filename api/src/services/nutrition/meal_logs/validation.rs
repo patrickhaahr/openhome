@@ -1,31 +1,13 @@
 use super::{
-    FUTURE_TOLERANCE_MINUTES, MAX_GRAMS, MAX_NOTE_CHARS, MAX_PORTIONS, MAX_REQUEST_ID_CHARS,
-    MealLogError, PortionRequest, Result,
+    FUTURE_TOLERANCE_MINUTES, MAX_GRAMS, MAX_NOTE_CHARS, MAX_PORTIONS, MealLogError,
+    PortionRequest, Result,
 };
 use crate::services::nutrition::parameters::{self, Unit};
 use crate::services::nutrition::products::Barcode;
 use crate::services::nutrition::supplements::{self, DoseRequest};
-use crate::services::patch::Patch;
 use crate::services::training::calendar::CalendarDay;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::BTreeMap;
-
-pub(crate) fn parse_request_id(value: &str) -> std::result::Result<String, String> {
-    let value = value.trim();
-    if value.is_empty()
-        || value.chars().count() > MAX_REQUEST_ID_CHARS
-        || value.chars().any(char::is_control)
-    {
-        return Err(format!(
-            "request_id must contain 1-{MAX_REQUEST_ID_CHARS} characters without control characters"
-        ));
-    }
-    Ok(value.to_owned())
-}
-
-pub(super) fn request_id(value: &str) -> Result<String> {
-    parse_request_id(value).map_err(MealLogError::Validation)
-}
 
 pub(super) fn eaten_at(value: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
     let at = DateTime::parse_from_rfc3339(value.trim())
@@ -206,14 +188,6 @@ pub(super) fn check_items(portions: usize, doses: usize) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-pub(super) fn required<T>(patch: Patch<T>, field: &str) -> Result<Option<T>> {
-    match patch {
-        Patch::Missing => Ok(None),
-        Patch::Value(Some(value)) => Ok(Some(value)),
-        Patch::Value(None) => Err(MealLogError::Validation(format!("{field} cannot be null"))),
-    }
 }
 
 pub fn parse_day(text: &str, field: &str) -> Result<CalendarDay> {

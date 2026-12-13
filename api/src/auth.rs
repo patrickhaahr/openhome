@@ -1,74 +1,37 @@
 use std::sync::Arc;
 
-use axum::{extract::Request, http::header, middleware::Next, response::Response};
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::header,
+    middleware::{self, Next},
+    response::Response,
+};
 use subtle::ConstantTimeEq;
-use tracing::warn;
 
-use crate::error::AppError;
+use crate::error::{AppError, Result};
 
-const BEARER_PREFIX: &str = "Bearer ";
-
-#[derive(Clone)]
-pub struct ApiKey(Arc<String>);
-
-impl ApiKey {
-    #[must_use]
-    pub fn new(key: String) -> Self {
-        Self(Arc::new(key))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    #[allow(dead_code)]
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
+pub fn protect(router: Router, key: &str) -> Router {
+    router.layer(middleware::from_fn_with_state(
+        Arc::<str>::from(key),
+        require_key,
+    ))
 }
 
-pub async fn auth_middleware(
-    req: Request,
-    next: Next,
-    api_key: ApiKey,
-) -> Result<Response, AppError> {
-    let auth_header = req
+async fn require_key(State(key): State<Arc<str>>, req: Request, next: Next) -> Result<Response> {
+    let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
 
-    let key = auth_header
-        .filter(|v| v.starts_with(BEARER_PREFIX))
-        .map(|v| &v[BEARER_PREFIX.len()..]);
-
-    if let Some(k) = key {
-        if k.as_bytes().ct_eq(api_key.as_str().as_bytes()).into() {
-            Ok(next.run(req).await)
-        } else {
-            warn!(
-                provided_length = k.len(),
-                expected_length = api_key.len(),
-                "Auth failed: invalid key"
-            );
-            Err(AppError::Unauthorized(
-                "Missing or invalid API key".to_string(),
-            ))
-        }
-    } else {
-        warn!(
-            provided_length = 0,
-            expected_length = api_key.len(),
-            "Auth failed: no authorization header"
-        );
-        Err(AppError::Unauthorized(
-            "Missing or invalid API key".to_string(),
-        ))
+    if bearer.is_some_and(|value| value.as_bytes().ct_eq(key.as_bytes()).into()) {
+        return Ok(next.run(req).await);
     }
+    tracing::warn!(
+        provided_length = bearer.map_or(0, str::len),
+        expected_length = key.len(),
+        "Missing or invalid API key"
+    );
+    Err(AppError::Unauthorized("Missing or invalid API key".into()))
 }

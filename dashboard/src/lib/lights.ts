@@ -1,13 +1,11 @@
 import { z } from "zod"
-import type { ConnectionState } from "./connection"
+import type { ConnectionFailure } from "./connection"
 
 export const lightCommand = z.enum(["on", "off"])
 
 export type LightCommand = z.infer<typeof lightCommand>
 
-export type LightFailure =
-  | Exclude<ConnectionState, "connected">
-  | "missing-device"
+export type LightFailure = ConnectionFailure | "missing-device"
 
 export type LightCommandResult =
   | { state: "accepted" }

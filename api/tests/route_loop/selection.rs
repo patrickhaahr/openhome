@@ -1,8 +1,5 @@
-use crate::send_request::send_request;
-use crate::send_request_with_method::send_request_with_method;
-use crate::support::{NORTH_EAST, app_with_state, demo, generate, ok, provider, square, walk};
-use crate::test_app_with_db::test_app_with_db;
-use crate::test_app_with_pool::test_app_with_pool;
+use super::support::{NORTH_EAST, app_with_state, demo, generate, ok, provider, square, walk};
+use crate::common::{send_request, send_request_with_method, test_app_with_db, test_app_with_pool};
 use axum::Router;
 use axum::http::Method;
 use axum::http::StatusCode;

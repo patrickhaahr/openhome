@@ -47,7 +47,7 @@ Each area's terms live in their own file. Read the files for the areas you are c
 - [Home Controls](docs/context/home-controls.md): IR, Lights and Backlight terms.
 - [Dashboard and Household Lists](docs/context/dashboard.md): The Dashboard, Household Users, Wishlists, Watchlists, Important Dates and route terms.
 - [Binder](docs/context/binder.md): Household trading card collections.
-- [Server Operations](docs/context/server-operations.md): Docker, AdGuard and Feed terms.
+- [Server Operations](docs/context/server-operations.md): AdGuard protection and pauses.
 - [Fitness](docs/context/fitness.md): Training, NOOP, recovery and body terms.
 - [Mobile](docs/context/mobile.md): Native app navigation and workout logging terms.
 - [Nutrition](docs/context/nutrition.md): Food, Product, Meal Log, Supplement and target terms.

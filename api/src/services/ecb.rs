@@ -1,12 +1,12 @@
 use std::time::Duration;
 
 use quick_xml::{Reader, XmlVersion, events::Event};
-use reqwest::{Client, header};
+use reqwest::Client;
 use url::Url;
 
 use super::card_value::{DailyRates, Rate};
-use super::nutrition::open_food_facts::USER_AGENT;
 use super::training::CalendarDay;
+use super::upstream::{BodyError, USER_AGENT, bounded_body};
 
 pub const RECENT_URL: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml";
 pub const HISTORY_URL: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml";
@@ -62,7 +62,7 @@ impl Ecb {
     }
 
     async fn fetch(&self, url: &Url, limits: &Limits) -> Result<Vec<u8>, Unavailable> {
-        let mut response = self
+        let response = self
             .client
             .get(url.clone())
             .timeout(limits.timeout)
@@ -72,26 +72,12 @@ impl Ecb {
         if !response.status().is_success() {
             return Err(unavailable("refused", &response.status()));
         }
-        if response
-            .headers()
-            .get(header::CONTENT_LENGTH)
-            .and_then(|length| length.to_str().ok()?.parse::<usize>().ok())
-            .is_some_and(|length| length > limits.max_bytes)
-        {
-            return Err(unavailable("oversized body", &limits.max_bytes));
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        bounded_body(response, limits.max_bytes)
             .await
-            .map_err(|error| unavailable("reading the body failed", &error))?
-        {
-            if body.len() + chunk.len() > limits.max_bytes {
-                return Err(unavailable("oversized body", &limits.max_bytes));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+            .map_err(|error| match error {
+                BodyError::Read(error) => unavailable("reading the body failed", &error),
+                BodyError::TooLarge => unavailable("oversized body", &limits.max_bytes),
+            })
     }
 }
 

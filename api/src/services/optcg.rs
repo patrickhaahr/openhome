@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use reqwest::{Client, Response, StatusCode, header};
+use reqwest::{Client, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
 use super::cards::{CardCode, CardId};
-use super::nutrition::open_food_facts::USER_AGENT;
+use super::upstream::{BodyError, USER_AGENT, bounded_body};
 
 pub const PRODUCTION_URL: &str = "https://optcgapi.com/";
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -116,12 +116,12 @@ impl Optcg {
         let response = self.get(url).await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND {
-            return not_listed(&read_capped(response, MAX_CARD_BYTES).await?);
+            return not_listed(&bounded_body(response, MAX_CARD_BYTES).await?);
         }
         if !status.is_success() {
             return Err(unavailable(Reason::Refused, code.as_str()));
         }
-        let bytes = read_capped(response, MAX_CARD_BYTES).await?;
+        let bytes = bounded_body(response, MAX_CARD_BYTES).await?;
         let raw: Vec<Raw> = serde_json::from_slice(&bytes)
             .map_err(|_| unavailable(Reason::NotJson, code.as_str()))?;
         if raw.len() > MAX_VARIANTS {
@@ -145,7 +145,9 @@ impl Optcg {
         if !response.status().is_success() {
             return Err(unavailable(Reason::Refused, TRANSPORT));
         }
-        read_capped(response, MAX_IMAGE_BYTES).await
+        bounded_body(response, MAX_IMAGE_BYTES)
+            .await
+            .map_err(Into::into)
     }
 
     async fn get(&self, url: Url) -> Result<Response, Unavailable> {
@@ -157,27 +159,14 @@ impl Optcg {
     }
 }
 
-async fn read_capped(mut response: Response, limit: usize) -> Result<Vec<u8>, Unavailable> {
-    if response
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|length| length.to_str().ok()?.parse::<usize>().ok())
-        .is_some_and(|length| length > limit)
-    {
-        return Err(unavailable(Reason::OversizedBody, TRANSPORT));
+impl From<BodyError> for Unavailable {
+    fn from(error: BodyError) -> Self {
+        let reason = match error {
+            BodyError::Read(_) => Reason::BodyReadFailed,
+            BodyError::TooLarge => Reason::OversizedBody,
+        };
+        unavailable(reason, TRANSPORT)
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| unavailable(Reason::BodyReadFailed, TRANSPORT))?
-    {
-        if bytes.len() + chunk.len() > limit {
-            return Err(unavailable(Reason::OversizedBody, TRANSPORT));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
 }
 
 fn not_listed(body: &[u8]) -> Result<Vec<CatalogueCard>, Unavailable> {

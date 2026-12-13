@@ -1,7 +1,6 @@
 package com.patrickhaahr.openhome.fitness
 
 import androidx.room.withTransaction
-import com.patrickhaahr.openhome.api.ApiSet
 import com.patrickhaahr.openhome.storage.ActiveEntryEntity
 import com.patrickhaahr.openhome.storage.ActiveEntryWithDetails
 import com.patrickhaahr.openhome.storage.ActiveSetEntity
@@ -11,12 +10,10 @@ import com.patrickhaahr.openhome.storage.EntryWithDetails
 import com.patrickhaahr.openhome.storage.OpenHomeDatabase
 import com.patrickhaahr.openhome.storage.SetMeasure
 import com.patrickhaahr.openhome.storage.WorkoutEntity
-import com.patrickhaahr.openhome.storage.WorkoutEntryEntity
 import com.patrickhaahr.openhome.storage.WorkoutSetEntity
 import com.patrickhaahr.openhome.storage.WorkoutWithEntries
 import com.patrickhaahr.openhome.sync.FitnessOutbox
 import com.patrickhaahr.openhome.sync.FitnessSyncScheduler
-import com.patrickhaahr.openhome.sync.QueuedEntry
 import com.patrickhaahr.openhome.sync.QueuedWorkout
 import java.math.BigDecimal
 import kotlinx.coroutines.flow.Flow
@@ -176,49 +173,13 @@ class ActiveWorkoutRepository(
         return outcome
     }
 
-    private suspend fun record(active: ActiveWorkoutEntity, performed: List<PerformedEntry>): Long {
+    private suspend fun record(active: ActiveWorkoutEntity, performed: List<LoggedEntry>): Long {
         val name = active.name.trim().ifEmpty { null }
         val notes = active.notes.trim().ifEmpty { null }
         val workoutId =
             fitnessDao.insertWorkout(WorkoutEntity(serverId = null, date = active.date, name = name, notes = notes))
-        val queued =
-            performed.mapIndexed { index, entry ->
-                val orderIndex = index.toLong()
-                val entryId =
-                    fitnessDao.insertEntry(
-                        WorkoutEntryEntity(
-                            workoutId = workoutId,
-                            exerciseId = entry.exerciseId,
-                            orderIndex = orderIndex,
-                            notes = null,
-                        ),
-                    )
-                val sets =
-                    entry.sets.mapIndexed { setIndex, set ->
-                        ApiSet(
-                            setNumber = setIndex + 1L,
-                            reps = set.reps,
-                            weightKg = set.addedWeightKg,
-                            durationSeconds = set.durationSeconds,
-                            rpe = set.rpe,
-                        )
-                    }
-                fitnessDao.insertSets(
-                    sets.map {
-                        WorkoutSetEntity(
-                            entryId = entryId,
-                            setNumber = it.setNumber,
-                            reps = it.reps,
-                            weightKg = it.weightKg,
-                            durationSeconds = it.durationSeconds,
-                            rpe = it.rpe,
-                            notes = null,
-                        )
-                    },
-                )
-                QueuedEntry(localExerciseId = entry.exerciseId, orderIndex = orderIndex, sets = sets)
-            }
-        outbox.enqueueWorkout(workoutId, QueuedWorkout(active.date, name, notes, queued))
+        fitnessDao.storeEntries(performed.map { workoutId to it })
+        outbox.enqueueWorkout(workoutId, QueuedWorkout(active.date, name, notes, performed))
         dao.deleteWorkout()
         return workoutId
     }
@@ -234,8 +195,6 @@ class ActiveWorkoutRepository(
     private suspend fun <T> write(block: suspend () -> T): T =
         writes.withLock { database.withTransaction { block() } }
 }
-
-private class PerformedEntry(val exerciseId: Long, val sets: List<SetCheck.Valid>)
 
 private fun ActiveWorkoutWithEntries.orderedEntries(): List<ActiveEntryWithDetails> =
     entries.sortedWith(compareBy({ it.entry.orderIndex }, { it.entry.id }))
@@ -272,16 +231,18 @@ private fun WorkoutSetEntity.toUnconfirmedRow(entryId: Long, setNumber: Long): A
     )
 }
 
-private fun ActiveWorkoutWithEntries.performedEntries(): List<PerformedEntry> =
-    orderedEntries()
-        .mapNotNull { row ->
+private fun ActiveWorkoutWithEntries.performedEntries(): List<LoggedEntry> =
+    buildList {
+        for (row in orderedEntries()) {
             val sets =
                 row.sets
                     .sortedBy { it.setNumber }
                     .filter { it.completed }
                     .mapNotNull { it.draft().check() as? SetCheck.Valid }
-            if (sets.isEmpty()) null else PerformedEntry(row.entry.exerciseId, sets)
+                    .mapIndexed { index, valid -> valid.toApiSet(index) }
+            if (sets.isNotEmpty()) add(LoggedEntry(row.entry.exerciseId, size.toLong(), sets))
         }
+    }
 
 private fun ActiveSetEntity.draft() = SetDraft(measure, reps, weightKg, durationSeconds, rpe)
 

@@ -23,7 +23,7 @@ missing_errors_doc = "allow"
 [dependencies]
 anyhow = "1.0.100"
 axum = "0.8.8"
-reqwest = { version = "0.13.1", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13.1", default-features = false, features = ["json", "query", "rustls"] }
 rmcp = { version = "3.4.1", features = ["server", "macros", "transport-streamable-http-server"] }
 serde = { version = "1.0.228", features = ["derive"] }
 # float_roundtrip: API numbers are re-serialized exactly instead of drifting by one ulp.
@@ -39,7 +39,7 @@ base64 = "0.22"
 openhome-api = { path = "../api" }
 pretty_assertions = "1"
 rmcp = { version = "3.4.1", features = ["client", "transport-streamable-http-client-reqwest"] }
-sqlx = { version = "0.8.6", features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
 
 # Keep dev builds lean: full DWARF for every dependency bloats target/debug
 # to tens of GB on this SSD. Line tables keep working backtraces.

@@ -125,20 +125,19 @@ pub async fn wish_picture(
     let Some(item) = item.filter(|_| request.method() == axum::http::Method::GET) else {
         return next.run(request).await;
     };
-    let stored: Option<Option<String>> =
-        sqlx::query_scalar("SELECT image_url FROM wishlist_items WHERE id = ?")
-            .bind(&item)
-            .fetch_optional(&db)
-            .await
-            .ok()
-            .flatten();
-    let drawing = stored
-        .flatten()
-        .and_then(|url| {
-            url.split_once("/preview-art/wish/")
-                .map(|(_, file)| file.to_owned())
-        })
-        .and_then(|file| file.strip_suffix(".svg").and_then(wish));
+    let drawing = sqlx::query_scalar::<_, String>(
+        "SELECT image_url FROM wishlist_items WHERE id = ? AND image_url IS NOT NULL",
+    )
+    .bind(&item)
+    .fetch_optional(&db)
+    .await
+    .ok()
+    .flatten()
+    .and_then(|url| {
+        url.split_once("/preview-art/wish/")
+            .map(|(_, file)| file.to_owned())
+    })
+    .and_then(|file| file.strip_suffix(".svg").and_then(wish));
     match drawing {
         Some(body) => (
             [

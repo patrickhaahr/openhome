@@ -1,11 +1,13 @@
+use anyhow::Context;
 use axum::{Json, extract::State};
 use serde::Deserialize;
 
-use super::{double_option, parse_client_revision};
+use super::parse_client_revision;
 use crate::error::{AppError, Result};
+use crate::services::request::Patch;
 use crate::services::training::calendar::CalendarDay;
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct Profile {
     height_cm: Option<f64>,
     sex: Option<String>,
@@ -20,14 +22,14 @@ const HR_MAX_BPM_RANGE: std::ops::RangeInclusive<i64> = 100..=240;
 #[derive(Debug, Deserialize)]
 pub struct UpdateProfile {
     client_revision: Option<i64>,
-    #[serde(default, with = "double_option")]
-    height_cm: Option<Option<f64>>,
-    #[serde(default, with = "double_option")]
-    sex: Option<Option<String>>,
-    #[serde(default, with = "double_option")]
-    hr_max_bpm: Option<Option<i64>>,
-    #[serde(default, with = "double_option")]
-    birth_date: Option<Option<String>>,
+    #[serde(default)]
+    height_cm: Patch<f64>,
+    #[serde(default)]
+    sex: Patch<String>,
+    #[serde(default)]
+    hr_max_bpm: Patch<i64>,
+    #[serde(default)]
+    birth_date: Patch<String>,
 }
 
 fn parse_birth_date(text: &str) -> Result<String> {
@@ -45,6 +47,10 @@ fn parse_birth_date(text: &str) -> Result<String> {
 }
 
 pub(super) async fn get_profile(State(state): State<crate::AppState>) -> Result<Json<Profile>> {
+    read_profile(&state.db).await.map(Json)
+}
+
+pub(super) async fn read_profile<'e>(db: impl sqlx::SqliteExecutor<'e>) -> Result<Profile> {
     let row = sqlx::query_as!(
         Profile,
         r#"
@@ -54,17 +60,11 @@ pub(super) async fn get_profile(State(state): State<crate::AppState>) -> Result<
         WHERE id = 1
         "#
     )
-    .fetch_optional(&state.db)
+    .fetch_optional(db)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to fetch profile: {e}")))?;
+    .context("Failed to fetch profile")?;
 
-    Ok(Json(row.unwrap_or(Profile {
-        height_cm: None,
-        sex: None,
-        hr_max_bpm: None,
-        birth_date: None,
-        client_revision: None,
-    })))
+    Ok(row.unwrap_or_default())
 }
 
 pub(super) async fn update_profile(
@@ -73,35 +73,23 @@ pub(super) async fn update_profile(
 ) -> Result<Json<Profile>> {
     let client_revision = parse_client_revision(payload.client_revision)?;
 
-    if let Some(Some(height)) = payload.height_cm
-        && height <= 0.0
-    {
+    let (height_set, height_cm) = payload.height_cm.into_parts();
+    let (sex_set, sex) = payload.sex.into_parts();
+    let (hr_max_set, hr_max_bpm) = payload.hr_max_bpm.into_parts();
+    if height_cm.is_some_and(|height| height <= 0.0) {
         return Err(AppError::Validation(
             "height_cm must be greater than zero".to_string(),
         ));
     }
 
-    if let Some(Some(hr_max)) = payload.hr_max_bpm
-        && !HR_MAX_BPM_RANGE.contains(&hr_max)
-    {
+    if hr_max_bpm.is_some_and(|hr_max| !HR_MAX_BPM_RANGE.contains(&hr_max)) {
         return Err(AppError::Validation(
             "hr_max_bpm must be between 100 and 240".to_string(),
         ));
     }
 
-    let birth_date_set = payload.birth_date.is_some();
-    let birth_date = payload
-        .birth_date
-        .flatten()
-        .map(|text| parse_birth_date(&text))
-        .transpose()?;
-
-    let height_set = payload.height_cm.is_some();
-    let height_cm = payload.height_cm.flatten();
-    let sex_set = payload.sex.is_some();
-    let sex = payload.sex.flatten();
-    let hr_max_set = payload.hr_max_bpm.is_some();
-    let hr_max_bpm = payload.hr_max_bpm.flatten();
+    let (birth_date_set, birth_date) = payload.birth_date.into_parts();
+    let birth_date = birth_date.map(|text| parse_birth_date(&text)).transpose()?;
     let profile = sqlx::query_as!(
         Profile,
         r#"
@@ -130,7 +118,7 @@ pub(super) async fn update_profile(
     )
     .fetch_optional(&state.db)
     .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("Failed to update profile: {e}")))?;
+    .context("Failed to update profile")?;
 
     match profile {
         Some(profile) => Ok(Json(profile)),

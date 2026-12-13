@@ -1,11 +1,9 @@
-use crate::send_request_with_method::send_request_with_method;
-use crate::test_app_with_db::test_app_with_db;
+use crate::common::{send_request_with_method, test_app_with_db};
 use axum::Router;
 use axum::http::Method;
 use axum::http::StatusCode;
 use openhome_api::AppState;
-use openhome_api::auth::ApiKey;
-use openhome_api::auth::auth_middleware;
+use openhome_api::auth;
 use openhome_api::routes;
 use openhome_api::services::map::MapOrigin;
 use openhome_api::services::route_loop::LoopPlanner;
@@ -34,11 +32,10 @@ pub(crate) async fn app(origin: Option<MapOrigin>, provider: Option<&MockServer>
 }
 
 pub(crate) fn app_with_state(planner: LoopPlanner, state: AppState) -> Router {
-    routes::route_loop::router(planner)
-        .with_state(state)
-        .layer(axum::middleware::from_fn(|req, next| {
-            auth_middleware(req, next, ApiKey::new("test-api-key".to_string()))
-        }))
+    auth::protect(
+        routes::route_loop::router(planner).with_state(state),
+        "test-api-key",
+    )
 }
 
 pub(crate) fn demo() -> Option<MapOrigin> {

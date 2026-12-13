@@ -59,10 +59,17 @@ See the [TV guide](tv/README.md) for setup, architecture and rollback, and the [
 
 ## Native Android
 
+The [Android app](mobile/README.md) downloads your complete fitness history in one
+snapshot. Repeat and resume Workouts, confirm Sets, correct History and update
+Profile and Body Weight offline. Fitness syncs on Wi-Fi. Home sends commands
+immediately and never queues them for replay.
+
+See the [current design](mobile/DESIGN.md) and [physical release acceptance record](docs/native-android-acceptance.md).
+
 <p align="center">
-  <img src="assets/native/redesign/workout.png" alt="Native Workout home with invented acceptance data" width="300">
+  <img src="assets/native/redesign/workout.png" alt="Earlier Android Workout screen with invented data" width="300">
+  <br><em>Earlier Android build with synthetic data</em>
 </p>
-Repeat and resume Workouts, confirm sets, correct History and record Profile/Body Weight offline. Fitness synchronizes on Wi-Fi; Home commands run immediately without a replay queue. See [installation and support](mobile/README.md) and [acceptance limits](docs/native-android-acceptance.md).
 
 ## Architecture
 

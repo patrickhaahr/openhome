@@ -166,8 +166,9 @@ the remaining paths to `openhome-dashboard:3000`. Restrict dashboard paths,
 including its server functions, to LAN/VPN clients: the shared display does not
 have a separate login. The existing `caddy` network provides container discovery;
 no dashboard port needs to be published on the host.
-See [the OpenHome Caddy site block](Caddyfile.example) for the shared-host setup;
-replace only that block in the private Caddyfile, validate it, then reload Caddy.
+The [OpenHome Caddy site block](Caddyfile.example) negotiates Zstandard or gzip
+for the private Dashboard, including HTML, JavaScript and CSS. Replace only
+that block in the private Caddyfile, validate it, then reload Caddy.
 If an editor replaced the bind-mounted file, Caddy may still see the old inode:
 compare the host and container file checksums and recreate the Caddy container
 with `docker compose up -d --no-deps --force-recreate caddy` if they differ.

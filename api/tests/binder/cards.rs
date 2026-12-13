@@ -1,17 +1,12 @@
-use crate::ecb;
-use crate::send_request_with_method::send_request_with_method;
-use crate::test_app_with_db::test_app_with_db;
+use super::ecb;
+use crate::common::{send_request_with_method, test_app_with_db};
 use axum::{
     Router,
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
 use image::{ImageEncoder, Rgb, RgbImage, codecs::png::PngEncoder};
-use openhome_api::{
-    auth::{ApiKey, auth_middleware},
-    routes,
-    services::optcg::Optcg,
-};
+use openhome_api::{auth, routes, services::optcg::Optcg};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tower::ServiceExt;
@@ -25,11 +20,10 @@ const CARD_PATH: &str = "/api/sets/card/OP01-001/";
 async fn app(server: &MockServer) -> Router {
     let (_, state) = test_app_with_db().await;
     ecb::store_day(&state.db, "2026-11-12", "1.1081", "7.4754").await;
-    routes::cards::router(Optcg::new(server.uri().parse().unwrap()).unwrap())
-        .with_state(state)
-        .layer(axum::middleware::from_fn(|request, next| {
-            auth_middleware(request, next, ApiKey::new("test-api-key".into()))
-        }))
+    auth::protect(
+        routes::cards::router(Optcg::new(server.uri().parse().unwrap()).unwrap()).with_state(state),
+        "test-api-key",
+    )
 }
 
 async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
@@ -522,11 +516,10 @@ async fn an_unreachable_catalogue_is_unavailable() {
     let origin = format!("http://{}/", closed.local_addr().unwrap());
     drop(closed);
     let (_, state) = test_app_with_db().await;
-    let app = routes::cards::router(Optcg::new(origin.parse().unwrap()).unwrap())
-        .with_state(state)
-        .layer(axum::middleware::from_fn(|request, next| {
-            auth_middleware(request, next, ApiKey::new("test-api-key".into()))
-        }));
+    let app = auth::protect(
+        routes::cards::router(Optcg::new(origin.parse().unwrap()).unwrap()).with_state(state),
+        "test-api-key",
+    );
     let (status, body) = get(&app, "/api/binder/cards?card_code=OP01-001").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["code"], "card_data_unavailable");

@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router"
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft"
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight"
 import { ForkKnifeIcon } from "@phosphor-icons/react/dist/csr/ForkKnife"
+import { shiftDay } from "@/lib/calendar"
 import { FoodViews } from "@/components/food-views"
 import {
   dayName,
@@ -12,7 +13,6 @@ import {
   hasProducts,
   novaDetail,
   nutritionFailureMessage,
-  shiftDay,
   type GoalMutation,
   type NutritionDay,
   type NutritionDayState,

@@ -1,7 +1,6 @@
 package com.patrickhaahr.openhome.e2e
 
 import java.net.HttpURLConnection
-import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.double
@@ -172,14 +171,6 @@ private fun FakeAxum.commitWorkout(requestId: String, body: JsonObject): MockRes
     }
 
 internal fun FakeAxum.workoutDetail(id: Long): MockResponse {
-    releaseBlockedDetails?.let {
-        blockedDetails.countDown()
-        it.await(60, TimeUnit.SECONDS)
-    }
-    val limit = failDetailsAfter
-    if (limit != null && detailRequests.incrementAndGet() > limit) {
-        return error(HttpURLConnection.HTTP_INTERNAL_ERROR, "An internal error occurred")
-    }
     val workout =
         workouts.firstOrNull { it.id == id }
             ?: return error(HttpURLConnection.HTTP_NOT_FOUND, "Workout with id $id not found")

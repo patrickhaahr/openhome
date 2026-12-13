@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { ResourceFailure, SaveResult } from "./connection"
 
 export const householdUser = z.object({ id: z.uuid(), name: z.string() })
 
@@ -27,15 +28,7 @@ export type Wishlist = z.infer<typeof wishlist>
 
 export type WishlistItem = z.infer<typeof wishlistItem>
 
-export type WishlistFailure =
-  | "missing-configuration"
-  | "invalid-configuration"
-  | "rejected-credential"
-  | "unreachable"
-  | "unavailable"
-  | "invalid"
-  | "conflict"
-  | "not-found"
+export type WishlistFailure = ResourceFailure
 
 export type WishlistState =
   | {
@@ -46,9 +39,7 @@ export type WishlistState =
     }
   | { readonly state: "unavailable"; readonly reason: WishlistFailure }
 
-export type WishlistMutation =
-  | { readonly state: "saved" }
-  | { readonly state: "failed"; readonly reason: WishlistFailure }
+export type WishlistMutation = SaveResult<WishlistFailure>
 
 export const wishlistDetails = z.object({
   title: z.string(),

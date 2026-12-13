@@ -1,5 +1,5 @@
-use crate::builder::{SyntheticFood, workbook};
-use crate::dataset_v1::{apple, chicken_breast, parameters, skyr};
+use super::builder::{SyntheticFood, workbook};
+use super::dataset_v1::{apple, chicken_breast, parameters, skyr};
 
 pub fn rye_bread() -> SyntheticFood {
     SyntheticFood {

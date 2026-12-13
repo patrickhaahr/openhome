@@ -1,5 +1,5 @@
+use reqwest::Method;
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
-use serde_json::json;
 
 use super::{NutritionSummaryRequest, SetNutritionGoalRequest};
 use crate::OpenHomeTools;
@@ -54,25 +54,9 @@ impl OpenHomeTools {
     )]
     async fn nutrition_summary(
         &self,
-        Parameters(NutritionSummaryRequest {
-            from,
-            to,
-            aggregation,
-        }): Parameters<NutritionSummaryRequest>,
+        Parameters(request): Parameters<NutritionSummaryRequest>,
     ) -> CallToolResult {
-        let query = [
-            ("from".to_string(), from),
-            ("to".to_string(), to),
-            ("aggregation".to_string(), aggregation.as_str().to_string()),
-        ];
-        self.api
-            .request(
-                reqwest::Method::GET,
-                &["api", "nutrition", "summary"],
-                None,
-                &query,
-            )
-            .await
+        self.api.query(&["nutrition", "summary"], &request).await
     }
 
     #[tool(
@@ -80,7 +64,7 @@ impl OpenHomeTools {
         annotations(title = "Nutrition Goal", read_only_hint = true, open_world_hint = false)
     )]
     async fn nutrition_goal(&self) -> CallToolResult {
-        self.api.get(&["api", "nutrition", "goal"]).await
+        self.api.get(&["nutrition", "goal"]).await
     }
 
     #[tool(
@@ -98,12 +82,7 @@ impl OpenHomeTools {
         Parameters(request): Parameters<SetNutritionGoalRequest>,
     ) -> CallToolResult {
         self.api
-            .request(
-                reqwest::Method::PUT,
-                &["api", "nutrition", "goal"],
-                Some(json!(request)),
-                &[],
-            )
+            .request(Method::PUT, &["nutrition", "goal"], &request)
             .await
     }
 }

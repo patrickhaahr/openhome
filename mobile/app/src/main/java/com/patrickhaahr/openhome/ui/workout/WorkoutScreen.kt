@@ -2,27 +2,29 @@ package com.patrickhaahr.openhome.ui.workout
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -37,25 +39,19 @@ import com.patrickhaahr.openhome.fitness.WorkoutSummary
 import com.patrickhaahr.openhome.sync.FitnessSyncStatus
 import com.patrickhaahr.openhome.sync.SyncSnapshot
 import com.patrickhaahr.openhome.sync.SyncStatus
-import com.patrickhaahr.openhome.ui.ProfileKey
+import com.patrickhaahr.openhome.ui.PanelShape
+import com.patrickhaahr.openhome.ui.RootHeader
 import com.patrickhaahr.openhome.ui.ScreenMargin
-import com.patrickhaahr.openhome.ui.SlabShape
-import com.patrickhaahr.openhome.ui.Spoken
-import com.patrickhaahr.openhome.ui.WithSpoken
 import com.patrickhaahr.openhome.ui.appViewModel
+import com.patrickhaahr.openhome.ui.design.ActionButton
 import com.patrickhaahr.openhome.ui.design.Glyph
 import com.patrickhaahr.openhome.ui.design.GlyphIcon
-import com.patrickhaahr.openhome.ui.design.GlyphKey
 import com.patrickhaahr.openhome.ui.design.KeyTone
-import com.patrickhaahr.openhome.ui.design.LitPlate
-import com.patrickhaahr.openhome.ui.design.OpenHomeMark
-import com.patrickhaahr.openhome.ui.design.SegmentRing
+import com.patrickhaahr.openhome.ui.design.Valley
 import com.patrickhaahr.openhome.ui.design.key
 import com.patrickhaahr.openhome.ui.formatDay
-import com.patrickhaahr.openhome.ui.formatShortDay
-import com.patrickhaahr.openhome.ui.formatWeekday
 import com.patrickhaahr.openhome.ui.pluralize
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
 import com.patrickhaahr.openhome.ui.theme.Type
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
@@ -65,11 +61,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-
-private const val PLATE_TO_WIDTH = 1.24f
-private val PLATE_TOP = 36.dp
-private val PLATE_LEFT_MARGIN = 14.dp
-private val BENCH_HEIGHT = 104.dp
 
 class WorkoutViewModel(
     fitness: FitnessRepository,
@@ -136,201 +127,172 @@ fun WorkoutRoute(
     val refusedExercises by viewModel.refusedExercises.collectAsStateWithLifecycle()
     val profileNeedsTheUser by viewModel.profileNeedsTheUser.collectAsStateWithLifecycle()
     val workout = (active as? ActiveLookup.Loaded)?.workout
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Box(Modifier.fillMaxWidth()) {
-            when {
-                active == ActiveLookup.Loading -> Unit
-                workout != null -> PlateStage { ResumePlate(workout, onOpenActiveWorkout, it) }
-                else ->
-                    overview?.let { loaded ->
-                        PlateStage {
-                            StartPlate(
-                                latest = loaded.latestWorkout,
-                                onRepeat = { latest -> viewModel.repeat(latest, onOpenActiveWorkout) },
-                                onStartEmpty = { viewModel.startEmpty(onOpenActiveWorkout) },
-                                modifier = it,
-                            )
+    val startEmpty = { viewModel.startEmpty(onOpenActiveWorkout) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val spaceForControls = 468.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val artwork = (maxHeight - spaceForControls).coerceIn(108.dp, (maxWidth * 0.53f).coerceAtLeast(108.dp))
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            RootHeader("Training", onOpenProfile) {
+                if (sync == SyncStatus.Synced) SyncStatusLine(SyncStatus.Synced)
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenMargin).padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                sync?.takeUnless { it == SyncStatus.Synced }?.let { SyncStatusLine(it, onSyncNow = viewModel::syncNow) }
+                refusedExercises.forEach { row ->
+                    RefusedCard(
+                        title = row.exercise.name,
+                        message = exerciseRefusalMessage(row.problem),
+                        description = "Fix Exercise",
+                        onClick = { onFixExercise(row.exercise.id) },
+                    )
+                }
+                if (profileNeedsTheUser) {
+                    RefusedCard(
+                        title = "Profile and Body Weight",
+                        message = "OpenHome refused a change. Tap to review it.",
+                        description = "Open Profile",
+                        onClick = onOpenProfile,
+                    )
+                }
+                overview?.let { loaded ->
+                    val latest = loaded.latestWorkout
+                    if (active is ActiveLookup.Loaded) {
+                        Column(Modifier.fillMaxWidth().clip(PanelShape).background(Palette.Panel)) {
+                            Valley(Modifier.height(artwork))
+                            Column(
+                                Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 18.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                when {
+                                    workout != null -> {
+                                        ActiveSummary(workout)
+                                        ActionButton(Glyph.Play, "Resume Workout", onOpenActiveWorkout, Modifier.fillMaxWidth())
+                                    }
+                                    latest != null -> {
+                                        LastWorkout(latest)
+                                        ActionButton(
+                                            Glyph.Repeat, "Repeat Last Workout",
+                                            { viewModel.repeat(latest, onOpenActiveWorkout) },
+                                            Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                    else -> {
+                                        LastWorkout(null)
+                                        ActionButton(Glyph.Plus, "Start Empty", startEmpty, Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+                        if (workout != null) {
+                            LastWorkout(latest, compact = true)
+                        } else if (latest != null) {
+                            ActionButton(Glyph.Plus, "Start Empty", startEmpty, Modifier.fillMaxWidth(), tone = KeyTone.Raised)
                         }
                     }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CollectionLink(
+                            Glyph.Rewind, Palette.Mint, "History",
+                            pluralize(loaded.workoutCount, "Workout"), "on this device",
+                            onOpenHistory, Modifier.weight(1f),
+                        )
+                        CollectionLink(
+                            Glyph.Stack, Palette.Lilac, "Library",
+                            pluralize(loaded.exerciseCount, "Exercise"), "in your Library",
+                            onOpenLibrary, Modifier.weight(1f),
+                        )
+                    }
+                }
             }
-            TopMarks(sync, viewModel::syncNow, onOpenProfile)
-        }
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenMargin),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            refusedExercises.forEach { row ->
-                RefusedCard(
-                    title = row.exercise.name,
-                    message = exerciseRefusalMessage(row.problem),
-                    description = "Fix Exercise",
-                    onClick = { onFixExercise(row.exercise.id) },
-                )
-            }
-            if (profileNeedsTheUser) {
-                RefusedCard(
-                    title = "Profile and Body Weight",
-                    message = "OpenHome refused a change. Tap to review it.",
-                    description = "Open Profile",
-                    onClick = onOpenProfile,
-                )
-            }
-            overview?.let { loaded ->
-                LastWorkout(loaded.latestWorkout)
-                Bench(
-                    overview = loaded,
-                    canStartEmpty = workout == null && active != ActiveLookup.Loading && loaded.latestWorkout != null,
-                    onStartEmpty = { viewModel.startEmpty(onOpenActiveWorkout) },
-                    onOpenHistory = onOpenHistory,
-                    onOpenLibrary = onOpenLibrary,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
         }
     }
 }
 
 @Composable
-private fun TopMarks(sync: SyncStatus?, onSyncNow: () -> Unit, onOpenProfile: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = ScreenMargin + 4.dp, end = ScreenMargin, top = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        OpenHomeMark(Modifier.size(32.dp))
-        Box(Modifier.weight(1f)) { sync?.let { SyncStatusLine(it, onSyncNow = onSyncNow) } }
-        Box(Modifier.background(Lit.Ground, CircleShape)) { ProfileKey(onOpenProfile) }
+private fun ActiveSummary(workout: ActiveWorkout) {
+    val total = workout.entries.sumOf { it.sets.size }
+    val confirmed = workout.entries.sumOf { entry -> entry.sets.count { it.completed } }
+    val progress = "${formatDay(workout.date)} · ${pluralize(confirmed, "Set")} confirmed"
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("IN PROGRESS", style = Type.Kicker, color = Palette.Mint)
+        Text(
+            workout.name.ifBlank { "Active Workout" },
+            style = Type.Title,
+            color = Palette.Ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            "${formatDay(workout.date)}  ·  $confirmed / $total sets",
+            style = Type.Caption,
+            color = Palette.Muted,
+            modifier = Modifier.semantics { contentDescription = progress },
+        )
+        LinearProgressIndicator(
+            progress = { if (total == 0) 0f else confirmed.toFloat() / total },
+            color = Palette.Mint,
+            trackColor = Palette.Line,
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        )
     }
 }
 
 @Composable
-private fun PlateStage(plate: @Composable (Modifier) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val diameter = maxWidth * PLATE_TO_WIDTH
-        val overhang = (diameter - maxWidth) / 2
-        Box(Modifier.fillMaxWidth().height(diameter + PLATE_TOP).padding(top = PLATE_TOP)) {
-            plate(
-                Modifier
-                    .absoluteOffset(x = overhang + PLATE_LEFT_MARGIN)
-                    .requiredSize(diameter),
+private fun LastWorkout(latest: WorkoutSummary?, compact: Boolean = false) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "LAST WORKOUT",
+                style = Type.Kicker,
+                color = Palette.Sun,
+                modifier = Modifier.weight(1f).semantics {
+                    contentDescription = "Last Workout"
+                    heading()
+                },
             )
+            if (latest != null) Text(pluralize(latest.setCount, "set"), style = Type.Label, color = Palette.Muted)
+        }
+        val date = latest?.let { formatDay(it.date) }
+        Text(
+            latest?.name ?: date ?: "No Workouts yet",
+            style = if (compact) Type.Name else Type.Title,
+            color = Palette.Ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (latest?.name != null && date != null) Text(date, style = Type.Caption, color = Palette.Muted)
+        val exercises = if (latest == null) "Workouts you log will appear here." else latest.exerciseNames
+        if (!exercises.isNullOrBlank()) {
+            Text(exercises, style = Type.Caption, color = Palette.Muted, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
-private fun StartPlate(
-    latest: WorkoutSummary?,
-    onRepeat: (WorkoutSummary) -> Unit,
-    onStartEmpty: () -> Unit,
+private fun CollectionLink(
+    glyph: Glyph,
+    tint: Color,
+    title: String,
+    count: String,
+    location: String,
+    onClick: () -> Unit,
     modifier: Modifier,
 ) {
-    if (latest == null) {
-        LitPlate(
-            Glyph.Plus,
-            engraved = null,
-            modifier = modifier.key("Start Empty", onStartEmpty, depth = 0.97f),
-        )
-    } else {
-        LitPlate(
-            Glyph.Repeat,
-            engraved = latest.exerciseNames?.engraving(),
-            modifier = modifier.key("Repeat Last Workout", { onRepeat(latest) }, depth = 0.97f),
-        )
-    }
-}
-
-private fun String.engraving(): String = "${split(" · ").joinToString(" · ").uppercase()} · "
-
-@Composable
-private fun ResumePlate(workout: ActiveWorkout, onClick: () -> Unit, modifier: Modifier) {
-    val sets = workout.entries.flatMap { it.sets }
-    val confirmed = sets.count { it.completed }
-    Box(modifier.key("Resume Workout", onClick, depth = 0.97f).background(Lit.Slab, CircleShape), contentAlignment = Alignment.Center) {
-        SegmentRing(confirmed, sets.size, Modifier.fillMaxSize().padding(14.dp), thickness = 36.dp)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            GlyphIcon(Glyph.Play, tint = Lit.Lamp, size = 56.dp)
-            Text("$confirmed/${sets.size}", style = Type.Display, color = Lit.Ink, modifier = Modifier.padding(top = 12.dp))
-            Text(formatShortDay(workout.date), style = Type.Name, color = Lit.Muted)
-        }
-    }
-    Spoken("${formatDay(workout.date)} · ${pluralize(confirmed, "Set")} confirmed")
-}
-
-@Composable
-private fun LastWorkout(latest: WorkoutSummary?) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-        Spoken("Last Workout")
-        if (latest == null) {
-            Spoken("No Workouts yet")
-            Spoken("Workouts you log will appear here.")
-        } else {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(formatShortDay(latest.date), style = Type.Display, color = Lit.Ink)
-                Text(
-                    formatWeekday(latest.date),
-                    style = Type.Name,
-                    color = Lit.Muted,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-                Spacer(Modifier.weight(1f))
-                GlyphIcon(Glyph.Check, tint = Lit.Lamp, size = 22.dp, modifier = Modifier.padding(bottom = 8.dp))
-                Text(latest.setCount.toString(), style = Type.Title, color = Lit.Ink)
-            }
-            Spoken(formatDay(latest.date))
-            latest.name?.let {
-                Text(it, style = Type.Name, color = Lit.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            latest.exerciseNames?.let { Spoken(it) }
-        }
-    }
-}
-
-@Composable
-private fun Bench(
-    overview: FitnessOverview,
-    canStartEmpty: Boolean,
-    onStartEmpty: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenLibrary: () -> Unit,
-) {
-    WithSpoken(
-        spoken = {
-            Spoken("${pluralize(overview.workoutCount, "Workout")} on this device")
-            Spoken("${pluralize(overview.exerciseCount, "Exercise")} in your Library")
-        },
-    ) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (canStartEmpty) {
-            GlyphKey(
-                Glyph.Plus,
-                "Start Empty",
-                onStartEmpty,
-                modifier = Modifier.height(BENCH_HEIGHT).weight(0.72f),
-                shape = SlabShape,
-                tone = KeyTone.Slab,
-                size = BENCH_HEIGHT,
-                glyphSize = 32.dp,
-            )
-        }
-        BenchKey(Glyph.Rewind, "History", overview.workoutCount, onOpenHistory, Modifier.weight(1f))
-        BenchKey(Glyph.Stack, "Library", overview.exerciseCount, onOpenLibrary, Modifier.weight(1f))
-    }
-    }
-}
-
-@Composable
-private fun BenchKey(glyph: Glyph, description: String, figure: Int, onClick: () -> Unit, modifier: Modifier) {
     Column(
         modifier
-            .height(BENCH_HEIGHT)
-            .key(description, onClick, shape = SlabShape)
-            .background(Lit.Slab, SlabShape)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+            .key(title, onClick, shape = PanelShape, depth = 0.98f)
+            .background(Palette.Panel)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        GlyphIcon(glyph, tint = Lit.Lamp, size = 26.dp)
-        Text(figure.toString(), style = Type.Title, color = Lit.Ink)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(glyph, tint = tint, size = 25.dp)
+            Spacer(Modifier.weight(1f))
+            GlyphIcon(Glyph.Right, tint = Palette.Faint, size = 18.dp)
+        }
+        Text(title, style = Type.Name, color = Palette.Ink, modifier = Modifier.padding(top = 6.dp))
+        Text(count, style = Type.Caption, color = Palette.Muted, modifier = Modifier.semantics { contentDescription = "$count $location" })
     }
 }
 
@@ -340,17 +302,17 @@ private fun RefusedCard(title: String, message: String, description: String, onC
         Modifier
             .fillMaxWidth()
             .heightIn(min = 72.dp)
-            .key(description, onClick, shape = SlabShape, depth = 0.98f)
-            .background(Lit.AlarmDeep, SlabShape)
+            .key(description, onClick, shape = PanelShape, depth = 0.98f)
+            .background(Palette.AlarmDeep, PanelShape)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        GlyphIcon(Glyph.Warn, tint = Lit.Alarm, size = 26.dp)
+        GlyphIcon(Glyph.Warn, tint = Palette.Alarm, size = 26.dp)
         Column(Modifier.weight(1f)) {
-            Text(text = title, style = Type.Name, color = Lit.Ink)
-            Text(text = message, style = Type.Body, color = Lit.Alarm)
+            Text(text = title, style = Type.Name, color = Palette.Ink)
+            Text(text = message, style = Type.Body, color = Palette.Alarm)
         }
-        GlyphIcon(Glyph.Right, tint = Lit.Muted, size = 20.dp)
+        GlyphIcon(Glyph.Right, tint = Palette.Muted, size = 20.dp)
     }
 }

@@ -1,7 +1,5 @@
-use std::sync::Arc;
-
 use openhome_api::{
-    AppState, DockerCache, auth, routes,
+    AppState, auth, routes,
     services::{
         departures::DeparturesService,
         exchange_rates,
@@ -88,39 +86,29 @@ async fn main() -> anyhow::Result<()> {
 
     let seed_db = db.clone();
     let picture_db = db.clone();
-    let state = AppState {
-        db,
-        noop_db,
-        adguard_service: None,
-        docker_service: None,
-        ir_service: Some(ir),
-        switchbot_service: Some(switchbot),
-        docker_cache: Arc::new(tokio::sync::Mutex::new(DockerCache::default())),
-    };
-    let key = auth::ApiKey::new(API_KEY.to_string());
-    let app = routes::health::router()
-        .merge(routes::wishlist::router(None))
-        .merge(routes::watchlist::router(Some(tmdb)))
-        .merge(routes::cards::router(optcg.clone()))
-        .merge(routes::binder::router(optcg))
-        .merge(routes::important_dates::router())
-        .merge(routes::map::router(demo_origin))
-        .merge(routes::route_loop::router(planner))
-        .merge(routes::photos::router(Some(photos)))
-        .merge(routes::weather::router(Some(weather)))
-        .merge(routes::departures::router(departures))
-        .merge(routes::ir::router())
-        .merge(routes::switchbot::router())
-        .merge(routes::fitness::router())
-        .merge(routes::training::router())
-        .merge(routes::nutrition::router(foods, meal_photos, labels))
-        .with_state(state)
-        .layer(axum::middleware::from_fn(move |request, next| {
-            media::wish_picture(picture_db.clone(), request, next)
-        }))
-        .layer(axum::middleware::from_fn(move |request, next| {
-            auth::auth_middleware(request, next, key.clone())
-        }));
+    let state = AppState { db, noop_db };
+    let app = auth::protect(
+        routes::health::router()
+            .merge(routes::wishlist::router(None))
+            .merge(routes::watchlist::router(Some(tmdb)))
+            .merge(routes::cards::router(optcg.clone()))
+            .merge(routes::binder::router(optcg))
+            .merge(routes::important_dates::router())
+            .merge(routes::map::router(demo_origin))
+            .merge(routes::route_loop::router(planner))
+            .merge(routes::photos::router(Some(photos)))
+            .merge(routes::weather::router(Some(weather)))
+            .merge(routes::departures::router(departures))
+            .merge(routes::fitness_and_training())
+            .merge(routes::nutrition::router(foods, meal_photos, labels))
+            .with_state(state)
+            .merge(routes::ir::router(Some(ir)))
+            .merge(routes::switchbot::router(Some(switchbot)))
+            .layer(axum::middleware::from_fn(move |request, next| {
+                media::wish_picture(picture_db.clone(), request, next)
+            })),
+        API_KEY,
+    );
     let port = std::env::var("OPENHOME_PREVIEW_API_PORT").unwrap_or_else(|_| DEFAULT_PORT.into());
     let listener = TcpListener::bind(format!("127.0.0.1:{port}")).await?;
     let url = format!("http://{}", listener.local_addr()?);

@@ -83,8 +83,6 @@ private fun ApiFailure.toMessage(baseUrl: String, reachedDownload: Boolean): Str
                     "OpenHome refused the request (HTTP $status)."
                 }
             is ApiFailure.UnreadableResponse -> "That address didn't answer like an OpenHome API. Check the Base URL."
-            is ApiFailure.HistoryCannotBePaged ->
-                "OpenHome has too many Workouts on $date to download them all."
         }
     return if (reachedDownload) "Download stopped, so nothing was saved. $reason" else reason
 }

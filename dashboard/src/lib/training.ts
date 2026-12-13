@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { ConnectionState } from "./connection"
+import type { ConnectionFailure } from "./connection"
 
 const nullableNumber = z.number().nullable()
 
@@ -100,6 +100,16 @@ export const recoveryDay = z.object({
 })
 
 export type RecoveryDay = z.infer<typeof recoveryDay>
+
+export const recoveryPoint = recoveryDay.pick({
+  day: true,
+  skin_temp_deviation: true,
+  respiratory_rate: true,
+  steps: true,
+  derived_scores: true,
+})
+
+export type RecoveryPoint = z.infer<typeof recoveryPoint>
 
 const noopSelection = z.object({
   source: z.string().min(1),
@@ -242,6 +252,12 @@ export const noopWorkoutDetail = noopSummary.omit({ avg_hr_bpm: true }).extend({
 
 export type NoopWorkoutDetail = z.infer<typeof noopWorkoutDetail>
 
+export const noopLogEntry = noopSummary.extend({
+  detail: noopWorkoutDetail.nullable(),
+})
+
+export type NoopLogEntry = z.infer<typeof noopLogEntry>
+
 export const metricTrend = z.object({
   metric: z.string(),
   from_day: z.iso.date(),
@@ -257,13 +273,6 @@ export type MetricTrend = z.infer<typeof metricTrend>
 
 export type TrendMetric = "hrv" | "resting_heart_rate" | "sleep_duration"
 
-export function shiftDay(day: string, days: number): string {
-  const date = new Date(`${day}T00:00:00Z`)
-  date.setUTCDate(date.getUTCDate() + days)
-
-  return date.toISOString().slice(0, 10)
-}
-
 export const stripDays = 28
 
 export const trendDays = 30
@@ -278,7 +287,7 @@ export type TrainingSearch = z.infer<typeof trainingSearch>
 export type NoopSelection = z.infer<typeof noopSelection>
 
 export type TrainingFailure =
-  | Exclude<ConnectionState, "connected">
+  | ConnectionFailure
   | "invalid"
   | "not-found"
   | "too-large"
@@ -293,7 +302,7 @@ export type TrainingState = {
   readonly recovery: TrainingRead<RecoveryDay>
   readonly week: ReadonlyArray<{
     readonly day: string
-    readonly recovery: TrainingRead<RecoveryDay>
+    readonly recovery: TrainingRead<RecoveryPoint>
   }>
   readonly trends: Readonly<Record<TrendMetric, TrainingRead<MetricTrend>>>
   readonly context: TrainingRead<TrainingContext>

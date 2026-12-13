@@ -1,9 +1,9 @@
-use crate::mirror::Window;
-use crate::recovery_support::{
+use super::mirror::Window;
+use super::recovery_support::{
     API_KEY, COMPUTED, IMPORTED, REAL_PUSH_AT, SEP_20, SOURCE, covered_mirror, daily, journal,
     measured, real_mirror, sleep,
 };
-use crate::send_request::send_request;
+use crate::common::send_request;
 use axum::http::StatusCode;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -259,7 +259,7 @@ async fn rejects_a_sleep_night_over_the_session_cap_instead_of_truncating() {
     let previous = over.recovery_day("2026-09-19").await;
     assert_eq!(previous["sleep"]["sessions"], json!([]));
 
-    let app = crate::mirror::test_app_with_noop_db(over.db).await;
+    let app = super::mirror::test_app_with_noop_db(over.db).await;
     let (status, context) = send_request(
         app.clone(),
         "/api/training/context/2026-09-20/2026-09-20",

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT s.weight_kg,\n               json_group_array(json_array(\n                   s.workout_exercise_id, s.id, s.set_number, s.reps, s.duration_seconds, s.rpe, s.notes\n               )) AS \"records!: String\"\n        FROM workout_exercises we\n        JOIN sets s ON s.workout_exercise_id = we.id\n        WHERE we.workout_id IN (SELECT value FROM json_each($1))\n        GROUP BY s.weight_kg\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "weight_kg",
+        "ordinal": 0,
+        "type_info": "Float"
+      },
+      {
+        "name": "records!: String",
+        "ordinal": 1,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "a31dc873dfbef8742be3fc1cfda4a925ee85084ba5d4ac426ef655d9cbb650d8"
+}

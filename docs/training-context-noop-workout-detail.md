@@ -1,5 +1,17 @@
 # Training context: NOOP Workout Detail
 
+## NOOP Workout log
+
+`GET /api/training/noop-workouts?from=2026-09-01&to=2026-09-30` takes the API
+bearer key and an inclusive range of 1 to 90 Copenhagen days. It lists merged
+NOOP Workouts in start order. Each entry has the Training Context summary fields
+and a `detail` matching the individual read below. Workouts longer than 24 hours
+keep their summary with `detail: null`. A day with more than 24 source rows
+rejects the request with HTTP 422.
+
+The list never returns coordinates. The Dashboard requests `?route=true` on
+individual workouts only when `has_route` is true and the session shows a map.
+
 ## NOOP Workout Detail
 
 `GET /api/training/noop-workouts/{source}/{start}/{sport}`, or `GET /api/training/noop-workouts/{source}/{start}`, with `Authorization: Bearer <API_KEY>`. MCP tool: `noop_workout_detail(source, start, sport?)`.

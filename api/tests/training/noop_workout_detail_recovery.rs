@@ -1,6 +1,6 @@
-use crate::noop_workout_detail_support::{app, app_with_run, detail_of, set_hr_max};
-use crate::reference_run;
-use crate::reference_run::IMPORTED;
+use super::noop_workout_detail_support::{app, app_with_run, detail_of, set_hr_max};
+use super::reference_run;
+use super::reference_run::IMPORTED;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;

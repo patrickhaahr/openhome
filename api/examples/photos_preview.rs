@@ -1,9 +1,8 @@
 use openhome_api::{
-    AppState, DockerCache, auth, routes,
+    AppState, auth, routes,
     services::photos::{PhotoService, PhotoSize},
 };
 use sqlx::SqlitePool;
-use std::sync::Arc;
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -36,19 +35,13 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         db: db.clone(),
         noop_db: db,
-        adguard_service: None,
-        docker_service: None,
-        ir_service: None,
-        switchbot_service: None,
-        docker_cache: Arc::new(tokio::sync::Mutex::new(DockerCache::default())),
     };
-    let key = auth::ApiKey::new("synthetic-dashboard-api-key".into());
-    let app = routes::health::router()
-        .merge(routes::photos::router(Some(service)))
-        .with_state(state)
-        .layer(axum::middleware::from_fn(move |req, next| {
-            auth::auth_middleware(req, next, key.clone())
-        }));
+    let app = auth::protect(
+        routes::health::router()
+            .merge(routes::photos::router(Some(service)))
+            .with_state(state),
+        "synthetic-dashboard-api-key",
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     println!("http://{}", listener.local_addr()?);
     axum::serve(listener, app).await?;

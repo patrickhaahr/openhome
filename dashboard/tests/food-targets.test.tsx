@@ -3,9 +3,8 @@
 import { act } from "react"
 import { expect, test, vi } from "vitest"
 import { z } from "zod"
-import { shiftDay } from "@/lib/nutrition"
+import { copenhagenDay, shiftDay } from "@/lib/calendar"
 import { readNutritionDay } from "@/lib/nutrition.server"
-import { trainingDayOn } from "@/lib/workout"
 import { startAxumFixture } from "./support/axum-fixture"
 import {
   apiKey,
@@ -50,7 +49,7 @@ function adultBirthDate(today: string): string {
 }
 
 test("the goal control starts from the goal once it can be read", async () => {
-  const data = await readNutritionDay({ day: trainingDayOn(new Date()) })
+  const data = await readNutritionDay({ day: copenhagenDay(new Date()) })
 
   if (data.state !== "available") throw new Error(`The day is ${data.state}`)
   await render({ ...data, goal: null })
@@ -101,7 +100,7 @@ test("the day shows its Calorie Target, eaten and remaining with macro progress,
 
   try {
     vi.stubEnv("OPENHOME_API_URL", targets.url)
-    const today = trainingDayOn(new Date())
+    const today = copenhagenDay(new Date())
     await render(await readNutritionDay({ day: today }))
     expect(text("[data-slot='food-targets'] h2")).toEqual([
       "No Calorie Target yet",
@@ -260,7 +259,7 @@ test("the day shows vitamins and minerals against their Recommended Intakes, ade
 
   try {
     vi.stubEnv("OPENHOME_API_URL", micros.url)
-    const today = trainingDayOn(new Date())
+    const today = copenhagenDay(new Date())
     await render(await readNutritionDay({ day: today }))
     expect(text("[data-slot='food-micros'] h2")).toEqual([
       "No vitamin and mineral panel yet",

@@ -4,13 +4,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,18 +30,18 @@ import com.patrickhaahr.openhome.sync.FitnessSyncStatus
 import com.patrickhaahr.openhome.sync.SyncSnapshot
 import com.patrickhaahr.openhome.sync.SyncStatus
 import com.patrickhaahr.openhome.ui.EmptyState
+import com.patrickhaahr.openhome.ui.Panel
+import com.patrickhaahr.openhome.ui.ScreenHeader
 import com.patrickhaahr.openhome.ui.ScreenMargin
-import com.patrickhaahr.openhome.ui.Slab
-import com.patrickhaahr.openhome.ui.Spoken
+import com.patrickhaahr.openhome.ui.SectionTitle
+import com.patrickhaahr.openhome.ui.UnavailableScreen
 import com.patrickhaahr.openhome.ui.appViewModel
+import com.patrickhaahr.openhome.ui.design.ActionButton
 import com.patrickhaahr.openhome.ui.design.Glyph
-import com.patrickhaahr.openhome.ui.design.GlyphIcon
-import com.patrickhaahr.openhome.ui.design.GlyphKey
 import com.patrickhaahr.openhome.ui.design.KeyTone
-import com.patrickhaahr.openhome.ui.design.SlabKey
 import com.patrickhaahr.openhome.ui.formatDay
 import com.patrickhaahr.openhome.ui.formatKilograms
-import com.patrickhaahr.openhome.ui.theme.Lit
+import com.patrickhaahr.openhome.ui.theme.Palette
 import com.patrickhaahr.openhome.ui.theme.Type
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
@@ -103,54 +103,54 @@ fun WorkoutDetailRoute(workoutId: Long, onEdit: () -> Unit, onOpenActiveWorkout:
         WorkoutLookup.Loading -> Unit
         is WorkoutLookup.Loaded ->
             when (val workout = current.workout) {
-                null -> EmptyState(title = "Workout not found", message = "This Workout isn't saved on this device.", glyph = Glyph.Rewind)
+                null -> UnavailableScreen(title = "Workout not found", message = "This Workout isn't saved on this device.", glyph = Glyph.Rewind)
                 else ->
-                    WorkoutDetail(workout, sync, onSyncNow = viewModel::syncNow) {
-                        Row(
-                            Modifier.padding(horizontal = ScreenMargin),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            RepeatAction(
-                                active,
-                                onRepeat = { viewModel.repeat(onOpenActiveWorkout) },
-                                onResume = onOpenActiveWorkout,
-                                modifier = Modifier.weight(1f),
-                            )
-                            GlyphKey(Glyph.Pencil, "Edit Workout", onEdit, tone = KeyTone.Raised, size = 72.dp)
-                        }
-                    }
+                    WorkoutDetail(
+                        workout, sync, active,
+                        onSyncNow = viewModel::syncNow,
+                        onRepeat = { viewModel.repeat(onOpenActiveWorkout) },
+                        onResume = onOpenActiveWorkout,
+                        onEdit = onEdit,
+                    )
             }
     }
 }
 
 @Composable
-private fun WorkoutDetail(workout: Workout, sync: SyncStatus?, onSyncNow: () -> Unit, actions: @Composable () -> Unit) {
+private fun WorkoutDetail(
+    workout: Workout,
+    sync: SyncStatus?,
+    active: ActiveLookup,
+    onSyncNow: () -> Unit,
+    onRepeat: () -> Unit,
+    onResume: () -> Unit,
+    onEdit: () -> Unit,
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(
-                Modifier.fillMaxWidth().padding(start = ScreenMargin + 4.dp, end = ScreenMargin, top = 16.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.Top,
+            ScreenHeader(
+                title = workout.name ?: formatDay(workout.date),
+                subtitle = if (workout.name == null) null else formatDay(workout.date),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(formatDay(workout.date), style = Type.Title, color = Lit.Ink)
-                    workout.name?.let { Text(it, style = Type.Name, color = Lit.Lamp, modifier = Modifier.padding(top = 2.dp)) }
-                }
-                sync?.let { SyncStatusLine(it, onSyncNow = onSyncNow, modifier = Modifier.weight(0.5f, fill = false)) }
+                ActionButton(Glyph.Pencil, "Edit Workout", onEdit, tone = KeyTone.Raised, label = "Edit", compact = true)
             }
-            workout.notes?.let {
-                Text(
-                    text = it,
-                    style = Type.Body,
-                    color = Lit.Muted,
-                    modifier = Modifier.padding(horizontal = ScreenMargin + 4.dp, vertical = 6.dp),
-                )
+            Column(Modifier.padding(horizontal = ScreenMargin), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                sync?.let { SyncStatusLine(it, onSyncNow = onSyncNow) }
+                workout.notes?.let { Text(it, style = Type.Body, color = Palette.Muted) }
+                if (active is ActiveLookup.Loaded) {
+                    if (active.workout == null) {
+                        ActionButton(Glyph.Repeat, "Repeat This Workout", onRepeat, Modifier.fillMaxWidth())
+                    } else {
+                        ActionButton(Glyph.Play, "Resume Workout", onResume, Modifier.fillMaxWidth(), tone = KeyTone.Raised)
+                        Text("Finish or discard your Active Workout to repeat this one.", style = Type.Caption, color = Palette.Muted)
+                    }
+                }
             }
         }
-        item { actions() }
         if (workout.entries.isEmpty()) {
             item { EmptyState(title = "No Exercises", message = "This Workout has no logged Exercises.") }
         }
@@ -159,28 +159,14 @@ private fun WorkoutDetail(workout: Workout, sync: SyncStatus?, onSyncNow: () -> 
 }
 
 @Composable
-private fun RepeatAction(active: ActiveLookup, onRepeat: () -> Unit, onResume: () -> Unit, modifier: Modifier) {
-    when (active) {
-        ActiveLookup.Loading -> Spacer(modifier)
-        is ActiveLookup.Loaded ->
-            if (active.workout == null) {
-                SlabKey(Glyph.Repeat, "Repeat This Workout", onRepeat, modifier = modifier)
-            } else {
-                SlabKey(Glyph.Play, "Resume Workout", onResume, modifier = modifier, tone = KeyTone.Raised)
-                Spoken("Finish or discard your Active Workout to repeat this one.")
-            }
-    }
-}
-
-@Composable
 private fun WorkoutEntryCard(entry: WorkoutEntry) {
-    Slab(Modifier.fillMaxWidth().padding(horizontal = ScreenMargin), arrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            GlyphIcon(categoryGlyph(entry.exerciseCategory), tint = Lit.Lamp, size = 22.dp)
-            Text(text = entry.exerciseName, style = Type.Name, color = Lit.Ink)
+    Panel(Modifier.fillMaxWidth().padding(horizontal = ScreenMargin), arrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle(entry.exerciseName, categoryGlyph(entry.exerciseCategory), Palette.Lilac)
+        entry.notes?.let { Text(text = it, style = Type.Body, color = Palette.Muted) }
+        entry.sets.forEach { set ->
+            HorizontalDivider(color = Palette.Raised)
+            SetRow(set)
         }
-        entry.notes?.let { Text(text = it, style = Type.Body, color = Lit.Muted) }
-        entry.sets.forEach { SetRow(it) }
     }
 }
 
@@ -191,20 +177,14 @@ private fun SetRow(set: WorkoutSet) {
             Text(
                 text = set.setNumber.toString(),
                 style = Type.Small,
-                color = Lit.Muted,
+                color = Palette.Muted,
                 modifier = Modifier.width(SET_NUMBER_WIDTH),
             )
-            Text(shortPerformance(set), style = Type.Figure, color = Lit.Ink, modifier = Modifier.weight(1f))
-            Spoken(describePerformance(set))
-            set.rpe?.let {
-                Spoken("RPE $it")
-                GlyphIcon(Glyph.Gauge, tint = Lit.Muted, size = 16.dp)
-                Spacer(Modifier.width(6.dp))
-                Text(it.toString(), style = Type.Name, color = Lit.Muted)
-            }
+            Text(describePerformance(set), style = Type.Body, color = Palette.Ink, modifier = Modifier.weight(1f))
+            set.rpe?.let { Text("RPE $it", style = Type.Label, color = Palette.Mint) }
         }
         set.notes?.let {
-            Text(text = it, style = Type.Body, color = Lit.Muted, modifier = Modifier.padding(start = SET_NUMBER_WIDTH))
+            Text(text = it, style = Type.Body, color = Palette.Muted, modifier = Modifier.padding(start = SET_NUMBER_WIDTH))
         }
     }
 }

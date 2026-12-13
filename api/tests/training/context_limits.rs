@@ -1,10 +1,12 @@
-use crate::context_support::{API_KEY, at, context, context_ok, day, mirror, noop_workout, sync};
-use crate::test_app_with_db::test_app_with_db;
-use axum::http::StatusCode;
+use super::context_support::{API_KEY, at, context, context_ok, day, mirror, noop_workout, sync};
+use crate::common::test_app_with_db;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
 use chrono::Duration;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use tower::ServiceExt;
 
 #[tokio::test]
 async fn rejects_a_day_with_too_many_noop_workouts_rather_than_truncating() {
@@ -23,7 +25,7 @@ async fn rejects_a_day_with_too_many_noop_workouts_rather_than_truncating() {
         "2026-09-17T02:00:00.000Z",
     )
     .await;
-    let app = crate::mirror::test_app_with_noop_db(mirror.db).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
 
     let (status, body) = context(&app, "2026-09-14", "2026-09-16", Some(API_KEY)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -50,7 +52,7 @@ async fn places_noop_workouts_on_their_local_day_across_the_25_hour_dst_day() {
         "2026-10-27T02:00:00.000Z",
     )
     .await;
-    let app = crate::mirror::test_app_with_noop_db(mirror.db).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
 
     let body = context_ok(&app, "2026-10-25", "2026-10-26").await;
     let starts = |index: usize| -> Vec<Value> {
@@ -80,7 +82,7 @@ async fn returns_every_day_of_a_ninety_day_block_and_rejects_longer_ranges() {
         "2026-08-31T02:00:00.000Z",
     )
     .await;
-    let app = crate::mirror::test_app_with_noop_db(mirror.db).await;
+    let app = super::mirror::test_app_with_noop_db(mirror.db).await;
     let body = context_ok(&app, "2026-06-01", "2026-08-29").await;
     let days = body["days"].as_array().unwrap();
     assert_eq!(days.len(), 90);
@@ -144,6 +146,51 @@ async fn rejects_a_block_whose_response_exceeds_the_byte_limit() {
             .len(),
         10_000
     );
+}
+
+#[tokio::test]
+async fn accepts_the_exact_response_byte_limit_and_rejects_one_more_byte() {
+    const LIMIT: usize = 512 * 1024;
+    let (app, state) = test_app_with_db().await;
+    let name = "é\"";
+    sqlx::query("INSERT INTO workouts (date, name) VALUES ('2026-09-15', ?)")
+        .bind(name)
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    let request = || {
+        Request::builder()
+            .uri("/api/training/context/2026-09-15/2026-09-15")
+            .header(header::AUTHORIZATION, format!("Bearer {API_KEY}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let baseline = to_bytes(response.into_body(), LIMIT).await.unwrap();
+    let name = format!("{name}{}", "x".repeat(LIMIT - baseline.len()));
+    sqlx::query("UPDATE workouts SET name = ?")
+        .bind(&name)
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), LIMIT + 1).await.unwrap();
+    assert_eq!(bytes.len(), LIMIT);
+    assert!(std::str::from_utf8(&bytes).unwrap().chars().count() < LIMIT);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["days"][0]["workouts"][0]["name"], name);
+
+    sqlx::query("UPDATE workouts SET name = name || 'x'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let (status, body) = context(&app, "2026-09-15", "2026-09-15", Some(API_KEY)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["status"], 422);
 }
 
 #[tokio::test]

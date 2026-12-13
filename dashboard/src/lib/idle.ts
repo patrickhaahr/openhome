@@ -1,3 +1,4 @@
+import { copenhagenClock } from "./calendar"
 import { PAGE_SIZE, type Album, type WallItem, type WallRead } from "./photos"
 
 export const DEFAULT_IDLE_SECONDS = 300
@@ -171,28 +172,12 @@ export function slideSource(
   }
 }
 
-export function copenhagenDay(at: Date): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Copenhagen",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(at)
-}
-
-const copenhagenTime = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Europe/Copenhagen",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-})
-
 const NIGHT_STARTS = "23:00"
 
 const NIGHT_ENDS = "08:30"
 
 export function isNight(at: Date): boolean {
-  const time = copenhagenTime.format(at)
+  const time = copenhagenClock.format(at)
 
   return time >= NIGHT_STARTS || time < NIGHT_ENDS
 }
