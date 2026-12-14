@@ -13,9 +13,8 @@ acceptance and its limits. The design decisions below remain the specification.
 
 Develop and test on the current development host, whose Bluetooth adapter was
 used in the initial successful hardware tests. All coding, debugging, automated
-checks, local hardware experiments and release image builds happen here. The
-Raspberry Pi is the production Docker target after the feature is complete;
-do not use it as a development/build host or deploy intermediate slices there.
+checks and local hardware experiments happen here. Build on Nika and deploy
+the finished feature to Lili through the [NixOS workflow](../.agents/skills/deploy/SKILL.md).
 
 In production, use direct Bluetooth from the existing Pi for the single H605C. Axum owns its
 device integration, durable routine, overrides and status; dashboard requests
@@ -86,9 +85,8 @@ with a static-mode response or invent default camera settings.
 Keep handlers thin around a focused backlight module with router-local shared
 state, a pure routine evaluator and one serialized device worker. Add a main-DB
 migration and checked SQLx queries. Implement and verify native Bluetooth on
-the development host and prepare Docker/cross-build dependencies locally. Final
-ticket #211 verifies the deployed API container's Pi host BlueZ/D-Bus access
-and runtime permissions. Keep MACs and private profile data in deployment
+the development host. Verify the API service’s BlueZ and D-Bus access on
+Lili after deployment. Keep MACs and private profile data in deployment
 configuration/storage, outside public code and fixtures.
 
 Acceptance covers the 23:00 red / 00:00 TV Sync cycle, midnight-spanning edited
@@ -97,8 +95,7 @@ reconnect recovery, missing profile, stale status, and latest-target retry
 behavior. Verify physical color and camera restoration from the API running on
 the development host, with the dashboard closed and after an API restart. Ticket
 #209 is integrated local verification; #210 adds locally tested effects. Final
-ticket #211 follows both and owns Docker deployment plus production E2E on the
-Pi, including its real container Bluetooth access and long-running behavior.
+ticket #211 covers production Bluetooth access and long-running behavior.
 Run the changed areas' project gates through `devenv shell -- just ...` and
 refresh SQLx metadata for new checked queries. Deployment remains a separate
 operation governed by the repository deployment workflow.

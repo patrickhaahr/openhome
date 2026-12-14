@@ -55,7 +55,6 @@ browser storage or commit their values. Supply them using the private deployment
 environment or process manager, and restart the dashboard after changes.
 Development and preview recipes inherit the invoking process's environment;
 Bun also loads a local `.env` when starting the production server directly.
-For Docker deployment, Compose supplies the environment as described below.
 
 The browser receives only a connection outcome and check timestamp. The server
 does not return its backend address, key, backend response bodies or raw errors.
@@ -109,82 +108,11 @@ and is not a production integration service.
 for local review. The production runtime still needs the private environment
 variables even if they were present during the build.
 
-## Docker deployment
+## Deployment
 
-The React 19 application builds with Nitro's Bun preset and runs on Bun 1.4.2.
-The runtime image contains only `.output`, runs as the `bun` user, listens on
-port 3000, and checks `/connection` for HTTP liveness. Connection status still
-reports Axum failures separately; an HTTP health check does not prove that every
-integration is configured.
-
-Use the shared stack in `api/compose.yml`. Keep the private `.env` beside that
-file, using `api/.env.example` as a template. Its existing `API_KEY` is shared
-by the API, MCP and dashboard; Compose passes only that key and the internal
-`http://openhome-api:8000` URL to the dashboard. No credential file is copied
-into the image or mounted into the container. The Docker build context excludes
-all environment files.
-
-Release the API, MCP and dashboard together from the repository root:
-
-```sh
-devenv shell -- just deploy
-```
-
-This releases only the areas (`api`, `mcp`, `dashboard`) changed since the commit that
-set their current version; MCP always follows API, and `just deploy dashboard` forces an
-area. It patch-bumps those versions and their lockfiles, runs their checks, builds and
-publishes version tags plus `latest` for amd64 and arm64, then smoke-tests a released
-dashboard image. Builds use the single-node local `openhome-local` builder.
-Rust cross-compiles with `cargo build --release --locked` on the current host;
-ARM64 emulation handles target-platform runtime image steps. The Pi performs no
-build work. Cargo caches persist across version bumps.
-
-The command then connects through `ssh pi` to `~/d/openhome`, verifies SQLite
-online backups of both databases, records the previous image IDs and Compose file,
-pulls the released services and runs `docker compose up -d --wait`, which recreates
-only changed containers. It verifies all running images against their release tags,
-healthy containers, zero restarts for released ones,
-authenticated API/MCP reads, the dashboard's connected state and HTTPS CSS/JS assets.
-
-After fixing a failed release, run `devenv shell -- just deploy-current` to retry
-the current versions. `just openhome-verify` rechecks the live installation without
-restarting it; `just openhome-deploy` activates already-published current versions.
-Run every command through `devenv shell --`.
-
-The individual `*-docker-build <version>` recipes export both platforms into
-`.devenv/openhome-<area>.tar` without publishing; `*-docker-push <version>` publishes
-them. Builder setup is automatic and checks that its only node uses the local
-Docker socket. It installs ARM64 binfmt support when needed.
-
-Install `api/compose.yml` as `~/d/openhome/compose.yml` on the Pi, retaining its
-private `.env` and `data/`. Backups live under `~/d/openhome/backups/pre-release-*`;
-database migrations may require the matching backup during recovery.
-
-Caddy can serve the dashboard on the API's existing hostname. Keep `/api/*`
-routed to `openhome-api:8000` and `/mcp*` to `openhome-mcp:8001`, then route
-the remaining paths to `openhome-dashboard:3000`. Restrict dashboard paths,
-including its server functions, to LAN/VPN clients: the shared display does not
-have a separate login. The existing `caddy` network provides container discovery;
-no dashboard port needs to be published on the host.
-The [OpenHome Caddy site block](Caddyfile.example) negotiates Zstandard or gzip
-for the private Dashboard, including HTML, JavaScript and CSS. Replace only
-that block in the private Caddyfile, validate it, then reload Caddy.
-If an editor replaced the bind-mounted file, Caddy may still see the old inode:
-compare the host and container file checksums and recreate the Caddy container
-with `docker compose up -d --no-deps --force-recreate caddy` if they differ.
-
-## Release verification
-
-Physical verification remains required on the iPad 6th generation with
-iPadOS 17.7.11 Safari before release. Desktop viewport checks do not establish
-Safari or hardware compatibility. On the target device, verify landscape and
-portrait layout, text zoom and scrolling, touch retry feedback, keyboard focus,
-reduced motion, and recovery after Axum/network failure. Record the actual
-device result before marking the parent release's device gate complete.
-
-Public screenshots and fixtures must use anonymous synthetic data. The shell
-implements #91. Feature integrations
-and the release tracked by issues #70 and #69 remain incomplete.
+The [NixOS module](../README.md#nixos) runs the Bun server on loopback.
+Follow the [deployment skill](../.agents/skills/deploy/SKILL.md) for Lili.
+Use anonymous synthetic data in public screenshots and fixtures.
 
 ## Synthetic preview for UI work
 

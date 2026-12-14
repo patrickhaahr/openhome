@@ -93,7 +93,7 @@ api-migrate:
 api-migrate-revert:
     sqlx migrate revert
 
-# Regenerate the offline SQLx query cache (api/.sqlx) used by the SQLX_OFFLINE Docker build
+# Regenerate the offline SQLx query cache (api/.sqlx) used by the SQLX_OFFLINE build
 [group('api')]
 [working-directory: 'api']
 api-sqlx-prepare:
@@ -104,7 +104,7 @@ api-sqlx-prepare:
 [working-directory: 'api']
 api-check: comment-check api-fmt api-lint api-migrations-check api-sqlx-check api-test
 
-# Fail when api/.sqlx no longer matches the checked queries; the SQLX_OFFLINE Docker build reads it
+# Fail when api/.sqlx no longer matches the checked queries; the SQLX_OFFLINE build reads it
 [group('api')]
 [working-directory: 'api']
 api-sqlx-check:
@@ -170,15 +170,3 @@ api-noop-migrate:
 [working-directory: 'api']
 api-food-migration-add name:
     sqlx migrate add -r --source food_migrations {{name}}
-
-# Build the API image for amd64 + arm64 (Raspberry Pi) locally
-[group('api')]
-[working-directory: 'api']
-api-docker-build version: docker-builder
-    docker buildx build --builder openhome-local --platform linux/amd64,linux/arm64 --output type=oci,dest=../.devenv/openhome-api.tar -t patrickhaahr/openhome-api:{{version}} -t patrickhaahr/openhome-api:latest .
-
-# Build the API image for amd64 + arm64 and push it to Docker Hub
-[group('api')]
-[working-directory: 'api']
-api-docker-push version: docker-builder
-    docker buildx build --builder openhome-local --platform linux/amd64,linux/arm64 -t patrickhaahr/openhome-api:{{version}} -t patrickhaahr/openhome-api:latest --push .

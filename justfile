@@ -2,7 +2,7 @@ default:
     @just --list
 
 # Full gate across repos
-check: file-size-check comment-check docs-check check-api check-mcp check-mobile check-firmware check-cli check-dashboard deployment-check
+check: file-size-check comment-check docs-check check-api check-mcp check-mobile check-firmware check-cli check-dashboard scripts-check
 
 # Apply the commit hook's file-size rules to the whole working tree, optionally under the given paths
 [positional-arguments]
@@ -102,16 +102,6 @@ mcp-format:
 mcp-lint:
     cargo clippy --all-targets --all-features --locked -- -D warnings
 
-# Build the MCP image for amd64 + arm64 (Raspberry Pi) locally
-[group('mcp')]
-mcp-docker-build version: docker-builder
-    docker buildx build --builder openhome-local --platform linux/amd64,linux/arm64 -f mcp/Dockerfile --output type=oci,dest=.devenv/openhome-mcp.tar -t patrickhaahr/openhome-mcp:{{version}} -t patrickhaahr/openhome-mcp:latest .
-
-# Build the MCP image for amd64 + arm64 and push it to Docker Hub
-[group('mcp')]
-mcp-docker-push version: docker-builder
-    docker buildx build --builder openhome-local --platform linux/amd64,linux/arm64 -f mcp/Dockerfile -t patrickhaahr/openhome-mcp:{{version}} -t patrickhaahr/openhome-mcp:latest --push .
-
 # Test, format, and lint the MCP adapter in one pass
 [group('mcp')]
 [working-directory: 'mcp']
@@ -135,38 +125,8 @@ ir-flash: ir-upload
 # Upload the IR remote firmware, then open its serial monitor
 ir-run: ir-upload ir-monitor
 
-# Pull the published API, MCP and dashboard images, recreate changed containers, and wait for health
-[group('deployment')]
-openhome-deploy:
-    python3 scripts/deploy.py activate
-
-# Create/verify a local-only builder and enable ARM64 emulation for runtime image steps
-[group('deployment')]
-docker-builder:
-    python3 scripts/deploy.py builder
-
-# Patch-bump, check, publish and deploy only the areas changed since their last release (MCP follows API);
-# name areas (api mcp dashboard) to force them. Backs up both databases and verifies the whole stack.
-[group('deployment')]
-deploy *areas:
-    python3 scripts/deploy.py deploy {{areas}}
-
-# Retry the current versions after fixing an interrupted release
-[group('deployment')]
-deploy-current:
-    python3 scripts/deploy.py current
-
-# Verify deployed versions, container health, API/MCP calls, HTTPS and dashboard assets
-[group('deployment')]
-openhome-verify:
-    python3 scripts/deploy.py verify
-
-# Check release automation without publishing images or restarting services
-[group('deployment')]
-deployment-check:
-    python3 -m py_compile scripts/deploy.py scripts/deploy-pi.py
+scripts-check:
     python3 -m unittest discover -s scripts -p 'test_*.py'
-    node --check scripts/deploy-smoke.mjs
 
 # Area recipes live in their own files to keep each one under the repository's file-size cap.
 import 'just/tv.just'

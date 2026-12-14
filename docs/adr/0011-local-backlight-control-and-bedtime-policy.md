@@ -2,12 +2,9 @@
 
 Accepted design; published in epic #203 and implementation tickets #204–#211.
 
-Develop, debug, test and build images on the current development host, where
-the initial Bluetooth hardware tests succeeded. The Raspberry Pi runs the
-completed Docker deployment. Integrated local verification is #209; the effects
-playground is #210; final #211 owns deployment and production end-to-end testing
-after both. Intermediate implementation slices do not develop on or deploy to
-the Pi.
+Build on the development host and deploy the completed feature to Lili
+through [NixOS](0037-native-nixos-packaging.md). Local verification (#209)
+and the effects playground (#210) precede production verification (#211).
 
 The H605C's local Bluetooth controls and exact video-profile restoration were
 verified from the nearby Pi, while local Wi-Fi control has not been established.

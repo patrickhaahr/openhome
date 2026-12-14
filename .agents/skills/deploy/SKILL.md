@@ -6,8 +6,7 @@ description: Deploy OpenHome to Lili on NixOS, pin a branch or merge revision, o
 # Deploy OpenHome to Lili
 
 Run project commands through `devenv shell --` in the checkout named below.
-Only use OpenHome’s own `just deploy` for an explicitly requested legacy
-[Compose release](../../../dashboard/README.md#docker-deployment).
+Run the host deployment recipe from the NixOS configuration checkout.
 
 ## Select the source
 
@@ -56,10 +55,9 @@ Only use OpenHome’s own `just deploy` for an explicitly requested legacy
    `ssh lili "sudo -n '$system/bin/switch-to-configuration' dry-activate"`.
    Resolve unrelated service changes before switching.
 2. Before switching, record the previous system path and a private backup
-   location. Back up the SQLite databases in `/var/lib/openhome` with
-   SQLite’s online backup facility and copy `meal-photos/` with `app.db`.
-   Verify the copies are readable and consistent. Keep the original data
-   in place.
+   location. Back up the SQLite databases in `/var/lib/openhome` using
+   SQLite’s online backup facility. Follow [ADR 0021](../../../docs/adr/0021-release-safeguards.md)
+   to keep `meal-photos/` consistent with `app.db`. Verify the copies are readable.
 3. From the same NixOS checkout on Nika, run
    `devenv shell -- just deploy lili` following the host’s elevation
    instructions. Recheck both system paths against the build. If the

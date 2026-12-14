@@ -3,15 +3,14 @@ let
   inherit (pkgs) lib;
   apiKey = "test-api-key";
   noopPushToken = "test-noop-token";
-  composeDate = {
-    title = "Moved from Compose";
+  savedDate = {
+    title = "Saved before restart";
     date = "2020-01-02";
     kind = "since";
     person_ids = [ ];
     request_id = "module-test";
   };
-  composeContainerUid = 10001;
-  addComposeDate = "--json ${lib.escapeShellArg (builtins.toJSON composeDate)}";
+  addDate = "--json ${lib.escapeShellArg (builtins.toJSON savedDate)}";
   adguardUsername = ''it's "quoted" $HOME `id` \ #1'';
   systemdValue = value: if lib.isBool value then lib.boolToString value else toString value;
   sandboxOf =
@@ -40,13 +39,6 @@ pkgs.testers.runNixOSTest {
 
     boot.kernelModules = [ "bluetooth" ];
 
-    users.users.compose-container = {
-      uid = composeContainerUid;
-      isSystemUser = true;
-      group = "compose-container";
-    };
-    users.groups.compose-container.gid = composeContainerUid;
-
     services.openhome = {
       environmentFile = pkgs.writeText "openhome-env" ''
         API_KEY=${apiKey}
@@ -71,12 +63,12 @@ pkgs.testers.runNixOSTest {
     { nodes, ... }:
     ''
       import json
+      import re
+      import shlex
 
       bearer = "-H 'Authorization: Bearer ${apiKey}'"
       api_sandbox = "${sandboxOf nodes.machine.systemd.services.openhome-api.serviceConfig}"
       state_dir = "${nodes.machine.services.openhome.stateDir}"
-      compose_container_uid = ${toString composeContainerUid}
-      compose_dir = "/srv/compose"
       services = "openhome-api.service openhome-mcp.service openhome-dashboard.service"
 
 
@@ -143,29 +135,27 @@ pkgs.testers.runNixOSTest {
           for database in ("app.db", "noop.db", "food.db"):
               assert owner_of(database) == "openhome", database
 
-      with subtest("the API serves the database moved from the Compose volume"):
-          machine.succeed(
-              f"install -d -o {compose_container_uid} -g {compose_container_uid} {compose_dir}/data",
-              f"systemd-run --unit compose-api --uid {compose_container_uid} --gid {compose_container_uid} "
-              f"--working-directory {compose_dir} --setenv DATABASE_URL=sqlite:./data/app.db "
-              "--setenv API_BIND_ADDR=127.0.0.1:8100 --setenv API_KEY=${apiKey} "
-              "--setenv NOOP_PUSH_TOKEN=${noopPushToken} ${lib.getExe nodes.machine.services.openhome.api.package}",
-          )
-          machine.wait_for_open_port(8100, "127.0.0.1")
-          add_date = ${builtins.toJSON addComposeDate}
-          assert status("http://127.0.0.1:8100/api/important-dates", f"{bearer} {add_date}") == "201"
-          machine.succeed(
-              "systemctl stop compose-api.service",
-              f"systemctl stop {services}",
-              f"cp -a {compose_dir}/data/. {state_dir}/",
-              f"chown -R openhome:openhome {state_dir}",
-              f"systemctl start {services}",
-          )
+      with subtest("the Dashboard serves assets without disclosing private configuration"):
+          assert "${apiKey}" not in page
+          assert dashboard["OPENHOME_API_URL"] not in page
+          assets = set(re.findall(r'(?:src|href)="(/assets/[^"]+)"', page))
+          assert any(path.endswith(".css") for path in assets), assets
+          for path in assets:
+              assert status(shlex.quote(f"http://127.0.0.1:3000{path}")) == "200", path
+
+      with subtest("the Dashboard reports an offline API and data survives service restarts"):
+          add_date = ${builtins.toJSON addDate}
+          dates_url = "http://127.0.0.1:8000/api/important-dates"
+          assert status(dates_url, f"{bearer} {add_date}") == "201"
+          machine.succeed("systemctl stop openhome-api")
+          offline = machine.succeed("curl --silent --fail http://127.0.0.1:3000/connection")
+          assert 'data-state="unreachable"' in offline, offline
+          assert "${apiKey}" not in offline
+          assert dashboard["OPENHOME_API_URL"] not in offline
+          machine.succeed(f"systemctl restart {services}")
           wait_for_services()
-          moved = json.loads(
-              machine.succeed(f"curl --silent --fail {bearer} http://127.0.0.1:8000/api/important-dates")
-          )
-          assert [date["title"] for date in moved["dates"]] == ["${composeDate.title}"], moved
+          saved = json.loads(machine.succeed(f"curl --silent --fail {bearer} {dates_url}"))
+          assert [date["title"] for date in saved["dates"]] == ["${savedDate.title}"], saved
           assert machine.succeed(f"find {state_dir} ! -user openhome").strip() == ""
 
       with subtest("every listener is on loopback only"):

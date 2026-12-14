@@ -10,21 +10,10 @@ transport uses BlueR's `bluetoothd` feature only. Its vendored D-Bus library bui
 with the existing amd64/arm64 C cross compilers and adds no runtime shared-library
 dependency. The API never starts another Bluetooth daemon.
 
-For Docker, set `COMPOSE_FILE=compose.yml:compose.bluetooth.yml` and the private
-`BACKLIGHT_BLUETOOTH_ADDRESS` in the production `.env`. Put the verified private
-backup at `backlight/profile.json`, with its directory and file readable only by
-the API's UID 10001 (directory 0700, file 0600). The release installs both Compose
-files after backing up the existing Compose files, `.env` and both databases.
-The opt-in overlay mounts only the system-bus socket and private profile directory;
-the profile mount is read-only. It retains the existing unprivileged runtime UID, without
-`privileged`, host networking, extra capabilities or a USB device mount. The host
-D-Bus policy must permit this UID to send to `org.bluez`; use the host's existing
-BlueZ policy where possible. Restrict any additional host policy to that UID and
-BlueZ destination, and keep the socket unavailable to the Dashboard and MCP.
-The numeric runtime UID must also exist in the host user database for system
-D-Bus authentication. For an enabled Bluetooth configuration, deployment registers
-UID 10001 as a locked service identity without a home directory if it is absent,
-then reloads D-Bus configuration. It does not broaden the host's BlueZ policy.
+On Lili, enable `services.openhome.api.backlight.enable` and supply the
+private profile through `services.openhome.api.backlight.profileBackup`.
+The API service user needs read access to that file and permission to reach
+`org.bluez` on the system bus.
 Production acceptance is recorded in `backlight-production-verification.md`.
 
 Capture the current complete TV Sync response and brightness with

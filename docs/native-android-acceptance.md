@@ -125,7 +125,7 @@ Use [`mobile/README.md`](../mobile/README.md) for signed builds and installation
 Run project recipes through devenv. Host gates can run without instrumentation:
 
 ```sh
-SQLX_OFFLINE=true devenv shell -- just check-api check-mcp mobile-lint mobile-build check-firmware check-cli check-dashboard deployment-check
+SQLX_OFFLINE=true devenv shell -- just check-api check-mcp mobile-lint mobile-build check-firmware check-cli check-dashboard scripts-check
 ```
 
 `just mobile-check` also invokes instrumentation when an emulator is booted.
