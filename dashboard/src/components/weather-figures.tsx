@@ -33,7 +33,10 @@ export function Measure({
 }): React.JSX.Element {
   if (amount === null || amount === undefined)
     return (
-      <span data-gap="true" className="gap-dash-4">
+      <span
+        data-gap="true"
+        className="text-gap-hidden! before:text-gap-small before:text-muted-ink before:content-(--gap-dash)"
+      >
         Unavailable
       </span>
     )

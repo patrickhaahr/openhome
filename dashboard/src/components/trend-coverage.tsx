@@ -1,3 +1,4 @@
+import { fraction } from "@/lib/fraction"
 import {
   coverageRows,
   cutDownPeriods,
@@ -233,7 +234,7 @@ function cellClass(
           : "min-h-0.5 bg-muted-ink"
 
   return cn(
-    "relative h-share rounded-t-xs",
+    "relative h-(--share) rounded-t-xs",
     fill,
     cell.limit === "above" &&
       "after:absolute after:-bottom-2 after:left-1/2 after:size-1.25 after:-translate-x-1/2 after:rounded-full after:bg-food-caution",
@@ -290,21 +291,21 @@ function CoverageRowItem({
             data-gap={cell.percent === null ? "" : undefined}
             data-limit={cell.limit === "clear" ? undefined : cell.limit}
             className={cellClass(cell, partial[index] === true)}
-            // SAFETY: CSSProperties omits custom properties; --share is the reached share, capped at 1.
-            style={
-              {
-                "--share": Math.min((cell.percent ?? 0) / 100, 1),
-              } as React.CSSProperties
-            }
+            style={{
+              "--share": fraction(Math.min((cell.percent ?? 0) / 100, 1)),
+            }}
           />
         ))}
       </span>
       <span
         data-slot="trend-coverage-percent"
-        className="flex items-baseline justify-end gap-1.5 text-large leading-compact font-medium num"
+        className="flex items-baseline justify-end gap-1.5 text-large leading-compact font-medium tracking-figure tabular-nums"
       >
         {row.percent_of_recommended === null ? (
-          <span data-gap="true" className="data-[gap=true]:gap-dash" />
+          <span
+            data-gap="true"
+            className="data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
+          />
         ) : (
           formatPercent(row.percent_of_recommended)
         )}

@@ -8,6 +8,7 @@ import { copenhagenDay, shiftDay } from "@/lib/calendar"
 import { fixedDecimal } from "@/lib/number-format"
 import { useIdleBlock } from "@/components/idle-block"
 import { Button } from "@/components/ui/button"
+import { BodyComposition } from "@/components/body-composition"
 import { WeightChart } from "@/components/weight-chart"
 import {
   FailurePlate,
@@ -207,6 +208,10 @@ export function BodyProfile({
             ) : (
               <>
                 <WeightChart history={data.history} />
+                <BodyComposition
+                  key={`${range.from ?? ""}/${range.to ?? ""}`}
+                  history={data.history}
+                />
                 <div className="sr-only">
                   <table>
                     <caption>Recorded body weight, oldest first</caption>
@@ -395,7 +400,7 @@ const profileIcon =
   "grid size-10 flex-none place-items-center rounded-full bg-wash-strong text-muted-ink"
 
 const profileFigure =
-  "flex-1 text-start text-value font-semibold tracking-figure-tight tabular-nums wrap-anywhere data-[gap=true]:gap-dash-5.5"
+  "flex-1 text-start text-value font-semibold tracking-figure-tight tabular-nums wrap-anywhere data-[gap=true]:before:content-(--gap-dash) data-[gap=true]:before:text-muted-ink data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-medium"
 
 const profileUnit = "text-small font-medium tracking-normal text-muted-ink"
 
@@ -425,7 +430,9 @@ function WeightFigure({
     >
       <span className="sr-only">Latest body weight, {last.date}: </span>
       <strong className="text-weight font-medium tracking-score">
-        {fixedDecimal.format(last.weight_kg)}
+        {(last.composition ? numberFormat : fixedDecimal).format(
+          last.weight_kg
+        )}
       </strong>
       <small className="text-lead font-medium text-muted-ink">kg</small>
       {history.length < 2 ? null : (

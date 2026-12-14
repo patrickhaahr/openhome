@@ -23,7 +23,9 @@ mod providers;
 mod foods;
 
 mod binder;
+mod controls;
 mod ecb;
+mod hosts;
 mod media;
 mod noop;
 mod photos;
@@ -102,6 +104,20 @@ async fn main() -> anyhow::Result<()> {
             .merge(routes::fitness_and_training())
             .merge(routes::nutrition::router(foods, meal_photos, labels))
             .with_state(state)
+            .merge(hosts::router(seed_db.clone()).await?)
+            .merge(routes::adguard::router(Some(
+                openhome_api::services::adguard::AdguardService::new(
+                    &controls::adguard().await?,
+                    "demo",
+                    "demo",
+                    false,
+                )?,
+            )))
+            .merge(routes::puzzles::router(
+                controls::lichess().await?,
+                None,
+                false,
+            )?)
             .merge(routes::ir::router(Some(ir)))
             .merge(routes::switchbot::router(Some(switchbot)))
             .layer(axum::middleware::from_fn(move |request, next| {

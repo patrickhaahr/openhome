@@ -6,8 +6,7 @@ export const iconLink =
 export const barClock =
   "px-2 text-body-lg font-medium tracking-figure tabular-nums group-has-[[data-slot=home]]/shell:hidden"
 
-const logo =
-  "group/logo touch-manipulation touch-callout-none font-semibold select-none"
+const logo = "group/logo touch-manipulation font-semibold select-none"
 
 export const wordmark = `${logo} inline-flex min-h-11 items-center gap-wordmark-gap text-wordmark tracking-wordmark`
 

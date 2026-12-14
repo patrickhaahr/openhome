@@ -3,24 +3,19 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/familjen-grotesk";
 @import "./photos.theme.css";
-@import "./photos.utilities.css";
 @import "./home.theme.css";
-@import "./gap-dash.utilities.css";
-@import "./shell.utilities.css";
-@import "./lists.utilities.css";
-@import "./workout.utilities.css";
+@import "./shell.theme.css";
+@import "./lists.theme.css";
 @import "./connection.theme.css";
 @import "./weather.theme.css";
 @import "./workout.theme.css";
-@import "./binder.utilities.css";
-@import "./travel.utilities.css";
 @import "./binder.theme.css";
 @import "./food.theme.css";
-@import "./food.utilities.css";
 @import "./controls.theme.css";
-@import "./backlight.utilities.css";
 @import "./travel.theme.css";
 @import "./idle.theme.css";
+@import "./chess.theme.css";
+@import "./server.theme.css";
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant binder-wide {
@@ -39,7 +34,16 @@
   }
 }
 
+@theme static {
+  --gap-dash: "–" / "";
+}
+
 @theme inline {
+  --text-gap-hidden: 0;
+  --text-gap-small: calc(var(--spacing) * 4);
+  --text-gap-medium: calc(var(--spacing) * 5.5);
+  --text-gap-large: calc(var(--spacing) * 7);
+  --spacing-shell-bar: 4.25rem;
   --font-heading: var(--font-sans);
   --font-sans:
     "Familjen Grotesk Variable", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -259,7 +263,7 @@
   --t-fast: 180ms;
   --t-mid: 420ms;
   --t-slow: 700ms;
-  --bar: 4.25rem;
+  --bar: --theme(--spacing-shell-bar);
 
   --t-mega: clamp(6rem, 3rem + 13vw, 15rem);
   --t-xl: clamp(3.25rem, 1.6rem + 6.4vw, 7.5rem);

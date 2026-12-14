@@ -35,7 +35,7 @@ export function IdleOverlay({
     >
       <time
         data-slot="idle-time"
-        className="-ml-title-hang block text-idle-clock leading-idle-clock font-medium num idle-short:group-has-[[data-slot=idle-milestone]]/plate:text-idle-clock-short"
+        className="-ml-title-hang block text-idle-clock leading-idle-clock font-medium tracking-figure tabular-nums idle-short:group-has-[[data-slot=idle-milestone]]/plate:text-idle-clock-short"
         dateTime={now.toISOString()}
         aria-label="Current time"
       >
@@ -48,7 +48,7 @@ export function IdleOverlay({
       {yearsAgo === undefined ? null : (
         <p
           data-slot="idle-photo-memory"
-          className="text-idle-note num text-muted-ink"
+          className="text-idle-note tracking-figure text-muted-ink tabular-nums"
         >
           {yearsAgo} {yearsAgo === 1 ? "year" : "years"} ago today
         </p>
@@ -97,11 +97,17 @@ function IdleWeather({
               size={26}
               className="text-ink"
             />
-            <span className="num text-ink" aria-hidden="true">
+            <span
+              className="tracking-figure text-ink tabular-nums"
+              aria-hidden="true"
+            >
               {degrees(current?.temperature_c)}
             </span>
             {today === undefined ? null : (
-              <span className="text-idle-range num" aria-hidden="true">
+              <span
+                className="text-idle-range tracking-figure tabular-nums"
+                aria-hidden="true"
+              >
                 {degrees(today.high_c)} / {degrees(today.low_c)}
               </span>
             )}

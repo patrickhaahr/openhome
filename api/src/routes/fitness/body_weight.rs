@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{BODY_WEIGHT_REPLAY, History, HistoryQuery, Receipt, validate_date};
 use crate::error::{AppError, Result};
+use crate::services::scale::Composition;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct CreateBodyWeight {
@@ -22,6 +23,8 @@ pub struct BodyWeightEntry {
     id: i64,
     date: String,
     weight_kg: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    composition: Option<sqlx::types::Json<Composition>>,
 }
 
 pub(super) async fn list_body_weight(
@@ -43,7 +46,8 @@ pub(super) async fn read_body_weight<'e>(
         r#"
         SELECT CAST(id AS INTEGER) AS "id!: i64",
                CAST(date AS TEXT)  AS "date!: String",
-               weight_kg
+               weight_kg,
+               bf700_composition AS "composition?: _"
         FROM body_weight
         WHERE ($1 IS NULL OR date >= $1)
           AND ($2 IS NULL OR date <= $2)
@@ -82,7 +86,8 @@ async fn replay_body_weight(
         r#"
         SELECT CAST(id AS INTEGER) AS "id!: i64",
                CAST(date AS TEXT)  AS "date!: String",
-               weight_kg
+               weight_kg,
+               bf700_composition AS "composition?: _"
         FROM body_weight
         WHERE id = $1
         "#,
@@ -124,7 +129,8 @@ pub(super) async fn create_body_weight(
         VALUES ($1, $2)
         RETURNING CAST(id AS INTEGER) AS "id!: i64",
                   CAST(date AS TEXT)  AS "date!: String",
-                  weight_kg
+                  weight_kg,
+                  bf700_composition AS "composition?: _"
         "#,
         payload.date,
         payload.weight_kg

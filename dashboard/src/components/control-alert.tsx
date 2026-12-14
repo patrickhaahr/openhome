@@ -36,3 +36,14 @@ export function OpenConnection(): React.JSX.Element {
     </Link>
   )
 }
+
+export function OpenConnectionLink(): React.JSX.Element {
+  return (
+    <Link
+      to="/connection"
+      className="inline-flex h-14 items-center rounded-full bg-wash-strong px-7 text-control font-medium transition-colors duration-fast ease-app hover:bg-ink hover:text-ground focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-ring"
+    >
+      Open Connection
+    </Link>
+  )
+}

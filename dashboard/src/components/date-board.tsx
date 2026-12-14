@@ -231,7 +231,10 @@ export function DateBoard({
 
 const plates = cva("grid gap-plates", {
   variants: {
-    kind: { since: "grid-fill-80", yearly: "grid-fill-54" },
+    kind: {
+      since: "grid-cols-lists-fill-80",
+      yearly: "grid-cols-lists-fill-54",
+    },
   },
 })
 
@@ -297,7 +300,7 @@ function DatePlate({
       </span>
       <DateFigure date={date} />
       <span className="flex items-center gap-3">
-        <span className="flex flex-wrap gap-x-3 gap-y-1 text-control num text-muted-ink">
+        <span className="flex flex-wrap gap-x-3 gap-y-1 text-control tracking-figure text-muted-ink tabular-nums">
           <time dateTime={date.date}>{formatDay(date.date)}</time>
           {date.kind === "since" && date.elapsed !== null ? (
             <span>

@@ -57,3 +57,8 @@ switchbot-monitor:
 [working-directory: 'firmware/switchbot']
 switchbot-clean:
     pio run --target clean
+
+[group('firmware')]
+[working-directory: 'firmware/levoit']
+levoit-build:
+    env -u PYTHONPATH -u PYTHONHOME uvx --python 3.12 --from esphome==2026.11.3 esphome compile core400s.yaml

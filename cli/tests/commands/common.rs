@@ -75,52 +75,56 @@ pub struct StubServer {
 
 impl StubServer {
     pub fn start(status: impl Into<String>, body: impl Into<String>) -> Self {
+        Self::sequence(vec![(status.into(), body.into())])
+    }
+
+    pub fn sequence(replies: Vec<(String, String)>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub server");
         let address = listener.local_addr().expect("read stub server address");
         let (request_tx, request_rx) = mpsc::channel();
-        let status = status.into();
-        let body = body.into();
         let thread = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept request");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .expect("set read timeout");
+            for (status, body) in replies {
+                let (mut stream, _) = listener.accept().expect("accept request");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .expect("set read timeout");
 
-            let mut request = Vec::new();
-            let mut buffer = [0; 1024];
-            let header_end = loop {
-                if let Some(index) = find(&request, b"\r\n\r\n") {
-                    break index + 4;
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                let header_end = loop {
+                    if let Some(index) = find(&request, b"\r\n\r\n") {
+                        break index + 4;
+                    }
+                    let count = stream.read(&mut buffer).expect("read request");
+                    if count == 0 {
+                        break request.len();
+                    }
+                    request.extend_from_slice(&buffer[..count]);
+                };
+                let content_length = String::from_utf8_lossy(&request[..header_end])
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while request.len() < header_end + content_length {
+                    let count = stream.read(&mut buffer).expect("read request body");
+                    if count == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..count]);
                 }
-                let count = stream.read(&mut buffer).expect("read request");
-                if count == 0 {
-                    break request.len();
-                }
-                request.extend_from_slice(&buffer[..count]);
-            };
-            let content_length = String::from_utf8_lossy(&request[..header_end])
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-                .and_then(|value| value.trim().parse::<usize>().ok())
-                .unwrap_or(0);
-            while request.len() < header_end + content_length {
-                let count = stream.read(&mut buffer).expect("read request body");
-                if count == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buffer[..count]);
+                request_tx
+                    .send(String::from_utf8_lossy(&request).into_owned())
+                    .expect("record request");
+
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream
+                    .write_all(response.as_bytes())
+                    .expect("send response");
             }
-            request_tx
-                .send(String::from_utf8_lossy(&request).into_owned())
-                .expect("record request");
-
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream
-                .write_all(response.as_bytes())
-                .expect("send response");
         });
 
         Self {
@@ -130,12 +134,18 @@ impl StubServer {
         }
     }
 
-    pub fn request(self) -> String {
-        let request = self
-            .request_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("receive request");
+    pub fn requests<const N: usize>(self) -> [String; N] {
+        let requests = std::array::from_fn(|_| {
+            self.request_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("receive request")
+        });
         self.thread.join().expect("join stub server");
+        requests
+    }
+
+    pub fn request(self) -> String {
+        let [request] = self.requests();
         request
     }
 

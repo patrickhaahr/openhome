@@ -240,8 +240,8 @@ const titles = cva("grid gap-titles", {
   variants: {
     status: {
       watching: "grid-cols-now",
-      planned: "grid-fill-35 max-sm:grid-fill-26",
-      completed: "grid-fill-27 max-sm:grid-fill-21",
+      planned: "grid-cols-lists-fill-35 max-sm:grid-cols-lists-fill-26",
+      completed: "grid-cols-lists-fill-27 max-sm:grid-cols-lists-fill-21",
     },
   },
 })
@@ -252,7 +252,7 @@ const programmeTitle = cva(
     variants: {
       status: {
         watching:
-          "grid-aside-25 items-start gap-4.5 rounded-tile bg-tile p-2.5 hover:bg-wash-strong max-sm:grid-aside-26 max-sm:gap-4",
+          "grid-cols-lists-aside-25 items-start gap-4.5 rounded-tile bg-tile p-2.5 hover:bg-wash-strong max-sm:grid-cols-lists-aside-26 max-sm:gap-4",
         planned: "content-start gap-2.5",
         completed: "content-start gap-2.5",
       },
@@ -308,14 +308,16 @@ function ProgrammeTitle({
         <span className={mediaMeta}>
           <KindGlyph kind={entry.kind} size={14} />
           {entry.status === "completed" && entry.completion_date !== null ? (
-            <span className="num">
+            <span className="tracking-figure tabular-nums">
               <span className="sr-only">Completed </span>
               <time dateTime={entry.completion_date}>
                 {formatDay(entry.completion_date)}
               </time>
             </span>
           ) : entry.release_date === null ? null : (
-            <span className="num">{entry.release_date.slice(0, 4)}</span>
+            <span className="tracking-figure tabular-nums">
+              {entry.release_date.slice(0, 4)}
+            </span>
           )}
         </span>
         {entry.status === "watching" && entry.overview !== null ? (

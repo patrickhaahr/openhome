@@ -1,3 +1,4 @@
+import { fraction } from "@/lib/fraction"
 import { useRef, useState } from "react"
 import { BarbellIcon } from "@phosphor-icons/react/dist/csr/Barbell"
 import { BicycleIcon } from "@phosphor-icons/react/dist/csr/Bicycle"
@@ -211,7 +212,7 @@ function Session({
             {strap === undefined ? null : (
               <>
                 <span aria-hidden="true"> · </span>
-                <span className="num">
+                <span className="tracking-figure tabular-nums">
                   {clockTime(strap.summary.start)}
                   <span aria-hidden="true">–</span>
                   <span className="sr-only"> to </span>
@@ -269,7 +270,9 @@ function Counts({
       <div>
         <dt className="sr-only">Exercises</dt>
         <dd className={countFigure}>
-          <span className="num">{workout.exercises.length}</span>
+          <span className="tracking-figure tabular-nums">
+            {workout.exercises.length}
+          </span>
           <small aria-hidden="true" className={countUnit}>
             {workout.exercises.length === 1 ? " exercise" : " exercises"}
           </small>
@@ -278,7 +281,7 @@ function Counts({
       <div>
         <dt className="sr-only">Sets</dt>
         <dd className={countFigure}>
-          <span className="num">{sets}</span>
+          <span className="tracking-figure tabular-nums">{sets}</span>
           <small aria-hidden="true" className={countUnit}>
             {sets === 1 ? " set" : " sets"}
           </small>
@@ -320,7 +323,9 @@ function Exercises({
         <ol
           data-slot="session-exercises"
           className={
-            spread ? "exercise-columns gap-x-workout-gutter" : "grid gap-2"
+            spread
+              ? "columns-(--workout-exercise-columns) gap-x-workout-gutter"
+              : "grid gap-2"
           }
           aria-label="Exercises"
           // SAFETY: CSSProperties omits custom properties; --set-columns is the grid's set column count.
@@ -372,12 +377,9 @@ function Exercises({
                         {set.rpe === null ? null : (
                           <span
                             data-slot="set-pill-rpe"
-                            className="absolute bottom-0 left-0 h-1 w-rpe bg-sun"
+                            className="absolute bottom-0 left-0 h-1 w-(--share) bg-sun"
                             aria-hidden="true"
-                            // SAFETY: CSSProperties omits custom properties; --rpe is a 0..1 heat read by w-rpe.
-                            style={
-                              { "--rpe": set.rpe / 10 } as React.CSSProperties
-                            }
+                            style={{ "--share": fraction(set.rpe / 10) }}
                           />
                         )}
                         {set.notes === null ? null : (

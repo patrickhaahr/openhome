@@ -1,3 +1,4 @@
+import { fraction } from "@/lib/fraction"
 import { useId, useRef, useState } from "react"
 import { Unit } from "@/components/food-amount"
 import { Button } from "@/components/ui/button"
@@ -149,7 +150,10 @@ function MacroProgress({
       >
         {name}
       </span>
-      <span data-slot="food-macro-target-amount" className="font-medium num">
+      <span
+        data-slot="food-macro-target-amount"
+        className="font-medium tracking-figure tabular-nums"
+      >
         {formatAmount(eaten)} / {formatAmount(target)}
         <Unit> g</Unit>
       </span>
@@ -164,12 +168,11 @@ function MacroProgress({
       </span>
       <span
         className={cn(
-          "col-span-full h-2 overflow-hidden rounded-full bg-wash-strong before:block before:h-full before:w-share before:rounded-full",
+          "col-span-full h-2 overflow-hidden rounded-full bg-wash-strong before:block before:h-full before:w-(--share) before:rounded-full",
           below ? "before:bg-food-caution" : "before:bg-macro"
         )}
         aria-hidden="true"
-        // SAFETY: CSSProperties omits custom properties; --share is the eaten share of the target.
-        style={{ "--share": share } as React.CSSProperties}
+        style={{ "--share": fraction(share) }}
       />
     </li>
   )

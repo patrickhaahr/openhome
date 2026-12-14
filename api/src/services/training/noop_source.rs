@@ -29,27 +29,25 @@ impl Stream {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Installation {
     receiver_state_id: String,
     pub source_id: String,
+    pub(super) previous_steps: Option<String>,
 }
 
 pub async fn active_installation(pool: &SqlitePool) -> crate::error::Result<Option<Installation>> {
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT l.receiver_state_id, l.source_id FROM batch_ledger l \
-         JOIN receiver_state r ON r.id = 1 AND r.receiver_state_id = l.receiver_state_id \
-         WHERE l.device_id IN (?, ?) \
-         ORDER BY l.accepted_at DESC LIMIT 1",
+    Ok(sqlx::query_as(
+        "SELECT l.receiver_state_id, l.source_id, h.previous_source_id AS previous_steps \
+         FROM (SELECT b.receiver_state_id, b.source_id FROM batch_ledger b \
+               JOIN receiver_state r ON r.id = 1 AND r.receiver_state_id = b.receiver_state_id \
+               WHERE b.device_id IN (?, ?) ORDER BY b.accepted_at DESC LIMIT 1) l \
+         LEFT JOIN step_history h USING (receiver_state_id, source_id)",
     )
     .bind(IMPORTED_DEVICE_ID)
     .bind(COMPUTED_DEVICE_ID)
     .fetch_optional(pool)
-    .await?;
-    Ok(row.map(|(receiver_state_id, source_id)| Installation {
-        receiver_state_id,
-        source_id,
-    }))
+    .await?)
 }
 
 async fn stream_devices(

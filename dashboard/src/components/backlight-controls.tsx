@@ -30,7 +30,7 @@ import { BacklightDock, type DockKey } from "@/components/backlight-dock"
 import { lightFor, signal } from "@/components/backlight-look"
 
 const halo =
-  "pointer-events-none absolute -z-1 halo-mask transition-fade-scale duration-mid ease-app group-data-[mode=off]/stage:scale-70 group-data-[mode=off]/stage:opacity-0 group-data-[mode=off]/stage:duration-slow"
+  "pointer-events-none absolute -z-1 mask-(--led-halo-mask) transition-fade-scale duration-mid ease-app group-data-[mode=off]/stage:scale-70 group-data-[mode=off]/stage:opacity-0 group-data-[mode=off]/stage:duration-slow"
 
 const beam = "absolute -inset-1/2 transition-colors duration-mid ease-app"
 
@@ -245,6 +245,11 @@ export function BacklightControls({
 
   const light = lightFor(mode, effect)
 
+  const stage: React.CSSProperties & { "--led": string; "--level": number } = {
+    "--led": rgbCss(rgb),
+    "--level": mode === "off" ? 0 : brightness / 100,
+  }
+
   return (
     <div
       className="grid h-led-screen grid-cols-led gap-led led-stacked:h-auto led-stacked:grid-cols-1 led-stacked:grid-rows-pair"
@@ -254,13 +259,7 @@ export function BacklightControls({
         className="group/stage @container-size relative isolate min-h-0 min-w-0 overflow-hidden rounded-4xl bg-led-wall text-led-ink led-stacked:h-led-stage led-phone:h-120 led-phone:rounded-sheet"
         aria-label="LED controls"
         data-mode={mode}
-        // SAFETY: CSSProperties omits custom properties; --led is a CSS colour, --level 0..1.
-        style={
-          {
-            "--led": rgbCss(rgb),
-            "--level": mode === "off" ? 0 : brightness / 100,
-          } as React.CSSProperties
-        }
+        style={stage}
       >
         <div className="absolute top-flow left-flow z-3 ml-3 flex min-h-12 items-center gap-3">
           <span
@@ -290,7 +289,7 @@ export function BacklightControls({
             <>
               {override === null ? null : (
                 <span
-                  className="mr-1 text-body-lg font-medium num text-led-muted"
+                  className="mr-1 text-body-lg font-medium tracking-figure text-led-muted tabular-nums"
                   aria-hidden="true"
                 >
                   {copenhagenClockTime(new Date(override))}
@@ -327,22 +326,22 @@ export function BacklightControls({
 
         <div className="absolute top-11/25 left-47/100 aspect-video w-led-tv -translate-1/2 led-phone:top-9/25 led-phone:left-21/50 led-phone:w-led-tv-phone">
           <div
-            className={`${halo} -inset-x-19/20 -inset-y-3/2 spill-glow`}
+            className={`${halo} -inset-x-19/20 -inset-y-3/2 opacity-led-spill`}
             aria-hidden="true"
           >
             <span className={`${beam} ${light.fill} ${light.motion}`} />
           </div>
           <div
             key={`${mode}-${effect ?? ""}`}
-            className={`${halo} -inset-x-9/25 -inset-y-31/50 halo-glow motion-safe:animate-led-bloom`}
+            className={`${halo} -inset-x-9/25 -inset-y-31/50 scale-led-halo opacity-led-halo motion-safe:animate-led-bloom`}
             aria-hidden="true"
           >
             <span className={`${beam} ${light.fill} ${light.motion}`} />
           </div>
-          <div className="absolute inset-0 grid place-items-center overflow-hidden rounded-sm border border-led-edge bg-black transition-colors duration-mid ease-app group-data-[mode=color]/stage:screen-glow">
+          <div className="absolute inset-0 grid place-items-center overflow-hidden rounded-sm border border-led-edge bg-black transition-colors duration-mid ease-app group-data-[mode=color]/stage:border-led-glow">
             {mode === "tv-sync" && ready ? (
               <span
-                className="absolute inset-0 bg-led-picture before:absolute before:top-led-horizon before:left-1/2 before:aspect-square before:w-17/100 before:-translate-1/2 before:rounded-full before:bg-sun before:half-sun after:absolute after:inset-x-0 after:top-led-horizon after:h-px after:bg-led-horizon motion-safe:before:animate-led-set"
+                className="absolute inset-0 bg-led-picture before:absolute before:top-led-horizon before:left-1/2 before:aspect-square before:w-17/100 before:-translate-1/2 before:rounded-full before:bg-led-half-sun after:absolute after:inset-x-0 after:top-led-horizon after:h-px after:bg-led-horizon motion-safe:before:animate-led-set"
                 aria-hidden="true"
               />
             ) : null}

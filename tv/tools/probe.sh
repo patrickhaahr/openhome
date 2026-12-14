@@ -7,7 +7,18 @@ case "$1" in
         grep -q '^0.0.0.0 info.lgsmartad.com$' /etc/hosts
         echo 'PASS: telemetry/ad entries are in the effective hosts file.' ;;
     alexa)
-        for base in /usr/palm/applications /var/palm/jail/*/usr/palm/applications; do
+        for base in \
+            /usr/palm/applications \
+            /media/system/apps/usr/palm/applications \
+            /media/cryptofs/apps/usr/palm/applications \
+            /media/developer/apps/usr/palm/applications \
+            /mnt/otncabi/usr/palm/applications \
+            /mnt/otycabi/usr/palm/applications \
+            /var/palm/jail/*/usr/palm/applications \
+            /var/palm/jail/*/media/system/apps/usr/palm/applications \
+            /var/palm/jail/*/media/cryptofs/apps/usr/palm/applications \
+            /var/palm/jail/*/mnt/otncabi/usr/palm/applications \
+            /var/palm/jail/*/mnt/otycabi/usr/palm/applications; do
             for id in amazon.alexa.view amazon.alexapr; do
                 [ ! -e "$base/$id/index.html" ] || { echo "FAIL: Alexa payload readable at $base/$id"; exit 1; }
             done

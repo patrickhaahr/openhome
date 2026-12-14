@@ -91,7 +91,7 @@ function IdleDateContent({
           <p className="text-idle-since-title text-muted-ink">{date.title}</p>
           <p
             data-slot="idle-since-figure"
-            className="text-idle-since leading-idle-snug font-medium num idle-short:text-idle-since-short"
+            className="text-idle-since leading-idle-snug font-medium tracking-figure tabular-nums idle-short:text-idle-since-short"
           >
             {figureParts(date).map((part, at) => (
               <span className="inline-block" key={part}>
@@ -105,7 +105,7 @@ function IdleDateContent({
             ))}
           </p>
           {date.elapsed === null ? null : (
-            <p className="text-idle-note num text-muted-ink">
+            <p className="text-idle-note tracking-figure text-muted-ink tabular-nums">
               {date.elapsed.total_days.toLocaleString("en-GB")}{" "}
               {date.elapsed.total_days === 1 ? "day" : "days"}
             </p>
@@ -114,7 +114,7 @@ function IdleDateContent({
       ))}
       {upcoming === undefined ? null : (
         <p
-          className="text-idle-upcoming leading-idle-tight num"
+          className="text-idle-upcoming leading-idle-tight tracking-figure tabular-nums"
           key={upcoming.id}
         >
           {upcoming.title} {countdown(upcoming.next.days_until).toLowerCase()}

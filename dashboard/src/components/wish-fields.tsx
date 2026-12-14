@@ -90,7 +90,10 @@ export function WishFields({
         />
       </label>
       <div className="grid grid-cols-trail gap-4">
-        <label className={cn(field(), "num")} htmlFor={`${id}-price`}>
+        <label
+          className={cn(field(), "tracking-figure tabular-nums")}
+          htmlFor={`${id}-price`}
+        >
           <span>Price</span>
           <Input
             id={`${id}-price`}

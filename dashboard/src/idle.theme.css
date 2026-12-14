@@ -25,15 +25,24 @@
   --spacing-idle-dates: clamp(0.5rem, 1.2vh, 1rem);
   --spacing-idle-separator: 0.15em;
   --container-idle-plate: min(32rem, calc(100% - var(--margin) * 2));
+  --container-idle-capture: min(22rem, calc(100% - var(--margin) * 2));
+  --spacing-idle-safe-top: env(safe-area-inset-top);
 }
 
 @theme {
   --transition-duration-idle-fade: 2400ms;
+  --animate-idle-capture: idle-capture 1200ms var(--ease) 600ms both;
   --animate-idle-drift: idle-drift 16.8s var(--ease) both;
   --animate-idle-drift-back: idle-drift 16.8s var(--ease) both reverse;
   --animate-idle-drift-across: idle-drift-across 16.8s var(--ease) both;
   --animate-idle-drift-across-back: idle-drift-across 16.8s var(--ease) both
     reverse;
+
+  @keyframes idle-capture {
+    from {
+      opacity: 0;
+    }
+  }
 
   @keyframes idle-drift {
     from {

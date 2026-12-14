@@ -46,6 +46,8 @@ export function implementedRoute(
   | "/workout"
   | "/recovery"
   | "/food"
+  | "/server"
+  | "/chess"
   | undefined {
   switch (id) {
     case "controls":
@@ -66,8 +68,11 @@ export function implementedRoute(
       return "/recovery"
     case "food":
       return "/food"
-    case "agent":
     case "server":
+      return "/server"
+    case "chess":
+      return "/chess"
+    case "agent":
       return undefined
   }
 }

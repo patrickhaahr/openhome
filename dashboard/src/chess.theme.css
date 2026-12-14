@@ -1,0 +1,43 @@
+@theme inline {
+  --color-chess-light: #e9e6dc;
+  --color-chess-dark: #b3ad9c;
+  --color-chess-white: #fbfaf6;
+  --color-chess-black: #15171b;
+  --color-chess-mark: color-mix(in srgb, var(--sun) 48%, #e9e6dc);
+  --color-chess-trace: color-mix(in srgb, var(--sun) 24%, #e9e6dc);
+  --color-chess-refused: color-mix(in srgb, #b42318 42%, #e9e6dc);
+  --spacing-chess-board: min(
+    100%,
+    max(18rem, calc(100svh - var(--bar) - 7rem)),
+    46rem
+  );
+  --spacing-chess-coord-x: 6%;
+  --spacing-chess-coord-y: 4%;
+  --spacing-chess-bullet: 0.45em;
+  --text-chess-label: clamp(0.5rem, 1.3vw, 0.75rem);
+  --radius-chess-board: 0.75rem;
+  --grid-template-columns-chess: minmax(0, auto) minmax(16rem, 24rem);
+}
+
+@theme {
+  --animate-chess-refuse: chess-refuse 380ms var(--ease) both;
+  --animate-chess-arrive: chess-arrive 260ms var(--ease) both;
+
+  @keyframes chess-refuse {
+    20%,
+    60% {
+      translate: -4% 0;
+    }
+    40%,
+    80% {
+      translate: 4% 0;
+    }
+  }
+
+  @keyframes chess-arrive {
+    from {
+      scale: 0.86;
+      opacity: 0.4;
+    }
+  }
+}

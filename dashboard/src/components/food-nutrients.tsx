@@ -1,3 +1,4 @@
+import { fraction } from "@/lib/fraction"
 import {
   adequateIntake,
   Amount,
@@ -88,7 +89,7 @@ export function MicronutrientPanel({
           <h3 className={groupHeading}>{group.name}</h3>
           <ul
             data-slot="food-micro-list"
-            className="grid grid-fill-60 gap-x-8 gap-y-4"
+            className="grid grid-cols-lists-fill-60 gap-x-8 gap-y-4"
           >
             {group.nutrients.map((nutrient) => (
               <MicronutrientRow key={nutrient.key} nutrient={nutrient} />
@@ -141,10 +142,16 @@ function MicronutrientRow({
       </span>
       <span
         data-slot="food-micro-percent"
-        className={cn("text-large font-medium num", cutDown && "text-danger")}
+        className={cn(
+          "text-large font-medium tracking-figure tabular-nums",
+          cutDown && "text-danger"
+        )}
       >
         {nutrient.percent_of_recommended === null ? (
-          <span data-gap="true" className="data-[gap=true]:gap-dash">
+          <span
+            data-gap="true"
+            className="data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
+          >
             <span className="sr-only">Unknown</span>
           </span>
         ) : (
@@ -153,16 +160,21 @@ function MicronutrientRow({
       </span>
       <span
         className={cn(
-          "col-span-full h-1.5 overflow-hidden rounded-full bg-wash-strong before:block before:h-full before:w-share before:rounded-full",
+          "col-span-full h-1.5 overflow-hidden rounded-full bg-wash-strong before:block before:h-full before:w-(--share) before:rounded-full",
           barFill(status, share === 1)
         )}
         aria-hidden="true"
-        // SAFETY: CSSProperties omits custom properties; --share is the reached share of the Recommended Intake.
-        style={{ "--share": share ?? 0 } as React.CSSProperties}
+        style={{ "--share": fraction(share ?? 0) }}
       />
-      <span data-slot="food-micro-amount" className={cn("num", reference)}>
+      <span
+        data-slot="food-micro-amount"
+        className={cn("tracking-figure tabular-nums", reference)}
+      >
         {nutrient.amount === null ? (
-          <span data-gap="true" className="data-[gap=true]:gap-dash">
+          <span
+            data-gap="true"
+            className="data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
+          >
             <span className="sr-only">Unknown</span>
           </span>
         ) : (
@@ -222,7 +234,7 @@ export function AllNutrients({
         <div
           id="food-nutrient-list"
           data-slot="food-nutrient-groups"
-          className="grid w-full grid-fit-68 gap-x-10 gap-y-6"
+          className="grid w-full grid-cols-lists-fit-68 gap-x-10 gap-y-6"
         >
           {nutrientGroups(day.nutrients).map((group) => (
             <section key={group.name}>

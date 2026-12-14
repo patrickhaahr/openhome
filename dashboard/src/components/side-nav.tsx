@@ -41,6 +41,7 @@ export function Rail(): React.JSX.Element {
     >
       <Link
         to="/"
+        data-slot="home-logo"
         className={railMark}
         aria-label="OpenHome, Home"
         aria-describedby={logoHintId}

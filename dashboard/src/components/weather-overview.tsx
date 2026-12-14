@@ -279,7 +279,7 @@ export function WeatherOverview({
                 <div
                   className={cn(
                     dayFigure,
-                    "data-[gap=true]:gap-dash-4 [&>dd]:text-right [&>dd]:text-muted-ink"
+                    "data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-small data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash) [&>dd]:text-right [&>dd]:text-muted-ink"
                   )}
                   data-gap={day.low_c === null}
                 >
@@ -309,7 +309,7 @@ export function WeatherOverview({
                 <div
                   className={cn(
                     dayFigure,
-                    "data-[gap=true]:gap-dash-4 [&>dd]:font-semibold"
+                    "data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-small data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash) [&>dd]:font-semibold"
                   )}
                   data-gap={day.high_c === null}
                 >
@@ -322,7 +322,7 @@ export function WeatherOverview({
                 <div
                   className={cn(
                     dayFigure,
-                    "data-[dry=true]:invisible data-[gap=true]:gap-dash-4 [&>dd]:text-right [&>dd]:text-sm [&>dd]:leading-normal [&>dd]:font-medium [&>dd]:text-rain"
+                    "data-[dry=true]:invisible data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-small data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash) [&>dd]:text-right [&>dd]:text-sm [&>dd]:leading-normal [&>dd]:font-medium [&>dd]:text-rain"
                   )}
                   data-dry={day.precipitation_mm === 0}
                   data-gap={day.precipitation_mm === null}
@@ -331,7 +331,7 @@ export function WeatherOverview({
                   <dd>{value(day.precipitation_mm, "mm")}</dd>
                 </div>
                 <div
-                  className="sr-only data-[gap=true]:gap-dash-4"
+                  className="sr-only data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-small data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
                   data-gap={day.wind_ms === null}
                 >
                   <dt>Max wind</dt>

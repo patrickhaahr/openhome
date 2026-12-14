@@ -3,6 +3,7 @@ mod common;
 mod binder;
 mod contract;
 mod important_dates;
+mod noop_steps;
 mod nutrition_foods;
 mod nutrition_meal_logs;
 mod nutrition_meals;

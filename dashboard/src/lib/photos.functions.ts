@@ -32,7 +32,7 @@ export const getOnThisDay = createServerFn({ method: "GET" })
     setResponseHeader("Cache-Control", "no-store")
     const { readOnThisDay } = await import("./photos.server")
 
-    return readOnThisDay(data.date, data.page)
+    return readOnThisDay(data.date, data.page, data.slideshow === true)
   })
 
 export const getWallPage = createServerFn({ method: "GET" })
@@ -41,7 +41,7 @@ export const getWallPage = createServerFn({ method: "GET" })
     setResponseHeader("Cache-Control", "no-store")
     const { readWall } = await import("./photos.server")
 
-    return readWall(data.album, data.page)
+    return readWall(data.album, data.page, data.slideshow === true)
   })
 
 export const getSlideshowAlbums = createServerFn({ method: "GET" }).handler(

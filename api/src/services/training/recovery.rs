@@ -42,8 +42,21 @@ pub struct Measurement<T> {
     pub source: Option<&'static str>,
 }
 
+impl ResolvedDaily {
+    pub(super) fn step_count(&self) -> Measurement<i64> {
+        match (self.steps.value, self.estimated_steps) {
+            (None, Some(value)) => Measurement {
+                value: Some(value),
+                unit: COUNT,
+                source: Some("openhome-motion-estimate"),
+            },
+            _ => Measurement::new(self.steps, COUNT),
+        }
+    }
+}
+
 impl<T> Measurement<T> {
-    fn new(sourced: Sourced<T>, unit: &'static str) -> Self {
+    pub(super) fn new(sourced: Sourced<T>, unit: &'static str) -> Self {
         Self {
             value: sourced.value,
             unit,
@@ -154,7 +167,7 @@ pub(super) struct Night {
 
 pub(super) const MINUTES: &str = "min";
 const FRACTION: &str = "fraction";
-const COUNT: &str = "count";
+pub(super) const COUNT: &str = "count";
 pub(super) const BEATS_PER_MINUTE: &str = "beats/min";
 pub(super) const MILLISECONDS: &str = "ms";
 const SCORE: &str = "score_0_100";
@@ -180,7 +193,7 @@ impl RecoveryPoint {
             day,
             skin_temp_deviation: Measurement::new(daily.skin_temp_dev_c, DEGREES_CELSIUS),
             respiratory_rate: Measurement::new(daily.resp_rate_bpm, BREATHS_PER_MINUTE),
-            steps: Measurement::new(daily.steps, COUNT),
+            steps: daily.step_count(),
             derived_scores: DerivedScores {
                 recovery: Measurement::new(daily.recovery, SCORE),
                 strain: Measurement::new(daily.strain, SCORE),
@@ -332,6 +345,7 @@ struct DailyInput {
     imported: Option<DailyRow>,
     computed: Option<DailyRow>,
     edited: bool,
+    estimated_steps: Option<i64>,
 }
 
 #[derive(Default)]
@@ -378,6 +392,27 @@ impl DailyMetrics {
                 Namespace::Computed => day.computed = Some(record.metrics),
             }
         }
+        let estimates = sqlx::query_as::<_, (String, i64)>(
+            "SELECT day, steps FROM step_estimate WHERE source_id IN (?, ?) AND day BETWEEN ? AND ? \
+             AND steps IS NOT NULL AND (valid_until IS NULL OR valid_until >= unixepoch()) \
+             AND (source_id = ? OR day < ?) ORDER BY source_id = ? DESC",
+        )
+        .bind(&installation.source_id)
+        .bind(&installation.previous_steps)
+        .bind(from.to_string())
+        .bind(to.to_string())
+        .bind(&installation.source_id)
+        .bind(CalendarDay::today().to_string())
+        .bind(&installation.source_id)
+        .fetch_all(pool)
+        .await?;
+        for (day, steps) in estimates {
+            days.0
+                .entry(day)
+                .or_default()
+                .estimated_steps
+                .get_or_insert(steps);
+        }
         if read_edits {
             let edits: Vec<i64> = sqlx::query_scalar(
                 "SELECT end_ts FROM sleep_session WHERE source_id = ? AND device_id = ? \
@@ -405,7 +440,13 @@ impl DailyMetrics {
     pub fn resolve(&self, day: &str) -> ResolvedDaily {
         match self.0.get(day) {
             Some(row) => {
-                noop_merge::merge_daily(row.imported.as_ref(), row.computed.as_ref(), row.edited)
+                let mut daily = noop_merge::merge_daily(
+                    row.imported.as_ref(),
+                    row.computed.as_ref(),
+                    row.edited,
+                );
+                daily.estimated_steps = row.estimated_steps;
+                daily
             }
             None => noop_merge::merge_daily(None, None, false),
         }

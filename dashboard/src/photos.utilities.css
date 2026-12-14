@@ -1,5 +1,0 @@
-@utility photo-cell {
-  flex-grow: calc(var(--ratio) * 100);
-  flex-basis: calc(var(--ratio) * var(--spacing-photo-row));
-  aspect-ratio: var(--ratio);
-}

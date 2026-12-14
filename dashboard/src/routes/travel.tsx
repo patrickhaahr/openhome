@@ -98,13 +98,14 @@ function TravelContent({
   return (
     <section
       ref={stageRef}
-      className={configured ? "relative travel-stage" : undefined}
+      data-slot={configured ? "travel-stage" : undefined}
+      className={configured ? "relative" : undefined}
     >
       <PageHead title={travel.title} />
       {read.state === "configured" ? (
         <figure
           data-slot="travel"
-          className="relative travel-frame min-h-96 overflow-hidden"
+          className="relative h-travel-frame min-h-96 overflow-hidden"
         >
           <SharedMap
             key={`${read.origin.latitude},${read.origin.longitude}`}

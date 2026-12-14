@@ -456,14 +456,16 @@ function PhotoWall({
               )}
             </ViewerStage>
             <ViewerBar decorative>
-              <span className="num">
+              <span className="tracking-figure tabular-nums">
                 {position} / {formatWhole(first.total)}
               </span>
               {view === ALL_PHOTOS && current !== undefined ? (
                 <span>{albumName(current)}</span>
               ) : null}
               {current?.year === undefined ? null : (
-                <span className="num">{current.year}</span>
+                <span className="tracking-figure tabular-nums">
+                  {current.year}
+                </span>
               )}
             </ViewerBar>
             <ViewerStep

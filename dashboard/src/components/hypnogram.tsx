@@ -1,3 +1,4 @@
+import { fraction } from "@/lib/fraction"
 import { BedIcon } from "@phosphor-icons/react/dist/csr/Bed"
 import { HourglassMediumIcon } from "@phosphor-icons/react/dist/csr/HourglassMedium"
 import { SunIcon } from "@phosphor-icons/react/dist/csr/Sun"
@@ -116,14 +117,11 @@ export function Hypnogram({
         {bands.map((time) => (
           <i
             key={time}
-            className="absolute inset-y-0 lane-span bg-wash"
-            // SAFETY: CSSProperties omits custom properties; both are 0..1 shares of the night.
-            style={
-              {
-                "--from": (time - from) / span,
-                "--length": Math.min(hour, to - time) / span,
-              } as React.CSSProperties
-            }
+            className="absolute inset-y-0 left-(--from) w-(--share) bg-wash"
+            style={{
+              "--from": fraction((time - from) / span),
+              "--share": fraction(Math.min(hour, to - time) / span),
+            }}
           />
         ))}
         {lanes.map((stage) => (
@@ -138,14 +136,13 @@ export function Hypnogram({
               .map((segment) => (
                 <span
                   key={segment.start}
-                  className="absolute inset-y-1/6 lane-span min-w-0.75 rounded-sm bg-stage motion-safe:origin-left motion-safe:animate-stage-grow"
-                  // SAFETY: CSSProperties omits custom properties; both are 0..1 shares of the night.
-                  style={
-                    {
-                      "--from": (segment.begin - from) / span,
-                      "--length": (segment.finish - segment.begin) / span,
-                    } as React.CSSProperties
-                  }
+                  className="absolute inset-y-1/6 left-(--from) w-(--share) min-w-0.75 rounded-sm bg-stage motion-safe:origin-left motion-safe:animate-stage-grow"
+                  style={{
+                    "--from": fraction((segment.begin - from) / span),
+                    "--share": fraction(
+                      (segment.finish - segment.begin) / span
+                    ),
+                  }}
                 />
               ))}
           </div>
@@ -159,9 +156,8 @@ export function Hypnogram({
         {ticks.map((time) => (
           <span
             key={time}
-            className="absolute lane-at -translate-x-1/2 max-[700px]:even:hidden"
-            // SAFETY: CSSProperties omits custom properties; --from is a 0..1 share of the night.
-            style={{ "--from": (time - from) / span } as React.CSSProperties}
+            className="absolute left-(--from) -translate-x-1/2 max-[700px]:even:hidden"
+            style={{ "--from": fraction((time - from) / span) }}
           >
             {copenhagenClock.format(time)}
           </span>

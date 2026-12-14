@@ -1,3 +1,5 @@
+mod hosts;
+
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -26,6 +28,8 @@ struct Cli {
 enum Command {
     /// Verify access to the `OpenHome` API.
     Health,
+    #[command(about = "Read host status and control power")]
+    Hosts(hosts::Hosts),
     #[command(
         about = "Show the upcoming bus departures, soonest first, so the first one is the next bus"
     )]
@@ -186,7 +190,7 @@ enum Adguard {
     },
 }
 
-fn request(client: &Client, cli: &Cli) -> RequestBuilder {
+fn execute(client: &Client, cli: &Cli, key: &str) -> Result<Value> {
     let base = cli.url.trim_end_matches('/');
     let get = |path: &str| client.get(format!("{base}{path}"));
     let post = |path: &str, body: Value| client.post(format!("{base}{path}")).json(&body);
@@ -196,7 +200,8 @@ fn request(client: &Client, cli: &Cli) -> RequestBuilder {
             .json(&body)
     };
 
-    match &cli.command {
+    let request = match &cli.command {
+        Command::Hosts(hosts) => return hosts.execute(client, base, key),
         Command::Health => get("/api/health"),
         Command::Departures { stop: None } => get("/api/departures"),
         Command::Departures { stop: Some(stop) } => get(&format!("/api/departures?stop={stop}")),
@@ -233,7 +238,9 @@ fn request(client: &Client, cli: &Cli) -> RequestBuilder {
                 seconds: Some(seconds),
             } => post("/api/backlight/inactivity", json!({"seconds": seconds})),
         },
-    }
+    };
+    let (_, reply) = send(request, key)?;
+    Ok(reply)
 }
 
 fn main() -> ExitCode {
@@ -250,30 +257,40 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let api_key = api_key()?;
 
-    let client = Client::builder()
-        .timeout(Duration::from_secs(
-            if matches!(cli.command, Command::Backlight { .. }) {
-                90
-            } else {
-                10
-            },
-        ))
-        .build()
-        .context("failed to create HTTP client")?;
-    let response = request(&client, &cli)
-        .bearer_auth(&api_key)
+    let builder = Client::builder();
+    let client = match cli.command {
+        Command::Hosts(_) => builder
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(20)),
+        Command::Backlight { .. } => builder.timeout(Duration::from_secs(90)),
+        _ => builder.timeout(Duration::from_secs(10)),
+    }
+    .build()
+    .context("failed to create HTTP client")?;
+    let json = execute(&client, &cli, &api_key)?;
+    let mut stdout = std::io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &json).context("failed to write response")?;
+    writeln!(stdout).context("failed to write response")?;
+    Ok(())
+}
+
+fn send(request: RequestBuilder, api_key: &str) -> Result<(reqwest::StatusCode, Value)> {
+    let response = request
+        .bearer_auth(api_key)
         .send()
         .context("request failed")?;
     let status = response.status();
+    response
+        .error_for_status_ref()
+        .map_err(reqwest::Error::without_url)
+        .with_context(|| format!("API returned {status}"))?;
     if !status.is_success() {
         bail!("API returned {status}");
     }
 
     let json: Value = response.json().context("API returned malformed JSON")?;
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &json).context("failed to write response")?;
-    writeln!(stdout).context("failed to write response")?;
-    Ok(())
+    Ok((status, json))
 }
 
 fn api_key() -> Result<String> {

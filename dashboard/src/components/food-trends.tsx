@@ -284,7 +284,7 @@ function Trends({
   const goal = periods.at(-1)?.weight_change.goal_kg_per_week
 
   return (
-    <div className="grid grid-fit-96 gap-food-plate">
+    <div className="grid grid-cols-lists-fit-96 gap-food-plate">
       <p
         data-slot="food-trend-coverage"
         className="col-span-full text-muted-ink tabular-nums"

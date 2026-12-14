@@ -1,3 +1,5 @@
+mod search;
+
 use super::upstream::bounded_body;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 use reqwest::{Client, StatusCode, header};
@@ -104,6 +106,8 @@ pub struct AlbumSummary {
 pub struct AlbumPage {
     pub album: AlbumSummary,
     pub assets: Vec<Uuid>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub metadata: HashMap<Uuid, Capture>,
     pub page: usize,
     pub next_page: Option<usize>,
 }
@@ -112,6 +116,8 @@ pub struct AlbumPage {
 pub struct MergedPhoto {
     pub album: Uuid,
     pub asset: Uuid,
+    #[serde(flatten)]
+    pub capture: Option<Capture>,
 }
 
 #[derive(Serialize)]
@@ -126,6 +132,8 @@ pub struct MergedPage {
 pub struct OnThisDayPhoto {
     pub album: Uuid,
     pub asset: Uuid,
+    #[serde(flatten)]
+    pub capture: Option<Capture>,
     pub year: i32,
     pub years_ago: i32,
 }
@@ -146,7 +154,8 @@ struct ProviderAlbum {
     album_name: String,
     #[serde(default)]
     album_thumbnail_asset_id: Option<Uuid>,
-    assets: Vec<ProviderAsset>,
+    assets: Option<Vec<ProviderAsset>>,
+    asset_count: Option<usize>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,12 +177,38 @@ struct ProviderAsset {
 struct ProviderExif {
     #[serde(default)]
     time_zone: Option<String>,
+    city: Option<String>,
+    country: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Capture {
+    taken_at: Option<NaiveDateTime>,
+    location: Option<String>,
+}
+
+impl Capture {
+    fn from_asset(asset: &ProviderAsset) -> Self {
+        let location = asset.exif_info.as_ref().and_then(|exif| {
+            let parts = [exif.city.as_deref(), exif.country.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 160 && !s.chars().any(char::is_control))
+                .collect::<Vec<_>>();
+            (!parts.is_empty()).then(|| parts.join(", "))
+        });
+        Self {
+            taken_at: taken_at(asset),
+            location,
+        }
+    }
 }
 struct CachedAlbum {
     fetched: Instant,
     summary: AlbumSummary,
     assets: Vec<Uuid>,
-    taken: Vec<Option<NaiveDateTime>>,
+    captures: Vec<Capture>,
 }
 
 fn taken_at(asset: &ProviderAsset) -> Option<NaiveDateTime> {
@@ -304,15 +339,24 @@ impl PhotoService {
             || album.album_name.trim().is_empty()
             || album.album_name.chars().count() > 200
             || album.album_name.chars().any(char::is_control)
-            || album.assets.len() > ASSET_LIMIT
         {
             return Err(PhotoError::ProviderUnavailable);
         }
-        let (assets, taken): (Vec<_>, Vec<_>) = album
-            .assets
+        let items = match album.assets {
+            Some(items) if items.len() <= ASSET_LIMIT => items,
+            Some(_) => return Err(PhotoError::ProviderUnavailable),
+            None => {
+                self.search_album(
+                    id,
+                    album.asset_count.ok_or(PhotoError::ProviderUnavailable)?,
+                )
+                .await?
+            }
+        };
+        let (assets, captures): (Vec<_>, Vec<_>) = items
             .into_iter()
             .filter(|asset| asset.kind == "IMAGE" && !asset.is_trashed && !asset.is_offline)
-            .map(|asset| (asset.id, taken_at(&asset)))
+            .map(|asset| (asset.id, Capture::from_asset(&asset)))
             .unzip();
         let cover_id = album
             .album_thumbnail_asset_id
@@ -323,8 +367,8 @@ impl PhotoService {
             name: album.album_name,
             photo_count: assets.len(),
             cover_id,
-            first_month: taken.iter().flatten().min().copied().map(month),
-            last_month: taken.iter().flatten().max().copied().map(month),
+            first_month: captures.iter().filter_map(|c| c.taken_at).min().map(month),
+            last_month: captures.iter().filter_map(|c| c.taken_at).max().map(month),
             missing: false,
         };
         cache.insert(
@@ -333,7 +377,7 @@ impl PhotoService {
                 fetched: Instant::now(),
                 summary,
                 assets,
-                taken,
+                captures,
             },
         );
         Ok(cache)
@@ -368,6 +412,14 @@ impl PhotoService {
         }
         Ok(AlbumPage {
             album: album.summary.clone(),
+            metadata: album
+                .assets
+                .iter()
+                .zip(&album.captures)
+                .skip(start)
+                .take(PAGE_SIZE)
+                .map(|(&id, capture)| (id, capture.clone()))
+                .collect(),
             assets: album
                 .assets
                 .iter()
@@ -380,7 +432,7 @@ impl PhotoService {
         })
     }
 
-    async fn newest_first(&self) -> Result<Vec<(Option<NaiveDateTime>, Uuid, Uuid)>, PhotoError> {
+    async fn newest_first(&self) -> Result<Vec<MergedPhoto>, PhotoError> {
         let mut seen = HashSet::new();
         let mut photos = Vec::new();
         for &id in self.selected.iter() {
@@ -390,13 +442,19 @@ impl PhotoService {
                 Err(error) => return Err(error),
             };
             let album = &cache[&id];
-            for (&asset, &taken) in album.assets.iter().zip(&album.taken) {
+            for (&asset, capture) in album.assets.iter().zip(&album.captures) {
                 if seen.insert(asset) {
-                    photos.push((taken, id, asset));
+                    photos.push(MergedPhoto {
+                        capture: Some(capture.clone()),
+                        album: id,
+                        asset,
+                    });
                 }
             }
         }
-        photos.sort_by_key(|photo| std::cmp::Reverse(photo.0));
+        photos.sort_by_key(|photo| {
+            std::cmp::Reverse(photo.capture.as_ref().and_then(|c| c.taken_at))
+        });
         Ok(photos)
     }
 
@@ -406,16 +464,12 @@ impl PhotoService {
         if start >= photos.len() && page != 0 {
             return Err(PhotoError::InvalidPage);
         }
+        let next_page = (start + PAGE_SIZE < photos.len()).then_some(page + 1);
         Ok(MergedPage {
             photo_count: photos.len(),
-            items: photos
-                .iter()
-                .skip(start)
-                .take(PAGE_SIZE)
-                .map(|&(_, album, asset)| MergedPhoto { album, asset })
-                .collect(),
+            items: photos.into_iter().skip(start).take(PAGE_SIZE).collect(),
             page,
-            next_page: (start + PAGE_SIZE < photos.len()).then_some(page + 1),
+            next_page,
         })
     }
 
@@ -431,15 +485,22 @@ impl PhotoService {
             .newest_first()
             .await?
             .into_iter()
-            .filter_map(|(taken, album, asset)| {
-                let date = taken?.date();
-                (date.year() < year && day.matches(date, year)).then_some(OnThisDayPhoto {
-                    album,
-                    asset,
-                    year: date.year(),
-                    years_ago: year - date.year(),
-                })
-            })
+            .filter_map(
+                |MergedPhoto {
+                     capture,
+                     album,
+                     asset,
+                 }| {
+                    let date = capture.as_ref()?.taken_at?.date();
+                    (date.year() < year && day.matches(date, year)).then_some(OnThisDayPhoto {
+                        capture,
+                        album,
+                        asset,
+                        year: date.year(),
+                        years_ago: year - date.year(),
+                    })
+                },
+            )
             .collect();
         if start >= photos.len() && page != 0 {
             return Err(PhotoError::InvalidPage);

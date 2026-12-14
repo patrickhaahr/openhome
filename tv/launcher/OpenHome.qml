@@ -196,18 +196,9 @@ FocusScope {
     }
     Timer { id: feedbackTimer; interval: 4500; onTriggered: home.sendEvent({type: "feedbackElapsed"}) }
     property var press: Lifecycles.RELEASED
-    readonly property var holdEffects: ({
-        startHoldTimer: function() { holdTimer.restart(); },
-        startReleaseTimer: function() { releaseTimer.restart(); },
-        stopReleaseTimer: function() { releaseTimer.stop(); },
-        stopTimers: function() { holdTimer.stop(); releaseTimer.stop(); },
-        edit: function() { uiController.startEdit("app"); },
-        activate: function() { activate(); }
-    })
     function holdEvent(type) {
-        var next = Lifecycles.hold(press, {type: type, editable: !agentOpen && region === "apps"});
-        press = next.press;
-        next.effects.forEach(function(effect) { holdEffects[effect](); });
+        Lifecycles.dispatchHold(home, {type: type, editable: !agentOpen && region === "apps"},
+            holdTimer, releaseTimer, uiController);
     }
     Timer { id: holdTimer; interval: 700; onTriggered: home.holdEvent("holdElapsed") }
     Timer { id: releaseTimer; interval: 150; onTriggered: home.holdEvent("releaseElapsed") }

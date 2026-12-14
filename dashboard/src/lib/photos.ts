@@ -30,6 +30,16 @@ const unavailable = z.object({
   ]),
 })
 
+const takenAt = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/)
+  .nullish()
+  .catch(undefined)
+
+const place = z.string().trim().min(1).max(200).nullish().catch(undefined)
+
+const capture = { taken_at: takenAt, location: place }
+
 const pageBounds = {
   page: z.number().int().nonnegative(),
   next_page: z.number().int().positive().nullable(),
@@ -49,6 +59,10 @@ export const photoRead = z.discriminatedUnion("state", [
     photos: z.object({
       album,
       assets: z.array(z.uuid()).max(PAGE_SIZE),
+      metadata: z
+        .record(z.string(), z.object(capture))
+        .optional()
+        .catch(undefined),
       ...pageBounds,
     }),
   }),
@@ -61,7 +75,7 @@ export const mergedRead = z.discriminatedUnion("state", [
     photos: z.object({
       photo_count: z.number().int().nonnegative(),
       items: z
-        .array(z.object({ album: z.uuid(), asset: z.uuid() }))
+        .array(z.object({ album: z.uuid(), asset: z.uuid(), ...capture }))
         .max(PAGE_SIZE),
       ...pageBounds,
     }),
@@ -91,6 +105,7 @@ export const onThisDayRead = z.discriminatedUnion("state", [
             asset: z.uuid(),
             year: z.number().int(),
             years_ago: z.number().int().positive(),
+            ...capture,
           })
         )
         .max(PAGE_SIZE),
@@ -104,13 +119,31 @@ export type AlbumRead = z.infer<typeof albumRead>
 
 export type Album = z.infer<typeof album>
 
-export type WallItem = { album: string; asset: string; year?: number }
+export type Capture = { takenAt?: string; location?: string }
 
-export type OnThisDayPhoto = {
+export type WallItem = Capture & { album: string; asset: string; year?: number }
+
+export type OnThisDayPhoto = Capture & {
   album: string
   asset: string
   year: number
   yearsAgo: number
+}
+
+export function captureOf(source: {
+  taken_at?: string | null | undefined
+  location?: string | null | undefined
+}): Capture {
+  const capture: Capture = {}
+
+  const takenAt = source.taken_at ?? undefined
+  const location = source.location ?? undefined
+
+  if (takenAt !== undefined) capture.takenAt = takenAt
+
+  if (location !== undefined) capture.location = location
+
+  return capture
 }
 
 export type OnThisDay = {
@@ -143,12 +176,16 @@ export const unavailablePhotos = {
 
 export function albumWall(read: z.infer<typeof photoRead>): WallRead {
   if (read.state !== "ready") return read
-  const { album: source, assets, page, next_page } = read.photos
+  const { album: source, assets, metadata, page, next_page } = read.photos
 
   return {
     state: "ready",
     wall: {
-      items: assets.map((asset) => ({ album: source.id, asset })),
+      items: assets.map((asset) => ({
+        album: source.id,
+        asset,
+        ...captureOf(metadata?.[asset] ?? {}),
+      })),
       page,
       next: next_page,
       total: source.photo_count,
@@ -162,7 +199,16 @@ export function mergedWall(read: z.infer<typeof mergedRead>): WallRead {
 
   return {
     state: "ready",
-    wall: { items, page, next: next_page, total: photo_count },
+    wall: {
+      items: items.map(({ album, asset, ...rest }) => ({
+        album,
+        asset,
+        ...captureOf(rest),
+      })),
+      page,
+      next: next_page,
+      total: photo_count,
+    },
   }
 }
 
@@ -176,11 +222,12 @@ export function onThisDayResult(
     state: "ready",
     onThisDay: {
       date,
-      items: items.map(({ album, asset, year, years_ago }) => ({
+      items: items.map(({ album, asset, year, years_ago, ...rest }) => ({
         album,
         asset,
         year,
         yearsAgo: years_ago,
+        ...captureOf(rest),
       })),
       page,
       next: next_page,
@@ -196,7 +243,12 @@ export function onThisDayWall(read: OnThisDayResult): WallRead {
   return {
     state: "ready",
     wall: {
-      items: items.map(({ album, asset, year }) => ({ album, asset, year })),
+      items: items.map(({ album, asset, year, takenAt, location }) => ({
+        album,
+        asset,
+        year,
+        ...captureOf({ taken_at: takenAt, location }),
+      })),
       page,
       next,
       total,
@@ -235,11 +287,13 @@ export const galleryInput = z.object({ album: view.optional() })
 export const onThisDayInput = z.object({
   date: monthDay.optional(),
   page: z.number().int().min(0).max(MAX_PAGE).default(0),
+  slideshow: z.boolean().optional(),
 })
 
 export const wallInput = z.object({
   album: view,
   page: z.number().int().min(0).max(MAX_PAGE),
+  slideshow: z.boolean().optional(),
 })
 
 export function photoUrl(
@@ -287,4 +341,29 @@ export function librarySpan(albums: Album[]): string | null {
     firsts.reduce((a, b) => (b < a ? b : a)),
     lasts.reduce((a, b) => (b > a ? b : a))
   )
+}
+
+const captureDate = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "UTC",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+})
+
+const captureTime = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "UTC",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+})
+
+export function captureMoment(
+  takenAt: string | undefined
+): { date: string; time: string } | undefined {
+  if (takenAt === undefined) return undefined
+  const moment = new Date(`${takenAt.slice(0, 19)}Z`)
+
+  if (Number.isNaN(moment.getTime())) return undefined
+
+  return { date: captureDate.format(moment), time: captureTime.format(moment) }
 }

@@ -23,7 +23,8 @@ The Recovery Day, Workouts on a Training Day and NOOP Workout Detail reads have 
 
 The API ports NOOP's own read-side precedence rules.
 
-1. **Installation.** The active installation is the `source_id` of the latest strap batch (either namespace) accepted under the current `receiver_state`. Rows from other installations are ignored.
+1. **Installation.** The active installation is the `source_id` of the latest strap batch (either namespace) accepted under the current `receiver_state`. Rows from other installations are ignored except for explicitly linked historical step estimates.
+   - After confirming ownership, an operator can add a single predecessor in `noop.db` under `step_history(receiver_state_id, source_id, previous_source_id)`. Only completed days without a reported count or a valid active estimate can use that predecessor’s valid motion estimate. The API labels it `openhome-motion-estimate`. A reported zero wins. Removing the link or rotating the receiver disables the fallback without changing either source’s records.
    - After a receiver-state rotation, and before the next push, `installation_id` is null. All NOOP values are then null or empty, and freshness and coverage are `unknown`.
 2. **Namespaces.** Recovery reads the imported strap namespace `my-whoop` and its computed sibling `my-whoop-noop`. These are fixed names; recovery does not resolve a strap that NOOP re-adds under another device id. Workouts read every namespace of the active installation, including `apple-health`, `health-connect`, `lifting` and `activity-file`, and retain the actual device id as `source`.
 3. **Daily values.** Each field is taken from the imported value first, with the computed value filling nulls.

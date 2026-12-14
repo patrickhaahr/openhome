@@ -63,7 +63,7 @@ const chips = new Map<string, Chip>([
   [
     "tv-sync",
     {
-      fill: `${inset} overflow-hidden bg-led-chip-tv-sync before:absolute before:top-14/25 before:left-1/2 before:aspect-square before:w-11/25 before:-translate-1/2 before:rounded-full before:bg-sun before:half-sun`,
+      fill: `${inset} overflow-hidden bg-led-chip-tv-sync before:absolute before:top-14/25 before:left-1/2 before:aspect-square before:w-11/25 before:-translate-1/2 before:rounded-full before:bg-led-half-sun`,
       motion: "",
     },
   ],

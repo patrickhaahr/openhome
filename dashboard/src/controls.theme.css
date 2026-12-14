@@ -1,4 +1,37 @@
+@custom-variant led-stacked {
+  @media (max-width: 1100px) and (orientation: portrait), (max-width: 860px) {
+    @slot;
+  }
+}
+@custom-variant led-phone {
+  @media (max-width: 600px) {
+    @slot;
+  }
+}
+
+@theme {
+  --led-halo-mask: radial-gradient(
+    closest-side,
+    #000 52%,
+    rgb(0 0 0 / 62%) 66%,
+    rgb(0 0 0 / 20%) 84%,
+    transparent 100%
+  );
+  --background-image-led-half-sun: linear-gradient(
+    var(--color-sun) 50%,
+    transparent 50%
+  );
+}
+
 @theme inline {
+  --opacity-led-halo: calc(0.16 + var(--level) * 0.84);
+  --scale-led-halo: calc(0.78 + var(--level) * 0.3);
+  --opacity-led-spill: calc(var(--level) * 0.28);
+  --color-led-glow: color-mix(
+    in srgb,
+    --theme(--color-led-edge),
+    var(--led) calc(var(--level) * 45%)
+  );
   --color-led-wall: #07080a;
   --color-led-ink: #ecece6;
   --color-led-muted: #9a9ea6;

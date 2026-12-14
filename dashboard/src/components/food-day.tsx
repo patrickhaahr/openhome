@@ -226,9 +226,9 @@ function Day({ day }: { readonly day: NutritionDay }): React.JSX.Element {
                 <span
                   key={part.key}
                   data-macro={part.key}
-                  className="min-w-0.75 flex-(--share) bg-macro"
-                  // SAFETY: CSSProperties omits custom properties; --share is the macro's energy share.
-                  style={{ "--share": part.share } as React.CSSProperties}
+                  className="min-w-0.75 flex-(--macro-flex) bg-macro"
+                  // SAFETY: CSSProperties omits custom properties; --macro-flex is the macro's energy share.
+                  style={{ "--macro-flex": part.share } as React.CSSProperties}
                 />
               ) : null
             )}
@@ -236,7 +236,7 @@ function Day({ day }: { readonly day: NutritionDay }): React.JSX.Element {
         )}
         <dl
           data-slot="food-macros"
-          className="grid grid-fit-30 gap-x-6 gap-y-3"
+          className="grid grid-cols-lists-fit-30 gap-x-6 gap-y-3"
         >
           {macros.map(([key, name]) => (
             <div key={key} data-macro={key}>
@@ -328,7 +328,7 @@ function Supplements({
         {day.supplement_doses.map((dose) => (
           <li key={dose.supplement_id} className={supplement}>
             <span className="font-semibold">{dose.name}</span>
-            <span className="num text-muted-ink">
+            <span className="tracking-figure text-muted-ink tabular-nums">
               {doseCount(dose.doses, dose.dose_unit)}
             </span>
           </li>
@@ -336,7 +336,7 @@ function Supplements({
         {day.compounds.map((compound) => (
           <li key={compound.name} className={supplement}>
             <span className="font-semibold">{compound.name}</span>
-            <span className="num text-muted-ink">
+            <span className="tracking-figure text-muted-ink tabular-nums">
               {formatAmount(compound.value)} {compound.unit}
             </span>
           </li>
@@ -358,12 +358,15 @@ function NovaShare({
           <span
             data-slot="food-amount"
             data-gap="true"
-            className="data-[gap=true]:gap-dash"
+            className="data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
           >
             <span className="sr-only">Unknown</span>
           </span>
         ) : (
-          <span data-slot="food-amount" className="num">
+          <span
+            data-slot="food-amount"
+            className="tracking-figure tabular-nums"
+          >
             {Math.round(nova.nova_1_share * 100)} %
           </span>
         )}{" "}

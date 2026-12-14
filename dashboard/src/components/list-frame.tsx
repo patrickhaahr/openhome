@@ -75,7 +75,7 @@ export function BoardHeading({
       }
     >
       {children}
-      <span className="text-base leading-none font-medium num text-muted-ink">
+      <span className="text-base leading-none font-medium tracking-figure text-muted-ink tabular-nums">
         {count}
         <span className="sr-only"> {count === 1 ? noun[0] : noun[1]}</span>
       </span>

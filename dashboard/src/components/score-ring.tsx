@@ -34,7 +34,8 @@ const sizes: Record<RingSize, RingLook> = {
     stroke: 9,
     figure: "flex-col items-center gap-1",
     value: "text-score tracking-score",
-    figureGap: "data-[gap=true]:gap-dash-5.5",
+    figureGap:
+      "data-[gap=true]:before:content-(--gap-dash) data-[gap=true]:before:text-muted-ink data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-medium",
     caption: "hidden",
   },
   glance: {
@@ -58,7 +59,8 @@ const sizes: Record<RingSize, RingLook> = {
     stroke: 11,
     figure: "items-baseline pt-ring-baseline",
     value: "text-figure-sm tracking-score",
-    figureGap: "data-[gap=true]:gap-dash-5.5",
+    figureGap:
+      "data-[gap=true]:before:content-(--gap-dash) data-[gap=true]:before:text-muted-ink data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-medium",
     caption: "text-micro",
   },
 }

@@ -78,7 +78,7 @@ const languages = [
   { value: "ja", label: "JP" },
 ] as const
 
-const draftRow = "grid grid-aside-36 items-start gap-5"
+const draftRow = "grid grid-cols-lists-aside-36 items-start gap-5"
 
 const draftFacts = "grid justify-items-start gap-2"
 
@@ -265,7 +265,7 @@ function AddSheet({
       {flow.state === "found" ? (
         <ul
           data-slot="card-results"
-          className="grid grid-fill-30 gap-3.5"
+          className="grid grid-cols-lists-fill-30 gap-3.5"
           aria-label={`Variants of ${flow.code}`}
         >
           {flow.cards.map((card) => (
@@ -298,7 +298,7 @@ function CardArt({ card }: { card: CardVariant }): React.JSX.Element {
   return (
     <span className="relative block aspect-binder-card overflow-hidden rounded-code bg-wash-strong">
       <span
-        className="absolute inset-x-2 bottom-2 text-label font-semibold num"
+        className="absolute inset-x-2 bottom-2 text-label font-semibold tracking-figure tabular-nums"
         aria-hidden="true"
       >
         {card.card_code}
@@ -356,7 +356,9 @@ function Drafting({
         <CardArt card={draft.card} />
         <div className={draftFacts}>
           <p className={sheetName}>{draft.card.name}</p>
-          <p className={cn(mediaMeta, "num")}>{draft.card.card_code}</p>
+          <p className={cn(mediaMeta, "tracking-figure tabular-nums")}>
+            {draft.card.card_code}
+          </p>
           {locked ? (
             <p className="text-muted-ink" role="status">
               This addition is not confirmed yet. Retrying it will not add the
@@ -434,7 +436,9 @@ function Added({
         <CardArt card={draft.card} />
         <div className={draftFacts}>
           <p className={sheetName}>{draft.card.name}</p>
-          <p className={cn(mediaMeta, "num")}>{draft.card.card_code}</p>
+          <p className={cn(mediaMeta, "tracking-figure tabular-nums")}>
+            {draft.card.card_code}
+          </p>
           <p role="status" className="text-large font-medium text-ink">
             {stored === undefined
               ? `Added to ${whose} Binder.`

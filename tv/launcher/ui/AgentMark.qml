@@ -17,12 +17,12 @@ Item {
     }
     Image {
         anchors.fill: parent
-        source: "file:///var/lib/pearwebos/ui/icons/agent-frame.png"
+        source: Qt.resolvedUrl("icons/agent-frame.png")
         smooth: true; mipmap: true
     }
     Image {
         anchors.fill: parent; rotation: mark.sweep
-        source: "file:///var/lib/pearwebos/ui/icons/agent-rotor.png"
+        source: Qt.resolvedUrl("icons/agent-rotor.png")
         smooth: true; mipmap: true
     }
     Repeater {

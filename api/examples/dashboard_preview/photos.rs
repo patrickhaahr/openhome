@@ -168,6 +168,7 @@ pub async fn immich() -> anyhow::Result<Url> {
                             "id": asset_id(index, photo),
                             "type": "IMAGE",
                             "localDateTime": taken,
+                            "exifInfo": (photo % 2 == 0).then(||json!({"city":"Lyon","country":"France"})),
                         }))
                         .collect::<Vec<_>>(),
                 }))

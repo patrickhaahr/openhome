@@ -59,3 +59,6 @@ const rotor = [
 for (const [name, drawing] of [["agent-frame", frame], ["agent-rotor", rotor]]) {
   render(name, "1024", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">${drawing}</svg>`);
 }
+const appIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300"><rect width="300" height="300" rx="56" fill="#000000"/>${frame}${rotor}<circle cx="150" cy="150" r="33" fill="#02232e" stroke="#07839a" stroke-width="2"/><circle cx="150" cy="150" r="18" fill="#00dbe8"/></svg>`;
+render("app-icon-80", "80", appIconSvg);
+render("app-icon-130", "130", appIconSvg);

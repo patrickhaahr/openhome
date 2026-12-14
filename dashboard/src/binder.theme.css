@@ -1,4 +1,15 @@
 @theme inline {
+  --spacing-binder-spread: min(
+    var(--binder-width-limit, 100%),
+    calc(
+      2 * var(--page-room) * --theme(--aspect-binder-pocket) + 6 *
+        var(--pocket-gap)
+    )
+  );
+  --spacing-binder-pocket: 0.75rem;
+  --spacing-binder-pocket-medium: 0.5rem;
+  --spacing-binder-pocket-small: 0.25rem;
+  --aspect-binder-pocket: 0.716;
   --aspect-binder-card: 600 / 838;
   --color-binder-mark: #121418;
   --color-binder-stage: color-mix(in srgb, var(--ink) 4%, var(--ground));
@@ -19,4 +30,36 @@
     minmax(10rem, 1fr);
   --grid-template-rows-binder-stage: auto minmax(0, 1fr);
   --transition-property-binder-stage: opacity, scale;
+}
+
+@layer components {
+  [data-slot="binder-spread"] {
+    -webkit-touch-callout: none;
+    --pocket-gap: --theme(--spacing-binder-pocket);
+    --spine-gap: calc(2 * var(--pocket-gap));
+    --page-room: calc(100dvh - 16.5rem);
+    @media (max-width: 900px) {
+      --pocket-gap: --theme(--spacing-binder-pocket-medium);
+    }
+    @media (max-width: 640px) {
+      --pocket-gap: --theme(--spacing-binder-pocket-small);
+      --page-room: calc(100dvh - 27rem);
+    }
+    @variant binder-wide {
+      --page-room: calc(100dvh - 11rem);
+      --binder-width-limit: calc(100vw - 37rem);
+    }
+  }
+
+  [data-slot="binder-leaf"] {
+    [data-side="right"] > & {
+      transform-origin: calc(-1 * var(--pocket-gap)) 50%;
+    }
+    [data-side="left"] > & {
+      transform-origin: calc(100% + var(--pocket-gap)) 50%;
+    }
+    &[data-settling] {
+      transition: transform var(--settle) var(--ease);
+    }
+  }
 }

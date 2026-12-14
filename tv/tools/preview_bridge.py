@@ -22,7 +22,7 @@ def upload(name, script, files=()):
 
 def launch(name):
     remote(
-        "touch {dir}/client-disabled && {dir}/client-service.sh stop && "
+        "touch /tmp/openhome-client-disabled && {dir}/client-service.sh stop && "
         "{{ setsid node {script} </dev/null >/tmp/openhome-tv-{name}.log 2>&1 & }}".format(
             dir=CLIENT_DIR, script=script_path(name), name=name
         )
@@ -35,7 +35,7 @@ def restore(name, files=()):
         "for p in /proc/[0-9]*/cmdline; do [ -r \"$p\" ] || continue; "
         "command=$(tr '\\000' ' ' < \"$p\" 2>/dev/null) || continue; "
         "case \"$command\" in 'node {script} '*) pid=${{p#/proc/}}; kill \"${{pid%/cmdline}}\";; esac; done; "
-        "rm -f {leftovers} {dir}/client-disabled; {dir}/client-service.sh start; /var/lib/pearwebos/pearwebos on".format(
+        "rm -f {leftovers} /tmp/openhome-client-disabled; {dir}/client-service.sh start; /var/lib/pearwebos/pearwebos on".format(
             script=script_path(name), leftovers=leftovers, dir=CLIENT_DIR
         )
     )

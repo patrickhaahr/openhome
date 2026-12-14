@@ -42,8 +42,13 @@ _Avoid_: Last available sleep record, sleep start date
 One Training Day's sleep and recovery read from NOOP: the Sleep Night that wakes on that day, plus resting heart rate, HRV, skin temperature deviation, respiratory rate, the day's Journal Entries, and NOOP's derived recovery and strain scores. Each value carries its unit and the NOOP Source it was selected from. The Recovery Day also states the sync freshness and coverage, so a day that has not synced yet is not mistaken for a recorded absence.
 _Avoid_: Recovery score, readiness, last night's data
 
+**Estimated Steps**:
+When both NOOP daily counts are missing, OpenHome can estimate steps from a WHOOP 4 strap’s wrist motion. A reported zero always wins. The Recovery Day and Training Context mark estimates with the source `openhome-motion-estimate`. Other wrist movements also contribute, so estimates cannot distinguish walking from every other activity.
+
+Set `NOOP_STEPS_PER_MOTION` on the API to a positive personal coefficient. Leave it unset to disable estimation. Divide the user’s typical daily steps by the median motion on representative, well-covered days for a rough starting value. OpenHome follows [NOOP’s motion calculation](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/android/app/src/main/java/com/noop/analytics/StepsEstimateEngine.kt#L176-L186), summing distances between consecutive gravity vectors within each Copenhagen day. It scales that sum, rounds to the nearest step and caps the result at 60,000. It requires at least one unit of motion and 75% of the expected one-second samples for elapsed time, including on daylight-saving days. The API backfills history and checks for changes every five minutes. It stores estimates separately from NOOP’s reported counts.
+
 **Training Context**:
-A compact, date-aligned view of up to 90 Training Days for a programming discussion. Each day summarizes its logged Workouts per Exercise entry, the NOOP Workouts that start on it, Body Weight, and the Recovery Day's sleep duration, resting heart rate, and HRV. Freshness and coverage are given per NOOP read. Exact Sets and sleep sessions stay in the focused reads.
+A compact, date-aligned view of up to 90 Training Days for a programming discussion. Each day summarizes its logged Workouts per Exercise entry, the NOOP Workouts that start on it, Body Weight, and the Recovery Day's sleep duration, resting heart rate, HRV and steps when supplied. Freshness and coverage are given per NOOP read. Exact Sets and sleep sessions stay in the focused reads.
 _Avoid_: Training log dump, dashboard, combined workout
 
 **Mixed-Category Session**:
@@ -75,7 +80,7 @@ One Exercise's observed progress indexed for a combined chart: best unweighted r
 _Avoid_: Strength score, combined volume, trend line
 
 **Body Weight**:
-A user-recorded day weight in kg, one row per date and kept only in the daily body-weight record, separately from Workouts.
+One weight in kg per Copenhagen date, entered manually or synced from a paired Beurer BF700. Manual entries take precedence over incoming scale data. The newest eligible scale sample for the date replaces an older scale sample. Its measurement time, complete payload and decoded body composition stay on the same row. The importer skips readings outside the configured inclusive range and clears full memory only when explicitly configured, after verifying the backup and import. See [BF700 setup](../bf700.md).
 _Avoid_: Workout body_weight, weight log entry
 
 **Profile**:

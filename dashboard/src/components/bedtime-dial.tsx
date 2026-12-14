@@ -227,9 +227,9 @@ export function BedtimeDial({
               >
                 <circle className="fill-transparent" r={24} />
                 <circle
-                  className={`fill-ground transition-r duration-fast ease-app group-focus-visible/handle:stroke-ink group-focus-visible/handle:stroke-4 group-data-[held=true]/handle:r-held ${saved.enabled ? "stroke-bedtime-red" : "stroke-line-strong"}`}
+                  className={`fill-ground transition-r duration-fast ease-app group-focus-visible/handle:stroke-ink group-focus-visible/handle:stroke-4 ${saved.enabled ? "stroke-bedtime-red" : "stroke-line-strong"}`}
                   strokeWidth={3}
-                  r={15}
+                  r={dragging === which ? 19 : 15}
                 />
                 <Glyph
                   x={-9}
@@ -260,7 +260,7 @@ export function BedtimeDial({
               aria-hidden="true"
             />
           </Button>
-          <p className="text-base font-medium num text-muted-ink">
+          <p className="text-base font-medium tracking-figure text-muted-ink tabular-nums">
             {shown.start}–{shown.end}
           </p>
         </div>

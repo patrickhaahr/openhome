@@ -1,9 +1,18 @@
+import type {} from "react"
 import { useEffectEvent, useState } from "react"
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise"
 import { ImageBrokenIcon } from "@phosphor-icons/react/dist/csr/ImageBroken"
 import { Button } from "@/components/ui/button"
 import { photoUrl, type WallItem } from "@/lib/photos"
 import { cn } from "@/lib/utils"
+
+declare module "react" {
+  interface CSSProperties {
+    "--ratio"?: number
+    "--photo-grow"?: number
+    "--photo-basis"?: `calc(${number} * var(--spacing-photo-row))`
+  }
+}
 
 const DEFAULT_RATIO = 1.5
 
@@ -33,9 +42,12 @@ export function Tile({
   return (
     <li
       data-slot="photo-cell"
-      className="relative photo-cell min-w-0"
-      // SAFETY: CSSProperties omits custom properties; --ratio is the photo's width over height.
-      style={{ "--ratio": ratio } as React.CSSProperties}
+      className="relative aspect-(--ratio) min-w-0 grow-(--photo-grow) basis-(--photo-basis)"
+      style={{
+        "--ratio": ratio,
+        "--photo-grow": ratio * 100,
+        "--photo-basis": `calc(${ratio} * var(--spacing-photo-row))`,
+      }}
     >
       <button
         ref={register}

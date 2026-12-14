@@ -194,7 +194,7 @@ export function DayStrip({
     <ol
       ref={strip}
       data-slot="today-days"
-      className="flex snap-x snap-mandatory scroll-px-6 gap-1 overflow-x-auto overscroll-x-contain edge-fade-x px-6 py-1"
+      className="flex snap-x snap-mandatory scroll-px-6 gap-1 overflow-x-auto overscroll-x-contain mask-(--workout-edge-fade) px-6 py-1"
       aria-label="Training days"
       onKeyDown={onKeyDown}
       onScroll={(event) => {

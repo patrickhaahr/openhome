@@ -12,6 +12,10 @@ The local server binds **127.0.0.1:39479** only. Every request must have
 `Host: 127.0.0.1:39479` and `X-OpenHome-TV: 1`. Any `Origin` header, request body or chunked
 encoding is rejected. There are no CORS headers or generic proxy routes.
 
+- `GET /apps` reads Home Chooser launch points and their icons. OpenHome excludes its own
+  launcher, stock Home, Alexa and hidden promotional apps.
+- `POST /apps/{launchPointId}` launches an entry from the last successful list. The local
+  service takes the app ID and parameters from that list. Clients cannot supply a payload.
 - `GET /state`: same-day weather and recovery display values. Weather follows Axum's validity;
   recovery refreshes after 60 seconds. Concurrent reads share a refresh. Failures retain only
   same-day values, explicitly stale; weather older than six hours is unavailable. A Copenhagen
@@ -64,5 +68,5 @@ never retried, and an accepted command is acknowledgement only.
 `just tv-demo-start` swaps the client for `demo.js`, which answers today's recovery from the Dashboard's
 Demo data snapshot (the capture day's scores, shifted to today) and sends every other request, including
 weather and commands, through the real client and its credentials. `just tv-demo-stop` restores the real
-client. The start recipe leaves the `client-disabled` flag in place, so a reboot keeps the real client
-off until the stop recipe runs. Neither recipe runs `pearwebos on`: open the launcher yourself.
+client. The demo flag lives in `/tmp` so rebooting restores the real client.
+Neither recipe runs `pearwebos on`: open the launcher yourself.

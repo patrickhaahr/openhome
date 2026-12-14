@@ -10,10 +10,26 @@ export const profile = z.object({
 
 export type Profile = z.infer<typeof profile>
 
+const composition = z.object({
+  measured_at: z.iso.datetime({ offset: true }),
+  body_fat_pct: z.number().nullable(),
+  body_water_pct: z.number().nullable(),
+  muscle_pct: z.number().nullable(),
+  bone_mass_kg: z.number().nullable(),
+  impedance_ohm: z.number().nullable(),
+  bmr_kcal_per_day: z.number().nullable(),
+  amr_kcal_per_day: z.number().nullable(),
+  bmi: z.number().nullable(),
+  body_fat_kg: z.number().nullable(),
+  body_water_kg: z.number().nullable(),
+  muscle_kg: z.number().nullable(),
+})
+
 export const bodyWeight = z.object({
   id: z.number().int(),
   date: z.iso.date(),
   weight_kg: z.number(),
+  composition: composition.nullish(),
 })
 
 export type BodyWeight = z.infer<typeof bodyWeight>

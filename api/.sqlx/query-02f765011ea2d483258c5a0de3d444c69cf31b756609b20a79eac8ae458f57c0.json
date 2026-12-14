@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO body_weight (date, weight_kg)\n        VALUES ($1, $2)\n        RETURNING CAST(id AS INTEGER) AS \"id!: i64\",\n                  CAST(date AS TEXT)  AS \"date!: String\",\n                  weight_kg,\n                  bf700_composition AS \"composition?: _\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "date!: String",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "weight_kg",
+        "ordinal": 2,
+        "type_info": "Float"
+      },
+      {
+        "name": "composition?: _",
+        "ordinal": 3,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "02f765011ea2d483258c5a0de3d444c69cf31b756609b20a79eac8ae458f57c0"
+}

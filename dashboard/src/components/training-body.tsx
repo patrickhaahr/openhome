@@ -87,6 +87,15 @@ export function Body({
           points={weekly((day) => day.steps.value)}
           better="neither"
           grouped
+          estimated={
+            data.steps.value !== null &&
+            data.steps.source === ESTIMATED_STEPS_SOURCE
+              ? {
+                  title: ESTIMATED_STEPS_TITLE,
+                  detail: ESTIMATED_STEPS_DETAIL,
+                }
+              : undefined
+          }
           missing={missing}
         />
       </section>
@@ -141,6 +150,7 @@ function Vital({
   better,
   signed = false,
   grouped = false,
+  estimated,
   missing,
 }: {
   readonly icon: Icon
@@ -154,6 +164,9 @@ function Vital({
   readonly better: "higher" | "lower" | "neither"
   readonly signed?: boolean
   readonly grouped?: boolean
+  readonly estimated?:
+    | { readonly title: string; readonly detail: string }
+    | undefined
   readonly missing: string
 }): React.JSX.Element {
   const earlier = points
@@ -184,17 +197,29 @@ function Vital({
         aria-hidden="true"
       />
       <p className="sr-only">{label}</p>
-      <p className="col-span-full row-start-2 self-end text-vital leading-none font-semibold tracking-figure tabular-nums">
-        <span
-          data-gap={value === null}
-          className="data-[gap=true]:gap-dash-5.5"
-        >
-          {figure}
+      <p className="col-span-full row-start-2 flex flex-wrap items-baseline gap-x-2 gap-y-1.5 self-end text-vital leading-none font-semibold tracking-figure tabular-nums">
+        <span>
+          <span
+            data-gap={value === null}
+            className="data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-medium data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
+          >
+            {figure}
+          </span>
+          {value === null || unit === "" ? null : (
+            <small className="ml-0.75 text-small font-medium tracking-normal text-muted-ink">
+              {unit}
+            </small>
+          )}
         </span>
-        {value === null || unit === "" ? null : (
-          <small className="ml-0.75 text-small font-medium tracking-normal text-muted-ink">
-            {unit}
-          </small>
+        {estimated === undefined ? null : (
+          <span
+            data-slot="vital-estimated"
+            title={estimated.title}
+            className="inline-flex items-center rounded-full bg-wash-strong px-2 py-0.5 text-caption font-medium tracking-normal text-muted-ink"
+          >
+            Estimated
+            <span className="sr-only">, {estimated.detail}</span>
+          </span>
         )}
       </p>
       {delta === null ? null : (
@@ -215,6 +240,12 @@ function Vital({
     </div>
   )
 }
+
+const ESTIMATED_STEPS_SOURCE = "openhome-motion-estimate"
+
+const ESTIMATED_STEPS_DETAIL = "calibrated from typical activity"
+
+const ESTIMATED_STEPS_TITLE = `Estimated from wrist motion, ${ESTIMATED_STEPS_DETAIL}`
 
 const STEADY_BAND_FRACTION = 0.03
 

@@ -33,23 +33,17 @@ impl AdguardService {
         Ok(Self { client, base_url })
     }
 
-    pub async fn get_status(&self) -> anyhow::Result<AdguardStatusResponse> {
+    pub async fn get_status(&self) -> crate::error::Result<AdguardStatusResponse> {
         let url = format!("{}/control/status", self.base_url);
-        Ok(self
-            .client
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+        let response = checked(self.client.get(url).send().await)?;
+        Ok(response.json().await.map_err(anyhow::Error::from)?)
     }
 
     pub async fn set_protection(
         &self,
         enabled: bool,
         duration_ms: Option<u64>,
-    ) -> anyhow::Result<AdguardStatusResponse> {
+    ) -> crate::error::Result<AdguardStatusResponse> {
         let url = format!("{}/control/protection", self.base_url);
         let mut body = serde_json::json!({
             "enabled": enabled
@@ -58,13 +52,21 @@ impl AdguardService {
             body["duration"] = duration.into();
         }
 
-        let response = self.client.post(url).json(&body).send().await?;
-        anyhow::ensure!(
-            response.status().is_success(),
-            "AdGuard returned status {}",
-            response.status()
-        );
+        checked(self.client.post(url).json(&body).send().await)?;
         self.get_status().await
+    }
+}
+
+fn checked(
+    response: reqwest::Result<reqwest::Response>,
+) -> crate::error::Result<reqwest::Response> {
+    let response = response.map_err(anyhow::Error::from)?;
+    match response.status().as_u16() {
+        200..=299 => Ok(response),
+        401 | 403 => Err(crate::error::AppError::ServiceUnavailable(
+            "AdGuard rejected the configured credentials".into(),
+        )),
+        code => Err(anyhow::anyhow!("AdGuard returned status {code}").into()),
     }
 }
 

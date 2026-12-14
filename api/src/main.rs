@@ -7,8 +7,11 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use openhome_api::auth;
 use openhome_api::routes;
 use openhome_api::services::{
-    adguard, backlight, departures, ecb, exchange_rates, ir, map, noop_push,
-    nutrition::food_database, price_refresh, route_loop, switchbot, weather,
+    adguard, backlight, departures, ecb, exchange_rates,
+    hosts::{Host, Network},
+    ir, map, noop_push,
+    nutrition::food_database,
+    price_refresh, route_loop, switchbot, weather,
 };
 
 #[tokio::main]
@@ -26,10 +29,16 @@ async fn main() -> anyhow::Result<()> {
     let db = openhome_api::db::connect_sqlite(&database_url).await?;
 
     sqlx::migrate!("./migrations").run(&db).await?;
+    openhome_api::services::scale::backfill(&db).await?;
 
     let noop_db_url =
         noop_push::resolve_db_url(&database_url, std::env::var("NOOP_DB_URL").ok().as_deref())?;
     let noop_db = noop_push::connect(&noop_db_url).await?;
+    openhome_api::services::training::step_estimates::start(
+        noop_db.clone(),
+        non_empty_env("NOOP_STEPS_PER_MOTION"),
+    )
+    .await?;
 
     let food_db_url =
         food_database::resolve_db_url(&database_url, non_empty_env("FOOD_DB_URL").as_deref())?;
@@ -122,6 +131,7 @@ async fn main() -> anyhow::Result<()> {
     .await?;
 
     tokio::spawn(backlight_service.clone().run_routine());
+    openhome_api::services::scale::start(db.clone());
     let api_key = std::env::var("API_KEY").context("API_KEY must be set")?;
     let push_token = noop_push::PushToken::new(
         std::env::var("NOOP_PUSH_TOKEN").context("NOOP_PUSH_TOKEN must be set")?,
@@ -185,6 +195,20 @@ async fn main() -> anyhow::Result<()> {
             db: db.clone(),
             noop_db,
         })
+        .merge(routes::puzzles::router(
+            "https://lichess.org/api/puzzle".into(),
+            std::env::var("LICHESS_TOKEN").ok(),
+            std::env::var("LICHESS_RATED").as_deref() == Ok("true"),
+        )?)
+        .merge(routes::hosts::router(
+            Network::configured("NIKA"),
+            Network::configured("ZAZA"),
+            Network::configured("VIVI"),
+            match Network::configured("LILI") {
+                Some(t) => Some(Host::local(t, db.clone()).await?),
+                None => None,
+            },
+        ))
         .merge(routes::adguard::router(adguard_service))
         .merge(routes::ir::router(ir_service))
         .merge(routes::switchbot::router(switchbot_service));

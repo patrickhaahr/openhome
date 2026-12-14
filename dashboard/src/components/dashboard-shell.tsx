@@ -79,7 +79,7 @@ function Shell(): React.JSX.Element {
   return (
     <div
       data-slot="shell"
-      className="group/shell grid min-h-screen grid-cols-1 grid-rows-shell shell-bar data-[nav=side]:grid-cols-rail data-[nav=side]:grid-rows-1 supports-[height:1svh]:min-h-svh max-phone:grid-cols-1 max-phone:grid-rows-1"
+      className="group/shell grid min-h-screen grid-cols-1 grid-rows-shell data-[nav=side]:grid-cols-rail data-[nav=side]:grid-rows-1 supports-[height:1svh]:min-h-svh max-phone:grid-cols-1 max-phone:grid-rows-1"
       data-nav={layout}
       data-labels={labels}
       inert={asleep}
@@ -113,6 +113,7 @@ function TopBar(): React.JSX.Element {
     >
       <Link
         to="/"
+        data-slot="home-logo"
         className={wordmark}
         aria-label="OpenHome, Home"
         aria-describedby={logoHintId}
@@ -123,7 +124,7 @@ function TopBar(): React.JSX.Element {
       </Link>
       <nav
         data-slot="topnav"
-        className="min-w-0 overflow-x-auto fade-end max-tablet:col-span-full max-tablet:row-2 max-tablet:-mx-margin max-tablet:px-nav-bleed"
+        className="min-w-0 overflow-x-auto mask-(--shell-nav-fade) max-tablet:col-span-full max-tablet:row-2 max-tablet:-mx-margin max-tablet:px-nav-bleed"
         aria-label="Main navigation"
       >
         <ul className="flex w-max pr-8">

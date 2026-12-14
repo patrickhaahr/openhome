@@ -260,6 +260,14 @@ function createServer(bridge) {
         reply(503, {state: 'failed', reason: 'unavailable'});
       });
     }
+    if (bridge.apps && req.method === 'GET' && req.url === '/apps') {
+      return bridge.apps.list().then(function (apps) { reply(200, apps); }, function () { reply(503, []); });
+    }
+    var target = /^\/apps\/([A-Za-z0-9._-]+)$/.exec(req.url);
+    if (bridge.apps && req.method === 'POST' && target) {
+      return bridge.apps.launch(target[1]).then(function (ok) { reply(ok ? 200 : 404, {launched: ok}); },
+        function () { reply(502, {launched: false}); });
+    }
     var match = /^\/command\/([a-z-]+)$/.exec(req.url);
     if (req.method === 'POST' && match) {
       return bridge.command(match[1]).then(function (result) { reply(result.status, result.body); });
@@ -279,6 +287,7 @@ if (require.main === module) {
     var bridge = createBridge({request: function (path, method, body, timeoutMs) {
       return requestApi(config, path, method, body, timeoutMs);
     }});
+    bridge.apps = require('./apps');
     var server = createServer(bridge);
     server.on('error', function () { console.error('OpenHome TV bridge could not start'); process.exit(1); });
     server.listen(PORT, '127.0.0.1', function () { console.log('OpenHome TV bridge ready'); });
