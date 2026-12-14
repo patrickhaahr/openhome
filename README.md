@@ -90,24 +90,17 @@ flowchart LR
 
 The mobile client never contacts an ESP32 directly. The Axum API is the single integration boundary and uses `IR_BASE_URL` and `SWITCHBOT_BASE_URL` to reach the devices.
 
-## API Image
-
-The Axum API is available as the Docker image [`patrickhaahr/openhome-api:latest`](https://hub.docker.com/r/patrickhaahr/openhome-api).
-
-API access is protected by a Bearer API key. The mobile app stores the key in the platform's secure storage. Use HTTPS outside a trusted local network.
-
-The shared [Compose stack](api/compose.yml) runs the API, MCP and Bun dashboard
-from their `latest` images, using a private `.env` beside the Compose file.
-See the [dashboard deployment guide](dashboard/README.md#docker-deployment) for
-image publishing, Raspberry Pi updates and Caddy routing on the existing hostname.
-
 ## Deployment
 
-Run `devenv shell -- just deploy` to patch-bump only the images changed since their last
-release, check, build them locally for amd64 and arm64, publish, deploy them to the Pi and
-verify the release. See the
-[deployment skill](.agents/skills/deploy/SKILL.md) for agent operation and the
-[deployment guide](dashboard/README.md#docker-deployment) for setup and recovery.
+Production runs on Lili under NixOS. Follow the [deployment skill](.agents/skills/deploy/SKILL.md)
+to pin the OpenHome revision in the NixOS configuration, build on Nika and
+verify the active system on Lili.
+
+The [Docker image](https://hub.docker.com/r/patrickhaahr/openhome-api) and
+[Compose stack](api/compose.yml) remain available for legacy installations.
+This repository’s `just deploy` targets that [Docker workflow](dashboard/README.md#docker-deployment).
+
+API access is protected by a Bearer API key. The mobile app stores the key in the platform's secure storage. Use HTTPS outside a trusted local network.
 
 ## NixOS
 
