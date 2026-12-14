@@ -4,6 +4,7 @@ export const cn = createCn({
   extend: {
     theme: {
       color: [
+        "led-glow",
         "ground",
         "raised",
         "ink",
@@ -58,6 +59,10 @@ export const cn = createCn({
         "glance-4",
       ],
       text: [
+        "gap-hidden",
+        "gap-small",
+        "gap-medium",
+        "gap-large",
         "mega",
         "display",
         "title",
@@ -173,6 +178,8 @@ export const cn = createCn({
         "chess-board",
       ],
       spacing: [
+        "binder-spread",
+        "travel-frame",
         "shell-bar",
         "binder-pocket",
         "binder-pocket-medium",
@@ -294,6 +301,7 @@ export const cn = createCn({
         "home-rings-gap",
       ],
       animate: [
+        "workout-trend-draw",
         "stage-grow",
         "idle-drift",
         "idle-drift-back",

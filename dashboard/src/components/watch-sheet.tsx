@@ -83,7 +83,7 @@ export function WatchDetail({
 
   return (
     <div className={sheetBody()}>
-      <div className="grid grid-aside-36 items-start gap-5 max-sm:grid-aside-28">
+      <div className="grid grid-cols-lists-aside-36 items-start gap-5 max-sm:grid-cols-lists-aside-28">
         <WatchlistPoster title={entry.title} path={entry.poster_path} />
         <div className="grid justify-items-start gap-2">
           <p className={sheetOwner}>
@@ -121,7 +121,7 @@ export function WatchDetail({
       />
       {mode === "dates" ? (
         <form
-          className="grid grid-fit-40 gap-4"
+          className="grid grid-cols-lists-fit-40 gap-4"
           aria-label="Change dates"
           onSubmit={(event) => {
             event.preventDefault()

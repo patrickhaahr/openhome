@@ -323,7 +323,9 @@ function Exercises({
         <ol
           data-slot="session-exercises"
           className={
-            spread ? "exercise-columns gap-x-workout-gutter" : "grid gap-2"
+            spread
+              ? "columns-(--workout-exercise-columns) gap-x-workout-gutter"
+              : "grid gap-2"
           }
           aria-label="Exercises"
           // SAFETY: CSSProperties omits custom properties; --set-columns is the grid's set column count.

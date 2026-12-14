@@ -302,7 +302,10 @@ function CoverageRowItem({
         className="flex items-baseline justify-end gap-1.5 text-large leading-compact font-medium tracking-figure tabular-nums"
       >
         {row.percent_of_recommended === null ? (
-          <span data-gap="true" className="data-[gap=true]:gap-dash" />
+          <span
+            data-gap="true"
+            className="data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
+          />
         ) : (
           formatPercent(row.percent_of_recommended)
         )}

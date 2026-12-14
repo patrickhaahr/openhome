@@ -1,0 +1,80 @@
+@theme inline {
+  --grid-template-columns-lists-aside-25: calc(var(--spacing) * 25)
+    minmax(0, 1fr);
+  --grid-template-columns-lists-aside-26: calc(var(--spacing) * 26)
+    minmax(0, 1fr);
+  --grid-template-columns-lists-aside-28: calc(var(--spacing) * 28)
+    minmax(0, 1fr);
+  --grid-template-columns-lists-aside-34: calc(var(--spacing) * 34)
+    minmax(0, 1fr);
+  --grid-template-columns-lists-aside-36: calc(var(--spacing) * 36)
+    minmax(0, 1fr);
+  --grid-template-columns-lists-fill-21: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 21), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-26: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 26), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-27: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 27), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-30: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 30), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-34: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 34), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-35: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 35), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-38: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 38), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-50: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 50), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-54: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 54), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-58: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 58), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-60: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 60), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-72: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 72), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fill-80: repeat(
+    auto-fill,
+    minmax(min(calc(var(--spacing) * 80), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fit-30: repeat(
+    auto-fit,
+    minmax(min(calc(var(--spacing) * 30), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fit-40: repeat(
+    auto-fit,
+    minmax(min(calc(var(--spacing) * 40), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fit-68: repeat(
+    auto-fit,
+    minmax(min(calc(var(--spacing) * 68), 100%), 1fr)
+  );
+  --grid-template-columns-lists-fit-96: repeat(
+    auto-fit,
+    minmax(min(calc(var(--spacing) * 96), 100%), 1fr)
+  );
+}

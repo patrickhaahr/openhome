@@ -81,7 +81,10 @@ export function Night({
           aria-hidden="true"
         />
         {staged !== undefined ? null : sessions.length === 0 ? (
-          <p data-gap="true" className="gap-dash-5.5">
+          <p
+            data-gap="true"
+            className="text-gap-hidden! before:text-gap-medium before:text-muted-ink before:content-(--gap-dash)"
+          >
             <span className="sr-only">
               {data.noop.coverage.sleep_sessions === "covered"
                 ? "No sleep sessions recorded for this night."
@@ -96,7 +99,7 @@ export function Night({
             <dt className={capsLabel}>Efficiency</dt>
             <dd
               data-gap={efficiency === null}
-              className="text-stat font-semibold tracking-figure-tight tabular-nums data-[gap=true]:gap-dash-5.5"
+              className="text-stat font-semibold tracking-figure-tight tabular-nums data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-medium data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
             >
               {efficiency === null
                 ? missing
@@ -107,7 +110,7 @@ export function Night({
             <dt className={capsLabel}>Wake-ups</dt>
             <dd
               data-gap={disturbances === null}
-              className="text-stat font-semibold tracking-figure-tight tabular-nums data-[gap=true]:gap-dash-5.5"
+              className="text-stat font-semibold tracking-figure-tight tabular-nums data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-medium data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
             >
               {disturbances === null ? missing : disturbances}
             </dd>
@@ -153,7 +156,7 @@ export function Night({
                   </dt>
                   <dd
                     data-gap={minutes === null}
-                    className="text-xlarge font-semibold tabular-nums data-[gap=true]:gap-dash-5.5"
+                    className="text-xlarge font-semibold tabular-nums data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-medium data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
                   >
                     {minutes === null ? missing : shortDuration(minutes)}
                   </dd>

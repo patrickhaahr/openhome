@@ -309,7 +309,7 @@ export function WishAdd({
               ? "Choose who it is for, and the link is read."
               : ""}
       </p>
-      <div className="grid grid-aside-34 items-start gap-5 max-sm:grid-cols-1">
+      <div className="grid grid-cols-lists-aside-34 items-start gap-5 max-sm:grid-cols-1">
         <WishArt
           title={draft.title || "New wish"}
           image={null}

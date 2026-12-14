@@ -199,7 +199,7 @@ export function WishDetail({
         <div>
           <dt className="sr-only">Price</dt>
           <dd
-            className="text-figure-sm font-medium tracking-figure-tight tabular-nums data-[gap=true]:gap-dash-7"
+            className="text-figure-sm font-medium tracking-figure-tight tabular-nums data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-large data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
             data-gap={item.price === null}
           >
             {item.price ?? "Unavailable"}

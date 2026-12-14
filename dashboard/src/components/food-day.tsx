@@ -236,7 +236,7 @@ function Day({ day }: { readonly day: NutritionDay }): React.JSX.Element {
         )}
         <dl
           data-slot="food-macros"
-          className="grid grid-fit-30 gap-x-6 gap-y-3"
+          className="grid grid-cols-lists-fit-30 gap-x-6 gap-y-3"
         >
           {macros.map(([key, name]) => (
             <div key={key} data-macro={key}>
@@ -358,7 +358,7 @@ function NovaShare({
           <span
             data-slot="food-amount"
             data-gap="true"
-            className="data-[gap=true]:gap-dash"
+            className="data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
           >
             <span className="sr-only">Unknown</span>
           </span>

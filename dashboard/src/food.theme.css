@@ -1,3 +1,7 @@
+@theme {
+  --food-capsule-rise: 0.125em;
+}
+
 @theme inline {
   --color-macro: var(--macro);
   --color-food-caution: #d99a00;

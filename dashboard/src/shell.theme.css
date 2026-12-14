@@ -1,0 +1,21 @@
+@theme {
+  --shell-nav-fade: linear-gradient(90deg, #000 calc(100% - 2rem), transparent);
+}
+
+@layer base {
+  [data-slot="idle"],
+  [data-slot="idle-night"],
+  [data-slot="home-logo"] {
+    -webkit-touch-callout: none;
+  }
+
+  [data-nav="side"] {
+    --bar: 0px;
+  }
+
+  @media (max-width: 640px) {
+    [data-nav] {
+      --bar: calc(--theme(--spacing-shell-bar) + env(safe-area-inset-bottom));
+    }
+  }
+}

@@ -125,7 +125,7 @@ export function MediaResults({
       {found.state === "found" && found.results.length > 0 ? (
         <ul
           data-slot="media-results"
-          className="grid grid-fill-27 gap-3.5"
+          className="grid grid-cols-lists-fill-27 gap-3.5"
           aria-label="TMDB titles"
         >
           {found.results.map((result) => (
@@ -249,7 +249,7 @@ export function WatchAdd({
   if (choice !== undefined)
     return (
       <div className={sheetBody()}>
-        <div className="grid grid-aside-36 items-start gap-5 max-sm:grid-aside-28">
+        <div className="grid grid-cols-lists-aside-36 items-start gap-5 max-sm:grid-cols-lists-aside-28">
           <WatchlistPoster title={choice.title} path={choice.poster_path} />
           <div className="grid justify-items-start gap-2">
             <p className={sheetName}>{choice.title}</p>
@@ -273,7 +273,7 @@ export function WatchAdd({
         </div>
         <fieldset className={field()}>
           <legend>For whom?</legend>
-          <div className="grid grid-fill-34 gap-3">
+          <div className="grid grid-cols-lists-fill-34 gap-3">
             {owners.map((owner) => (
               <button
                 key={owner.id}

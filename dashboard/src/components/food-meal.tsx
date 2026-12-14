@@ -126,7 +126,10 @@ function MealDetails({ meal }: { readonly meal: MealLog }): React.JSX.Element {
             </span>
             <span className={portionFigure}>
               {portion.nutrients.energy_kcal.value === null ? (
-                <span data-gap="true" className="data-[gap=true]:gap-dash">
+                <span
+                  data-gap="true"
+                  className="data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
+                >
                   <span className="sr-only">Energy unknown</span>
                 </span>
               ) : (
@@ -176,7 +179,7 @@ function PortionTitle({
       {portion.nova_class === null ? null : (
         <span
           data-slot="food-portion-nova"
-          className="ms-2 inline-block rounded-full bg-wash-strong px-2 py-px align-capsule text-caption font-semibold whitespace-nowrap text-muted-ink data-[nova=1]:text-ink"
+          className="ms-2 inline-block rounded-full bg-wash-strong px-2 py-px align-(--food-capsule-rise) text-caption font-semibold whitespace-nowrap text-muted-ink data-[nova=1]:text-ink"
           data-nova={portion.nova_class}
           title={`NOVA ${portion.nova_class}: ${novaClassMeaning[portion.nova_class]}`}
         >

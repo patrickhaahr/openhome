@@ -400,7 +400,7 @@ const profileIcon =
   "grid size-10 flex-none place-items-center rounded-full bg-wash-strong text-muted-ink"
 
 const profileFigure =
-  "flex-1 text-start text-value font-semibold tracking-figure-tight tabular-nums wrap-anywhere data-[gap=true]:gap-dash-5.5"
+  "flex-1 text-start text-value font-semibold tracking-figure-tight tabular-nums wrap-anywhere data-[gap=true]:before:content-(--gap-dash) data-[gap=true]:before:text-muted-ink data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-medium"
 
 const profileUnit = "text-small font-medium tracking-normal text-muted-ink"
 

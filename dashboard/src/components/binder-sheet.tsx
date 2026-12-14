@@ -150,7 +150,7 @@ export function BinderSheet({
           <CardValueLine card={card} />
           <dl
             data-slot="binder-facts"
-            className="grid grid-fill-34 gap-x-6 gap-y-4"
+            className="grid grid-cols-lists-fill-34 gap-x-6 gap-y-4"
           >
             {factsOf(card).map(([label, value]) => (
               <div key={label}>

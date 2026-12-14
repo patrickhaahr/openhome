@@ -282,7 +282,7 @@ export function GiftBoard({
               >
                 {group.heading}
               </BoardHeading>
-              <ul className="grid grid-fill-50 gap-plates group-data-[density=few]/board:grid-fill-72 group-data-[density=some]/board:grid-fill-58 max-sm:grid-fill-38">
+              <ul className="grid grid-cols-lists-fill-50 gap-plates group-data-[density=few]/board:grid-cols-lists-fill-72 group-data-[density=some]/board:grid-cols-lists-fill-58 max-sm:grid-cols-lists-fill-38">
                 {group.items.map((item) => (
                   <li key={item.id} className="grid">
                     <WishPlate

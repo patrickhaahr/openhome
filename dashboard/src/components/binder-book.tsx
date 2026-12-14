@@ -57,6 +57,10 @@ import type { BinderAddReceipt, BinderAddition } from "@/lib/binder-add"
 const frame =
   "tablet:relative binder-wide:grid-cols-binder-wide binder-wide:grid-rows-hug-fill-hug binder-wide:gap-x-8 binder-wide:*:data-[slot=lists-bar]:contents binder-wide:*:data-[slot=lists-empty]:col-start-2 binder-wide:*:data-[slot=lists-empty]:row-span-full binder-wide:[&>[role=status]]:col-start-3 binder-wide:[&>[role=status]]:row-start-2 binder-wide:[&>[role=status]]:text-right"
 
+const settleStyle: React.CSSProperties & { "--settle": string } = {
+  "--settle": `${settleDuration}ms`,
+}
+
 export function BinderBook({
   data,
   search,
@@ -445,7 +449,7 @@ function Spread({
       <div
         ref={spread}
         data-slot="binder-spread"
-        className="col-start-2 row-start-1 grid binder-spread touch-pan-y grid-cols-2 gap-(--spine-gap) select-none touch-callout-none max-tablet:col-span-full"
+        className="col-start-2 row-start-1 grid w-binder-spread touch-pan-y grid-cols-2 gap-(--spine-gap) select-none max-tablet:col-span-full"
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return
 
@@ -515,16 +519,17 @@ function Spread({
               <div
                 ref={lifted === undefined ? undefined : leaf}
                 data-slot="binder-leaf"
-                className="binder-leaf"
+                className={
+                  lifted === undefined
+                    ? undefined
+                    : "relative will-change-transform transform-3d *:bg-ground *:backface-hidden *:last:absolute *:last:inset-0 *:last:rotate-y-180"
+                }
                 data-settling={
                   lifted !== undefined && shown.phase === "settling"
                     ? ""
                     : undefined
                 }
-                // SAFETY: CSSProperties omits custom properties; --settle is a CSS duration.
-                style={
-                  { "--settle": `${settleDuration}ms` } as React.CSSProperties
-                }
+                style={settleStyle}
               >
                 <Page sheet={open[side]} openEntry={openEntry} />
                 {lifted === undefined ? null : (

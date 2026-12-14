@@ -89,7 +89,7 @@ export function MicronutrientPanel({
           <h3 className={groupHeading}>{group.name}</h3>
           <ul
             data-slot="food-micro-list"
-            className="grid grid-fill-60 gap-x-8 gap-y-4"
+            className="grid grid-cols-lists-fill-60 gap-x-8 gap-y-4"
           >
             {group.nutrients.map((nutrient) => (
               <MicronutrientRow key={nutrient.key} nutrient={nutrient} />
@@ -148,7 +148,10 @@ function MicronutrientRow({
         )}
       >
         {nutrient.percent_of_recommended === null ? (
-          <span data-gap="true" className="data-[gap=true]:gap-dash">
+          <span
+            data-gap="true"
+            className="data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
+          >
             <span className="sr-only">Unknown</span>
           </span>
         ) : (
@@ -168,7 +171,10 @@ function MicronutrientRow({
         className={cn("tracking-figure tabular-nums", reference)}
       >
         {nutrient.amount === null ? (
-          <span data-gap="true" className="data-[gap=true]:gap-dash">
+          <span
+            data-gap="true"
+            className="data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
+          >
             <span className="sr-only">Unknown</span>
           </span>
         ) : (
@@ -228,7 +234,7 @@ export function AllNutrients({
         <div
           id="food-nutrient-list"
           data-slot="food-nutrient-groups"
-          className="grid w-full grid-fit-68 gap-x-10 gap-y-6"
+          className="grid w-full grid-cols-lists-fit-68 gap-x-10 gap-y-6"
         >
           {nutrientGroups(day.nutrients).map((group) => (
             <section key={group.name}>

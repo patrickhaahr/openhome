@@ -204,7 +204,7 @@ export function WeightChart({
           </text>
         ))}
         <path
-          className="trend-draw stroke-sun"
+          className="stroke-sun motion-safe:animate-workout-trend-draw"
           d={trendLine}
           fill="none"
           strokeWidth={3.5}

@@ -87,7 +87,7 @@ export function IdleScreen({
     <div
       ref={ref}
       data-slot="idle"
-      className="dark fixed inset-0 z-100 cursor-none touch-none overflow-hidden bg-ground text-ink outline-none select-none touch-callout-none data-[waking=true]:opacity-0 data-[waking=true]:transition-opacity data-[waking=true]:duration-mid data-[waking=true]:ease-app"
+      className="dark fixed inset-0 z-100 cursor-none touch-none overflow-hidden bg-ground text-ink outline-none select-none data-[waking=true]:opacity-0 data-[waking=true]:transition-opacity data-[waking=true]:duration-mid data-[waking=true]:ease-app"
       data-waking={waking}
       role="dialog"
       aria-modal="true"

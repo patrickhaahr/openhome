@@ -78,7 +78,7 @@ const languages = [
   { value: "ja", label: "JP" },
 ] as const
 
-const draftRow = "grid grid-aside-36 items-start gap-5"
+const draftRow = "grid grid-cols-lists-aside-36 items-start gap-5"
 
 const draftFacts = "grid justify-items-start gap-2"
 
@@ -265,7 +265,7 @@ function AddSheet({
       {flow.state === "found" ? (
         <ul
           data-slot="card-results"
-          className="grid grid-fill-30 gap-3.5"
+          className="grid grid-cols-lists-fill-30 gap-3.5"
           aria-label={`Variants of ${flow.code}`}
         >
           {flow.cards.map((card) => (

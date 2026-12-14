@@ -72,6 +72,29 @@
 }
 
 @theme {
+  --workout-edge-fade: linear-gradient(
+    to right,
+    transparent,
+    #000 1.5rem,
+    #000 calc(100% - 1.5rem),
+    transparent
+  );
+  --workout-exercise-columns: 2 28rem;
+  --animate-workout-trend-draw: workout-trend-draw 1.4s var(--ease) both;
+
+  @keyframes workout-trend-draw {
+    from,
+    to {
+      stroke-dasharray: 4000;
+    }
+    from {
+      stroke-dashoffset: 4000;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
   --animate-stage-grow: stage-grow var(--t-slow) var(--ease) both;
 
   @keyframes stage-grow {

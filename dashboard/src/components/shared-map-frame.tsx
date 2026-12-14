@@ -17,14 +17,15 @@ export function MapFrame({
 }): React.JSX.Element {
   return (
     <div
-      className="group/map relative map-chrome h-full overflow-hidden bg-wash-strong"
+      data-slot="map-frame"
+      className="group/map relative h-full overflow-hidden bg-wash-strong"
       data-map-state={state}
       data-map-renderer={renderer}
       data-map-shade={shade}
     >
       <div
         ref={canvas}
-        className="invisible map-canvas group-data-[map-state=ready]/map:visible"
+        className="invisible absolute! inset-0 group-data-[map-renderer=raster]/map:z-0 group-data-[map-renderer=raster]/map:bg-wash-strong! group-data-[map-state=ready]/map:visible"
         aria-label={
           source === "demo"
             ? "Map of the Copenhagen demo area"

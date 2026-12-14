@@ -231,7 +231,10 @@ export function DateBoard({
 
 const plates = cva("grid gap-plates", {
   variants: {
-    kind: { since: "grid-fill-80", yearly: "grid-fill-54" },
+    kind: {
+      since: "grid-cols-lists-fill-80",
+      yearly: "grid-cols-lists-fill-54",
+    },
   },
 })
 

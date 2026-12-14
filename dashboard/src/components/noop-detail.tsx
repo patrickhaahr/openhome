@@ -409,7 +409,7 @@ function HeartRateRecovery({
           <li
             key={mark}
             data-gap={reading === null}
-            className="grid grid-cols-recovery items-center gap-3 tabular-nums data-[gap=true]:gap-dash-5.5"
+            className="grid grid-cols-recovery items-center gap-3 tabular-nums data-[gap=true]:text-gap-hidden! data-[gap=true]:before:text-gap-medium data-[gap=true]:before:text-muted-ink data-[gap=true]:before:content-(--gap-dash)"
           >
             <span className="text-label text-muted-ink">{mark}</span>
             <span

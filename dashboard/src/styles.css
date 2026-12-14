@@ -4,20 +4,14 @@
 @import "@fontsource-variable/familjen-grotesk";
 @import "./photos.theme.css";
 @import "./home.theme.css";
-@import "./gap-dash.utilities.css";
-@import "./shell.utilities.css";
-@import "./lists.utilities.css";
-@import "./workout.utilities.css";
+@import "./shell.theme.css";
+@import "./lists.theme.css";
 @import "./connection.theme.css";
 @import "./weather.theme.css";
 @import "./workout.theme.css";
-@import "./binder.utilities.css";
-@import "./travel.utilities.css";
 @import "./binder.theme.css";
 @import "./food.theme.css";
-@import "./food.utilities.css";
 @import "./controls.theme.css";
-@import "./backlight.utilities.css";
 @import "./travel.theme.css";
 @import "./idle.theme.css";
 @import "./chess.theme.css";
@@ -40,7 +34,15 @@
   }
 }
 
+@theme static {
+  --gap-dash: "–" / "";
+}
+
 @theme inline {
+  --text-gap-hidden: 0;
+  --text-gap-small: calc(var(--spacing) * 4);
+  --text-gap-medium: calc(var(--spacing) * 5.5);
+  --text-gap-large: calc(var(--spacing) * 7);
   --spacing-shell-bar: 4.25rem;
   --font-heading: var(--font-sans);
   --font-sans:
