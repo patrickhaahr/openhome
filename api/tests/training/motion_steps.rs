@@ -108,3 +108,57 @@ async fn incomplete_motion_and_other_straps_do_not_fill_a_missing_day() {
         0
     );
 }
+
+#[tokio::test]
+async fn only_confirmed_history_supplies_missing_past_steps() {
+    let date = "2026-10-25";
+    let next = "2026-10-26";
+    let mirror = mirror(
+        date,
+        "2026-10-27",
+        &[daily(next, json!({"steps":0}))],
+        &[],
+        &[],
+        "2026-10-27T00:00:00Z",
+    )
+    .await;
+    let db = &mirror.db;
+    sqlx::query("INSERT INTO step_estimate(source_id,day,steps,valid_until,coefficient) VALUES
+        ('unrelated',?,9999,NULL,0.1),('previous',?,2345,NULL,0.1),('previous',?,3456,NULL,0.1),(?,?,123,1,0.1)")
+        .bind(date).bind(date).bind(next).bind(SOURCE).bind(date).execute(db).await.unwrap();
+    let app = test_app_with_noop_db(db.clone()).await;
+    assert!(context_ok(&app, date, next).await["days"][0]["steps"]["value"].is_null());
+    sqlx::query(
+        "INSERT INTO step_history(receiver_state_id,source_id,previous_source_id)
+        SELECT receiver_state_id,?,'previous' FROM receiver_state",
+    )
+    .bind(SOURCE)
+    .execute(db)
+    .await
+    .unwrap();
+    let body = context_ok(&app, date, next).await;
+    assert_eq!(
+        body["days"][0]["steps"],
+        json!({"value":2345,"unit":"count","source":"openhome-motion-estimate"})
+    );
+    assert_eq!(body["days"][1]["steps"]["value"], 0);
+    sqlx::query("UPDATE step_estimate SET valid_until=NULL WHERE source_id=?")
+        .bind(SOURCE)
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        context_ok(&app, date, next).await["days"][0]["steps"]["value"],
+        123
+    );
+    sqlx::query("DELETE FROM step_estimate WHERE source_id=?")
+        .bind(SOURCE)
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE step_history SET receiver_state_id='retired'")
+        .execute(db)
+        .await
+        .unwrap();
+    assert!(context_ok(&app, date, next).await["days"][0]["steps"]["value"].is_null());
+}

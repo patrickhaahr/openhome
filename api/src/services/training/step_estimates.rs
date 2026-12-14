@@ -34,7 +34,7 @@ pub async fn start(pool: SqlitePool, configured: Option<String>) -> anyhow::Resu
 
 pub struct Estimator {
     coefficient: f64,
-    indexed_source: Option<String>,
+    indexed_sources: Vec<String>,
 }
 
 impl Estimator {
@@ -45,7 +45,7 @@ impl Estimator {
         );
         Ok(Self {
             coefficient,
-            indexed_source: None,
+            indexed_sources: Vec::new(),
         })
     }
 
@@ -53,16 +53,26 @@ impl Estimator {
         let Some(installation) = active_installation(pool).await? else {
             return Ok(0);
         };
-        let source = installation.source_id;
-        if self.indexed_source.as_ref() != Some(&source) {
-            index_history(pool, &source).await?;
-            self.indexed_source = Some(source.clone());
+        let sources = std::iter::once(installation.source_id)
+            .chain(installation.previous_steps)
+            .collect::<Vec<_>>();
+        let mut changed = 0;
+        for source in &sources {
+            if !self.indexed_sources.contains(source) {
+                index_history(pool, source).await?;
+            }
+            changed += self.refresh_source(pool, source).await?;
         }
+        self.indexed_sources = sources;
+        Ok(changed)
+    }
+
+    async fn refresh_source(&self, pool: &SqlitePool, source: &str) -> anyhow::Result<usize> {
         let pending: Vec<(String, i64)> = sqlx::query_as(
             "SELECT day, revision FROM step_estimate WHERE source_id = ? AND coefficient IS NOT ? \
              AND day <= ? ORDER BY day DESC",
         )
-        .bind(&source)
+        .bind(source)
         .bind(self.coefficient)
         .bind(CalendarDay::today().to_string())
         .fetch_all(pool)
@@ -72,7 +82,7 @@ impl Estimator {
             let Some(day) = CalendarDay::parse(&key) else {
                 continue;
             };
-            let (steps, valid_until) = day_steps(pool, &source, day, self.coefficient).await?;
+            let (steps, valid_until) = day_steps(pool, source, day, self.coefficient).await?;
             let write = sqlx::query(
                 "UPDATE step_estimate SET coefficient = ?, steps = ?, valid_until = ? \
                  WHERE source_id = ? AND day = ? AND revision = ?",
@@ -80,7 +90,7 @@ impl Estimator {
             .bind(self.coefficient)
             .bind(steps)
             .bind(valid_until)
-            .bind(&source)
+            .bind(source)
             .bind(key)
             .bind(revision)
             .execute(pool)

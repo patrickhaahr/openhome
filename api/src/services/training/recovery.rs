@@ -393,16 +393,25 @@ impl DailyMetrics {
             }
         }
         let estimates = sqlx::query_as::<_, (String, i64)>(
-            "SELECT day, steps FROM step_estimate WHERE source_id = ? AND day BETWEEN ? AND ? \
-             AND steps IS NOT NULL AND (valid_until IS NULL OR valid_until >= unixepoch())",
+            "SELECT day, steps FROM step_estimate WHERE source_id IN (?, ?) AND day BETWEEN ? AND ? \
+             AND steps IS NOT NULL AND (valid_until IS NULL OR valid_until >= unixepoch()) \
+             AND (source_id = ? OR day < ?) ORDER BY source_id = ? DESC",
         )
         .bind(&installation.source_id)
+        .bind(&installation.previous_steps)
         .bind(from.to_string())
         .bind(to.to_string())
+        .bind(&installation.source_id)
+        .bind(CalendarDay::today().to_string())
+        .bind(&installation.source_id)
         .fetch_all(pool)
         .await?;
         for (day, steps) in estimates {
-            days.0.entry(day).or_default().estimated_steps = Some(steps);
+            days.0
+                .entry(day)
+                .or_default()
+                .estimated_steps
+                .get_or_insert(steps);
         }
         if read_edits {
             let edits: Vec<i64> = sqlx::query_scalar(
