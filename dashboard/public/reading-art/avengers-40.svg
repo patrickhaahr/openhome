@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 450">
+  <title>Avengers, issue 40</title>
+  <defs>
+    <pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.5" fill="#b62127"/>
+    </pattern>
+  </defs>
+  <rect width="300" height="450" fill="#f34129"/>
+  <path fill="url(#dots)" d="M0 0h300v207L0 342z"/>
+  <path fill="#ffb02d" d="M0 132l144 120L0 77zm0 81 144 39L0 168zm0 109 144-70L0 267zm22 128 122-198-58 198zm168 0-46-198 118 198zm110-98-156-100 156 44zm0-144-156 44 156-94zm-13-102L144 252l85-151z"/>
+  <circle cx="144" cy="247" r="111" fill="#ffec96"/>
+  <circle cx="136" cy="237" r="103" fill="#191a2b"/>
+  <path fill="#8f2731" d="M60 240a82 82 0 0 0 154 33l-19 12 9-16-23 21-40-4-1-12-19 4-6-21-19 8-11-23z"/>
+  <path fill="#fe5130" d="M59 258q54 112 157 19l-16 21 29-20a99 99 0 0 1-170-20z"/>
+  <path stroke="#ffedb4" stroke-width="2" d="M0 330L300 158M0 338l88-50m115-70 97-55"/>
+  <path fill="#fff6c1" d="M217 143l5 53 48-18-43 26 20 24-26-16-4 42-5-43-50 20 44-28-19-24 26 17z"/>
+  <path fill="#191a2b" d="M0 274l38 16v61l17-4v-18l26 7v36l13 3v-14l18-6v15h15v-40h9v-32h4l4-60 5 60h4v32h9v46h15v-29h29v21l17-13v-38l26-13v20l12-5v-37l39-22v190H0z"/>
+  <path stroke="#fc632f" stroke-width="9" stroke-dasharray="4 10" d="M14 303v78m12-69v33m41 4v45m70-52v55m12-56v32m44-20v39m43-63v44m37-76v97m12-107v72"/>
+  <g font-family="sans-serif" font-weight="900" text-anchor="middle">
+    <text x="150" y="29" font-size="13" fill="#fff4cc" letter-spacing="3">TIME RUNS OUT</text>
+    <text transform="translate(149 89) skewX(-9) scale(.79 1.26)" font-size="52" stroke="#191a2b" stroke-width="7" paint-order="stroke" fill="#fff4cc">AVENGERS</text>
+    <text x="150" y="426" font-size="13" fill="#ffdc8c" letter-spacing="3">RIVERS   /   REED</text>
+    <circle cx="39" cy="133" r="23" fill="#ffec96" stroke="#191a2b" stroke-width="4"/>
+    <text x="39" y="141" font-size="23" fill="#191a2b">40</text>
+  </g>
+</svg>

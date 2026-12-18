@@ -71,11 +71,13 @@ export async function requestOpenHome({
   method,
   timeoutMs,
   json,
+  memberSession,
   query,
 }: {
   path: `/api/${string}`
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
   timeoutMs: number
+  memberSession?: string
   query?: Record<string, string> | undefined
   json?: { readonly [key: string]: JsonValue }
 }): Promise<OpenHomeResponse> {
@@ -91,6 +93,9 @@ export async function requestOpenHome({
   baseUrl.pathname = `${baseUrl.pathname.replace(/\/$/, "")}${path}`
 
   if (query) baseUrl.search = new URLSearchParams(query).toString()
+
+  if (memberSession !== undefined)
+    headers.set("X-Member-Session", memberSession)
 
   if (json !== undefined) headers.set("Content-Type", "application/json")
 

@@ -1,6 +1,6 @@
 import { getRouteApi, Link, Outlet, useRouter } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
-import { PlugIcon } from "@phosphor-icons/react/dist/csr/Plug"
+import { GearSixIcon } from "@phosphor-icons/react/dist/csr/GearSix"
 import {
   DaylightProvider,
   Horizon,
@@ -147,10 +147,10 @@ function TopBar(): React.JSX.Element {
         <Link
           to="/connection"
           className={iconLink}
-          aria-label="Connection"
-          title="Connection"
+          aria-label="Settings"
+          title="Settings"
         >
-          <PlugIcon size={20} aria-hidden="true" />
+          <GearSixIcon size={20} aria-hidden="true" />
         </Link>
         <ThemeToggle />
       </div>

@@ -3,7 +3,7 @@ import { Link, useLocation } from "@tanstack/react-router"
 import { useState } from "react"
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree"
 import { HouseIcon } from "@phosphor-icons/react/dist/csr/House"
-import { PlugIcon } from "@phosphor-icons/react/dist/csr/Plug"
+import { GearSixIcon } from "@phosphor-icons/react/dist/csr/GearSix"
 import { XIcon } from "@phosphor-icons/react/dist/csr/X"
 import { Horizon, ThemeToggle, useDaylight } from "@/components/daylight"
 import { timeFormat } from "@/components/live-clock"
@@ -79,10 +79,10 @@ export function Rail(): React.JSX.Element {
           <Link
             to="/connection"
             className={iconLink}
-            aria-label="Connection"
-            title="Connection"
+            aria-label="Settings"
+            title="Settings"
           >
-            <PlugIcon size={20} aria-hidden="true" />
+            <GearSixIcon size={20} aria-hidden="true" />
           </Link>
           <ThemeToggle />
         </div>
@@ -110,6 +110,7 @@ export function TabBar(): React.JSX.Element {
 
   const moreActive =
     pathname === "/connection" ||
+    pathname.startsWith("/settings/") ||
     rest.some(
       (feature) =>
         pathname === `/${feature.id}` || pathname.startsWith(`/${feature.id}/`)
@@ -186,7 +187,11 @@ export function TabBar(): React.JSX.Element {
                       className={tabLink("tile")}
                       onClick={() => setOpen(false)}
                     >
-                      <TabFace Icon={PlugIcon} label="Connection" face="tile" />
+                      <TabFace
+                        Icon={GearSixIcon}
+                        label="Settings"
+                        face="tile"
+                      />
                     </Link>
                   </li>
                 </ul>

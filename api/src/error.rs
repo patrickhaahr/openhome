@@ -10,6 +10,8 @@ use thiserror::Error;
 pub enum AppError {
     #[error("Unauthorized")]
     Unauthorized(String),
+    #[error("Too many requests")]
+    TooManyRequests(String),
     #[error("Not found")]
     NotFound(String),
     #[error("Conflict")]
@@ -75,6 +77,7 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, message) = match &self {
             Self::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
+            Self::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             Self::Conflict(msg) => (StatusCode::CONFLICT, msg),
             Self::Validation(msg) => (StatusCode::BAD_REQUEST, msg),

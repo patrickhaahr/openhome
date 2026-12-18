@@ -26,7 +26,7 @@ pub enum WatchlistError {
 
 type Result<T> = std::result::Result<T, WatchlistError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(rename_all = "lowercase")]
 pub enum MediaKind {
@@ -243,7 +243,7 @@ pub struct EditEntry {
     pub completion_date: Patch<String>,
 }
 
-fn today() -> String {
+pub(super) fn today() -> String {
     chrono::Utc::now()
         .with_timezone(&chrono_tz::Europe::Copenhagen)
         .date_naive()
@@ -315,9 +315,31 @@ pub async fn enrich_entry(
         .ok_or(WatchlistError::ProviderUnavailable)?
         .details(current.kind, tmdb_id)
         .await?;
-    sqlx::query_as!(WatchlistEntry,
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    if current.tmdb_id.is_some_and(|previous| previous != tmdb_id)
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM watchlist_episodes WHERE entry_id=?1)
+             OR EXISTS(SELECT 1 FROM trakt_points WHERE entry_id=?1)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(WatchlistError::Conflict(
+            "A tracked title cannot be switched to another TMDB identity".into(),
+        ));
+    }
+    let entry = sqlx::query_as!(WatchlistEntry,
         "UPDATE watchlist_entries SET tmdb_id = ?, title = ?, overview = ?, poster_path = ?, release_date = ? WHERE id = ? AND owner_id = ? AND tmdb_id IS ? RETURNING id, owner_id, kind AS \"kind: MediaKind\", title, status AS \"status: WatchStatus\", date_added, completion_date, tmdb_id, overview, poster_path, release_date",
         tmdb_id, metadata.title, metadata.overview, metadata.poster_path, metadata.release_date, id, owner_id, current.tmdb_id)
-        .fetch_optional(db).await?
-        .ok_or_else(|| WatchlistError::Conflict("Entry metadata changed; refresh before retrying".into()))
+        .fetch_optional(&mut *tx).await?
+        .ok_or_else(|| WatchlistError::Conflict("Entry metadata changed; refresh before retrying".into()))?;
+    sqlx::query("DELETE FROM trakt_removed WHERE owner_id=? AND kind=? AND tmdb=?")
+        .bind(owner_id)
+        .bind(current.kind)
+        .bind(tmdb_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(entry)
 }

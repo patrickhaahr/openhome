@@ -27,6 +27,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 flate2 = "1.1.10"
 sha2 = "0.10"
+ring = "0.17.14"
 scraper = "0.27.0"
 bluer = { version = "0.17.4", default-features = false, features = ["bluetoothd"] }
 dbus = { version = "0.9.12", features = ["vendored"] }
@@ -37,6 +38,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 libavif-sys = { version = "0.17", default-features = false, features = ["codec-aom"] }
 moxcms = "0.8"
 cozy-chess = "0.3.4"
+csv = "1.4.0"
 
 [dev-dependencies]
 http = "1.4.0"

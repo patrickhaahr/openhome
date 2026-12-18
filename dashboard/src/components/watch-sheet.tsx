@@ -32,7 +32,12 @@ import {
 } from "@/components/watchlist-poster"
 import { formatDay, trimText } from "@/lib/lists"
 import { cn } from "@/lib/utils"
-import type { WatchlistCommand, WatchlistEntry } from "@/lib/watchlist"
+import { WatchProgress } from "@/components/watch-episodes"
+import type {
+  Tracking,
+  WatchlistCommand,
+  WatchlistEntry,
+} from "@/lib/watchlist"
 import type { HouseholdUser } from "@/lib/wishlist"
 
 const statuses = [
@@ -59,6 +64,8 @@ const statuses = [
 
 export function WatchDetail({
   entry,
+  tracking,
+  unavailable,
   owner,
   busy,
   search,
@@ -66,6 +73,8 @@ export function WatchDetail({
   done,
 }: {
   entry: WatchlistEntry
+  tracking: Tracking | undefined
+  unavailable: boolean
   owner: HouseholdUser
   busy: boolean
   search: SearchMedia
@@ -119,6 +128,15 @@ export function WatchDetail({
             )
         }}
       />
+      {mode === "view" ? (
+        <WatchProgress
+          entry={entry}
+          tracking={tracking}
+          unavailable={unavailable}
+          busy={busy}
+          save={save}
+        />
+      ) : null}
       {mode === "dates" ? (
         <form
           className="grid grid-cols-lists-fit-40 gap-4"

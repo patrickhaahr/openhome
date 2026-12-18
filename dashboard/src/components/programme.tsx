@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { cva } from "class-variance-authority"
 import { FilmSlateIcon } from "@phosphor-icons/react/dist/csr/FilmSlate"
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus"
@@ -22,6 +22,7 @@ import {
 import { mediaMeta } from "@/components/sheet-parts"
 import { Button } from "@/components/ui/button"
 import { WatchAdd, type SearchMedia } from "@/components/watch-add"
+import { WatchImport } from "@/components/watch-import"
 import { WatchDetail } from "@/components/watch-sheet"
 import {
   KindGlyph,
@@ -32,13 +33,15 @@ import { formatDay, type PersonSearch } from "@/lib/lists"
 import {
   watchlistFailureMessage,
   type WatchlistCommand,
+  type Tracking,
+  type ImportImdb,
   type WatchlistEntry,
   type WatchlistMutation,
   type WatchlistState,
 } from "@/lib/watchlist"
 import type { HouseholdUser } from "@/lib/wishlist"
 
-type Open = { kind: "entry"; id: string } | { kind: "add" }
+type Open = { kind: "entry"; id: string } | { kind: "add" } | { kind: "imdb" }
 
 const rows = [
   { status: "watching", label: "Watching now" },
@@ -55,6 +58,7 @@ export function Programme({
   choose,
   change,
   find,
+  send,
   refresh,
   lead,
 }: {
@@ -63,6 +67,7 @@ export function Programme({
   choose: (search: PersonSearch) => void
   change: (command: WatchlistCommand) => Promise<WatchlistMutation>
   find: SearchMedia
+  send: ImportImdb
   refresh: () => Promise<void>
   lead?: React.ReactNode
 }): React.JSX.Element {
@@ -74,6 +79,17 @@ export function Programme({
   )
 
   const [open, setOpen] = useState<Open>()
+
+  useEffect(() => {
+    if (busy || open !== undefined) return
+
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible")
+        void refresh().catch(() => undefined)
+    }, 30000)
+
+    return () => clearInterval(timer)
+  }, [busy, open, refresh])
 
   if (data.state === "unavailable")
     return (
@@ -87,6 +103,11 @@ export function Programme({
     )
 
   const { owners, entries } = data
+
+  const records = new Map(
+    data.tracking.map((record) => [record.entry_id, record])
+  )
+
   const owner = owners.find((candidate) => candidate.id === search.person)
 
   const ownerOf = (entry: WatchlistEntry): HouseholdUser | undefined =>
@@ -122,7 +143,26 @@ export function Programme({
             choose={(person) => choose({ person })}
           />
         )}
-        <ListBarEnd>
+        <ListBarEnd className="flex-wrap justify-end">
+          {owners.length === 0 ? null : (
+            <>
+              <Link
+                to="/settings/integrations"
+                search={{ owner: owner?.id }}
+                aria-label="Trakt settings"
+                className="inline-flex min-h-11 items-center px-2 text-control font-medium text-muted-ink hover:text-ink"
+              >
+                Trakt
+              </Link>
+              <Button
+                size="key"
+                variant="outline"
+                onClick={() => setOpen({ kind: "imdb" })}
+              >
+                IMDb CSV
+              </Button>
+            </>
+          )}
           <Button
             size="key"
             disabled={owners.length === 0}
@@ -177,6 +217,7 @@ export function Programme({
                       <li key={entry.id} className="grid">
                         <ProgrammeTitle
                           entry={entry}
+                          tracking={records.get(entry.id)}
                           owner={
                             owner === undefined ? ownerOf(entry) : undefined
                           }
@@ -203,6 +244,8 @@ export function Programme({
             <WatchDetail
               key={selected.id}
               entry={selected}
+              tracking={records.get(selected.id)}
+              unavailable={data.unavailableOwners.includes(selectedOwner.id)}
               owner={selectedOwner}
               busy={busy}
               search={find}
@@ -211,6 +254,21 @@ export function Programme({
             />
             <FeedbackLine feedback={feedback} busy={busy} />
           </>
+        ) : null}
+      </ListSheet>
+      <ListSheet
+        open={open?.kind === "imdb"}
+        close={() => setOpen(undefined)}
+        title="Import IMDb Watchlist"
+      >
+        {open?.kind === "imdb" ? (
+          <WatchImport
+            owners={owners}
+            person={owner?.id}
+            send={send}
+            refresh={refresh}
+            done={() => setOpen(undefined)}
+          />
         ) : null}
       </ListSheet>
       <ListSheet
@@ -272,10 +330,12 @@ const programmeName = cva("line-clamp-2 font-medium", {
 
 function ProgrammeTitle({
   entry,
+  tracking,
   owner,
   open,
 }: {
   entry: WatchlistEntry
+  tracking: Tracking | undefined
   owner: HouseholdUser | undefined
   open: () => void
 }): React.JSX.Element {
@@ -320,6 +380,15 @@ function ProgrammeTitle({
             </span>
           )}
         </span>
+        {tracking !== undefined && tracking.conflict !== null ? (
+          <span className="text-small text-sun">Review Trakt conflict</span>
+        ) : null}
+        {tracking !== undefined && tracking.episodes.length > 0 ? (
+          <span className="text-small text-muted-ink">
+            {tracking.episodes.length}{" "}
+            {tracking.episodes.length === 1 ? "episode" : "episodes"} watched
+          </span>
+        ) : null}
         {entry.status === "watching" && entry.overview !== null ? (
           <span className="mt-1 line-clamp-3 text-control leading-prose text-muted-ink">
             {entry.overview}

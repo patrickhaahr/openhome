@@ -13,7 +13,7 @@ pub struct TmdbService {
     base_url: Url,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaMetadata {
     pub kind: MediaKind,
     pub tmdb_id: i64,
@@ -58,6 +58,16 @@ impl TmdbService {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<T, WatchlistError> {
+        self.fetch(path, query)
+            .await?
+            .ok_or(WatchlistError::ProviderUnavailable)
+    }
+
+    async fn fetch<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Option<T>, WatchlistError> {
         let mut url = self
             .base_url
             .join(path)
@@ -69,13 +79,45 @@ impl TmdbService {
             .send()
             .await
             .map_err(|_| WatchlistError::ProviderUnavailable)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
         if !response.status().is_success() {
             return Err(WatchlistError::ProviderUnavailable);
         }
         let bytes = bounded_body(response, 1024 * 1024)
             .await
             .map_err(|_| WatchlistError::ProviderUnavailable)?;
-        serde_json::from_slice(&bytes).map_err(|_| WatchlistError::ProviderUnavailable)
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| WatchlistError::ProviderUnavailable)
+    }
+
+    pub(super) async fn episode_exists(
+        &self,
+        series: i64,
+        season: i64,
+        episode: i64,
+    ) -> Result<bool, WatchlistError> {
+        #[derive(Deserialize)]
+        struct Details {
+            id: i64,
+            show_id: Option<i64>,
+            season_number: i64,
+            episode_number: i64,
+        }
+        let path = format!("tv/{series}/season/{season}/episode/{episode}");
+        let Some(details) = self.fetch::<Details>(&path, &[]).await? else {
+            return Ok(false);
+        };
+        if details.id <= 0
+            || details.show_id.is_some_and(|id| id != series)
+            || details.season_number != season
+            || details.episode_number != episode
+        {
+            return Err(WatchlistError::ProviderUnavailable);
+        }
+        Ok(true)
     }
 
     pub async fn search(
@@ -99,6 +141,36 @@ impl TmdbService {
             .take(20)
             .map(|item| item.metadata(kind))
             .collect()
+    }
+
+    pub(super) async fn by_imdb_id(
+        &self,
+        id: &str,
+        kind: MediaKind,
+    ) -> Result<Option<MediaMetadata>, WatchlistError> {
+        #[derive(Deserialize)]
+        struct Matches {
+            movie_results: Vec<ProviderTitle>,
+            tv_results: Vec<ProviderTitle>,
+        }
+        let matches: Matches = self
+            .get(
+                &format!("find/{id}"),
+                &[("external_source", "imdb_id"), ("language", "en-US")],
+            )
+            .await?;
+        let results = match kind {
+            MediaKind::Movie => matches.movie_results,
+            MediaKind::Series => matches.tv_results,
+        };
+        if results.len() != 1 {
+            return Ok(None);
+        }
+        results
+            .into_iter()
+            .next()
+            .map(|item| item.metadata(kind))
+            .transpose()
     }
 
     pub async fn details(&self, kind: MediaKind, id: i64) -> Result<MediaMetadata, WatchlistError> {

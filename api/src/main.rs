@@ -11,7 +11,7 @@ use openhome_api::services::{
     hosts::{Host, Network},
     ir, map, noop_push,
     nutrition::food_database,
-    price_refresh, route_loop, switchbot, weather,
+    price_refresh, reading, route_loop, switchbot, trakt, weather,
 };
 
 #[tokio::main]
@@ -151,12 +151,17 @@ async fn main() -> anyhow::Result<()> {
     let catalogue = openhome_api::services::optcg::Optcg::new(url::Url::parse(
         openhome_api::services::optcg::PRODUCTION_URL,
     )?)?;
+    let reading_providers = reading::providers::Providers::from_env();
     let app = routes::health::router()
         .merge(routes::fitness_and_training())
         .merge(routes::map::router(map_origin))
         .merge(routes::route_loop::router(loop_planner))
         .merge(routes::cards::router(catalogue.clone()))
         .merge(routes::binder::router(catalogue.clone()))
+        .merge(openhome_api::services::integrations::router(
+            reading_providers.clone(),
+        ))
+        .merge(routes::reading::router(reading_providers.clone()))
         .merge(routes::watchlist::router(
             non_empty_env("TMDB_READ_ACCESS_TOKEN").and_then(|token| {
                 let base_url = url::Url::parse("https://api.themoviedb.org/3/").ok()?;
@@ -218,7 +223,7 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(price_refresh::run_scheduler(db.clone(), catalogue));
     tokio::spawn(exchange_rates::run_scheduler(
-        db,
+        db.clone(),
         ecb::Ecb::new(
             url::Url::parse(ecb::RECENT_URL)?,
             url::Url::parse(ecb::HISTORY_URL)?,
@@ -230,6 +235,9 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .map_err(|err| anyhow::anyhow!("API_BIND_ADDR is not a socket address: {err}"))?;
     let listener = TcpListener::bind(bind_addr).await?;
+    reading::catalog::start(db.clone(), reading_providers.clone());
+    trakt::start(db.clone(), reading_providers.clone());
+    reading::sync::start(db, reading_providers);
     tracing::info!("Listening on {}", listener.local_addr()?);
 
     axum::serve(listener, app)

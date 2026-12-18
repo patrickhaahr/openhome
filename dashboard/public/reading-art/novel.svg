@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 450">
+  <title>Moonlight Express by Nao Aoki and Mika Sora</title>
+  <rect width="300" height="450" fill="#222247"/>
+  <path fill="#dc8894" d="M0 0h300v295H0z"/>
+  <path fill="#f3b29d" d="M0 72l95 14 67-8 138 22v195H0z"/>
+  <circle cx="150" cy="177" r="95" fill="#fff3cd"/>
+  <path fill="#dc8894" d="M0 133h134l-38 6H0zm233 16 67-6v10h-99z"/>
+  <path fill="#be6278" d="M0 157l68 64 25-18 50 56 70-52 20 4 67-55v144H0z"/>
+  <path fill="#683f68" d="M0 189l67 51 24-12 57 43 90-26 62-44v83H0z"/>
+  <path fill="#222247" d="M0 219l54 45 42 13 54 12 70-34 25 8 55-32v64H0zm-2-45h304v8H-2zm21 6h12v66H19zm57 0h12v97H76zm56 0h12v109h-12zm57 0h12v95h-12zm57 0h12v95h-12z"/>
+  <path stroke="#222247" stroke-width="8" fill="none" d="M25 214a28.5 31 0 0 1 57 0 28 31 0 0 1 56 0 28.5 31 0 0 1 57 0 28.5 31 0 0 1 57 0"/>
+  <path fill="#222247" d="M94 174v-15l7-5h43v20zm53 0v-20h46v20zm49 0v-20h38l17 14v6z"/>
+  <path stroke="#ffd889" stroke-width="6" stroke-dasharray="7 4" d="M101 163h129"/>
+  <path fill="#fff3cd" d="M17 37h99v2H17zm167 0h99v2h-99zm-34-18 4 14 11 5-11 3-4 14-4-14-11-3 11-5z"/>
+  <path fill="#222247" d="M0 287h300v20H0z"/>
+  <g text-anchor="middle" fill="#ffdec0">
+    <text x="150" y="322" font-family="serif" font-size="35" letter-spacing="-2">MOONLIGHT</text>
+    <text x="150" y="361" font-family="serif" font-size="38" letter-spacing="2">EXPRESS</text>
+    <text x="150" y="397" font-family="sans-serif" font-size="15" letter-spacing="3">NAO AOKI</text>
+    <text x="150" y="419" font-family="sans-serif" font-size="10" letter-spacing="2">ART BY MIKA SORA</text>
+  </g>
+</svg>

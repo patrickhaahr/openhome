@@ -7,7 +7,7 @@ export const personSearch = z.object({ person: id })
 export const wishSearch = personSearch.extend({ list: id })
 
 export const listsSearch = wishSearch.extend({
-  tab: z.enum(["wish", "watch", "dates"]).optional().catch(undefined),
+  tab: z.enum(["wish", "watch", "read", "dates"]).optional().catch(undefined),
 })
 
 export type PersonSearch = z.infer<typeof personSearch>

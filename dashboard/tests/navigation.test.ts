@@ -58,7 +58,13 @@ test("opens focused views through persistent navigation, restores browser histor
     deps.tab === "watch"
       ? {
           tab: "watch",
-          data: { state: "available", owners: [], entries: [] },
+          data: {
+            state: "available",
+            owners: [],
+            entries: [],
+            tracking: [],
+            unavailableOwners: [],
+          },
         }
       : { tab: "wish", data: { state: "unavailable", reason: "unavailable" } }
   WeatherRoute.options.loader = () => unavailableWeather

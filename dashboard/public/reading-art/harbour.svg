@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 450">
+  <title>The Glass Harbour by Mira Holt</title>
+  <rect width="300" height="450" fill="#f3e8c9"/>
+  <g fill="#0c454d" text-anchor="middle" font-family="serif">
+    <text x="150" y="34" font-size="16" letter-spacing="6">THE</text>
+    <text x="150" y="83" font-size="54" letter-spacing="-2">GLASS</text>
+    <text x="150" y="125" font-size="44" letter-spacing="-2">HARBOUR</text>
+  </g>
+  <circle cx="185" cy="214" r="67" fill="#ed7450"/>
+  <path fill="#f3e8c9" d="M37 180h168l-136 7zm179 19h84v6zm-97 14h55l-74 5z"/>
+  <path fill="#72aaa4" d="M0 233l46 14 29-8 66 40 95-28 32 2 32-19v93H0z"/>
+  <path fill="#308388" d="M0 264h300v186H0z"/>
+  <path fill="#0c454d" d="M0 222l35 19 29 30 55 18 23 23 40 16H0zm183 59 20-20 23-5 5-10 26 6 43-23v57z"/>
+  <path fill="#efd6a4" d="M0 285l68-6 28 8 20 1 4 3-58 3zm121 27 54-5 102 5-47 4zm13-32 58 2-38 4zm35 16 61-2-29 5z"/>
+  <path fill="#0a3841" d="M0 277l55-11 20-26 30-3 36 42 17 20-57-12 13 19 37 10 39 36-73-2 84 18 34 36L0 430z"/>
+  <path fill="#327279" d="M0 287l47-11 36-34-22 41zm72-9 24-37 12 28-14-14zm-66 26 89 6 28 21-45-14z"/>
+  <path fill="#f3e8c9" d="M77 241l8-66h15l8 66zM85 169v-13h15v13z"/>
+  <path fill="#d68359" d="M82 202h21l2 15H80z"/>
+  <path fill="#092f37" d="M98 176h4l8 66H98zm-15-6h20v7H83zm0-15 9-9v-6h2v6l10 9zm1 0h3v15h-3zm15 0h3v15h-3zm-10 31h4v8h-4zm0 42h6v13h-6zM0 354l57-27 75 28 75 19 43-28 50-7v111H0z"/>
+  <path stroke="#f3e8c9" stroke-width="2" fill="none" d="M171 336q20 13 50-1t79 1m-232 7q52 26 105 27t84-13m-72-35 42 3 35-5"/>
+  <path stroke="#0c454d" stroke-width="3" fill="none" d="M20 175q8 0 13 7 3-8 14-9m-4-18q7 1 11 6 3-6 10-6"/>
+  <text x="150" y="423" fill="#f3e8c9" font-family="sans-serif" font-size="20" text-anchor="middle" letter-spacing="5">MIRA HOLT</text>
+</svg>

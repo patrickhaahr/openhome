@@ -30,6 +30,7 @@ mod media;
 mod noop;
 mod photos;
 mod prices;
+mod reading;
 mod seed;
 mod stubs;
 
@@ -86,12 +87,18 @@ async fn main() -> anyhow::Result<()> {
         foods::seed_meals(&db, &foods, &meal_photos, &labels).await?;
     }
 
+    let reading_providers = reading::start(db.clone()).await?;
+    openhome_api::services::trakt::start(db.clone(), reading_providers.clone());
     let seed_db = db.clone();
     let picture_db = db.clone();
     let state = AppState { db, noop_db };
     let app = auth::protect(
         routes::health::router()
             .merge(routes::wishlist::router(None))
+            .merge(openhome_api::services::integrations::router(
+                reading_providers.clone(),
+            ))
+            .merge(routes::reading::router(reading_providers))
             .merge(routes::watchlist::router(Some(tmdb)))
             .merge(routes::cards::router(optcg.clone()))
             .merge(routes::binder::router(optcg))

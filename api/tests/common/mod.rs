@@ -3,7 +3,10 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
 };
-use openhome_api::{AppState, auth, routes, services::noop_push};
+use openhome_api::{
+    AppState, auth, routes,
+    services::{noop_push, reading::providers::Providers},
+};
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 use tower::ServiceExt;
@@ -40,6 +43,7 @@ pub fn test_app_with_pools(db: SqlitePool, noop_db: SqlitePool) -> (Router, AppS
     let app = routes::health::router()
         .merge(routes::fitness_and_training())
         .merge(routes::wishlist::router(None))
+        .merge(routes::reading::router(Providers::default()))
         .merge(routes::watchlist::router(None))
         .merge(routes::important_dates::router())
         .with_state(state.clone());

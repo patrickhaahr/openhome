@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 450">
+  <title>Avengers, issue 41</title>
+  <rect width="300" height="450" fill="#071f34"/>
+  <path fill="#128d9c" d="M0 120l96 136L0 227zm300 1L186 224l77-116zM0 342l128-69L0 390zm300 50L150 269l150 57zM96 105l46 100-19-100zm96 0-35 88 60-88z"/>
+  <path fill="#43cfbe" d="M0 171l115 75-44-78 66 64-12-110 27 96 24-80 4 77 94-48-76 62 102-21-99 54 99 38-126-24 64 109-89-84-33 95 3-99-94 63 81-100-106 5z"/>
+  <path fill="#ffffcd" d="M0 131l134 105-18-64 32 52 63-112-39 121 62-11-49 28 115 24-127 2 49 69-69-57-52 108 30-117L0 320l111-62-61-18 59 3z"/>
+  <path fill="#ef5534" d="M0 150l124 103-48-13-5-21-41-17zm300-9-112 90 43-16-3-15 58-19zm-30 258-90-116 34 9 23 44zM0 381l109-90-32 58-35 13-27 30z"/>
+  <path fill="#071f34" d="M0 234l41 36-22 8 33 7-52 38zm300-15-69 36 42-5-2 12 29 6zM0 342l46-39-32 40zm300-55-41 27 41 41zM0 410l66-42 33-5 25-35-9 49 28-23 16-46 17 42 21 19 14-4 22 21 67 19v45H0z"/>
+  <path fill="none" stroke="#071f34" stroke-width="4" d="M154 177l-10 38 16 15-12 12 14 16-14 8 4 28-18 12 2 29m15-87-19-2-2-15-14-3m39 35 13 3 19-9 20 5"/>
+  <g font-family="sans-serif" font-weight="900" text-anchor="middle">
+    <text x="150" y="29" font-size="13" fill="#71edd4" letter-spacing="3">TIME RUNS OUT</text>
+    <text transform="translate(149 89) skewX(-9) scale(.79 1.26)" font-size="52" fill="#fff8d2">AVENGERS</text>
+    <text x="150" y="426" font-size="13" fill="#71edd4" letter-spacing="3">RIVERS   /   REED</text>
+    <circle cx="39" cy="133" r="23" fill="#ec563c" stroke="#071f34" stroke-width="4"/>
+    <text x="39" y="141" font-size="23" fill="#fff8d2">41</text>
+  </g>
+</svg>

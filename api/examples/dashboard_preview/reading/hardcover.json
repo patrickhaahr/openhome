@@ -1,0 +1,72 @@
+{
+  "id": 55,
+  "title": "The Glass Harbour",
+  "pages": 320,
+  "release_date": "2024-06-11",
+  "rating": 4.28,
+  "description": "An island cartographer returns to a harbour whose coastline shifts with the tides. At dawn, a lighthouse appears on a reef her maps say should be bare.",
+  "image": {
+    "url": "/reading-art/harbour.svg"
+  },
+  "contributions": [
+    {
+      "author": {
+        "name": "Mira Holt"
+      }
+    }
+  ],
+  "taggable_counts": [
+    {
+      "tag": {
+        "tag": "Fantasy"
+      }
+    },
+    {
+      "tag": {
+        "tag": "Mystery"
+      }
+    }
+  ],
+  "featured_book_series": {
+    "position": 1,
+    "series": {
+      "name": "The Tide Atlas"
+    }
+  },
+  "editions": [
+    {
+      "id": 551,
+      "title": "The Glass Harbour",
+      "edition_format": "Hardcover",
+      "language": {
+        "language": "English"
+      },
+      "publisher": {
+        "name": "Cairn Press"
+      },
+      "pages": 320,
+      "release_date": "2024-06-11",
+      "isbn_13": "9780000000552",
+      "isbn_10": "0000000558",
+      "image": null
+    },
+    {
+      "id": 552,
+      "title": "The Glass Harbour",
+      "edition_format": "Paperback",
+      "language": {
+        "language": "English"
+      },
+      "publisher": {
+        "name": "Cairn Press"
+      },
+      "pages": 352,
+      "release_date": "2025-03-08",
+      "isbn_13": "9780000000569",
+      "isbn_10": "0000000566",
+      "image": {
+        "url": "/reading-art/harbour-alt.svg"
+      }
+    }
+  ]
+}

@@ -29,11 +29,16 @@ import { Programme } from "@/components/programme"
 import type { PersonSearch } from "@/lib/lists"
 import {
   readWatchlists,
+  importImdb,
   writeWatchlist,
   searchWatchlistMedia,
 } from "@/lib/watchlist.server"
 import { writeWishlist } from "@/lib/wishlist.server"
-import type { WatchlistMutation, MediaSearchResult } from "@/lib/watchlist"
+import type {
+  WatchlistMutation,
+  ImdbResult,
+  MediaSearchResult,
+} from "@/lib/watchlist"
 import { startAxumFixture } from "./support/axum-fixture"
 import { button, field, settle, sheet, type } from "./support/lists-dom"
 
@@ -50,6 +55,8 @@ let searchWork: Promise<MediaSearchResult> = Promise.resolve({
 })
 
 let refreshWork: Promise<void> = Promise.resolve()
+
+let importWork: Promise<ImdbResult> | undefined
 
 let search: PersonSearch = {}
 
@@ -74,6 +81,7 @@ beforeEach(() => {
   root = createRoot(container)
   work = Promise.resolve({ state: "saved" })
   refreshWork = Promise.resolve()
+  importWork = undefined
 })
 
 afterEach(async () => {
@@ -114,6 +122,11 @@ async function render(): Promise<void> {
       <RouterContextProvider router={router}>
         <Programme
           data={data}
+          send={(request) => {
+            importWork = importImdb(request)
+
+            return importWork
+          }}
           search={search}
           choose={(next) => {
             search = next
@@ -145,6 +158,7 @@ async function press(element: HTMLButtonElement): Promise<void> {
     element.click()
     await searchWork
     await work
+    await importWork
     await refreshWork
   })
   await settle()
@@ -468,4 +482,57 @@ test("TMDB outages leave hand planning open, and found details keep a completed 
     date_added: "2024-02-28",
     completion_date: "2024-02-29",
   })
+})
+
+test("logging a special records only that episode even after series completion", async () => {
+  const [member] = await owners("Member A")
+
+  if (!member) throw new Error("Missing owner")
+  await writeWatchlist({
+    action: "add",
+    owner_id: member.id,
+    kind: "series",
+    title: "A Hidden Chapter",
+    request_id: crypto.randomUUID(),
+  })
+  await render()
+  await open("A Hidden Chapter")
+  await type(field("Season", sheet()), "0")
+  await type(field("Episode", sheet()), "3")
+  await click("Log episode", sheet())
+  expect(sheet().textContent).toContain("S0 E3")
+  expect((await available()).entries[0]?.status).toBe("watching")
+  await type(field("Episode", sheet()), "3")
+  expect(button("Already watched", sheet()).disabled).toBe(true)
+  await click("Completed", sheet())
+  const data = await available()
+  expect(data.entries[0]?.status).toBe("completed")
+  expect(data.tracking[0]?.episodes).toEqual([{ season: 0, episode: 3 }])
+})
+
+test("IMDb preview separates duplicates and adds plans only on confirmation", async () => {
+  const [member] = await owners("Member A")
+
+  if (!member) throw new Error("Missing owner")
+  search = { person: member.id }
+  await render()
+  await click("IMDb CSV", container)
+  await type(
+    field("Or paste CSV", sheet()),
+    "Const,Title,Title Type\ntt1234567,A Quiet Orbit,Movie\ntt1234567,A Quiet Orbit,Movie"
+  )
+  await click("Preview import", sheet())
+  await vi.waitFor(() => expect(sheet().textContent).toContain("1 of 2 ready"))
+  expect(sheet().textContent).toContain("Already listed")
+  expect((await available()).entries).toHaveLength(0)
+  await click("Import 1 title", sheet())
+  await vi.waitFor(() => expect(sheet().textContent).toContain("Added 1"))
+  expect((await available()).entries).toMatchObject([
+    {
+      title: "A Quiet Orbit",
+      kind: "movie",
+      owner_id: member.id,
+      status: "planned",
+    },
+  ])
 })

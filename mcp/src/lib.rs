@@ -27,6 +27,7 @@ mod important_dates;
 mod instructions;
 mod nutrition;
 mod patch;
+mod reading;
 mod training;
 mod watchlist;
 mod wishlist;
@@ -248,6 +249,8 @@ impl OpenHomeTools {
             api,
             tool_router: Self::household_router()
                 + Self::watchlist_router()
+                + Self::reading_router()
+                + Self::reading_catalog_router()
                 + Self::important_dates_router()
                 + Self::wishlist_router()
                 + Self::foods_router()
@@ -264,7 +267,7 @@ impl OpenHomeTools {
 #[tool_router(router = household_router, vis = "pub(crate)")]
 impl OpenHomeTools {
     #[tool(
-        description = "Discover configured Household Users and their stable IDs, returned as {items: [...]}. All Wishlists, Watchlists and Important Dates are household-visible; ownership and tags are not per-user authentication.",
+        description = "Discover configured Household Users and their stable IDs, returned as {items: [...]}. All Wishlists, Watchlists, reading lists and Important Dates are household-visible; ownership and tags are not per-user authentication.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn household_users(&self) -> CallToolResult {

@@ -17,7 +17,9 @@ pub enum MediaKind {
 pub struct AddWatchlistEntryRequest {
     /// Stable Household User ID from `household_users`. Omission returns clarification, never a guessed owner.
     pub owner_id: Option<String>,
-    /// Movie or whole series; no episode or season tracking.
+    #[schemars(
+        description = "Add a movie or whole series. Record individual episodes after adding the series."
+    )]
     pub kind: MediaKind,
     #[schemars(
         description = "Title, 1-500 characters. With `tmdb_id` the stored title comes from TMDB instead."
@@ -87,6 +89,44 @@ pub struct UpdateWatchlistEntryRequest {
     pub completion_date: Patch<String>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Viewer {
+    owner_id: String,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RecordWatch {
+    #[serde(skip_serializing)]
+    owner_id: String,
+    #[serde(skip_serializing)]
+    entry_id: String,
+    season: u16,
+    #[schemars(range(min = 1))]
+    episode: u16,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LinkTitle {
+    #[serde(skip_serializing)]
+    owner_id: String,
+    #[serde(skip_serializing)]
+    entry_id: String,
+    #[serde(rename = "tmdb_id")]
+    tmdb: i64,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImdbImport {
+    #[serde(skip_serializing)]
+    owner_id: String,
+    csv: String,
+    apply: bool,
+}
+
 #[tool_router(router = watchlist_router, vis = "pub(crate)")]
 impl OpenHomeTools {
     #[tool(
@@ -112,7 +152,7 @@ impl OpenHomeTools {
     }
 
     #[tool(
-        description = "Add a movie or whole-series plan for an explicit owner_id discovered with household_users. Pass tmdb_id from search_watchlist_titles to store TMDB's title, overview, poster and release date; omit it for a manual plan with the given title and no metadata. Missing owner returns one clarification question with choices and writes nothing. Generate a unique request_id per intention; reuse identical arguments and ID after an uncertain response. Accepted retries return replayed=true; changed arguments conflict. New entries start planned. Completion is never inferred.",
+        description = "Add a movie or whole-series plan for an explicit owner_id discovered with household_users. Pass tmdb_id from search_watchlist_titles to store TMDB's title, overview, poster and release date; omit it for a manual plan with the given title and no metadata. Missing owner returns one clarification question with choices and writes nothing. Generate a unique request_id per intention; reuse identical arguments and ID after an uncertain response. Accepted retries return replayed=true; changed arguments conflict. New entries start planned and can sync to Trakt when linked.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -147,12 +187,12 @@ impl OpenHomeTools {
     }
 
     #[tool(
-        description = "Correct a Watchlist Entry's personal status/dates by explicit owner_id and entry_id. Omitted fields are preserved. Completing records today in Europe/Copenhagen unless completion_date is supplied; leaving completed clears it. Dates must be real YYYY-MM-DD and completion cannot precede addition. Whole series only; never infer completion from providers. After an uncertain response, read the entry before retrying.",
+        description = "Correct a Watchlist Entry's personal status/dates by explicit owner_id and entry_id. Omitted fields are preserved. Completing records today in Europe/Copenhagen unless completion_date is supplied; leaving completed clears it. Dates must be real YYYY-MM-DD and completion cannot precede addition. Use record_watchlist_episode for individual watches. A completed series never creates episode watches. Movie completions can sync to Trakt. After an uncertain response, read the entry before retrying.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
             idempotent_hint = true,
-            open_world_hint = false
+            open_world_hint = true
         )
     )]
     async fn update_watchlist_entry(
@@ -169,12 +209,12 @@ impl OpenHomeTools {
     }
 
     #[tool(
-        description = "Permanently remove one Watchlist Entry by explicit owner_id and entry_id. Returns deleted=true only after Axum confirms removal; missing or mismatched destinations are tool errors. Read after an uncertain response. Old addition retries cannot recreate the removed entry.",
+        description = "Permanently remove one Watchlist Entry by explicit owner_id and entry_id. This removes local episode records and may remove a linked Trakt plan. It never erases Trakt watch history. Returns deleted=true only after Axum confirms removal; missing or mismatched destinations are tool errors. Read after an uncertain response. Old addition retries cannot recreate the removed entry.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
             idempotent_hint = true,
-            open_world_hint = false
+            open_world_hint = true
         )
     )]
     async fn delete_watchlist_entry(
@@ -188,5 +228,115 @@ impl OpenHomeTools {
                 &request.entry_id,
             ))
             .await
+    }
+
+    #[tool(
+        description = "Attach a selected TMDB result to an existing manual Watchlist Entry. Use the same kind and tmdb_id from search_watchlist_titles. Check watchlist_entries first to avoid duplicates. This replaces the title and metadata while preserving progress. It may make that progress eligible for Trakt sync.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn link_watchlist_title(
+        &self,
+        Parameters(request): Parameters<LinkTitle>,
+    ) -> CallToolResult {
+        self.api
+            .request(
+                Method::POST,
+                &[
+                    "household-users",
+                    &request.owner_id,
+                    "watchlist",
+                    "entries",
+                    &request.entry_id,
+                    "metadata",
+                ],
+                &request,
+            )
+            .await
+    }
+
+    #[tool(
+        description = "Read explicit episode watches and Trakt conflicts for one owner. Match each items[].entry_id to watchlist_entries. Treat a conflict as unresolved until the owner reviews it in Dashboard Settings → Integrations.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn watchlist_tracking(&self, Parameters(request): Parameters<Viewer>) -> CallToolResult {
+        self.api
+            .get(&[
+                "household-users",
+                &request.owner_id,
+                "watchlist",
+                "tracking",
+            ])
+            .await
+    }
+
+    #[tool(
+        description = "Read the owner's Trakt sync state and last_success. A saved change alone does not confirm delivery. For account setup and conflict resolution use Dashboard Settings → Integrations. Never ask for credentials.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn watchlist_sync(&self, Parameters(request): Parameters<Viewer>) -> CallToolResult {
+        self.api
+            .get(&["household-users", &request.owner_id, "watchlist", "sync"])
+            .await
+    }
+
+    #[tool(
+        description = "Record one explicitly watched episode on a series by owner_id and entry_id. Season 0 specials stay local. Repeating the same season and episode is safe. Never infer earlier episodes or completion. Connected titles may sync to Trakt.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn record_watchlist_episode(
+        &self,
+        Parameters(request): Parameters<RecordWatch>,
+    ) -> CallToolResult {
+        self.api
+            .request(
+                Method::POST,
+                &[
+                    "household-users",
+                    &request.owner_id,
+                    "watchlist",
+                    "entries",
+                    &request.entry_id,
+                    "episodes",
+                ],
+                &request,
+            )
+            .await
+    }
+
+    #[tool(
+        description = "Preview an owner's IMDb Watchlist CSV export with apply=false. Supply UTF-8 CSV text including Const, Title and Title Type headers, up to 500 rows and 1 MiB. Review matches, duplicates and skips. On confirmation resend the identical CSV within 15 minutes with apply=true to add matched plans. Plans can sync to Trakt. IMDb has no live sync here.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn import_imdb_watchlist(
+        &self,
+        Parameters(request): Parameters<ImdbImport>,
+    ) -> CallToolResult {
+        let post = self
+            .api
+            .prepare(
+                Method::POST,
+                &["household-users", &request.owner_id, "watchlist", "imdb"],
+            )
+            .map(|builder| {
+                builder
+                    .timeout(std::time::Duration::from_secs(90))
+                    .json(&request)
+            });
+        crate::OpenHomeApi::send(post, false).await
     }
 }

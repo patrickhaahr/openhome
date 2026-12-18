@@ -15,6 +15,11 @@ cd "$REPO_ROOT"
 echo "Building the synthetic API and MCP adapter (first build in a fresh worktree takes minutes)..."
 devenv shell -- just dashboard-synthetic-build mcp-build >"$RUN_DIR/logs/build.log" 2>&1 || { echo "Build failed; see $RUN_DIR/logs/build.log" >&2; exit 1; }
 [ -d dashboard/node_modules ] || devenv shell -- just dashboard-install >>"$RUN_DIR/logs/build.log" 2>&1
+export TMDB_READ_ACCESS_TOKEN=
+export DASHBOARD_ORIGIN="http://localhost:$DASHBOARD_PORT"
+python3 "$(dirname "$0")/integrations.py" "$RUN_DIR" setup "$DASHBOARD_ORIGIN"
+export INTEGRATIONS_KEY_FILE="$RUN_DIR/fixtures/keys" INTEGRATIONS_MEMBERS_FILE="$RUN_DIR/fixtures/members"
+export INTEGRATIONS_OAUTH_FILE="$RUN_DIR/fixtures/oauth"
 OPENHOME_PREVIEW_API_PORT="$API_PORT" OPENHOME_PREVIEW_DASHBOARD_PORT="$DASHBOARD_PORT" \
   setsid devenv shell -- just dashboard-synthetic >"$RUN_DIR/logs/stack.log" 2>&1 < /dev/null &
 STACK_PGID=$!
@@ -36,6 +41,7 @@ ENV
 ln -sfn "$RUN_DIR" "$CURRENT_LINK"
 for _ in $(seq 1 600); do
   if "$(dirname "$0")/doctor.sh" >/dev/null 2>&1; then
+    python3 "$(dirname "$0")/integrations.py" "$RUN_DIR" members "http://127.0.0.1:$API_PORT"
     echo "Ready. Run dir: $RUN_DIR"; cat "$RUN_DIR/run.env"; exit 0
   fi
   kill -0 "$STACK_PGID" 2>/dev/null || { echo "Stack exited; see $RUN_DIR/logs/stack.log" >&2; exit 1; }
