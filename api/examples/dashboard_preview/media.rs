@@ -74,8 +74,27 @@ pub async fn tmdb() -> anyhow::Result<TmdbService> {
     loopback_tmdb().await
 }
 
+async fn find(Path(imdb): Path<String>) -> Json<Value> {
+    let (id, field) = match imdb.as_str() {
+        "tt1234567" => (155, "movie_results"),
+        "tt7654321" => (250307, "tv_results"),
+        "tt0245429" => (129, "movie_results"),
+        _ => (0, "movie_results"),
+    };
+    let mut result = json!({"movie_results":[], "tv_results":[]});
+    if let Some(title) = catalogue().iter().find(|item| item.id == id) {
+        result[field] = json!([provider_title(title)]);
+    }
+    Json(result)
+}
+
 async fn loopback_tmdb() -> anyhow::Result<TmdbService> {
     let provider = Router::new()
+        .route("/3/find/{imdb}", get(find))
+        .route(
+            "/3/tv/{series}/season/{season}/episode/{episode}",
+            get(super::providers::tmdb_episode),
+        )
         .route(
             "/3/search/{kind}",
             get(

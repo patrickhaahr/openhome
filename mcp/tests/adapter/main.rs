@@ -9,6 +9,8 @@ mod nutrition_meal_logs;
 mod nutrition_meals;
 mod nutrition_summary;
 mod nutrition_supplements;
+mod reading;
+mod responses;
 mod training;
 mod watchlist;
 mod watchlist_tmdb;

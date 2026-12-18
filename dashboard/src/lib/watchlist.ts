@@ -23,8 +23,64 @@ export type WatchlistEntry = z.infer<typeof watchlistEntry>
 
 export type WatchlistFailure = ResourceFailure | "tmdb-unavailable"
 
+const episode = z.object({
+  season: z.int().min(0).max(65535),
+  episode: z.int().min(1).max(65535),
+})
+
+export const tracking = z.object({
+  entry_id: z.uuid(),
+  episodes: episode.array(),
+  conflict: z.string().nullable(),
+  conflict_id: z.string().nullable(),
+})
+
+export type Tracking = z.infer<typeof tracking>
+
+export const watchOwner = z.object({ owner_id: z.uuid() })
+
+export const imdbRequest = watchOwner.extend({
+  csv: z.string().min(1).max(1048576),
+  apply: z.boolean(),
+})
+
+export const imdbReport = z.object({
+  added: z.int().nonnegative(),
+  rows: z.array(
+    z.object({
+      title: z.string(),
+      imdb_id: z.string(),
+      kind: z.enum(["movie", "series", "unsupported"]),
+      tmdb_id: z.int().positive().nullable(),
+      state: z.enum([
+        "ready",
+        "duplicate",
+        "unsupported",
+        "unmatched",
+        "added",
+      ]),
+    })
+  ),
+})
+
+export type ImdbRequest = z.infer<typeof imdbRequest>
+
+export type ImdbReport = z.infer<typeof imdbReport>
+
+export type ImdbResult =
+  | { state: "available"; data: ImdbReport }
+  | { state: "unavailable"; reason: WatchlistFailure }
+
+export type ImportImdb = (request: ImdbRequest) => Promise<ImdbResult>
+
 export type WatchlistState =
-  | { state: "available"; owners: HouseholdUser[]; entries: WatchlistEntry[] }
+  | {
+      state: "available"
+      owners: HouseholdUser[]
+      entries: WatchlistEntry[]
+      tracking: Tracking[]
+      unavailableOwners: string[]
+    }
   | { state: "unavailable"; reason: WatchlistFailure }
 
 export const watchlistCommand = z.discriminatedUnion("action", [
@@ -54,6 +110,11 @@ export const watchlistCommand = z.discriminatedUnion("action", [
     owner_id: z.uuid(),
     entry_id: z.uuid(),
     tmdb_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  }),
+  episode.extend({
+    action: z.literal("episode"),
+    owner_id: z.uuid(),
+    entry_id: z.uuid(),
   }),
   z.object({
     action: z.literal("remove"),

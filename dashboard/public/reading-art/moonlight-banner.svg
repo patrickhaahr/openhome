@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320">
+  <title>The Moonlight Express crosses a mountain pass</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#132258"/>
+      <stop offset=".45" stop-color="#565ca5"/>
+      <stop offset=".8" stop-color="#f6acac"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="320" fill="url(#sky)"/>
+  <circle cx="614" cy="144" r="100" fill="#fff0c1"/>
+  <path fill="#ffedc9" d="M217 52l3 13 14 3-14 3-3 13-3-13-14-3 14-3zm235 38 3 10 9 2-9 2-3 10-2-10-9-2 9-2zm339-44 3 13 13 3-13 3-3 13-3-13-13-3 13-3zM106 100l1 5 5 1-5 1-1 5-1-5-5-1 5-1zm216-69 1 5 5 1-5 1-1 5-1-5-5-1 5-1zm204 19 1 5 5 1-5 1-1 5-1-5-5-1 5-1zM338 124l93-68-87 68z"/>
+  <path fill="#f6b6b9" d="M0 146l169-6 35 6h117l-97 5H0zm517-54h102l-89 5H413zm106 39 104-6 75 4h158v8H721z"/>
+  <path fill="#74659d" d="M0 101l109 90 107-44 102 73 96-36 59 20 60-10 127 39 163-80 54 2 83-47v212H0z"/>
+  <path fill="#303769" d="M0 142l94 77 41-2 54 25 100-44 80 46 110 17 61-28 79 32 67-21 59-42 45 29 170-75v164H0z"/>
+  <path fill="#171f46" d="M0 116l90 63 48 10 64 47 188 63 77 21H0zm960 7-64 61-89 14-103 83-148 39h404zM129 183h751v15H129z"/>
+  <path fill="none" stroke="#171f46" stroke-width="12" d="M197 239a46 46 0 0 1 92 0 46 46 0 0 1 92 0 46 46 0 0 1 92 0 46 46 0 0 1 92 0 46 46 0 0 1 92 0 46 46 0 0 1 92 0 46 46 0 0 1 92 0M289 236v43m92-43v84m92-84v84m92-84v84m92-84v84m92-84v84"/>
+  <path fill="#b23858" stroke="#171f46" stroke-width="4" d="M326 183v-26l7-6h69v32zm78 0v-32h77v32zm79 0v-32h77v32zm79 0v-32h71l26 24v8z"/>
+  <path stroke="#ffdf91" stroke-width="11" stroke-dasharray="12 8" d="M334 164h295"/>
+  <path stroke="#ffdf91" stroke-width="3" d="M327 176h326"/>
+  <path fill="#fffbd7" d="M654 174l184-19-178 24z"/>
+  <path fill="none" stroke="#171f46" stroke-width="3" d="M80 200V56m-30 6h60M0 74l80-12q128 87 243 33m0 99V91m-18 4h36m-18 0q198 67 404-11m0 122V80m-16 4h32m-16 0q129 41 233-39"/>
+</svg>

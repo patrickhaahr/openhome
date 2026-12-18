@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 450">
+  <title>New Avengers, issue 30</title>
+  <rect width="300" height="450" fill="#471438"/>
+  <path fill="#a92255" d="M0 105h300v345H0z"/>
+  <path fill="#ff6143" d="M0 269l212-164h88v345H0z"/>
+  <circle cx="171" cy="245" r="91" fill="#ffcf54"/>
+  <path fill="#ffe5a0" d="M0 229l113-124h48zm136-21 116-103h46L126 226zM0 311l61-66-25 38zm234-68 66-71v27z"/>
+  <path fill="#471438" d="M16 298l69-98 69-27 38-42-10 53-50 49-41 5zM198 198l39-38-11 38zm-11 47 61-40-22 32zm-79 9 42-23-14 20zm-60 54 23-42 14 4z"/>
+  <path fill="#cd2f4d" d="M41 275l49-71 50-19-49 41zm55-45 75-52-43 41zm121-38 12-17-5 14z"/>
+  <path fill="#fff9cd" d="M82 220l4-25 6 24 97-73-90 87 27 10-33-2-4 33-6-31-65 41 58-54-29-12z"/>
+  <path fill="#c02d50" d="M0 304l51-26 37 25 33-7 58 26 54-41 67 19v150H0z"/>
+  <path fill="#83204a" d="M0 339l26-12 75-13 67 26 38-24 36 3 58-70v201H0z"/>
+  <path fill="#29152d" d="M0 284l39 16 22 27 56 6 30 33 50-9 103-48v141H0z"/>
+  <path fill="#ff9059" d="M0 285l39 15 12 14-17-12zm57 41 60 7 28 29-31-24zm141 31 102-48-42 28z"/>
+  <g text-anchor="middle" font-family="sans-serif" font-weight="900" fill="#fff3cd">
+    <text x="150" y="34" font-size="18" letter-spacing="9" fill="#ffcb5c">NEW</text>
+    <text transform="translate(150 83) scale(.8 1.08)" font-size="50">AVENGERS</text>
+    <text x="150" y="426" font-size="13" letter-spacing="3">TIME RUNS OUT</text>
+    <rect x="16" y="104" width="48" height="43" fill="#ffcb5c"/>
+    <text x="40" y="134" font-size="24" fill="#29152d">30</text>
+  </g>
+</svg>

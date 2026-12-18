@@ -1,6 +1,12 @@
 import { createServerFn } from "@tanstack/react-start"
 import { setResponseHeader } from "@tanstack/react-start/server"
-import { mediaSearch, watchlistCommand, type WatchlistState } from "./watchlist"
+import {
+  imdbRequest,
+  watchOwner,
+  mediaSearch,
+  watchlistCommand,
+  type WatchlistState,
+} from "./watchlist"
 
 export const getWatchlists = createServerFn({ method: "GET" }).handler(
   async () => {
@@ -35,4 +41,26 @@ export const searchWatchlist = createServerFn({ method: "GET" })
     const { searchWatchlistMedia } = await import("./watchlist.server")
 
     return searchWatchlistMedia(data)
+  })
+
+export const getWatchlistTracking = createServerFn({ method: "GET" })
+  .validator(watchOwner)
+  .handler(async ({ data }) => {
+    setResponseHeader("Cache-Control", "no-store")
+    const { readTracking } = await import("./watchlist.server")
+    const result = await readTracking(data.owner_id)
+
+    if (result.state === "unavailable")
+      throw new Error("Watchlist tracking is unavailable")
+
+    return result.data
+  })
+
+export const submitImdb = createServerFn({ method: "POST" })
+  .validator(imdbRequest)
+  .handler(async ({ data }) => {
+    setResponseHeader("Cache-Control", "no-store")
+    const { importImdb } = await import("./watchlist.server")
+
+    return importImdb(data)
   })

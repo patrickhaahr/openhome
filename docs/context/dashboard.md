@@ -64,7 +64,7 @@ Screen: an open sheet or dialog, an unsaved draft, a save in flight or a convers
 _Avoid_: Wake lock, busy flag
 
 **Household User**:
-A configured person who owns Wishlists, Watchlists and a Binder and can be
+A configured person who owns Wishlists, Watchlists, a reading library and a Binder and can be
 tagged on Important Dates. The shared Dashboard
 shows household members together within these list views, without separate
 passwords or private lists.
@@ -140,3 +140,9 @@ _Avoid_: Private date, pinned date
 Viewing state reported by the household's shared Jellyfin account, without
 attributing it to an individual Household User.
 _Avoid_: Personal completion history, Watchlist status
+
+**Reading List**:
+A Household User's ordered selection of works from their [reading library](../reading.md).
+The next entry is the first one they have not completed. A comic issue is
+identified by its series, year and issue label. Progress belongs to the work
+and follows it across lists.

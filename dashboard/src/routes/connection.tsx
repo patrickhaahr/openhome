@@ -4,6 +4,7 @@ import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwis
 import { ShieldCheckIcon } from "@phosphor-icons/react/dist/csr/ShieldCheck"
 import { NavLayoutSwitch } from "@/components/nav-layout"
 import { DataModeSwitch } from "@/components/data-mode"
+import { SettingsNav } from "@/components/settings-nav"
 import { PageTitle } from "@/components/page-tools"
 import { Button } from "@/components/ui/button"
 import type { ConnectionState } from "@/lib/connection"
@@ -83,6 +84,7 @@ function ConnectionPage() {
       className="group/link grid min-h-page-fill content-center gap-link-stack [@media(max-width:900px)]:min-h-0 [@media(max-width:900px)]:grid-cols-1 [@media(max-width:900px)]:items-start"
       data-state={health.state}
     >
+      <SettingsNav />
       <div className="sr-only">
         <h1 id="page-heading" tabIndex={-1}>
           {outcome.title}

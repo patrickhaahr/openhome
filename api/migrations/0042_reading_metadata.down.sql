@@ -1,0 +1,15 @@
+DROP TABLE reading_applications;
+DROP INDEX reading_refresh;
+DROP INDEX reading_applied;
+DROP INDEX reading_goodreads;
+ALTER TABLE reading_entries DROP COLUMN display_metadata;
+ALTER TABLE reading_entries DROP COLUMN refresh_at;
+ALTER TABLE reading_entries DROP COLUMN overrides;
+ALTER TABLE reading_entries DROP COLUMN metadata;
+ALTER TABLE reading_entries DROP COLUMN goodreads_metadata;
+ALTER TABLE reading_entries DROP COLUMN goodreads_id;
+ALTER TABLE reading_entries DROP COLUMN catalog_applied;
+ALTER TABLE reading_entries DROP COLUMN catalog_edition_id;
+ALTER TABLE reading_entries DROP COLUMN catalog_work_id;
+ALTER TABLE reading_entries DROP COLUMN catalog_source;
+ALTER TABLE reading_sync_points DROP COLUMN conflict_edition_id;

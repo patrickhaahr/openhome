@@ -11,9 +11,34 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+pub async fn tmdb_episode(
+    Path((series, season, episode)): Path<(i64, i64, i64)>,
+) -> Result<Json<Value>, StatusCode> {
+    let (seasons, episodes) = if series == 94605 { (2, 9) } else { (3, 10) };
+    if !(0..=seasons).contains(&season) || !(1..=episodes).contains(&episode) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(json!({
+        "id":season * 100 + episode,
+        "show_id":series,
+        "season_number":season,
+        "episode_number":episode,
+    })))
+}
+
 pub async fn synthetic_tmdb() -> anyhow::Result<TmdbService> {
     let provider = axum::Router::new()
         .route("/3/search/{kind}", get(provider_search))
+        .route(
+            "/3/tv/{series}/season/{season}/episode/{episode}",
+            get(tmdb_episode),
+        )
+        .route(
+            "/3/find/tt1234567",
+            get(|| async {
+                Json(json!({"movie_results":[provider_title("movie",42)], "tv_results":[]}))
+            }),
+        )
         .route("/3/{kind}/{id}", get(provider_details));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/3/", listener.local_addr()?);

@@ -4,6 +4,7 @@ use openhome_api::{
         exchange_rates,
         map::MapOrigin,
         noop_push,
+        reading::providers::Providers,
         route_loop::{LoopPlanner, ProviderEndpoint},
     },
 };
@@ -57,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
     let app = auth::protect(
         routes::health::router()
             .merge(routes::wishlist::router(None))
+            .merge(routes::reading::router(Providers::default()))
             .merge(routes::watchlist::router(Some(tmdb)))
             .merge(routes::cards::router(optcg.clone()))
             .merge(routes::binder::router(optcg))

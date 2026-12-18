@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 450">
+  <title>Moonlight Express by Nao Aoki and Haru Tanaka</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#132258"/>
+      <stop offset=".43" stop-color="#4f5ea9"/>
+      <stop offset=".69" stop-color="#f6acac"/>
+    </linearGradient>
+  </defs>
+  <rect width="300" height="450" fill="url(#sky)"/>
+  <circle cx="190" cy="181" r="73" fill="#ffedbc"/>
+  <path fill="#fff9db" d="M39 110l3 12 11 3-11 2-3 13-2-13-10-2 10-3zm201-30 2 10 7 2-7 2-2 10-2-10-8-2 8-2zM77 171l2 7 6 2-6 1-2 7-1-7-6-1 6-2z"/>
+  <path fill="#efb9be" d="M0 217h106l39-9 49 9h43l30-7h33v13H0zm124-81 28 7h87l-85 4-29-4H75z"/>
+  <path fill="#575592" d="M0 223l51 26 44-11 69 36 83-35 53 12v199H0z"/>
+  <path fill="#202c63" d="M0 249l61 27 22 2 72 49 95-62 50-9v194H0z"/>
+  <path fill="#111a3f" d="M0 342l300-139v247H0z"/>
+  <path fill="#ffde9a" d="M167 277L0 360v27l178-95z"/>
+  <path fill="#b8384c" stroke="#151e4e" stroke-width="4" d="M93 253l52-30 48 30v70l-50 37-54-21z"/>
+  <path fill="#f97468" stroke="#151e4e" stroke-width="4" d="M92 254l76-3 15 16v79l-9 8-79-14-9-12v-61z"/>
+  <path fill="#ba4053" stroke="#151e4e" stroke-width="4" d="M164 251l136-92v127l-117 61v-80z"/>
+  <path fill="#ffeaaf" d="M99 266h31v29l-33-2zm37 0h29l8 8v24l-37-3zm53 3 17-11v30l-17 10zm26-17 21-14v33l-21 12zm30-19 25-17v36l-25 14zm35-23 20-14v39l-20 12zM89 300l92 8 119-64v8l-119 65-92-10z"/>
+  <path stroke="#151e4e" stroke-width="5" d="M112 242l21-10h21l14 11H98zm-18 98 82 14m13-97 111-73"/>
+  <circle cx="108" cy="321" r="7" fill="#fff8d8"/>
+  <circle cx="161" cy="328" r="8" fill="#fff8d8"/>
+  <path stroke="#151e4e" stroke-width="4" fill="none" d="M52 329V137m-34 17h77M0 198q43-1 53-44 92 64 247-57M0 403l300-108M0 432l300-116"/>
+  <path fill="#111a3f" d="M0 393l95-21 85 10 120-28v96H0z"/>
+  <g text-anchor="middle" fill="#fff4d5">
+    <text x="150" y="52" font-family="serif" font-size="42" letter-spacing="-2">Moonlight</text>
+    <text x="150" y="86" font-family="serif" font-size="38" font-style="italic">Express</text>
+    <text x="150" y="422" font-family="sans-serif" font-size="13" letter-spacing="2">NAO AOKI   ✦   HARU TANAKA</text>
+  </g>
+</svg>

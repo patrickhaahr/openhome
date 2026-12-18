@@ -13,6 +13,7 @@ mod nutrition_summary;
 mod nutrition_supplements;
 mod nutrition_targets;
 mod photos;
+mod reading;
 mod route_loop;
 mod training;
 mod watchlist;

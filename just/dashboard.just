@@ -66,7 +66,7 @@ dashboard-synthetic-api: dashboard-synthetic-build
     set -euo pipefail
     # Live TMDB search when a read token is available; the value is passed through, never printed.
     token_file="$HOME/.config/openhome/tmdb-read-access-token"
-    if [ -z "${TMDB_READ_ACCESS_TOKEN:-}" ] && [ -r "$token_file" ]; then TMDB_READ_ACCESS_TOKEN="$(cat "$token_file")"; fi
+    if [ -z "${TMDB_READ_ACCESS_TOKEN+x}" ] && [ -r "$token_file" ]; then TMDB_READ_ACCESS_TOKEN="$(cat "$token_file")"; fi
     TMDB_READ_ACCESS_TOKEN="${TMDB_READ_ACCESS_TOKEN:-}" exec target/debug/examples/dashboard_preview
 
 # Preview every dashboard page at http://localhost:3001/ on invented, deterministic data (Ctrl-C stops both;
@@ -89,7 +89,7 @@ dashboard-synthetic: dashboard-synthetic-build
     trap 'exit 130' INT TERM
     # Live TMDB search when a read token is available; the value is passed through, never printed.
     token_file="$HOME/.config/openhome/tmdb-read-access-token"
-    if [ -z "${TMDB_READ_ACCESS_TOKEN:-}" ] && [ -r "$token_file" ]; then TMDB_READ_ACCESS_TOKEN="$(cat "$token_file")"; fi
+    if [ -z "${TMDB_READ_ACCESS_TOKEN+x}" ] && [ -r "$token_file" ]; then TMDB_READ_ACCESS_TOKEN="$(cat "$token_file")"; fi
     TMDB_READ_ACCESS_TOKEN="${TMDB_READ_ACCESS_TOKEN:-}" OPENHOME_PREVIEW_API_PORT="$port" api/target/debug/examples/dashboard_preview &
     pids+=($!)
     for _ in $(seq 1 100); do

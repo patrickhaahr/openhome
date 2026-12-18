@@ -25,8 +25,11 @@ import { Route as TravelRouteImport } from './routes/travel'
 import { Route as WeatherRouteImport } from './routes/weather'
 import { Route as WorkoutRouteImport } from './routes/workout'
 import { Route as BinderImageCardRouteImport } from './routes/binder-image.$card'
+import { Route as SettingsIntegrationsRouteImport } from './routes/settings.integrations'
 import { Route as MealPhotoPhotoSizeRouteImport } from './routes/meal-photo.$photo.$size'
+import { Route as SettingsIntegrationsManageRouteImport } from './routes/settings.integrations_.manage'
 import { Route as PhotoMediaAlbumAssetSizeRouteImport } from './routes/photo-media.$album.$asset.$size'
+import { Route as SettingsIntegrationsCallbackProviderRouteImport } from './routes/settings.integrations_.callback.$provider'
 import { Route as WishImageOwnerListItemRouteImport } from './routes/wish-image.$owner.$list.$item'
 
 const IndexRoute = IndexRouteImport.update({
@@ -109,15 +112,32 @@ const BinderImageCardRoute = BinderImageCardRouteImport.update({
   path: '/binder-image/$card',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsIntegrationsRoute = SettingsIntegrationsRouteImport.update({
+  id: '/settings/integrations',
+  path: '/settings/integrations',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MealPhotoPhotoSizeRoute = MealPhotoPhotoSizeRouteImport.update({
   id: '/meal-photo/$photo/$size',
   path: '/meal-photo/$photo/$size',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsIntegrationsManageRoute =
+  SettingsIntegrationsManageRouteImport.update({
+    id: '/settings/integrations_/manage',
+    path: '/settings/integrations/manage',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const PhotoMediaAlbumAssetSizeRoute =
   PhotoMediaAlbumAssetSizeRouteImport.update({
     id: '/photo-media/$album/$asset/$size',
     path: '/photo-media/$album/$asset/$size',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const SettingsIntegrationsCallbackProviderRoute =
+  SettingsIntegrationsCallbackProviderRouteImport.update({
+    id: '/settings/integrations_/callback/$provider',
+    path: '/settings/integrations/callback/$provider',
     getParentRoute: () => rootRouteImport,
   } as any)
 const WishImageOwnerListItemRoute = WishImageOwnerListItemRouteImport.update({
@@ -143,8 +163,11 @@ export interface FileRoutesByFullPath {
   '/weather': typeof WeatherRoute
   '/workout': typeof WorkoutRoute
   '/binder-image/$card': typeof BinderImageCardRoute
+  '/settings/integrations': typeof SettingsIntegrationsRoute
   '/meal-photo/$photo/$size': typeof MealPhotoPhotoSizeRoute
+  '/settings/integrations/manage': typeof SettingsIntegrationsManageRoute
   '/photo-media/$album/$asset/$size': typeof PhotoMediaAlbumAssetSizeRoute
+  '/settings/integrations/callback/$provider': typeof SettingsIntegrationsCallbackProviderRoute
   '/wish-image/$owner/$list/$item': typeof WishImageOwnerListItemRoute
 }
 export interface FileRoutesByTo {
@@ -164,8 +187,11 @@ export interface FileRoutesByTo {
   '/weather': typeof WeatherRoute
   '/workout': typeof WorkoutRoute
   '/binder-image/$card': typeof BinderImageCardRoute
+  '/settings/integrations': typeof SettingsIntegrationsRoute
   '/meal-photo/$photo/$size': typeof MealPhotoPhotoSizeRoute
+  '/settings/integrations/manage': typeof SettingsIntegrationsManageRoute
   '/photo-media/$album/$asset/$size': typeof PhotoMediaAlbumAssetSizeRoute
+  '/settings/integrations/callback/$provider': typeof SettingsIntegrationsCallbackProviderRoute
   '/wish-image/$owner/$list/$item': typeof WishImageOwnerListItemRoute
 }
 export interface FileRoutesById {
@@ -186,8 +212,11 @@ export interface FileRoutesById {
   '/weather': typeof WeatherRoute
   '/workout': typeof WorkoutRoute
   '/binder-image/$card': typeof BinderImageCardRoute
+  '/settings/integrations': typeof SettingsIntegrationsRoute
   '/meal-photo/$photo/$size': typeof MealPhotoPhotoSizeRoute
+  '/settings/integrations_/manage': typeof SettingsIntegrationsManageRoute
   '/photo-media/$album/$asset/$size': typeof PhotoMediaAlbumAssetSizeRoute
+  '/settings/integrations_/callback/$provider': typeof SettingsIntegrationsCallbackProviderRoute
   '/wish-image/$owner/$list/$item': typeof WishImageOwnerListItemRoute
 }
 export interface FileRouteTypes {
@@ -209,8 +238,11 @@ export interface FileRouteTypes {
     | '/weather'
     | '/workout'
     | '/binder-image/$card'
+    | '/settings/integrations'
     | '/meal-photo/$photo/$size'
+    | '/settings/integrations/manage'
     | '/photo-media/$album/$asset/$size'
+    | '/settings/integrations/callback/$provider'
     | '/wish-image/$owner/$list/$item'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -230,8 +262,11 @@ export interface FileRouteTypes {
     | '/weather'
     | '/workout'
     | '/binder-image/$card'
+    | '/settings/integrations'
     | '/meal-photo/$photo/$size'
+    | '/settings/integrations/manage'
     | '/photo-media/$album/$asset/$size'
+    | '/settings/integrations/callback/$provider'
     | '/wish-image/$owner/$list/$item'
   id:
     | '__root__'
@@ -251,8 +286,11 @@ export interface FileRouteTypes {
     | '/weather'
     | '/workout'
     | '/binder-image/$card'
+    | '/settings/integrations'
     | '/meal-photo/$photo/$size'
+    | '/settings/integrations_/manage'
     | '/photo-media/$album/$asset/$size'
+    | '/settings/integrations_/callback/$provider'
     | '/wish-image/$owner/$list/$item'
   fileRoutesById: FileRoutesById
 }
@@ -273,8 +311,11 @@ export interface RootRouteChildren {
   WeatherRoute: typeof WeatherRoute
   WorkoutRoute: typeof WorkoutRoute
   BinderImageCardRoute: typeof BinderImageCardRoute
+  SettingsIntegrationsRoute: typeof SettingsIntegrationsRoute
   MealPhotoPhotoSizeRoute: typeof MealPhotoPhotoSizeRoute
+  SettingsIntegrationsManageRoute: typeof SettingsIntegrationsManageRoute
   PhotoMediaAlbumAssetSizeRoute: typeof PhotoMediaAlbumAssetSizeRoute
+  SettingsIntegrationsCallbackProviderRoute: typeof SettingsIntegrationsCallbackProviderRoute
   WishImageOwnerListItemRoute: typeof WishImageOwnerListItemRoute
 }
 
@@ -392,6 +433,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof BinderImageCardRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/integrations': {
+      id: '/settings/integrations'
+      path: '/settings/integrations'
+      fullPath: '/settings/integrations'
+      preLoaderRoute: typeof SettingsIntegrationsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/meal-photo/$photo/$size': {
       id: '/meal-photo/$photo/$size'
       path: '/meal-photo/$photo/$size'
@@ -399,11 +447,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MealPhotoPhotoSizeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/integrations_/manage': {
+      id: '/settings/integrations_/manage'
+      path: '/settings/integrations/manage'
+      fullPath: '/settings/integrations/manage'
+      preLoaderRoute: typeof SettingsIntegrationsManageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/photo-media/$album/$asset/$size': {
       id: '/photo-media/$album/$asset/$size'
       path: '/photo-media/$album/$asset/$size'
       fullPath: '/photo-media/$album/$asset/$size'
       preLoaderRoute: typeof PhotoMediaAlbumAssetSizeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/integrations_/callback/$provider': {
+      id: '/settings/integrations_/callback/$provider'
+      path: '/settings/integrations/callback/$provider'
+      fullPath: '/settings/integrations/callback/$provider'
+      preLoaderRoute: typeof SettingsIntegrationsCallbackProviderRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/wish-image/$owner/$list/$item': {
@@ -433,8 +495,12 @@ const rootRouteChildren: RootRouteChildren = {
   WeatherRoute: WeatherRoute,
   WorkoutRoute: WorkoutRoute,
   BinderImageCardRoute: BinderImageCardRoute,
+  SettingsIntegrationsRoute: SettingsIntegrationsRoute,
   MealPhotoPhotoSizeRoute: MealPhotoPhotoSizeRoute,
+  SettingsIntegrationsManageRoute: SettingsIntegrationsManageRoute,
   PhotoMediaAlbumAssetSizeRoute: PhotoMediaAlbumAssetSizeRoute,
+  SettingsIntegrationsCallbackProviderRoute:
+    SettingsIntegrationsCallbackProviderRoute,
   WishImageOwnerListItemRoute: WishImageOwnerListItemRoute,
 }
 export const routeTree = rootRouteImport

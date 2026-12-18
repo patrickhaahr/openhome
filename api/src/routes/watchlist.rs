@@ -12,6 +12,7 @@ use crate::{
     error::{AppError, destination_required, error_response},
     routes::creation_response,
     services::{
+        imdb,
         tmdb::{MediaMetadata, TmdbService},
         watchlist::{
             self, AddEntry, Addition, EditEntry, EntriesFilter, MediaKind, WatchlistEntry,
@@ -24,6 +25,10 @@ pub fn router(provider: Option<TmdbService>) -> Router<AppState> {
     Router::new()
         .route("/api/watchlist/search", get(search))
         .route(
+            "/api/household-users/{owner_id}/watchlist/imdb",
+            axum::routing::post(import_imdb),
+        )
+        .route(
             "/api/household-users/{owner_id}/watchlist/entries/{id}/metadata",
             axum::routing::post(enrich_entry),
         )
@@ -32,7 +37,19 @@ pub fn router(provider: Option<TmdbService>) -> Router<AppState> {
             "/api/household-users/{owner_id}/watchlist/entries/{id}",
             get(entry).patch(edit_entry).delete(remove_entry),
         )
+        .merge(crate::services::trakt::router())
         .layer(Extension(provider))
+}
+
+async fn import_imdb(
+    State(state): State<AppState>,
+    Path(owner): Path<String>,
+    Extension(provider): Extension<Option<TmdbService>>,
+    Json(request): Json<imdb::Import>,
+) -> Result<Json<imdb::Report>, WatchlistError> {
+    Ok(Json(
+        imdb::import(&state.db, &owner, provider.as_ref(), request).await?,
+    ))
 }
 
 async fn entries(

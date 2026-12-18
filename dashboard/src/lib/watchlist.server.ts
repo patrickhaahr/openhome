@@ -2,6 +2,8 @@ import "@tanstack/react-start/server-only"
 import { z } from "zod"
 import {
   createReader,
+  requestOpenHome,
+  readResponse,
   resourceFailure,
   saveChange,
   type Change,
@@ -9,6 +11,10 @@ import {
 import { householdUser } from "./wishlist"
 import {
   watchlistEntry,
+  tracking,
+  imdbReport,
+  type ImdbRequest,
+  type ImdbResult,
   mediaMetadata,
   mediaSearch,
   type MediaSearchResult,
@@ -34,7 +40,47 @@ export async function readWatchlists(): Promise<WatchlistState> {
 
   if (entries.state !== "available") return entries
 
-  return { state: "available", owners: owners.data, entries: entries.data }
+  const ids = [...new Set(entries.data.map((entry) => entry.owner_id))]
+
+  const snapshots = await Promise.all(
+    ids.map(async (owner) => ({ owner, result: await readTracking(owner) }))
+  )
+
+  return {
+    state: "available",
+    owners: owners.data,
+    entries: entries.data,
+    tracking: snapshots.flatMap(({ result }) =>
+      result.state === "available" ? result.data : []
+    ),
+    unavailableOwners: snapshots.flatMap(({ owner, result }) =>
+      result.state === "unavailable" ? [owner] : []
+    ),
+  }
+}
+
+export function readTracking(owner: string) {
+  return read(
+    `/api/household-users/${owner}/watchlist/tracking`,
+    tracking.array()
+  )
+}
+
+export async function importImdb({
+  owner_id,
+  csv,
+  apply,
+}: ImdbRequest): Promise<ImdbResult> {
+  const result = await requestOpenHome({
+    path: `/api/household-users/${owner_id}/watchlist/imdb`,
+    method: "POST",
+    json: { csv, apply },
+    timeoutMs: 90000,
+  })
+
+  return result.state === "received"
+    ? readResponse(result.response, imdbReport, reason)
+    : { state: "unavailable", reason: result.state }
 }
 
 export async function writeWatchlist(
@@ -78,6 +124,14 @@ export async function writeWatchlist(
         method: "POST",
         json: { tmdb_id: command.tmdb_id },
         schema: watchlistEntry,
+      }
+      break
+    case "episode":
+      request = {
+        path: `${path}/episodes`,
+        method: "POST",
+        json: { season: command.season, episode: command.episode },
+        schema: tracking,
       }
       break
     case "remove":

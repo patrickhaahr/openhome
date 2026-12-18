@@ -1,0 +1,162 @@
+[
+  {
+    "id": 101,
+    "format": "MANGA",
+    "title": {
+      "userPreferred": "Moonlight Express",
+      "romaji": "Gekkō Express"
+    },
+    "chapters": 12,
+    "volumes": 2,
+    "status": "FINISHED",
+    "startDate": {
+      "year": 2024,
+      "month": 2,
+      "day": 12
+    },
+    "coverImage": {
+      "extraLarge": "/reading-art/moonlight.svg"
+    },
+    "staff": {
+      "edges": [
+        {
+          "role": "Story",
+          "node": {
+            "name": {
+              "full": "Nao Aoki"
+            }
+          }
+        },
+        {
+          "role": "Art",
+          "node": {
+            "name": {
+              "full": "Haru Tanaka"
+            }
+          }
+        }
+      ]
+    },
+    "description": "On the last train out of town, a young conductor discovers a platform that appears only under a full moon. Every ticket carries a wish someone left behind.",
+    "averageScore": 84,
+    "bannerImage": "/reading-art/moonlight-banner.svg",
+    "genres": [
+      "Fantasy",
+      "Adventure"
+    ],
+    "tags": [
+      {
+        "name": "Railways",
+        "isGeneralSpoiler": false,
+        "isMediaSpoiler": false
+      },
+      {
+        "name": "Coming of Age",
+        "isGeneralSpoiler": false,
+        "isMediaSpoiler": false
+      }
+    ],
+    "relations": {
+      "edges": [
+        {
+          "relationType": "ADAPTATION",
+          "node": {
+            "id": 102,
+            "title": {
+              "userPreferred": "Moonlight Express",
+              "romaji": "Gekkō Express"
+            }
+          }
+        },
+        {
+          "relationType": "SEQUEL",
+          "node": {
+            "id": 103,
+            "title": {
+              "userPreferred": "Dawn Station"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": 102,
+    "format": "NOVEL",
+    "title": {
+      "userPreferred": "Moonlight Express",
+      "romaji": "Gekkō Express"
+    },
+    "chapters": null,
+    "volumes": 4,
+    "status": "RELEASING",
+    "startDate": {
+      "year": 2021
+    },
+    "coverImage": {
+      "extraLarge": "/reading-art/novel.svg"
+    },
+    "staff": {
+      "edges": [
+        {
+          "role": "Story",
+          "node": {
+            "name": {
+              "full": "Nao Aoki"
+            }
+          }
+        },
+        {
+          "role": "Illustration",
+          "node": {
+            "name": {
+              "full": "Mika Sora"
+            }
+          }
+        }
+      ]
+    },
+    "description": "A missing ticket, a late train and a new conductor bring two strangers together on a journey through the night.",
+    "averageScore": 84,
+    "bannerImage": "/reading-art/moonlight-banner.svg",
+    "genres": [
+      "Fantasy",
+      "Adventure"
+    ],
+    "tags": [
+      {
+        "name": "Railways",
+        "isGeneralSpoiler": false,
+        "isMediaSpoiler": false
+      },
+      {
+        "name": "Coming of Age",
+        "isGeneralSpoiler": false,
+        "isMediaSpoiler": false
+      }
+    ],
+    "relations": {
+      "edges": [
+        {
+          "relationType": "SOURCE",
+          "node": {
+            "id": 101,
+            "title": {
+              "userPreferred": "Moonlight Express",
+              "romaji": "Gekkō Express"
+            }
+          }
+        },
+        {
+          "relationType": "SEQUEL",
+          "node": {
+            "id": 103,
+            "title": {
+              "userPreferred": "Dawn Station"
+            }
+          }
+        }
+      ]
+    }
+  }
+]

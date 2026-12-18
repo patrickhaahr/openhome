@@ -16,6 +16,7 @@ pub mod noop_push;
 pub mod nutrition;
 pub mod photos;
 pub mod puzzles;
+pub mod reading;
 pub mod route_loop;
 pub mod switchbot;
 pub mod training;

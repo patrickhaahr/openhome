@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 450">
+  <title>New Avengers, issue 29</title>
+  <defs>
+    <linearGradient id="rift" x2="0" y2="1">
+      <stop stop-color="#1f1952"/>
+      <stop offset=".6" stop-color="#7651cb"/>
+      <stop offset="1" stop-color="#f180bd"/>
+    </linearGradient>
+  </defs>
+  <rect width="300" height="450" fill="url(#rift)"/>
+  <path fill="#9184ed" d="M0 160l116 45L0 185zm0 43 99 12L0 243zm300-92-98 80 98-47zm0 77-89 27 89-2z"/>
+  <g fill="none" stroke="#cda7ff" stroke-width="2">
+    <ellipse cx="153" cy="230" rx="91" ry="129" transform="rotate(21 153 230)"/>
+    <ellipse cx="153" cy="230" rx="101" ry="145" stroke-dasharray="178 23 3 32" transform="rotate(21 153 230)"/>
+  </g>
+  <ellipse cx="153" cy="230" rx="75" ry="118" fill="#62edff" transform="rotate(21 153 230)"/>
+  <ellipse cx="153" cy="230" rx="67" ry="110" fill="#131634" transform="rotate(21 153 230)"/>
+  <path fill="#62edff" d="M105 168l9 23 25-8-21 16 18 23-25-16-18 26 11-32-37-4 36-4zm79 50 3 13 14 4-14 2-3 15-3-15-13-2 13-4zm6-74 2 6 8 2-8 2-2 7-1-7-8-2 8-2z"/>
+  <path fill="#f8a5c3" d="M0 265l57-44 13 33-34 60zm300 7-44-67-18 39 15 71zM89 348l62-102 59 102z"/>
+  <path fill="#3c3076" d="M0 300l33-52 27-9v98l30-54 21 10v80l43-85 30 79v-65l30-25 16 35v-45l45-37 25 77v143H0z"/>
+  <path fill="#131634" d="M0 197l37-28v142l28 12v37l22-73 16-10v91l18-23 15 4 15-73 16 73 18-21 19 50v-81l21-12 17 38V198l58-33v285H0z"/>
+  <path stroke="#8feaff" fill="none" stroke-width="3" d="M37 169v142l28 12v37m38-83v91m139-170v125M152 276l-41 174m41-174 40 174"/>
+  <path fill="#131634" d="M0 392h300v58H0z"/>
+  <g text-anchor="middle" font-family="sans-serif" font-weight="900" fill="#fbf8dc">
+    <text x="150" y="34" font-size="18" letter-spacing="9" fill="#8feaff">NEW</text>
+    <text transform="translate(150 83) scale(.8 1.08)" font-size="50">AVENGERS</text>
+    <text x="150" y="426" font-size="13" letter-spacing="3">TIME RUNS OUT</text>
+    <rect x="16" y="104" width="48" height="43" fill="#8feaff"/>
+    <text x="40" y="134" font-size="24" fill="#131634">29</text>
+  </g>
+</svg>

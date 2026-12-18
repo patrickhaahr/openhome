@@ -212,3 +212,103 @@ async fn watchlist_write_auth_and_transport_failures_remain_tool_errors() {
         client.cancel().await.unwrap();
     }
 }
+
+async fn confirmed(client: &crate::common::Client, tool: &'static str, args: Value) -> Value {
+    let result = call_tool(client, tool, args).await;
+    assert_eq!(result.is_error, Some(false), "{tool}: {result:?}");
+    let payload = result.structured_content.unwrap();
+    let text = &result.content[0].as_text().unwrap().text;
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        payload,
+        "{tool}"
+    );
+    payload
+}
+
+#[tokio::test]
+async fn individual_episode_watches_are_owner_scoped_and_do_not_imply_previous_episodes() {
+    let api = start_api().await;
+    let owner = api.add_member("Viewer").await;
+    let other = api.add_member("Other").await;
+    let client = api.mcp().await;
+    let viewer = json!({"owner_id": owner["id"]});
+    let status = confirmed(&client, "watchlist_sync", viewer.clone()).await;
+    assert_eq!(status, json!({"state":"disconnected","last_success":null}));
+    let added = confirmed(&client, "add_watchlist_entry",
+        json!({"owner_id":owner["id"],"kind":"series","title":"Orbit","request_id":"explicit-episode"})).await;
+    let entry = &added["entry"]["id"];
+    let mut watch = json!({"owner_id":other["id"],"entry_id":entry,"season":2,"episode":5});
+    assert_eq!(
+        call_tool(&client, "record_watchlist_episode", watch.clone())
+            .await
+            .is_error,
+        Some(true)
+    );
+    watch["owner_id"] = owner["id"].clone();
+    let recorded = confirmed(&client, "record_watchlist_episode", watch.clone()).await;
+    assert_eq!(
+        confirmed(&client, "record_watchlist_episode", watch).await,
+        recorded
+    );
+    assert_eq!(recorded["episodes"], json!([{"season":2,"episode":5}]));
+    assert_eq!(
+        confirmed(&client, "watchlist_tracking", viewer.clone()).await["items"],
+        json!([recorded])
+    );
+    let target = json!({"owner_id":owner["id"],"entry_id":entry});
+    assert_eq!(
+        confirmed(&client, "watchlist_entry", target).await["status"],
+        "watching"
+    );
+    confirmed(
+        &client,
+        "update_watchlist_entry",
+        json!({"owner_id":owner["id"],"entry_id":entry,"status":"completed"}),
+    )
+    .await;
+    assert_eq!(
+        confirmed(&client, "watchlist_tracking", viewer).await["items"],
+        json!([recorded])
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn imdb_preview_applies_once_and_manual_plans_can_receive_a_selected_match() {
+    let api = crate::common::start_api_with_tmdb().await;
+    let owner = api.add_member("Viewer").await;
+    let other = api.add_member("Other").await;
+    let client = api.mcp().await;
+    let mut request = json!({"owner_id":owner["id"],"csv":"Const,Title,Title Type\ntt1234567,Orbit,Movie\n","apply":false});
+    let preview = confirmed(&client, "import_imdb_watchlist", request.clone()).await;
+    assert_eq!(preview["rows"][0]["state"], "ready");
+    assert_eq!(preview["added"], 0);
+    request["apply"] = json!(true);
+    assert_eq!(
+        confirmed(&client, "import_imdb_watchlist", request.clone()).await["added"],
+        1
+    );
+    assert_eq!(
+        confirmed(&client, "import_imdb_watchlist", request).await["added"],
+        0
+    );
+    let planned = confirmed(
+        &client,
+        "add_watchlist_entry",
+        json!({"owner_id":other["id"],"title":"Orbit","kind":"movie","request_id":"manual-link"}),
+    )
+    .await;
+    let found = confirmed(
+        &client,
+        "search_watchlist_titles",
+        json!({"query":"Orbit","kind":"movie"}),
+    )
+    .await;
+    let linked = confirmed(&client,"link_watchlist_title",json!({"owner_id":other["id"],"entry_id":planned["entry"]["id"],"tmdb_id":found["items"][0]["tmdb_id"]})).await;
+    assert_eq!(linked["id"], planned["entry"]["id"]);
+    assert_eq!(linked["tmdb_id"], preview["rows"][0]["tmdb_id"]);
+    assert_eq!(linked["title"], "A Quiet Orbit");
+    assert_eq!(linked["status"], "planned");
+    client.cancel().await.unwrap();
+}

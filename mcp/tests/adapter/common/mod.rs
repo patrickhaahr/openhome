@@ -5,6 +5,7 @@ use openhome_api::services::noop_push;
 use openhome_api::services::nutrition::food_database::{DatasetPin, FoodDatabase};
 use openhome_api::services::nutrition::meal_photos::MealPhotos;
 use openhome_api::services::nutrition::open_food_facts::OpenFoodFacts;
+use openhome_api::services::reading::providers::Providers;
 use openhome_api::services::tmdb::TmdbService;
 use openhome_api::{AppState, auth, routes};
 use openhome_mcp::{ApiKey, MCP_PATH, OpenHomeApi, parse_api_url};
@@ -46,14 +47,28 @@ pub async fn start_api() -> TestApi {
 }
 
 pub async fn start_api_with_foods(foods: FoodDatabase) -> TestApi {
-    start_api_with(foods, None).await
+    start_api_with(foods, None, Providers::default()).await
 }
 
 pub async fn start_api_with_tmdb() -> TestApi {
-    start_api_with(food_database(true).await, Some(tmdb().await)).await
+    start_api_with(
+        food_database(true).await,
+        Some(tmdb().await),
+        Providers::default(),
+    )
+    .await
 }
 
-async fn start_api_with(foods: FoodDatabase, tmdb: Option<TmdbService>) -> TestApi {
+pub async fn start_api_with_catalog(provider: Router) -> TestApi {
+    let url = format!("http://{}", serve(provider).await);
+    start_api_with(food_database(true).await, None, Providers::fixture(&url)).await
+}
+
+async fn start_api_with(
+    foods: FoodDatabase,
+    tmdb: Option<TmdbService>,
+    reading: Providers,
+) -> TestApi {
     let labels = open_food_facts().await;
     let catalogue = binder::optcg().await;
     let db = training_log().await;
@@ -66,6 +81,7 @@ async fn start_api_with(foods: FoodDatabase, tmdb: Option<TmdbService>) -> TestA
         routes::training::router()
             .merge(routes::wishlist::router(None))
             .merge(routes::watchlist::router(tmdb))
+            .merge(routes::reading::router(reading))
             .merge(routes::cards::router(catalogue.clone()))
             .merge(routes::binder::router(catalogue))
             .merge(routes::important_dates::router())
@@ -100,6 +116,12 @@ async fn tmdb() -> TmdbService {
         .route(
             "/3/search/movie",
             axum::routing::get(|| async { axum::Json(json!({"results": [tmdb_movie()]})) }),
+        )
+        .route(
+            "/3/find/tt1234567",
+            axum::routing::get(|| async {
+                axum::Json(json!({"movie_results": [tmdb_movie()], "tv_results": []}))
+            }),
         )
         .route(
             "/3/movie/{id}",
