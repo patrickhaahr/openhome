@@ -40,6 +40,8 @@ enum Command {
         )]
         stop: Option<u32>,
     },
+    #[command(about = "Show current conditions and the hourly and daily forecast at home")]
+    Weather,
     /// Switch the lights on or off.
     Lights {
         /// The light state to switch to.
@@ -205,6 +207,7 @@ fn execute(client: &Client, cli: &Cli, key: &str) -> Result<Value> {
         Command::Health => get("/api/health"),
         Command::Departures { stop: None } => get("/api/departures"),
         Command::Departures { stop: Some(stop) } => get(&format!("/api/departures?stop={stop}")),
+        Command::Weather => get("/api/weather"),
         Command::Lights { state } => post(
             match state {
                 LightState::On => "/api/lights/on",

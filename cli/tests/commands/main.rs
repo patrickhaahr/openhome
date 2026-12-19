@@ -6,3 +6,4 @@ mod control;
 mod departures;
 mod health;
 mod hosts;
+mod weather;

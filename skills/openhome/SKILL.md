@@ -1,15 +1,16 @@
 ---
 name: openhome
-description: 'Control devices through the OpenHome CLI and manage Watchlists, movies, TV episodes, reading lists, books, comics, manga and reading progress through OpenHome MCP. Use for any natural-language OpenHome request: checking health, turning lights on or off, IR remote commands for the Edifier speaker or LG TV, opening TV apps, managing AdGuard Protection (status, enable, disable, timed pause), setting the TV Backlight (TV Sync, red, any RGB color, off), or reading the next bus departures. Examples: "turn off my lights", "make the backlight blue", "pause AdGuard for 30 minutes", "mute the speaker", "open YouTube on the TV".'
+description: 'Control devices through the OpenHome CLI and manage Watchlists, movies, TV episodes, reading lists, books, comics, manga and reading progress through OpenHome MCP. Use for any natural-language OpenHome request: checking health, turning lights on or off, IR remote commands for the Edifier speaker or LG TV, opening TV apps, managing AdGuard Protection (status, enable, disable, timed pause), setting the TV Backlight (TV Sync, red, any RGB color, off), reading the next bus departures, or checking the weather at home. Examples: "turn off my lights", "make the backlight blue", "pause AdGuard for 30 minutes", "mute the speaker", "open YouTube on the TV".'
 metadata:
   hermes:
     category: smart-home
-    tags: [openhome, lights, ir, adguard, backlight, departures, smart-home, reading, books, comics, manga, watchlist, movies, trakt]
+    tags: [openhome, lights, ir, adguard, backlight, departures, weather, smart-home, reading, books, comics, manga, watchlist, movies, trakt]
 ---
 
 # OpenHome Control
 
-Use OpenHome MCP for Watchlists and reading and the `openhome` CLI for device controls.
+Use OpenHome MCP for Watchlists and reading. Use the `openhome` CLI for device
+controls, bus departures and weather at home.
 The CLI requires terminal access. It runs noninteractively, sends
 every request to the Axum API with the configured API Key, and prints the API
 response as JSON on standard output. Diagnostics go to standard error.
@@ -127,6 +128,8 @@ openhome backlight automatic   # drop manual overrides, follow Bedtime
 # Bus departures, soonest first: the first departure is the next bus.
 openhome departures
 openhome departures --stop <stop number>   # a stop other than the household's
+
+openhome weather
 ```
 
 For `<rgb>`, pass the color the user named as bare hex (`0080ff`) or as
@@ -150,6 +153,11 @@ UTC (RFC 3339): answer in Copenhagen time, with `expected_at` as when the bus
 leaves and `expected_at` after `planned_at` meaning it is late. `available` with
 an empty `departures` list means no upcoming buses; `unavailable` carries the
 `reason`.
+
+`weather` reads current conditions and the forecast for the next 24 hours and
+seven days at home. Use Copenhagen time. If `state` is `stale`, say when the API
+fetched the forecast (`forecast.fetched_at`). If `state` is `unavailable`, report
+the `reason`. A `null` value means the measurement is missing.
 
 `<command>`, `<minutes>` and `<rgb>` come from the user request; the API decides which
 commands are valid (`openhome ir status` lists what is available).
