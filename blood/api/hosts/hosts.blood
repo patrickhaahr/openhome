@@ -102,7 +102,7 @@ priv fn record(request: Request, initial: Probe) needs { sql.Db } fails { web.Fa
     }
 }
 
-pub fn dispatch(name: str, action: Action) -> Status needs { Hosts, broadcast.Lan, sql.Db, std.sys.Process, std.sys.Clock, std.sys.Random, std.Log } fails { web.Failure } {
+pub fn dispatch(name: str, action: Action) -> Status needs { Hosts, sockets.Lan, sql.Db, std.sys.Process, std.sys.Random } fails { web.Failure } {
     let machine = Hosts.find(name)?
     let id = std.Uuid.v4() catch { _ => fail .Internal("the system has no random bytes") }
     let request = Request { id, action }

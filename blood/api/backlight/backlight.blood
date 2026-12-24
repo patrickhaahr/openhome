@@ -1,0 +1,33 @@
+namespace backlight
+
+@derive(Copy, Eq)
+pub enum Turn { Submission, Device }
+
+pub shareable service Backlight {
+    fn read() -> State
+    fn record(event: Event)
+    fn enter(turn: Turn)
+    fn leave(turn: Turn)
+    fn wake()
+    fn rest(ns: u64)
+}
+
+priv fn share(move state: State) -> std.sync.Shared<std.sync.Mutex<State>> { std.sync.Shared.new_mutex(move state) }
+priv fn hang_up(move bell: std.sync.Channel<()>) { bell.release() }
+priv fn ring(bell: std.sync.Channel<()>) { let _ = bell.try_send(()) }
+priv fn listen(bell: std.sync.Channel<()>, ns: u64) { let _ = bell.recv_timeout(ns) }
+
+pub layer Backlight.Live(move state: State): Backlight {
+    let current: std.sync.Shared<std.sync.Mutex<State>> = share(move state)
+    let submission: std.sync.Semaphore = std.sync.Semaphore.new(1)
+    let device: std.sync.Semaphore = std.sync.Semaphore.new(1)
+    let bell: std.sync.Channel<()> = std.sync.Channel.new<()>(1)
+    defer hang_up(move bell)
+
+    fn read() -> State { std.sync.Shared.with_mutex(current, { mut state => state.clone() }) }
+    fn record(event: Event) { std.sync.Shared.with_mutex(current, { mut state => state.advance(event) }) }
+    fn enter(turn: Turn) { match turn { .Submission => submission.acquire(1), .Device => device.acquire(1) } }
+    fn leave(turn: Turn) { match turn { .Submission => submission.release(1), .Device => device.release(1) } }
+    fn wake() { ring(bell) }
+    fn rest(ns: u64) { listen(bell, ns) }
+}

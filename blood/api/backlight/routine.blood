@@ -1,0 +1,76 @@
+namespace backlight
+
+priv const SECOND: u64 = 1_000_000_000
+priv const PROBE_EVERY: u64 = 2 * SECOND
+priv const LONGEST_RETRY: u64 = 30 * SECOND
+
+pub struct Rounds { priv backoff: Backoff, priv probe_at: u64 }
+
+pub struct Backoff { priv retry_at: u64, priv delay: u64 }
+
+pub fn Backoff.new() -> Backoff needs { std.sys.Clock } { Backoff { retry_at: std.sys.Clock.now(), delay: SECOND } }
+
+pub fn Backoff.is_ready(backoff: Backoff) -> bool needs { std.sys.Clock } { std.sys.Clock.now() >= backoff.retry_at }
+
+pub fn Backoff.attempted(mut backoff: Backoff, retrying: bool) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    backoff.retry_at = if retrying { now + backoff.delay } else { now }
+    backoff.delay = if retrying { std.num.min(backoff.delay * 2, LONGEST_RETRY) } else { SECOND }
+}
+
+pub fn Rounds.new() -> Rounds needs { std.sys.Clock } {
+    Rounds { backoff: Backoff.new(), probe_at: std.sys.Clock.now() + PROBE_EVERY }
+}
+
+pub fn pass(mut rounds: Rounds) -> u64 needs { Backlight, Device, sql.Db, std.sys.Clock, std.Log } {
+    if std.sys.Clock.now() >= rounds.probe_at {
+        if !Backlight.read().is_recovering() { let _ = refresh() }
+        rounds.probe_at = std.sys.Clock.now() + PROBE_EVERY
+    }
+    if rounds.backoff.is_ready() && recover() { rounds.backoff.attempted(Backlight.read().recovery is .Retrying) }
+    rounds.until_next()
+}
+
+priv fn recover() -> bool needs { Backlight, Device, sql.Db, std.sys.Clock, std.Log } {
+    let revision = retarget() catch {
+        failure => {
+            Backlight.record(.TargetNotSaved)
+            let detail = "$failure"
+            std.Log.warn("Backlight routine could not save its target", [.Str("error", detail)])
+            return true
+        }
+    }
+    dispatch(revision ?? return false) catch {
+        failure => {
+            let detail = "$failure"
+            std.Log.warn("Backlight recovery dispatch failed", [.Str("error", detail)])
+        }
+    }
+    true
+}
+
+priv fn retarget() -> Option<u64> needs { Backlight, sql.Db, std.sys.Clock } fails { web.Failure } {
+    Backlight.enter(.Submission)
+    defer Backlight.leave(.Submission)
+    let state = Backlight.read()
+    let now = calendar.Moment.now()
+    if !state.is_due(now) && !state.is_recovering() { return .None }
+    let target = state.target.policy().resolve(now)
+    let revision = aim(target)?
+    if target.selection != .Off && state.profile is .None {
+        Backlight.record(.ProfileMissing)
+        return .None
+    }
+    .Some(revision)
+}
+
+priv fn Rounds.until_next(rounds: Rounds) -> u64 needs { Backlight, std.sys.Clock } {
+    let state = Backlight.read()
+    let now = calendar.Moment.now()
+    let probe = until(rounds.probe_at)
+    if state.is_recovering() || state.is_due(now) { return std.num.min(probe, std.num.max(until(rounds.backoff.retry_at), SECOND)) }
+    let next = state.target.next_transition ?? return probe
+    std.num.min(probe, (next.unix_ms() - now.unix_ms()).to_u64() * 1_000_000)
+}
+
+priv fn until(at: u64) -> u64 needs { std.sys.Clock } { at.saturating_sub(std.sys.Clock.now()) }

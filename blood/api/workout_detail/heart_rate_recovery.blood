@@ -1,0 +1,71 @@
+namespace workout_detail
+
+priv const LOWEST_BPM: i64 = 30
+priv const HIGHEST_BPM: i64 = 250
+priv const ELIGIBILITY_LOOKBACK_S: i64 = 300
+priv const ELIGIBILITY_FRACTION_OF_HR_MAX: f64 = 0.7
+priv const MIN_SUSTAINED_S: i64 = 120
+priv const MAX_CONTINUOUS_GAP_S: i64 = 10
+priv const END_WINDOW_S: i64 = 30
+priv const MARK_TOLERANCE_S: i64 = 15
+priv const MIN_READING_SAMPLES: u64 = 3
+
+@derive(std.Json)
+priv struct HeartRateRecovery {
+    end_hr_bpm: i64
+    at_1_min: Option<RecoveryMark>
+    at_2_min: Option<RecoveryMark>
+    at_5_min: Option<RecoveryMark>
+}
+
+@derive(Copy, std.Json)
+priv struct RecoveryMark { hr_bpm: i64, drop_bpm: i64 }
+
+priv fn heart_rate_recovery(workout: training.WorkoutRow, samples: [HrSample], hr_max: Option<i64>) -> HeartRateRecovery fails { UnavailableReason } {
+    let hr_max_bpm = hr_max ?? fail .HrMaxNotConfigured
+    let end = workout.end_ts
+    if !samples.any({ sample => sample.ts < end }) { fail .NoStrapSamples }
+    let lookback_start = std.num.max(workout.start_ts, end - ELIGIBILITY_LOOKBACK_S)
+    let plausible: Vec<HrSample> = []
+    for sample in samples {
+        if sample.ts >= lookback_start && sample.bpm >= LOWEST_BPM && sample.bpm <= HIGHEST_BPM { plausible.push(sample) }
+    }
+    if sustained_s(plausible, end, hr_max_bpm.to_f64() * ELIGIBILITY_FRACTION_OF_HR_MAX) < MIN_SUSTAINED_S { fail .NotSustained }
+    let final_bpm = sorted_bpm(plausible, end - END_WINDOW_S, end)
+    if final_bpm.len() < MIN_READING_SAMPLES { fail .NoEndSamples }
+    let end_hr_bpm = final_bpm[final_bpm.len() - 1]
+    HeartRateRecovery {
+        end_hr_bpm
+        at_1_min: recovery_mark(plausible, end + 60, end_hr_bpm)
+        at_2_min: recovery_mark(plausible, end + 120, end_hr_bpm)
+        at_5_min: recovery_mark(plausible, end + 300, end_hr_bpm)
+    }
+}
+
+priv fn sorted_bpm(samples: [HrSample], from: i64, to: i64) -> Vec<i64> {
+    let bpm: Vec<i64> = []
+    for sample in samples { if sample.ts >= from && sample.ts <= to { bpm.push(sample.bpm) } }
+    bpm.sort()
+    bpm
+}
+
+priv fn recovery_mark(samples: [HrSample], at: i64, end_hr_bpm: i64) -> Option<RecoveryMark> {
+    let bpm = sorted_bpm(samples, at - MARK_TOLERANCE_S, at + MARK_TOLERANCE_S)
+    if bpm.len() < MIN_READING_SAMPLES { return .None }
+    let middle = bpm.len() / 2
+    let hr_bpm = if bpm.len() % 2 == 0 { ((bpm[middle - 1] + bpm[middle]).to_f64() / 2.0).round().to_i64() } else { bpm[middle] }
+    .Some(RecoveryMark { hr_bpm, drop_bpm: end_hr_bpm - hr_bpm })
+}
+
+priv fn sustained_s(samples: [HrSample], end: i64, threshold: f64) -> i64 {
+    let current = 0i64
+    let longest = 0i64
+    for index in 1..samples.len() {
+        if samples[index].ts > end { break }
+        let gap = samples[index].ts - samples[index - 1].ts
+        let unbroken = gap <= MAX_CONTINUOUS_GAP_S && samples[index - 1].bpm.to_f64() >= threshold
+        current = if unbroken { current + gap } else { 0 }
+        longest = std.num.max(longest, current)
+    }
+    longest
+}

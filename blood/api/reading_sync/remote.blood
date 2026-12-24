@@ -1,0 +1,91 @@
+namespace reading_sync
+
+@derive(Eq, Show)
+priv struct Shelving {
+    id: i64
+    read_id: Option<i64>
+    edition_id: Option<i64>
+    isbn_10: Option<str>
+    isbn_13: Option<str>
+}
+
+@derive(Eq, Show)
+priv enum Handle { ListEntry(i64), UserBook(Shelving) }
+
+@derive(Eq, Show)
+priv struct Remote {
+    media_id: i64
+    title: str
+    format: str
+    unit: str
+    total: Option<i64>
+    status: reading.Status
+    progress: i64
+    handle: Handle
+}
+
+priv struct Library { member: i64, entries: Vec<Remote> }
+
+priv enum Target {
+    Update(Remote)
+    Create { media_id: i64, edition: Option<i64>, unit: str }
+}
+
+priv struct Account { provider: integrations.Provider, url: str, token: str }
+
+priv bundle Internet = { http.Client, integrations.Traffic, std.sys.Clock }
+
+priv fn account_of(providers: integrations.Providers, owner: str, provider: integrations.Provider) -> Account fails { integrations.Failure } {
+    let (url, token) = providers.credentials(owner, provider)?
+    Account { provider, url, token }
+}
+
+priv fn edition_of(remote: Remote) -> Option<str> {
+    let .UserBook(book) = remote.handle else { return .None }
+    book.edition_id.map({ move id => "$id" })
+}
+
+priv fn ask(account: Account, query: str, variables: str) -> std.json.Value needs { Internet } fails { integrations.Failure } {
+    integrations.graphql(account.provider, account.url, account.token, query, variables)?
+}
+
+priv fn member_of(value: std.json.Value, key: str) -> std.json.Value { value.get(key) ?? .Null }
+
+priv fn integer(value: std.json.Value, key: str) -> Option<i64> { member_of(value, key).as_i64() }
+
+priv fn pull(account: Account) -> Library needs { Internet } fails { integrations.Failure } {
+    match account.provider {
+        .Anilist => pull_list(account)?
+        .Hardcover => pull_books(account)?
+        .Metron | .Trakt => fail .Invalid
+    }
+}
+
+priv fn current(account: Account, member: i64, remote: Remote) -> Option<Remote> needs { Internet } fails { integrations.Failure } {
+    match remote.handle {
+        .ListEntry(_) => current_listing(account, member, remote.media_id)?
+        .UserBook(book) => current_book(account, member, book.id)?
+    }
+}
+
+priv fn absent(account: Account, member: i64, media_id: i64) -> bool needs { Internet } fails { integrations.Failure } {
+    match account.provider {
+        .Anilist => is_unlisted(account, member, media_id)?
+        .Hardcover => is_unshelved(account, member, media_id)?
+        .Metron | .Trakt => fail .Invalid
+    }
+}
+
+priv fn push(account: Account, target: Target, status: reading.Status, progress: i64) needs { Internet } fails { integrations.Failure } {
+    match target {
+        .Update(remote) => match remote.handle {
+            .ListEntry(id) => save_listing(account, "id", id, remote.unit, status, progress)?
+            .UserBook(book) => update_book(account, remote, book, status, progress)?
+        }
+        .Create { media_id, edition, unit } => match account.provider {
+            .Anilist => save_listing(account, "mediaId", media_id, unit, status, progress)?
+            .Hardcover => add_book(account, media_id, edition, status)?
+            .Metron | .Trakt => fail .Invalid
+        }
+    }
+}

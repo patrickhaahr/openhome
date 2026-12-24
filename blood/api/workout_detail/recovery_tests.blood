@@ -1,0 +1,123 @@
+namespace workout_detail.routes_tests
+
+priv const RUN_DURATION_S: i64 = 1800
+
+priv fn steady(from: i64, to: i64, step: i64, bpm: i64) -> Vec<(i64, i64)> {
+    Vec.from_fn(((to - from) / step + 1).to_u64(), { index => (from + index.to_i64() * step, bpm) })
+}
+
+priv fn joined(parts: [Vec<(i64, i64)>]) -> Vec<(i64, i64)> {
+    let samples: Vec<(i64, i64)> = []
+    for part in parts { for sample in part { samples.push(sample) } }
+    samples
+}
+
+priv fn after_run_ending_with(samples: [(i64, i64)]) -> app.Reply needs { http.App, db.Noop, std.sys.Random } fails { web.Failure, sql.Error } {
+    let from_start: Vec<(i64, i64)> = []
+    for (offset, bpm) in samples { from_start.push((RUN_DURATION_S + offset, bpm)) }
+    push_run(RUN_DURATION_S, from_start)?
+    set_hr_max(.Some(200))
+    detail_of(IMPORTED, RUN_START)
+}
+
+test "the reference run reports the apps heart rate recovery" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            set_hr_max(.Some(193))
+            let body = detail_of(IMPORTED, REFERENCE_START)
+            assert body.json("hr_recovery") == app.json(r#"{
+                "end_hr_bpm":183,
+                "at_1_min":{"hr_bpm":152,"drop_bpm":31},
+                "at_2_min":{"hr_bpm":139,"drop_bpm":44},
+                "at_5_min":{"hr_bpm":134,"drop_bpm":49}
+            }"#)
+            assert body.json("unavailable") == "{}"
+
+            set_hr_max(.None)
+            let cleared = detail_of(IMPORTED, REFERENCE_START)
+            assert cleared.body.get_view("hr_recovery").get()?.is_null()
+            assert cleared.json("unavailable") == app.json(r#"{"hr_zones":"hr_max_not_configured","hr_recovery":"hr_max_not_configured"}"#)
+        }
+    }
+}
+
+test "recovery needs 120 s of continuous hard effort in the last 5 minutes" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let hard = after_run_ending_with(steady(-230, 0, 10, 140))?
+            assert hard.json("unavailable") == "{}"
+            assert hard.int("hr_recovery/end_hr_bpm") == 140
+            for samples in [
+                steady(-230, 0, 10, 139)
+                joined([steady(-230, -120, 10, 160), steady(-109, 0, 10, 160)])
+                joined([steady(-420, -182, 1, 180), steady(-181, 0, 1, 100)])
+            ] {
+                let body = after_run_ending_with(samples)?
+                assert body.json("hr_recovery") == "null"
+                assert body.json("unavailable") == app.json(r#"{"hr_recovery":"not_sustained"}"#)
+            }
+        }
+    }
+}
+
+test "end hr is the highest of at least 3 samples in the final 30 s" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let effort = steady(-230, -40, 10, 150)
+            let body = after_run_ending_with(joined([effort.clone(), [(-31, 199), (-30, 170), (-15, 175), (0, 160), (1, 190)]]))?
+            assert body.json("unavailable") == "{}"
+            assert body.json("hr_recovery") == app.json(r#"{"end_hr_bpm":175,"at_1_min":null,"at_2_min":null,"at_5_min":null}"#)
+
+            let sparse = after_run_ending_with(joined([effort.clone(), [(-30, 170), (0, 160), (1, 190)]]))?
+            assert sparse.json("hr_recovery") == "null"
+            assert sparse.json("unavailable") == app.json(r#"{"hr_recovery":"no_end_samples"}"#)
+        }
+    }
+}
+
+test "each mark is the median within 15 s or null without 3 samples" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let body = after_run_ending_with(joined([
+                steady(-230, -40, 10, 150)
+                [(-20, 180), (-10, 183), (0, 181)]
+                [(44, 100), (45, 150), (60, 154), (75, 153), (76, 90)]
+                [(110, 140), (115, 141), (125, 139), (130, 145)]
+            ]))?
+            assert body.json("unavailable") == "{}"
+            assert body.json("hr_recovery") == app.json(r#"{
+                "end_hr_bpm":183,"at_1_min":{"hr_bpm":153,"drop_bpm":30},"at_2_min":{"hr_bpm":141,"drop_bpm":42},"at_5_min":null
+            }"#)
+        }
+    }
+}
+
+test "recovery ignores samples outside 30 to 250 bpm" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let body = after_run_ending_with(joined([
+                steady(-230, -140, 10, 150)
+                [(-135, 20)]
+                steady(-130, -40, 10, 150)
+                [(-25, 180), (-20, 251), (-10, 183), (0, 181)]
+                [(55, 150), (58, 29), (60, 152), (65, 154)]
+                [(115, 30), (120, 250), (125, 140)]
+                [(295, 140), (300, 251), (305, 140)]
+            ]))?
+            assert body.json("unavailable") == "{}"
+            assert body.json("hr_recovery") == app.json(r#"{
+                "end_hr_bpm":183,"at_1_min":{"hr_bpm":152,"drop_bpm":31},"at_2_min":{"hr_bpm":140,"drop_bpm":43},"at_5_min":null
+            }"#)
+        }
+    }
+}
+
+test "the 5 minute mark reads samples until 315 s after the end" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let body = after_run_ending_with(joined([steady(-230, 0, 10, 150), [(300, 130), (310, 131), (315, 132)]]))?
+            assert body.json("hr_recovery/at_5_min") == app.json(r#"{"hr_bpm":131,"drop_bpm":19}"#)
+        }
+    }
+}

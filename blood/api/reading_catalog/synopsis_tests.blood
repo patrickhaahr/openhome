@@ -1,0 +1,32 @@
+namespace reading_catalog
+
+test "synopsis keeps the visible text of catalogue HTML" {
+    for (html, text) in [
+        ("<p>One<br/>two</p>\n <b title=\"a>b\">three</b>", "One two three")
+        ("a<script>if (1 < 2) {}</script>b<STYLE>p{}</STYLE >c<template><i>x</i></template>d", "a b c d")
+        ("before<!-- <b>gone</b> -->after", "before after")
+        ("Tom &amp; Jerry &lt;3 &eacute;&nbsp;&#233;&#x2014;&#146; &unknown; &", "Tom & Jerry <3 é é—’ &unknown; &")
+        ("1 < 2 and <3", "1 < 2 and <3")
+        ("<script>never closed", "")
+        ("", "")
+    ] {
+        assert plain_text(html) == text
+    }
+    assert plain_text("é".repeat(MAX_SYNOPSIS + 5)).char_count() == MAX_SYNOPSIS
+}
+
+test "images come only from the catalogue hosts" {
+    for (url, is_allowed) in [
+        ("https://s4.anilist.co/a.jpg", true)
+        ("https://S4.anilist.co:443/a.jpg", true)
+        ("https://s4.anilist.co:8443/a.jpg", false)
+        ("https://me:secret@s4.anilist.co/a.jpg", false)
+        ("http://s4.anilist.co/a.jpg", false)
+        ("https://s4.anilist.co.example.org/a.jpg", false)
+        ("/reading-art/orbit-1.svg", false)
+    ] {
+        assert is_allowed_image(url, false) == is_allowed
+    }
+    assert is_allowed_image("/reading-art/orbit-1.svg", true)
+    assert !is_allowed_image("/reading-art/../x.svg", true)
+}

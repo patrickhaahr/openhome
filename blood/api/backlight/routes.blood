@@ -1,0 +1,46 @@
+namespace backlight
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct InactivityUpdate { seconds: u16 }
+
+priv fn waking(status: Status) -> Status needs { Backlight } {
+    if status.command != .Pending { Backlight.wake() }
+    status.clone()
+}
+
+priv fn respond(backup: Option<str>, req: http.Request) -> Option<http.Response> needs { Backlight, Device, sql.Db, std.sys.Clock, std.sys.Fs } fails { web.Failure } {
+    let status = match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/backlight") => status()
+        (.Put, "/api/backlight/selection") => waking(command(.Select(web.body(req)?))?)
+        (.Post, "/api/backlight/automatic") => waking(command(.Automatic)?)
+        (.Patch, "/api/backlight/bedtime") => waking(command(.Edit(web.body(req)?))?)
+        (.Post, "/api/backlight/profile") => waking(save_profile(web.body(req)?, backup)?)
+        (.Post, "/api/backlight/refresh") => waking(refresh())
+        (.Get, "/api/backlight/inactivity") => return .Some(http.Response.json(200, read_inactivity()?))
+        (.Post, "/api/backlight/inactivity") => return .Some(http.Response.json(200, hold_same_tone(web.body<InactivityUpdate>(req)?.seconds)?))
+        _ => return .None
+    }
+    .Some(http.Response.json(200, status))
+}
+
+pub layer Backlight.Routes(backup: Option<str>): http.App needs { http.App, Backlight, Device, sql.Db, std.sys.Clock, std.sys.Fs, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/backlight")
+            (.Put, "/api/backlight/selection")
+            (.Post, "/api/backlight/automatic")
+            (.Patch, "/api/backlight/bedtime")
+            (.Post, "/api/backlight/profile")
+            (.Post, "/api/backlight/refresh")
+            (.Get, "/api/backlight/inactivity")
+            (.Post, "/api/backlight/inactivity")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(backup, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

@@ -1,0 +1,62 @@
+namespace reading_sync
+
+@derive(Copy)
+priv struct Match { work: i64, edition: i64 }
+
+@derive(sql.Row)
+priv struct ImportedCopy { id: str, isbn: str }
+
+priv struct Candidate { id: str, edition: i64 }
+
+priv fn editions_by_isbn(books: Vec<Remote>) -> Map<str, Option<Match>> {
+    let known: Map<str, Option<Match>> = Map.new()
+    for book in books {
+        let .UserBook(shelving) = book.handle else { continue }
+        let edition = shelving.edition_id ?? continue
+        if edition <= 0 { continue }
+        for printed in [shelving.isbn_10.clone(), shelving.isbn_13.clone()] {
+            let isbn = std.text.ascii_upper_str((printed ?? continue).replace("-", "").replace(" ", ""))
+            let found: Option<Match> = if known.contains(isbn) { .None } else { .Some(Match { work: book.media_id, edition }) }
+            known.insert(isbn, found)
+        }
+    }
+    known
+}
+
+priv fn copies_by_work(owner: str, known: Map<str, Option<Match>>) -> Map<i64, Option<Candidate>> needs { sql.Db } fails { web.Failure } {
+    let copies = db.all<ImportedCopy>(sql"SELECT id, goodreads_metadata ->> 'isbn' AS isbn FROM reading_entries
+        WHERE owner_id = $owner AND source = 'goodreads' AND goodreads_metadata ->> 'isbn' IS NOT NULL")?
+    let works: Map<i64, Option<Candidate>> = Map.new()
+    for copy in copies {
+        let .Some(.Some(found)) = known.lookup(copy.isbn) else { continue }
+        let candidate: Option<Candidate> = if works.contains(found.work) { .None } else { .Some(Candidate { id: copy.id.clone(), edition: found.edition }) }
+        works.insert(found.work, candidate)
+    }
+    works
+}
+
+priv fn bind_goodreads(owner: str, library: Library) needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let known = editions_by_isbn(library.entries)
+    if known.is_empty() { return }
+    for (work, candidate) in copies_by_work(owner, known)?.into_entries() {
+        if candidate is .Some(copy) { bind_copy(owner, "${library.member}:$work", "$work", copy)? }
+    }
+}
+
+priv fn bind_copy(owner: str, external_id: str, work: str, copy: Candidate) needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let edition = "${copy.edition}"
+    let bound = db.run(sql"UPDATE OR IGNORE reading_entries SET source='hardcover', external_id=$external_id,
+            catalog_source='hardcover', catalog_work_id=$work, catalog_edition_id=$edition, refresh_at=0
+        WHERE id=${copy.id} AND unit='page' AND (catalog_source IS NULL OR catalog_source='hardcover')
+            AND (catalog_work_id IS NULL OR catalog_work_id=$work)
+            AND (catalog_edition_id IS NULL OR catalog_edition_id=$edition)")?
+    if bound == 1 { return await_membership(copy.id)? }
+    let imported = db.scalar_opt<str>(sql"SELECT e.id FROM reading_entries e JOIN reading_entries g ON g.owner_id=e.owner_id
+        WHERE g.id=${copy.id} AND g.unit='page' AND (g.catalog_source IS NULL OR g.catalog_source='hardcover')
+        AND (g.catalog_work_id IS NULL OR g.catalog_work_id=$work)
+        AND (g.catalog_edition_id IS NULL OR g.catalog_edition_id=$edition)
+        AND e.source='hardcover' AND e.external_id=$external_id")? ?? return
+    if !reading_catalog.adopt_import(owner, copy.id, imported, "hardcover", work, .Some(edition.clone()))? { return }
+    let _ = db.run(sql"UPDATE reading_entries SET catalog_source='hardcover', catalog_work_id=$work,
+        catalog_edition_id=$edition, refresh_at=0, revision=revision+1 WHERE id=${copy.id}")?
+}

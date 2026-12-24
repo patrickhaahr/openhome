@@ -1,0 +1,94 @@
+namespace backlight.routes_tests
+
+priv fn effect(name: str, brightness: u8) -> str { app.json("{\"mode\":\"effect\",\"effect\":\"$name\",\"brightness\":$brightness}") }
+
+test "rapid effect clients cancel partial uploads and keep only the latest target" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake, std.tasks.PoolTasks } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            backlight.Bench.tune({ mut strip => { strip.hold = .OnceAfterFirstFrame } })
+            let latest_target = effect("aurora", 20)
+            scope {
+                let first = fork { elsewhere(.Put, "/api/backlight/selection", effect("party", 20)) }
+                assert backlight.Bench.entered()
+                let obsolete = fork { elsewhere(.Put, "/api/backlight/selection", effect("forest", 20)) }
+                let _ = pending(effect("forest", 20))
+                let latest = fork { elsewhere(.Put, "/api/backlight/selection", latest_target) }
+                let _ = pending(latest_target)
+                assert intended_after_restart() == .Some(latest_target.clone())
+                let refresh = fork { elsewhere(.Post, "/api/backlight/refresh", "") }
+                backlight.Bench.release()
+                assert first.join_ok().map({ move reply => reply.status }) == .Some(200)
+                assert obsolete.join_ok().map({ move reply => reply.status }) == .Some(200)
+                assert latest.join_ok().map({ move reply => reply.status }) == .Some(200)
+                assert refresh.join_ok().map({ move reply => reply.status }) == .Some(200)
+            }
+            assert read().json("acknowledged") == latest_target
+            let operations = backlight.Bench.look().exchanges.len()
+            for _ in 0..3 { let _ = read() }
+            let strip = backlight.Bench.look()
+            assert strip.exchanges.len() == operations
+            assert strip.changes().len() == 1
+            assert strip.frames[0][..5] == [0xa3, 0, 1, 9, 2]
+            assert strip.frames[1][..5] == [0xa3, 0, 1, 5, 2]
+            let activations = strip.frames.filter({ sent => sent[0] == 0x33 && sent[1] == 5 && sent[2] == 4 })
+            assert activations.len() == 1
+            assert activations[0][..5] == [0x33, 5, 4, 215, 0]
+        }
+    }
+}
+
+test "native effect is validated durable and tv sync keeps its profile" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        let target = effect("aurora", 29)
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let result = chosen(target)
+            assert result.json("intended") == target
+            assert result.json("acknowledged") == target
+            assert result.text("control_source") == "manual"
+            assert result.at("observed").get_view("effect") is .None
+            let upload = backlight.Bench.look().last()
+            assert upload[0][..5] == [0xa3, 0, 1, 5, 2]
+            assert upload[4][..2] == [0xa3, 0xff]
+            assert upload[5][..5] == [0x33, 5, 4, 215, 0]
+        }
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            assert read().json("intended") == target
+            let refused = select(r#"{"mode":"effect","effect":"other-model","brightness":29}"#).status
+            assert refused >= 400 && refused < 500
+            assert read().json("intended") == target
+            assert chosen(r#"{"mode":"tv-sync"}"#).text("acknowledged/mode") == "tv-sync"
+            let restore = backlight.Bench.look().last()
+            assert restore[1][..6] == [0x33, 5, 0, 7, 42, 19]
+            assert restore[2][..3] == [0x33, 4, 45]
+        }
+    }
+}
+
+test "inactivity hold is verified on device without changing lighting intent" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let path = "/api/backlight/inactivity"
+            let before = read()
+            assert app.send(http.TestReq.get(path)).status == 401
+            let initial = app.get(path)
+            assert initial.status == 200
+            assert initial.int("same_tone_seconds") == 120
+            let changed = app.post(path, r#"{"seconds":300}"#)
+            assert changed.status == 200
+            assert changed.json("") == app.json(r#"{"enabled":true,"mode":"same-tone","low_brightness_seconds":10,"same_tone_seconds":300}"#)
+            assert backlight.Bench.look().frames == [backlight.frame([0x33, 0xa9, 0x0a, 6, 1, 2, 10, 0, 0x2c, 1])]
+            let after = read()
+            for field in ["intended", "control_source", "bedtime", "override_expires_at"] {
+                assert after.json(field) == before.json(field)
+            }
+            assert app.post(path, r#"{"seconds":1801}"#).status == 400
+            assert backlight.Bench.look().frames.len() == 1
+            backlight.Bench.tune({ mut strip => { strip.accepts_settings = false } })
+            assert app.post(path, r#"{"seconds":420}"#).status == 503
+            backlight.Bench.tune({ mut strip => { strip.settings[19] ^= 1 } })
+            let count = backlight.Bench.look().frames.len()
+            assert app.post(path, r#"{"seconds":300}"#).status == 503
+            assert backlight.Bench.look().frames.len() == count
+        }
+    }
+}

@@ -1,0 +1,68 @@
+namespace backlight
+
+priv const WRITE: str = "00010203-0405-0607-0809-0a0b0c0d2b11"
+priv const NOTIFY: str = "00010203-0405-0607-0809-0a0b0c0d2b10"
+
+priv const MILLISECOND: u64 = 1_000_000
+priv const EXCHANGE_LIMIT: u64 = 30_000 * MILLISECOND
+priv const OPERATION_LIMIT: u64 = 18_000 * MILLISECOND
+priv const REPLY_LIMIT: u64 = 3_000 * MILLISECOND
+priv const DISCONNECT_LIMIT: u64 = 2_000 * MILLISECOND
+priv const WRITE_PAUSE_NS: i64 = 150_000_000
+
+pub layer Device.Bluetooth(address: Option<bluez.Address>): Device needs { sockets.Local, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    fn is_configured() -> bool { address.is_some() }
+    fn matches(identity: str) -> bool { address.is_some() && bluez.Address.parse(identity) == address }
+    fn exchange(writes: [[u8; 20]], queries: [Vec<u8>], is_current: () -> bool) -> Exchange fails { Unanswered } {
+        let device = address ?? fail .Unavailable
+        let fd = bluez.dial() ?? fail .Unavailable
+        provide { bluez.Wire.Socket(move fd) } { converse(device, writes, queries, is_current)? }
+    }
+}
+
+priv fn converse(address: bluez.Address, writes: [[u8; 20]], queries: [Vec<u8>], is_current: () -> bool) -> Exchange needs { bluez.Wire, std.sys.Clock } fails { Unanswered } {
+    let until = std.sys.Clock.now() + EXCHANGE_LIMIT
+    let bus = bluez.Bus.open(until) ?? fail .Unavailable
+    let device = bus.peripheral(address, until) ?? fail .Unavailable
+    let reconnected = connect(device, mut bus, until) ?? fail .Unavailable
+    let replies = operate(device, mut bus, bluez.within(OPERATION_LIMIT, until), writes, queries, is_current) catch {
+        Unanswered.Superseded => fail .Superseded
+        _ => {
+            device.disconnect(mut bus, bluez.within(DISCONNECT_LIMIT, until)) ?? ()
+            fail .Unavailable
+        }
+    }
+    Exchange { reconnected, writes_accepted: !writes.is_empty(), replies }
+}
+
+priv fn connect(device: bluez.Peripheral, mut bus: bluez.Bus, until: u64) -> bool needs { bluez.Wire } fails { bluez.Fault } {
+    device.start_discovery(mut bus, until)?
+    if !device.is_known(mut bus, until)? { let _ = device.next_sighting(mut bus, until)? }
+    if device.is_connected(mut bus, until)? { return false }
+    device.connect(mut bus, until)?
+    true
+}
+
+priv fn operate(device: bluez.Peripheral, mut bus: bluez.Bus, until: u64, writes: [[u8; 20]], queries: [Vec<u8>], is_current: () -> bool) -> Vec<[u8; 20]> needs { bluez.Wire, std.sys.Clock } fails { bluez.Fault, Unanswered } {
+    let channels = device.channels(mut bus, .None, [WRITE, NOTIFY], until)?
+    channels[1].subscribe(mut bus, until)?
+    if !is_current() { fail Unanswered.Superseded }
+    for packet in writes {
+        if !is_current() { fail Unanswered.Superseded }
+        channels[0].write(mut bus, packet, .Command, until)?
+        std.sys.Clock.sleep(std.time.Duration { ns: WRITE_PAUSE_NS })
+    }
+    let replies: Vec<[u8; 20]> = []
+    for query in queries { replies.push(ask(channels, mut bus, until, query) ?? break) }
+    if std.sys.Clock.now() >= until { fail bluez.Fault.Late }
+    replies
+}
+
+priv fn ask(channels: [bluez.Channel], mut bus: bluez.Bus, until: u64, query: [u8]) -> [u8; 20] needs { bluez.Wire, std.sys.Clock } fails { bluez.Fault } {
+    channels[0].write(mut bus, frame(query), .Command, until)?
+    let limit = bluez.within(REPLY_LIMIT, until)
+    loop {
+        let reply = packet(channels[1].next(mut bus, limit)?) ?? continue
+        if answers(reply, query) { return reply }
+    }
+}

@@ -1,0 +1,120 @@
+namespace watchlist.routes_tests
+
+test "manual plans persist and owner targeted removal cannot change another list" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, fitness.Fitness.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        let first = app.owner("Member A")
+        let second = app.owner("Member B")
+        let entries: Vec<app.Reply> = []
+        for (owner, kind, request_id) in [(first.clone(), "movie", "movie-1"), (second.clone(), "series", "series-1")] {
+            let added = app.post(ENTRIES, plan_json(Plan { owner: owner.clone(), kind: kind.clone(), title: " The Lighthouse Journey ", request_id: request_id.clone() }))
+            assert added.status == 201
+            assert added.text("entry/owner_id") == owner
+            assert added.text("entry/kind") == kind
+            assert added.text("entry/title") == "The Lighthouse Journey"
+            assert added.text("entry/status") == "planned"
+            assert std.Uuid.parse(added.text("entry/id"))?.text() == added.text("entry/id")
+            assert added.text("entry/date_added") == calendar.today().text()
+            let read = app.get(entry_path(owner, added.text("entry/id")))
+            assert read.status == 200
+            assert read.json("") == added.json("entry")
+            entries.push(read)
+        }
+        assert app.get(ENTRIES).len("") == 2
+        assert sql"SELECT COUNT(*) FROM watchlist_entries".scalar<i64>()? == 2
+        let own = entry_path(first, entries[0].text("id"))
+        let foreign = entry_path(second, entries[0].text("id"))
+        assert app.get(foreign).status == 404
+        assert app.delete(foreign).status == 404
+        assert app.delete(own).status == 204
+        assert app.get(ENTRIES).json("") == "[${entries[1].json("")}]"
+        assert app.delete(own).status == 404
+        assert app.get("/api/workouts").status == 200
+        assert app.delete("/api/household-users/$second").status == 204
+        assert app.get(ENTRIES).json("") == "[]"
+    }
+}
+
+test "missing owner requires clarification without consuming the request id" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        let first = app.owner("Member A")
+        let clarification = app.post(ENTRIES, r#"{"title":"A Quiet Orbit","kind":"movie","request_id":"clarify"}"#)
+        assert clarification.status == 409
+        assert clarification.text("code") == "watchlist_destination_required"
+        assert clarification.text("question").contains("owner")
+        assert clarification.json("choices") == app.json("""
+            [{"id":"$first","name":"Member A"}]
+            """)
+        assert clarification.text("error") == "Choose a Household User before adding a Watchlist Entry"
+        assert clarification.int("status") == 409
+        assert app.get(ENTRIES).json("") == "[]"
+        assert app.post(ENTRIES, plan_json(Plan { owner: first, kind: "movie", title: "A Quiet Orbit", request_id: "clarify" })).status == 201
+    }
+}
+
+priv fn post_on_own_connection(body: str) -> app.Reply needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks, http.Client, integrations.Traffic } fails { sql.Error } {
+    provide { sql.sqlite.Open(app.MAIN, trusted: true), web.Unrouted, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        app.post(ENTRIES, body)
+    }
+}
+
+test "retries are atomic and receipts survive entry and owner deletion" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        let first = app.owner("Member A")
+        let second = app.owner("Member B")
+        let payload = plan_json(Plan { owner: first.clone(), title: " A Quiet Orbit ", kind: "movie", request_id: "retry" })
+        let (left, right) = all { post_on_own_connection(payload)?, post_on_own_connection(payload)? }
+        assert left.status == 201 || right.status == 201
+        assert left.status == 200 || right.status == 200
+        assert left.json("entry") == right.json("entry")
+        let retry = Plan { owner: first.clone(), title: "A Quiet Orbit", kind: "movie", request_id: "retry" }
+        assert app.post(ENTRIES, plan_json(retry)).json("") == app.json("""
+            {"entry":${left.json("entry")},"replayed":true}
+            """)
+        for changed in [
+            Plan { title: "Another title", ..retry.clone() }
+            Plan { kind: "series", ..retry.clone() }
+            Plan { owner: second, ..retry.clone() }
+        ] {
+            assert app.post(ENTRIES, plan_json(changed)).status == 409
+        }
+        assert app.delete(entry_path(first, left.text("entry/id"))).status == 204
+        assert app.post(ENTRIES, plan_json(retry)).status == 409
+        let renewed = plan_json(Plan { request_id: "new-intention", ..retry.clone() })
+        assert app.post(ENTRIES, renewed).status == 201
+        assert app.delete("/api/household-users/$first").status == 204
+        assert app.post(ENTRIES, renewed).status == 409
+        assert app.get(ENTRIES).json("") == "[]"
+    }
+}
+
+test "authenticated routes reject invalid manual plans without writing" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        let member = app.owner("Member A")
+        let valid = Plan { owner: member.clone(), title: "A Quiet Orbit", kind: "movie", request_id: "validation" }
+        let payload = plan_json(valid)
+        for (method, path) in [
+            (http.Method.Get, ENTRIES)
+            (http.Method.Post, ENTRIES)
+            (http.Method.Get, "/api/household-users/missing/watchlist/entries/missing")
+            (http.Method.Delete, "/api/household-users/missing/watchlist/entries/missing")
+        ] {
+            assert app.send(http.TestReq.new(method, path).body_json(payload)).status == 401
+            assert app.send(http.TestReq.new(method, path).bearer("wrong-key").body_json(payload)).status == 401
+        }
+        for invalid in [
+            plan_json(Plan { title: " ", ..valid.clone() })
+            plan_json(Plan { title: std.text.repeat("x", 501), ..valid.clone() })
+            plan_json(Plan { title: "bad\\nname", ..valid.clone() })
+            plan_json(Plan { request_id: "", ..valid.clone() })
+            plan_json(Plan { request_id: std.text.repeat("x", 129), ..valid.clone() })
+            plan_json(Plan { kind: "episode", ..valid.clone() })
+            std.text.replace(payload, "{", r#"{"status":"completed","#)
+            std.text.replace(payload, "{", r#"{"date_added":"2020-01-01","#)
+        ] {
+            assert is_rejected(app.post(ENTRIES, invalid).status)
+        }
+        assert app.post(ENTRIES, plan_json(Plan { owner: "missing", ..valid.clone() })).status == 404
+        assert app.get(ENTRIES).json("") == "[]"
+        assert app.post(ENTRIES, payload).status == 201
+    }
+}

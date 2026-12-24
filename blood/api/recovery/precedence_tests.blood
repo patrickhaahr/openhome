@@ -1,0 +1,240 @@
+namespace recovery.routes_tests
+
+test "imported values win field by field and computed values fill nulls" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover_real()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let real = recovery_on("2026-09-14")
+            assert real.json("derived_scores/strain") == measured("3.1", "score_0_100", IMPORTED)
+            assert real.json("derived_scores/recovery") == unmeasured("score_0_100")
+            assert real.json("sleep/total") == unmeasured("min")
+
+            cover(Mirrored {
+                imported_days: [training.routes_tests.DailyMetric { day: "2026-09-20", resting_hr: .Some(52.0) }]
+                computed_days: [training.routes_tests.DailyMetric { day: "2026-09-20", resting_hr: .Some(50.0), avg_hrv: .Some(71.5), recovery: .Some(64.0), strain: .Some(0.0) }]
+            })?
+            let body = recovery_on("2026-09-20")
+            assert body.json("resting_hr") == measured("52.0", "beats/min", IMPORTED)
+            assert body.json("hrv_rmssd") == measured("71.5", "ms", COMPUTED)
+            let recovered = measured("64.0", "score_0_100", COMPUTED)
+            let strain = measured("0.0", "score_0_100", COMPUTED)
+            let rest = unmeasured("score_0_100")
+            assert body.json("derived_scores") == app.json("{\"recovery\":$recovered,\"strain\":$strain,\"rest\":$rest}")
+        }
+    }
+}
+
+test "skin temperature deviation and respiratory rate follow imported first precedence" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover(Mirrored {
+            imported_days: [
+                training.routes_tests.DailyMetric { day: "2026-09-20", skin_temp_dev_c: .Some(-0.3) }
+                training.routes_tests.DailyMetric { day: "2026-09-21", skin_temp_dev_c: .Some(0.0) }
+                training.routes_tests.DailyMetric { day: "2026-09-24", resp_rate_bpm: .Some(16.2) }
+            ]
+            computed_days: [
+                training.routes_tests.DailyMetric { day: "2026-09-20", skin_temp_dev_c: .Some(0.4), resp_rate_bpm: .Some(14.8) }
+                training.routes_tests.DailyMetric { day: "2026-09-22", skin_temp_dev_c: .Some(0.0), resp_rate_bpm: .Some(15.2) }
+                training.routes_tests.DailyMetric { day: "2026-09-23" }
+                training.routes_tests.DailyMetric { day: "2026-09-24", skin_temp_dev_c: .Some(0.2), resp_rate_bpm: .Some(14.0) }
+            ]
+        })?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            for (day, deviation, rate) in [
+                ("2026-09-20", measured("-0.3", "degC", IMPORTED), measured("14.8", "breaths/min", COMPUTED))
+                ("2026-09-21", measured("0.0", "degC", IMPORTED), unmeasured("breaths/min"))
+                ("2026-09-22", measured("0.0", "degC", COMPUTED), measured("15.2", "breaths/min", COMPUTED))
+                ("2026-09-23", unmeasured("degC"), unmeasured("breaths/min"))
+                ("2026-09-24", measured("0.2", "degC", COMPUTED), measured("16.2", "breaths/min", IMPORTED))
+            ] {
+                let body = recovery_on(day)
+                assert body.json("skin_temp_deviation") == deviation
+                assert body.json("respiratory_rate") == rate
+            }
+        }
+    }
+}
+
+test "an edited night takes the whole computed sleep block" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            for edited in [true, false] {
+                let imported_days = real_imported_days()
+                imported_days.push(training.routes_tests.DailyMetric {
+                    day: "2026-09-15", total_sleep_min: .Some(480.0), efficiency: .Some(0.91), deep_min: .Some(90.0), rem_min: .Some(100.0)
+                    light_min: .Some(250.0), disturbances: .Some(4), resting_hr: .Some(48.0), avg_hrv: .Some(95.0)
+                })
+                cover(Mirrored { imported_days, computed_days: real_computed_days(), computed_nights: [night_a(), night_b(edited)] })?
+                let body = recovery_on("2026-09-15")
+                if edited {
+                    assert body.json("sleep/total") == measured("102.25", "min", COMPUTED)
+                    assert body.json("sleep/efficiency") == measured("0.2237417943", "fraction", COMPUTED)
+                    assert body.json("sleep/deep") == measured("36.5", "min", COMPUTED)
+                    assert body.json("sleep/disturbances") == unmeasured("count")
+                } else {
+                    assert body.json("sleep/total") == measured("480.0", "min", IMPORTED)
+                    assert body.json("sleep/efficiency") == measured("0.91", "fraction", IMPORTED)
+                    assert body.json("sleep/deep") == measured("90.0", "min", IMPORTED)
+                    assert body.json("sleep/disturbances") == measured("4", "count", IMPORTED)
+                }
+                assert body.json("resting_hr") == measured("48.0", "beats/min", IMPORTED)
+                assert body.json("hrv_rmssd") == measured("95.0", "ms", IMPORTED)
+            }
+        }
+    }
+}
+
+test "a scored computed night replaces a bare imported sleep total" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let scored_night = training.routes_tests.DailyMetric {
+            day: "2026-09-20", total_sleep_min: .Some(430.0), efficiency: .Some(0.93), deep_min: .Some(80.0), rem_min: .Some(95.0)
+            light_min: .Some(240.0), disturbances: .Some(6)
+        }
+        cover(Mirrored {
+            imported_days: [
+                training.routes_tests.DailyMetric { day: "2026-09-20", total_sleep_min: .Some(455.0) }
+                training.routes_tests.DailyMetric { day: "2026-09-21", total_sleep_min: .Some(400.0) }
+                training.routes_tests.DailyMetric { day: "2026-09-22", total_sleep_min: .Some(400.0), disturbances: .Some(3) }
+            ]
+            computed_days: [
+                scored_night.clone()
+                training.routes_tests.DailyMetric { day: "2026-09-21", total_sleep_min: .Some(380.0) }
+                training.routes_tests.DailyMetric { day: "2026-09-22", total_sleep_min: .Some(380.0), efficiency: .Some(0.9) }
+                training.routes_tests.DailyMetric { day: "2026-09-23", total_sleep_min: .Some(380.0), deep_min: .Some(60.0), disturbances: .Some(3) }
+            ]
+        })?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            assert recovery_on("2026-09-21").json("sleep/total") == measured("400.0", "min", IMPORTED)
+            assert recovery_on("2026-09-22").json("sleep/disturbances") == unmeasured("count")
+            let computed_only = recovery_on("2026-09-23")
+            assert computed_only.json("sleep/deep") == measured("60.0", "min", COMPUTED)
+            assert computed_only.json("sleep/disturbances") == measured("3", "count", COMPUTED)
+            let replaced = recovery_on("2026-09-20")
+            assert replaced.json("sleep/total") == measured("430.0", "min", COMPUTED)
+            assert replaced.json("sleep/efficiency") == measured("0.93", "fraction", COMPUTED)
+
+            cover(Mirrored {
+                imported_days: [training.routes_tests.DailyMetric { day: "2026-09-20", total_sleep_min: .Some(455.0), efficiency: .Some(0.88) }]
+                computed_days: [scored_night.clone()]
+            })?
+            let scored = recovery_on("2026-09-20")
+            assert scored.json("sleep/total") == measured("455.0", "min", IMPORTED)
+            assert scored.json("sleep/efficiency") == measured("0.88", "fraction", IMPORTED)
+            assert scored.json("sleep/deep") == measured("80.0", "min", COMPUTED)
+            assert scored.json("sleep/disturbances") == measured("6", "count", COMPUTED)
+        }
+    }
+}
+
+test "rest scores the night against the need and regularity of the nights before" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let night = training.routes_tests.DailyMetric {
+            day: "2026-09-20", total_sleep_min: .Some(480.0), efficiency: .Some(1.0), deep_min: .Some(90.0), rem_min: .Some(100.0)
+        }
+        let history: Vec<training.routes_tests.SleepSession> = Vec.from_fn(7, { index =>
+            let start_ts = SEP_20 - (index.to_i64() + 1) * 86_400
+            training.routes_tests.SleepSession { start_ts, end_ts: start_ts + 8 * 3600, efficiency: .Some(1.0) }
+        })
+        cover(Mirrored { imported_days: [night.clone()], imported_nights: history })?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            assert recovery_on("2026-09-20").json("derived_scores/rest") == measured("95.83", "score_0_100", DERIVED)
+            cover(Mirrored { imported_days: [night.clone()] })?
+            assert recovery_on("2026-09-20").json("derived_scores/rest") == measured("90.83", "score_0_100", DERIVED)
+        }
+    }
+}
+
+test "recovery range matches each day without journal or sleep details" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let history: Vec<training.routes_tests.SleepSession> = Vec.from_fn(4, { ago =>
+            let start_ts = SEP_20 - ago.to_i64() * 86_400
+            training.routes_tests.SleepSession { start_ts, end_ts: start_ts + 8 * 3600, efficiency: .Some(1.0), user_edited: ago == 0 }
+        })
+        let nights: Vec<training.routes_tests.DailyMetric> = Vec.from_fn(2, { index =>
+            let date = index + 19
+            training.routes_tests.DailyMetric {
+                day: "2026-09-$date", resp_rate_bpm: .Some(14.5), skin_temp_dev_c: .Some(-0.5), steps: .Some(0), total_sleep_min: .Some(480.0)
+                efficiency: .Some(1.0), deep_min: .Some(90.0), rem_min: .Some(100.0), recovery: .Some(0.0), strain: .Some(3.1)
+            }
+        })
+        cover(Mirrored {
+            imported_days: [training.routes_tests.DailyMetric { day: "2026-09-20", steps: .Some(150), total_sleep_min: .Some(20.0), efficiency: .Some(0.5) }]
+            computed_days: nights
+            computed_nights: history
+        })?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let path = "/api/training/recovery/2026-09-18/2026-09-21"
+            let series = app.get(path)
+            assert series.status == 200
+            assert series.len("") == 4
+            for index in 0..4u64 {
+                let date = index + 18
+                let day = recovery_on("2026-09-$date")
+                assert series.json("$index") == app.json("""
+                    {
+                        "day":${day.json("day")},
+                        "skin_temp_deviation":${day.json("skin_temp_deviation")},
+                        "respiratory_rate":${day.json("respiratory_rate")},
+                        "steps":${day.json("steps")},
+                        "derived_scores":${day.json("derived_scores")}
+                    }
+                    """)
+            }
+            assert series.json("2/derived_scores/rest") == measured("95.83", "score_0_100", DERIVED)
+            assert series.json("1/derived_scores/rest") != series.json("2/derived_scores/rest")
+            assert app.send(http.TestReq.get(path)).status == 401
+            for invalid in ["2026-10-01/2026-09-20", "2026-01-01/2026-04-01", "2026-02-29/2026-03-01"] {
+                assert app.get("/api/training/recovery/$invalid").status == 400
+            }
+        }
+    }
+}
+
+test "sleep stages are ordered clamped to the session and null without segments" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover(Mirrored { imported_nights: [
+            training.routes_tests.SleepSession {
+                start_ts: 1_789_848_000, end_ts: 1_789_851_600, start_ts_adjusted: .Some(1_789_848_600)
+                stages_json: .Some(r#"[{"start":1789850000,"end":1789851000,"stage":"wake"},{"start":1789848000,"end":1789848900,"stage":"light"},{"start":1789848900,"end":1789850000,"stage":"deep"},{"start":1789851000,"end":1789853000,"stage":"rem"}]"#)
+            }
+            training.routes_tests.SleepSession {
+                start_ts: 1_789_851_700, end_ts: 1_789_852_700, stages_json: .Some(r#"{"awake":1,"light":2,"deep":3,"rem":4}"#)
+            }
+            session(1_789_852_800, 1_789_854_000)
+        ] })?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let body = recovery_on("2026-09-19")
+            assert body.json("sleep/sessions/0/stages") == app.json(r#"[
+                {"start":"2026-09-19T22:10:00+02:00","end":"2026-09-19T22:15:00+02:00","stage":"light"},
+                {"start":"2026-09-19T22:15:00+02:00","end":"2026-09-19T22:33:20+02:00","stage":"deep"},
+                {"start":"2026-09-19T22:33:20+02:00","end":"2026-09-19T22:50:00+02:00","stage":"awake"},
+                {"start":"2026-09-19T22:50:00+02:00","end":"2026-09-19T23:00:00+02:00","stage":"rem"}
+            ]"#)
+            assert body.len("sleep/sessions") == 3
+            assert body.json("sleep/sessions/1/stages") == "null"
+            assert body.json("sleep/sessions/2/stages") == "null"
+        }
+    }
+}
+
+test "richer computed sessions replace the imported night" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let unstaged = session(1_789_848_000, 1_789_878_600)
+        let staged = training.routes_tests.SleepSession {
+            stages_json: .Some(r#"[{"start":1789848000,"end":1789863000,"stage":"light"},{"start":1789863000,"end":1789878600,"stage":"deep"}]"#)
+            ..unstaged.clone()
+        }
+        cover(Mirrored { imported_nights: [unstaged.clone()], computed_nights: [staged.clone()] })?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let unstaged_import = recovery_on("2026-09-20")
+            assert unstaged_import.len("sleep/sessions") == 1
+            assert unstaged_import.text("sleep/sessions/0/source") == COMPUTED
+            assert unstaged_import.json("sleep/sessions/0/stage_min") == app.json(r#"{"awake":0.0,"light":250.0,"deep":260.0,"rem":0.0}"#)
+
+            cover(Mirrored { imported_nights: [staged.clone()], computed_nights: [staged.clone()] })?
+            let equally_staged = recovery_on("2026-09-20")
+            assert equally_staged.len("sleep/sessions") == 1
+            assert equally_staged.text("sleep/sessions/0/source") == IMPORTED
+        }
+    }
+}

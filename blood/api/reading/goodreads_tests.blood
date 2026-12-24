@@ -1,0 +1,69 @@
+namespace reading
+
+@derive(Eq, Show, sql.Row)
+priv struct Imported { title: str, status: Status, progress: i64, total: Option<i64> }
+
+@derive(sql.Row)
+priv struct Linked { progress: i64, total: i64, external_id: str, goodreads_metadata: str }
+
+priv fn add_members() needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"INSERT INTO household_users (id, name) VALUES ('a','Alex'), ('b','Robin')")?
+}
+
+priv fn counts(added: i64, skipped: i64) -> Imports { Imports { added, skipped } }
+
+test "reimport keeps local corrections and each owners library" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        add_members()?
+        let export = "\u{feff}Book Id,Title,Exclusive Shelf,Number of Pages,My Review\r\n9,\"One, Two\",read,310,\"line 1\r\nline 2\"\r\n10,Three,currently-reading,,\r\n11,Four,to-read,0,\r\n12,Five,paused,,\r\n"
+        for owner in ["a", "b"] { assert import_goodreads(owner, export)? == counts(3, 1) }
+        let _ = db.run(sql"UPDATE reading_entries SET status='reading', progress=14 WHERE owner_id='a' AND external_id='9'")?
+        assert import_goodreads("a", export)? == counts(0, 4)
+        let rows = db.all<Imported>(sql"SELECT title, status, progress, total FROM reading_entries ORDER BY owner_id, rowid")?
+        assert rows.len() == 6
+        assert rows[0] == Imported { title: "One, Two", status: .Reading, progress: 14, total: .Some(310) }
+        assert rows[1] == Imported { title: "Three", status: .Reading, progress: 0, total: .None }
+        assert rows[2] == Imported { title: "Four", status: .Planning, progress: 0, total: .None }
+        assert rows[3] == Imported { title: "One, Two", status: .Complete, progress: 310, total: .Some(310) }
+    }
+}
+
+test "malformed exports do not leave partial imports" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        add_members()?
+        for export in ["Title,Exclusive Shelf\nUnknown,read", "Book Id,Title,Exclusive Shelf\n2,First,read\n,Second,read"] {
+            assert (try import_goodreads("a", export)) is .Err(web.Failure.Validation(_))
+        }
+        assert db.scalar<i64>(sql"SELECT COUNT(*) FROM reading_entries")? == 0
+    }
+}
+
+test "metadata survives linking and sparse reimports" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        add_members()?
+        let basic = "Book Id,Title,Exclusive Shelf\n9,The Glass Harbour,to-read\n"
+        let _ = import_goodreads("a", basic)?
+        let _ = db.run(sql"UPDATE reading_entries SET source='hardcover', external_id='10:55', status='reading', progress=14, total=330 WHERE owner_id='a'")?
+        let columns = "Book Id,Title,Exclusive Shelf,Number of Pages,Author,Additional Authors,Publisher,Year Published,Original Publication Year,Average Rating,My Rating,Binding,ISBN,ISBN13,My Review"
+        let book = r#"9,The Glass Harbour,read,320,Mira Holt,"A. Bell, Sam Cole",Northern,2024,2021,4.2,3,Paperback,"=""0306406152""","=""9780000000552""",Secret"#
+        for export in ["$columns\n$book", basic] { assert import_goodreads("a", export)? == counts(0, 1) }
+        let row = db.one<Linked>(sql"SELECT progress,total,external_id,goodreads_metadata FROM reading_entries")?
+        assert (row.progress, row.total, row.external_id) == (14, 330, "10:55")
+        assert app.json(row.goodreads_metadata) == app.json(r#"{
+            "provider":"goodreads", "external_id":"9", "format":"book", "title":"The Glass Harbour",
+            "unit":"page", "authors":["Mira Holt","A. Bell","Sam Cole"],"publisher":"Northern",
+            "release_date":"2024", "score":4.2, "edition":"Paperback", "isbn":"9780000000552","pages":320
+        }"#)
+    }
+}
+
+test "ignores invalid optional fields and uses valid fallbacks" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        add_members()?
+        let _ = import_goodreads("a", "Book Id,Title,Exclusive Shelf,Year Published,Original Publication Year,Average Rating,ISBN13,ISBN\n9,Stars,read,,2009,NaN,9780000000559,0-306-40615-2")?
+        let details = std.json.Value.parse(db.scalar<str>(sql"SELECT goodreads_metadata FROM reading_entries")?)?
+        assert details.get("isbn")?.as_str() == .Some("0306406152")
+        assert details.get("release_date")?.as_str() == .Some("2009")
+        assert details.get_view("score") is .None
+    }
+}

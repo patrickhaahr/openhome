@@ -1,0 +1,118 @@
+namespace reading_sync
+
+priv const PASS_GAP_NS: u64 = 2_000_000_000
+
+pub bundle Syncing = { Internet, integrations.Secrets, sql.Db, std.sys.Random }
+
+@derive(sql.Row)
+priv struct Due { owner_id: str, generation: str }
+
+priv struct Job { owner_id: str, provider: integrations.Provider, generation: str }
+
+priv enum Outcome { Synced, Denied, Delayed(u64), Rejected, Broken(web.Failure) }
+
+pub fn sync_pass(providers: integrations.Providers, provider: integrations.Provider) -> u64 needs { Syncing, std.Log } {
+    poll(providers, provider) catch {
+        _ => std.Log.warn("Reading sync could not save its state", [.Str("provider", provider.name())])
+    }
+    PASS_GAP_NS
+}
+
+priv fn poll(providers: integrations.Providers, provider: integrations.Provider) needs { Syncing } fails { web.Failure } {
+    let due = db.opt<Due>(sql"SELECT owner_id, generation FROM reading_connections c
+        WHERE provider = $provider AND state <> 'reauthorize' AND next_at <= unixepoch()
+        AND NOT EXISTS (SELECT 1 FROM reading_provider_limits l WHERE l.provider = c.provider AND l.retry_at > unixepoch())
+        ORDER BY next_at, rowid LIMIT 1")? ?? return
+    let job = Job { owner_id: due.owner_id, provider, generation: due.generation }
+    let known = providers.with_saved(job.owner_id, [provider])
+    if !db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM reading_connections WHERE generation = ${job.generation})")? { return }
+    let outcome = attempt(known, job)
+    if std.tasks.scope_cancelled() { return }
+    db.write({ tx => provide { sql.InTx(tx) } { settle(job, known.interval(), outcome)? } })?
+    if outcome is .Broken(failure) { fail failure.clone() }
+}
+
+priv fn attempt(providers: integrations.Providers, job: Job) -> Outcome needs { Syncing } {
+    try {
+        sync(providers, job)?
+        Outcome.Synced
+    } catch {
+        integrations.Failure.Auth | integrations.Failure.Permission => .Denied
+        integrations.Failure.Retry(seconds) => .Delayed(seconds)
+        integrations.Failure.Invalid => .Rejected
+        failure => .Broken(failure)
+    }
+}
+
+priv fn settle(job: Job, interval: i64, outcome: Outcome) needs { sql.Db } fails { web.Failure } {
+    match outcome {
+        .Synced => {
+            let _ = db.run(sql"UPDATE reading_connections SET state = 'connected', failures = 0, next_at = unixepoch() + $interval,
+                last_synced_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE generation = ${job.generation}")?
+        }
+        .Denied => {
+            let _ = db.run(sql"UPDATE reading_connections SET state = 'reauthorize' WHERE generation = ${job.generation}")?
+        }
+        .Delayed(delay) => {
+            let seconds = std.num.min(delay, std.i64.MAX.to_u64()).to_i64()
+            let _ = db.run(sql"INSERT INTO reading_provider_limits(provider, retry_at) VALUES (${job.provider}, unixepoch() + $seconds)
+                ON CONFLICT(provider) DO UPDATE SET retry_at = max(retry_at, excluded.retry_at)")?
+            back_off(job)?
+        }
+        .Rejected | .Broken(_) => back_off(job)?
+    }
+}
+
+priv fn back_off(job: Job) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"UPDATE reading_connections SET state = 'retrying', failures = failures + 1,
+        next_at = unixepoch() + min(3600, 30 << min(failures, 7)) WHERE generation = ${job.generation}")?
+}
+
+priv fn sync(providers: integrations.Providers, job: Job) needs { Syncing } fails { web.Failure, integrations.Failure } {
+    let account = account_of(providers, job.owner_id, job.provider)?
+    let library = pull(account)?
+    let merged = db.write({ tx => provide { sql.InTx(tx) } { merge_library(job, library)? } })?
+    let pushes = merged ?? fail integrations.Failure.Auth
+    let is_accepted = true
+    for push in pushes {
+        if !is_wanted(push, job, account, library.member)? { continue }
+        let is_settled = integrations.gated(.ReadingDelivery, { => !claim(push, job)? || deliver(push, job, account)? })?
+        if !is_settled { is_accepted = false }
+    }
+    if !is_accepted { fail integrations.Failure.Invalid }
+}
+
+priv fn is_wanted(push: Push, job: Job, account: Account, member: i64) -> bool needs { Syncing } fails { web.Failure, integrations.Failure } {
+    match push.target {
+        .Update(remote) => {
+            let latest = current(account, member, remote)? ?? return false
+            if latest == remote { return true }
+            record_conflict(push.id, push.revision, latest, job.generation)?
+        }
+        .Create { media_id, .. } => {
+            if absent(account, member, media_id)? { return true }
+            let _ = db.run(sql"UPDATE reading_sync_points SET status = 'excluded' WHERE entry_id = ${push.id} AND status = 'pending'
+                AND EXISTS (SELECT 1 FROM reading_connections WHERE generation = ${job.generation})")?
+        }
+    }
+    false
+}
+
+priv fn claim(push: Push, job: Job) -> bool needs { sql.Db } fails { web.Failure } {
+    db.run(sql"UPDATE reading_sync_points SET sending_status = ${push.status}, sending_progress = ${push.progress}
+        WHERE entry_id = ${push.id} AND EXISTS (
+            SELECT 1 FROM reading_entries e JOIN reading_connections c ON c.owner_id = e.owner_id AND c.provider = e.source
+            WHERE e.id = reading_sync_points.entry_id AND e.revision = ${push.revision} AND c.generation = ${job.generation}
+        )")? > 0
+}
+
+priv fn deliver(pending: Push, job: Job, account: Account) -> bool needs { Syncing } fails { web.Failure, integrations.Failure } {
+    if (try push(account, pending.target, pending.status, pending.progress)) is .Err(failure) {
+        if failure != .Invalid { fail failure.clone() }
+        let .Update(remote) = pending.target else { return false }
+        record_conflict(pending.id, pending.revision, remote, job.generation)?
+        return true
+    }
+    acknowledge(pending.id, pending.status, pending.progress)?
+    true
+}

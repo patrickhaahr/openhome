@@ -1,0 +1,49 @@
+namespace bluez
+
+priv const CHAR0011: str = "/org/bluez/hci0/dev_01_02_03_04_05_06/service0010/char0011"
+
+priv const HELLO: str = "6c01000100000000010000006e00000001016f00150000002f6f72672f667265656465736b746f702f4442757300000006017300140000006f72672e667265656465736b746f702e444275730000000002017300140000006f72672e667265656465736b746f702e4442757300000000030173000500000048656c6c6f000000"
+
+priv const WRITE: str = "6c0100012800000007000000ad00000001016f003a0000002f6f72672f626c75657a2f686369302f6465765f30315f30325f30335f30345f30355f30362f73657276696365303031302f636861723030313100000000000006017300090000006f72672e626c75657a00000000000000020173001d0000006f72672e626c75657a2e47617474436861726163746572697374696331000000030173000a000000577269746556616c756500000000000008016700076179617b73767d0000000002000000e60100001800000000000000040000007479706500017300070000007265717565737400"
+
+priv const CHANGED: str = "6c040101440000002c0100006e00000001016f000f0000002f6f72672f626c75657a2f6863693000020173001f0000006f72672e667265656465736b746f702e444275732e50726f7065727469657300030173001100000050726f706572746965734368616e67656400000000000000080167000873617b73767d61730000001d0000006f72672e626c75657a2e47617474436861726163746572697374696331000000170000000500000056616c75650002617900000003000000e600010000000000"
+
+test "a hello call matches libdbus byte for byte" {
+    let hello = Message { kind: .Call, serial: 1, headers: [
+        Header { field: .Path, value: path("/org/freedesktop/DBus") }
+        Header { field: .Destination, value: text("org.freedesktop.DBus") }
+        Header { field: .Interface, value: text("org.freedesktop.DBus") }
+        Header { field: .Member, value: text("Hello") }
+    ], body: [] }
+    assert std.text.to_hex(hello.encode()) == HELLO
+    assert decode(std.text.from_hex(HELLO)?)? == hello
+}
+
+test "a characteristic write matches libdbus byte for byte" {
+    let write = Message { kind: .Call, serial: 7, headers: [
+        Header { field: .Path, value: path(CHAR0011) }
+        Header { field: .Destination, value: text("org.bluez") }
+        Header { field: .Interface, value: text("org.bluez.GattCharacteristic1") }
+        Header { field: .Member, value: text("WriteValue") }
+    ], body: [bytes([0xe6, 1]), options([("type", text("request"))])] }
+    assert std.text.to_hex(write.encode()) == WRITE
+    assert decode(std.text.from_hex(WRITE)?)? == write
+}
+
+test "a changed value signal from libdbus decodes to its bytes" {
+    let changed = decode(std.text.from_hex(CHANGED)?)?
+    assert changed.kind == .Signal
+    assert changed.serial == 300
+    assert changed.text(.Path) == "/org/bluez/hci0"
+    assert changed.text(.Member) == "PropertiesChanged"
+    assert changed.body[1].get("Value").get()?.as_bytes() == .Some([0xe6, 0, 1])
+    assert std.text.to_hex(changed.encode()) == CHANGED
+}
+
+test "a frame size needs the fixed header and refuses other byte orders" {
+    let hello = std.text.from_hex(HELLO)?
+    assert frame_size(hello[..15])? == .None
+    assert frame_size(hello[..16])? == .Some(hello.len())
+    hello[0] = 'B'
+    assert (try frame_size(hello)).is_err()
+}

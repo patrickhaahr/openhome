@@ -4,7 +4,7 @@ namespace integrations
 pub enum Gate { Management, Refresh, ReadingDelivery, TraktDelivery, Metron }
 
 @derive(Copy, Eq, Hash)
-pub enum Pace { Anilist, Hardcover, TraktRead, TraktWrite }
+pub enum Pace { Anilist, Hardcover, Tmdb, TraktRead, TraktWrite }
 
 pub shareable service Traffic {
     fn enter(gate: Gate)
@@ -30,6 +30,7 @@ priv fn gap_ms(pace: Pace) -> u64 {
     match pace {
         .Anilist => 2100
         .Hardcover => 1100
+        .Tmdb => 40
         .TraktRead => 320
         .TraktWrite => 1050
     }

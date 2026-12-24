@@ -10,7 +10,7 @@ priv fn call(path: str, key: str, status: u16) -> app.Reply needs { http.App } {
     reply
 }
 
-priv fn elapse(seconds: u64) needs { hosts.Hosts, broadcast.Lan, std.sys.Process, std.sys.Clock, std.Log } {
+priv fn elapse(seconds: u64) needs { hosts.Hosts, std.sys.Process, std.sys.Clock, std.Log } {
     for _ in 0..seconds / PROBE_SECONDS {
         std.sys.Clock.sleep(std.time.seconds(PROBE_SECONDS.to_i64()))
         assert hosts.observe() == PROBE_SECONDS * 1_000_000_000

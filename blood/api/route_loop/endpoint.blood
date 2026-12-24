@@ -1,0 +1,17 @@
+namespace route_loop
+
+@derive(Eq, Show)
+pub struct InvalidEndpoint { pub message: str }
+
+pub struct Endpoint { priv url: str }
+
+pub fn Endpoint.parse(base: Option<str>) -> Option<Endpoint> fails { InvalidEndpoint } {
+    let base = web.trim(base ?? "")
+    if base == "" { return .None }
+    let url = std.url.parse(base) ?? fail InvalidEndpoint { message: "Invalid OPENROUTESERVICE_URL" }
+    let is_plain = (url.scheme == "http" || url.scheme == "https") && url.userinfo == "" && url.query.is_none() && url.fragment.is_none()
+    if !is_plain { fail InvalidEndpoint { message: "Invalid OPENROUTESERVICE_URL" } }
+    let path = url.path.clone()
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    .Some(Endpoint { url: "${url.origin()}$path/v2/directions/foot-walking/geojson" })
+}

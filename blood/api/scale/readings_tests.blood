@@ -1,0 +1,130 @@
+namespace scale
+
+priv const RANGE: GramRange = GramRange { min: 80_000, max: 90_000 }
+
+@derive(Eq, sql.Row)
+priv struct Weighed { date: str, weight_kg: f64, measured_at: Option<i64>, sample: Option<Vec<u8>> }
+
+priv fn moment(text: str) -> calendar.Moment fails { NotFound } { calendar.Moment.parse(text).get()? }
+
+priv fn imported(samples: [[u8; 22]], range: GramRange = RANGE) -> i64 needs { sql.Db } fails { web.Failure, NotFound } {
+    import(samples, range, moment("2026-07-12T12:00:00Z")?)?
+}
+
+priv fn sample(time: str, grams: u32) -> [u8; 22] fails { NotFound } {
+    let data: [u8; 22] = [0x35; 22]
+    let head = frame(moment(time)?.unix().to_u32(), [(grams / 50).to_u16()])
+    for index in 0u64..6 { data[index] = head[index] }
+    data
+}
+
+priv fn bytes(sample: [u8; 22]) -> Vec<u8> { std.slice.to_vec(sample) }
+
+priv fn joined(samples: [[u8; 22]]) -> Vec<u8> {
+    let all: Vec<u8> = []
+    for sample in samples { for byte in sample { all.push(byte) } }
+    all
+}
+
+priv fn weighed() -> Vec<Weighed> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT date, CAST(weight_kg AS REAL) AS weight_kg, bf700_measured_at AS measured_at, bf700_sample AS sample FROM body_weight ORDER BY date")?
+}
+
+priv fn backups() -> Vec<Vec<u8>> needs { sql.Db } fails { web.Failure } { db.column(sql"SELECT payload FROM bf700_transfers")? }
+
+test "local midnight splits samples and accepts timestamp flag" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let first = sample("2026-07-10T21:59:59Z", 80_000)?
+        first[0] |= 0x80
+        let second = sample("2026-07-10T22:00:00Z", 90_000)?
+        assert imported([second, first, second])? == 2
+        assert imported([second, first, second])? == 0
+        let midnight = moment("2026-07-10T22:00:00Z")?.unix()
+        assert weighed()? == [
+            Weighed { date: "2026-07-10", weight_kg: 80.0, measured_at: .Some(midnight - 1), sample: .Some(bytes(first)) }
+            Weighed { date: "2026-07-11", weight_kg: 90.0, measured_at: .Some(midnight), sample: .Some(bytes(second)) }
+        ]
+    }
+}
+
+test "newer scale sample replaces only the same days scale reading" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let _ = db.run(sql"INSERT INTO body_weight (date, weight_kg) VALUES ('2026-07-10', 84.5)")?
+        let manual_day = sample("2026-07-10T15:00:00Z", 82_000)?
+        let early = sample("2026-07-11T04:30:00Z", 83_000)?
+        let late = sample("2026-07-11T15:10:00Z", 83_250)?
+        assert imported([early])? == 1
+        assert imported([late, early, manual_day])? == 1
+        assert imported([early])? == 0
+        assert weighed()? == [
+            Weighed { date: "2026-07-10", weight_kg: 84.5, measured_at: .None, sample: .None }
+            Weighed { date: "2026-07-11", weight_kg: 83.25, measured_at: .Some(moment("2026-07-11T15:10:00Z")?.unix()), sample: .Some(bytes(late)) }
+        ]
+    }
+}
+
+test "rejects invalid weights and bad timestamps without discarding a valid reading" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let accepted = sample("2026-07-12T12:00:00Z", 81_150)?
+        assert imported([
+            sample("1999-12-31T23:59:59Z", 88_000)?
+            sample("2026-07-10T13:00:00Z", 0)?
+            sample("2026-07-11T13:00:00Z", 180_050)?
+            accepted
+            sample("2026-07-12T12:00:01Z", 85_000)?
+        ])? == 1
+        let stored = weighed()?
+        assert stored.len() == 1
+        assert stored[0].sample == .Some(bytes(accepted))
+    }
+}
+
+test "backup includes skipped samples and rolls back with failed import" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let readings: Vec<[u8; 22]> = [sample("2026-07-10T12:00:00Z", 85_000)?, sample("2026-07-11T12:00:00Z", 0)?]
+        let _ = db.run(sql"CREATE TRIGGER reject_sample BEFORE INSERT ON body_weight BEGIN SELECT RAISE(FAIL,'locked'); END")?
+        assert (try import(readings, RANGE, moment("2026-07-12T12:00:00Z")?)) is .Err(web.Failure.Database(_))
+        assert backups()?.is_empty()
+        let _ = db.run(sql"DROP TRIGGER reject_sample")?
+        assert imported(readings)? == 1
+        assert imported(readings)? == 0
+        assert backups()? == [joined(readings)]
+    }
+}
+
+test "a silently ignored daily insert cannot authorize clearance" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let _ = db.run(sql"CREATE TRIGGER skip_sample BEFORE INSERT ON body_weight BEGIN SELECT RAISE(IGNORE); END")?
+        let reading = sample("2026-07-10T12:00:00Z", 85_000)?
+        assert (try import([reading], RANGE, moment("2026-07-12T12:00:00Z")?)) is .Err(web.Failure.Internal(_))
+    }
+}
+
+test "scale sync accepts large weight changes and stores all metrics" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let reading = frame(moment("2026-07-10T12:00:00Z")?.unix().to_u32(), [1000, 512, 220, 570, 410, 56, 1410, 2240, 201])
+        let second = sample("2026-07-11T12:00:00Z", 121_000)?
+        assert imported([reading, second], GramRange { min: 50_000, max: 121_000 })? == 2
+        assert app.json(db.scalar<str>(sql"SELECT bf700_composition FROM body_weight ORDER BY date LIMIT 1")?) == app.json("""
+            {"measured_at":"2026-07-10T12:00:00Z","impedance_ohm":512,"body_fat_pct":22.0,
+             "body_water_pct":57.0,"muscle_pct":41.0,"bone_mass_kg":2.8,
+             "bmr_kcal_per_day":1410,"amr_kcal_per_day":2240,"bmi":20.1,
+             "body_fat_kg":11.0,"body_water_kg":28.5,"muscle_kg":20.5}
+            """)
+    }
+}
+
+test "profile range includes endpoints and archives the nearest outliers" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let scale = Scale.parse(r#"["00:00:00:00:00:01","0011223344556677",60000,80000]"#, false).get()?
+        let samples: Vec<[u8; 22]> = [
+            sample("2026-07-08T12:00:00Z", 59_950)?
+            sample("2026-07-09T12:00:00Z", 60_000)?
+            sample("2026-07-10T12:00:00Z", 80_000)?
+            sample("2026-07-11T12:00:00Z", 80_050)?
+        ]
+        assert imported(samples, scale.range)? == 2
+        assert weighed()?.map({ row => row.weight_kg }) == [60.0, 80.0]
+        assert backups()? == [joined(samples)]
+    }
+}

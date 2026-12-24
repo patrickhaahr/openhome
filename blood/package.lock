@@ -38,6 +38,15 @@ Lock {
       caps: [.Env, .Fs]
     }
     LockedDep {
+      name: "csv"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+      hash: "blake3:55d4510318efeb8abf7ea1fba95a827e9fa093de31e53256f9345c092cb3a2d8"
+      path: "pkg/csv"
+    }
+    LockedDep {
       name: "http"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

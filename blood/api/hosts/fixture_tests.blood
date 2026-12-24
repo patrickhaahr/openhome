@@ -32,7 +32,7 @@ pub layer Remote.Ssh: std.sys.Process needs { Remote, std.sys.Process } {
     ..
 }
 
-pub layer Remote.Lan: broadcast.Lan needs { Remote } {
+pub layer Remote.Lan: sockets.Lan needs { Remote } {
     fn send(_address: std.sys.SocketAddr, payload: [u8]) -> u64 fails { std.sys.IoError } {
         if Remote.boot() == REFUSES_COMMANDS { 0 } else { payload.len() }
     }

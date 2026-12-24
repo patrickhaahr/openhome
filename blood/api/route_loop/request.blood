@@ -1,0 +1,53 @@
+namespace route_loop
+
+@derive(Copy, Eq, Show, Hash, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Activity { Walking, Running }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(tag: "kind", rename_all: "kebab-case")
+pub enum Target {
+    Distance { meters: u32 }
+    Steps { steps: u32, meters: u32 }
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "kebab-case")
+priv enum TargetBody {
+    Distance { meters: f64 }
+    Steps { steps: f64 }
+}
+
+@derive(std.Json)
+priv struct RequestBody { activity: str, target: TargetBody, step_length_cm: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct LoopRequest { pub activity: Activity, pub target: Target, pub step_length_cm: u32 }
+
+pub fn Target.meters(target: Target) -> u32 {
+    match target { .Distance { meters } | .Steps { meters, .. } => meters }
+}
+
+priv fn whole(value: f64, least: u32, most: u32, problem: str) -> u32 fails { web.Failure } {
+    if value >= least.to_f64() && value <= most.to_f64() && std.f64.fract(value) == 0.0 { value.to_u32() } else { fail .Validation(problem.clone()) }
+}
+
+priv fn loop_request(body: RequestBody) -> LoopRequest fails { web.Failure } {
+    let activity: Activity = match body.activity {
+        "walking" => .Walking
+        "running" => .Running
+        _ => fail .Validation("Unsupported activity; choose walking or running")
+    }
+    let step_length_cm = whole(body.step_length_cm, 40, 150, "Step length must be a whole number of centimetres between 40 and 150")?
+    let target: Target = match body.target {
+        .Distance { meters } => .Distance { meters: whole(meters, 1000, 25_000, "Target distance must be between 1 km and 25 km, in whole metres")? }
+        .Steps { steps } => {
+            let problem = "Step target must be a whole number of steps covering between 1 km and 25 km"
+            let steps = whole(steps, 1, 100_000, problem)?
+            let meters = (steps * step_length_cm + 50) / 100
+            if meters < 1000 || meters > 25_000 { fail .Validation(problem) }
+            .Steps { steps, meters }
+        }
+    }
+    LoopRequest { activity, target, step_length_cm }
+}

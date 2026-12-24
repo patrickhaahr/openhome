@@ -1,0 +1,157 @@
+namespace backlight
+
+pub enum Request {
+    Select(Selection)
+    Automatic
+    Edit(BedtimeUpdate)
+}
+
+@derive(std.Json)
+@std.Json(tag: "source", rename_all: "kebab-case")
+pub enum ProfileSource { Capture, Backup }
+
+@derive(sql.Row)
+priv struct Row {
+    tv_sync_profile: Option<str>
+    bedtime: str
+    manual_override: Option<str>
+}
+
+@derive(std.Json)
+priv struct BackupFile { schema_version: u8, bluetooth_address: str, responses: Map<str, Option<str>> }
+
+priv fn light_queries() -> Vec<Vec<u8>> { [[0xaa, 1], [0xaa, 4], [0xaa, 5, 1]] }
+
+pub fn restore() -> State needs { sql.Db, std.sys.Clock, Device } fails { web.Failure } {
+    let row: Row = db.one(sql"SELECT tv_sync_profile, bedtime, manual_override FROM backlight WHERE id = 1")?
+    let profile: Option<Profile> = if row.tv_sync_profile is .Some(text) { Profile.parse(text) } else { .None }
+    let bedtime: Bedtime = std.json.decode(row.bedtime) catch { bad => fail .Internal("The saved bedtime is invalid: ${bad.format()}") }
+    let control: Control = match row.manual_override {
+        .None => .Automatic
+        .Some(text) => .Manual(std.json.decode<Override>(text) catch { bad => fail .Internal("The saved override is invalid: ${bad.format()}") })
+    }
+    let target = Policy { bedtime, control }.resolve(calendar.Moment.now())
+    save(target)?
+    State.new(target, profile, Device.is_configured())
+}
+
+priv fn save(target: Target) needs { sql.Db } fails { web.Failure } {
+    let manual: Option<str> = match target.control { .Automatic => .None, .Manual(manual) => .Some(std.json.encode(manual)) }
+    let _ = db.run(sql"UPDATE backlight SET intended = ${std.json.encode(target.selection)}, bedtime = ${std.json.encode(target.bedtime)}, manual_override = $manual WHERE id = 1")?
+}
+
+pub fn status() -> Status needs { Backlight, std.sys.Clock } { Backlight.read().status(calendar.Moment.now()) }
+
+pub fn command(request: Request) -> Status needs { Backlight, Device, sql.Db, std.sys.Clock } fails { web.Failure } {
+    if request is .Edit(update) && update.is_empty() { return status() }
+    let revision = accept(request)?
+    dispatch(revision)?
+    status()
+}
+
+priv fn accept(request: Request) -> u64 needs { Backlight, Device, sql.Db, std.sys.Clock } fails { web.Failure } {
+    Backlight.enter(.Submission)
+    defer Backlight.leave(.Submission)
+    let policy = Backlight.read().target.policy()
+    let now = calendar.Moment.now()
+    let target = match request {
+        .Select(selection) => policy.select(selection, now)
+        .Automatic => policy.automatic(now)
+        .Edit(update) => policy.edit(update, now)?
+    }
+    if Backlight.read().profile is .None && (try capture()).is_err() && target.selection != .Off { fail profile_needed() }
+    aim(target)?
+}
+
+priv fn aim(target: Target) -> u64 needs { Backlight, sql.Db } fails { web.Failure } {
+    save(target)?
+    Backlight.record(.Targeted(target.clone()))
+    Backlight.read().revision
+}
+
+priv fn profile_needed() -> web.Failure { .Conflict("Save a valid TV Sync profile first") }
+
+priv fn is_current(revision: u64) -> bool needs { Backlight, std.sys.Clock } {
+    let state = Backlight.read()
+    state.revision == revision && !state.is_due(calendar.Moment.now())
+}
+
+priv fn dispatch(revision: u64) needs { Backlight, Device, std.sys.Clock } fails { web.Failure } {
+    Backlight.enter(.Device)
+    defer Backlight.leave(.Device)
+    let state = Backlight.read()
+    if !is_current(revision) { return }
+    let selection = state.target.selection
+    let writes = selection.writes(state.profile) ?? fail profile_needed()
+    match try Device.exchange(writes, light_queries(), { () -> bool => is_current(revision) }) {
+        .Ok(exchange) => {
+            observe(exchange)
+            Backlight.record(.Dispatched { selection, revision, accepted: exchange.writes_accepted })
+        }
+        .Err(.Superseded) => ()
+        .Err(.Unavailable) => Backlight.record(.NotDispatched { revision })
+    }
+}
+
+priv fn observe(exchange: Exchange) needs { Backlight, std.sys.Clock } {
+    Backlight.record(.Read { observation: observation(exchange.replies, calendar.Moment.now()), reconnected: exchange.reconnected })
+}
+
+pub fn refresh() -> Status needs { Backlight, Device, std.sys.Clock } {
+    Backlight.enter(.Device)
+    defer Backlight.leave(.Device)
+    match try Device.exchange([], light_queries(), { () -> bool => true }) {
+        .Ok(exchange) => observe(exchange)
+        .Err(_) => Backlight.record(.NotRead)
+    }
+    status()
+}
+
+priv fn capture() needs { Backlight, Device, sql.Db, std.sys.Clock } fails { web.Failure } {
+    Backlight.enter(.Device)
+    defer Backlight.leave(.Device)
+    let exchange = Device.exchange([], light_queries(), { () -> bool => true }) catch { _ => fail .ServiceUnavailable("Backlight could not be reached") }
+    observe(exchange)
+    keep(Profile.capture(exchange.replies) ?? fail .Conflict("TV Sync must be active to capture its profile"))?
+}
+
+priv fn keep(profile: Profile) needs { Backlight, sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"UPDATE backlight SET tv_sync_profile = ${profile.stored()} WHERE id = 1")?
+    Backlight.record(.ProfileSaved(profile))
+}
+
+pub fn save_profile(source: ProfileSource, backup: Option<str>) -> Status needs { Backlight, Device, sql.Db, std.sys.Clock, std.sys.Fs } fails { web.Failure } {
+    match source {
+        .Capture => capture()?
+        .Backup => {
+            Backlight.enter(.Device)
+            defer Backlight.leave(.Device)
+            keep(read_backup(backup)?)?
+        }
+    }
+    status()
+}
+
+priv fn read_backup(backup: Option<str>) -> Profile needs { Device, std.sys.Fs } fails { web.Failure } {
+    let path = backup.clone() ?? fail .Conflict("No private backup is configured")
+    let bytes = std.sys.Fs.read(path) ?? fail .Conflict("Private backup could not be read")
+    let file: BackupFile = std.json.decode_bytes(bytes) ?? fail .Validation("Private backup is invalid")
+    if !Device.matches(file.bluetooth_address) { fail .Validation("Private backup belongs to a different controller") }
+    file.profile() ?? fail .Validation("Private backup does not contain a valid TV Sync profile")
+}
+
+priv fn BackupFile.profile(file: BackupFile) -> Option<Profile> {
+    if file.schema_version != 1 { return .None }
+    Profile.capture([file.response("video_mode") ?? return .None, file.response("brightness") ?? return .None])
+}
+
+priv fn BackupFile.response(file: BackupFile, name: str) -> Option<[u8; 20]> {
+    let hex = (file.responses.lookup(name) ?? return .None) ?? return .None
+    let bytes: Vec<u8> = []
+    for part in std.text.split_whitespace(hex) {
+        let value = std.num.parse_u64_radix(part, 16) ?? return .None
+        if value > 255 { return .None }
+        bytes.push(value.to_u8())
+    }
+    packet(bytes)
+}

@@ -1,0 +1,150 @@
+namespace backlight
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Setup { Incomplete, Ready }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Reachability { Unconfigured, Unknown, Reachable, Unreachable }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Command { Pending, Acknowledged, Failed }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Recovery { Pending, Retrying, Recovered, ProfileRequired }
+
+pub struct State {
+    pub target: Target
+    pub revision: u64
+    pub profile: Option<Profile>
+    pub reachability: Reachability
+    pub acknowledged: Option<Selection>
+    pub observed: Option<Observation>
+    pub command: Command
+    pub recovery: Recovery
+}
+
+pub enum Event {
+    Targeted(Target)
+    TargetNotSaved
+    Read { observation: Option<Observation>, reconnected: bool }
+    NotRead
+    Dispatched { selection: Selection, revision: u64, accepted: bool }
+    NotDispatched { revision: u64 }
+    ProfileMissing
+    ProfileSaved(Profile)
+}
+
+@derive(std.Json)
+pub struct Status {
+    effects: Vec<EffectInfo>
+    setup: Setup
+    reachability: Reachability
+    intended: Selection
+    acknowledged: Option<Selection>
+    observed: Option<Observation>
+    stale: bool
+    command: Command
+    recovery: Recovery
+    bedtime: Bedtime
+    control_source: ControlSource
+    override_expires_at: Option<calendar.Moment>
+    next_transition: Option<calendar.Moment>
+}
+
+pub fn State.new(target: Target, profile: Option<Profile>, configured: bool) -> State {
+    State {
+        target: target.clone()
+        revision: 1
+        profile
+        reachability: if configured { .Unknown } else { .Unconfigured }
+        acknowledged: .None
+        observed: .None
+        command: .Pending
+        recovery: .Pending
+    }
+}
+
+priv fn State.unreached(mut state: State) {
+    if state.reachability != .Unconfigured { state.reachability = .Unreachable }
+}
+
+pub fn State.advance(mut state: State, event: Event) {
+    match event {
+        .Targeted(target) => {
+            state.target = target.clone()
+            state.revision += 1
+            state.command = .Pending
+            state.recovery = .Pending
+        }
+        .TargetNotSaved => {
+            state.command = .Failed
+            state.recovery = .Retrying
+        }
+        .Read { observation: .Some(observation), reconnected } => {
+            state.observed = .Some(observation)
+            state.reachability = .Reachable
+            if reconnected { state.recovery = .Pending }
+        }
+        .Read { .. } => {
+            state.reachability = .Unreachable
+            state.recovery = .Retrying
+        }
+        .NotRead => {
+            state.unreached()
+            state.recovery = .Retrying
+        }
+        .Dispatched { selection, revision, accepted } => {
+            if accepted { state.acknowledged = .Some(selection) }
+            if state.revision == revision {
+                state.command = if accepted { .Acknowledged } else { .Failed }
+                state.recovery = if accepted && state.reachability == .Reachable { .Recovered } else { .Retrying }
+            }
+        }
+        .NotDispatched { revision } => {
+            state.unreached()
+            if state.revision == revision {
+                state.command = .Failed
+                state.recovery = .Retrying
+            }
+        }
+        .ProfileMissing => {
+            state.command = .Failed
+            state.recovery = .ProfileRequired
+        }
+        .ProfileSaved(profile) => {
+            state.profile = .Some(profile)
+            if state.recovery == .ProfileRequired { state.recovery = .Pending }
+        }
+    }
+}
+
+pub fn State.is_recovering(state: State) -> bool { state.recovery is .Pending | .Retrying }
+
+pub fn State.is_due(state: State, now: calendar.Moment) -> bool { state.target.next_transition is .Some(next) && now >= next }
+
+priv fn State.is_stale(state: State, now: calendar.Moment) -> bool {
+    let .Some(seen) = state.observed else { return true }
+    state.reachability != .Reachable || now > seen.observed_at.plus(30)
+}
+
+pub fn State.status(state: State, now: calendar.Moment) -> Status {
+    Status {
+        effects: catalog()
+        setup: if state.profile is .Some(_) { .Ready } else { .Incomplete }
+        reachability: state.reachability
+        intended: state.target.selection
+        acknowledged: state.acknowledged
+        observed: state.observed
+        stale: state.is_stale(now)
+        command: state.command
+        recovery: state.recovery
+        bedtime: state.target.bedtime.clone()
+        control_source: state.target.control.source()
+        override_expires_at: state.target.control.expires_at()
+        next_transition: state.target.next_transition
+    }
+}

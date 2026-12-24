@@ -1,0 +1,37 @@
+namespace recovery
+
+priv fn night_count(text: str) -> i64 fails { web.Failure } {
+    let count = std.num.parse_u64(text) ?? 0
+    if count < 1 || count > 14 { fail .Validation("Sleep Night count must be from 1 through 14") }
+    count.to_i64()
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { db.Noop, std.sys.Clock } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/training/days/{day}/recovery") => .Some(http.Response.json(200, recovery_day(training.parse_day(web.param(req, 0)?)?)?))
+        (.Get, "/api/training/recovery/{from_day}/{to_day}") => {
+            let (from, to) = training.parse_range("Recovery", web.param(req, 0)?, web.param(req, 1)?)?
+            .Some(http.Response.json(200, recovery_range(from, to)?))
+        }
+        (.Get, "/api/training/sleep/recent/{count}") => .Some(http.Response.json(200, recent_sleep_nights(night_count(web.param(req, 0)?)?)?))
+        _ => .None
+    }
+}
+
+pub service Recovery {}
+
+pub layer Recovery.Routes: http.App needs { http.App, db.Noop, std.sys.Clock, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/training/days/{day}/recovery")
+            (.Get, "/api/training/recovery/{from_day}/{to_day}")
+            (.Get, "/api/training/sleep/recent/{count}")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

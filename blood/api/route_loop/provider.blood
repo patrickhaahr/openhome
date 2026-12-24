@@ -1,0 +1,98 @@
+namespace route_loop
+
+priv const PROVIDER_TIMEOUT_MS: u64 = 10_000
+priv const MAX_POINTS: u64 = 20_000
+priv const SUMMARY_AGREEMENT_PERCENT: f64 = 10.0
+priv const UNREACHABLE_POINT: u32 = 2009
+priv const UNROUTABLE_ORIGIN: u32 = 2010
+
+priv struct Trip { coordinates: Vec<Point>, distance: f64 }
+
+@derive(Copy, Eq, Show)
+priv enum Refusal {
+    NoRoute { is_origin_unroutable: bool }
+    Unavailable
+}
+
+@derive(std.Json)
+priv struct TripRequest {
+    coordinates: Vec<Point>
+    preference: str
+    instructions: bool
+    elevation: bool
+    options: TripOptions
+}
+
+@derive(std.Json)
+priv struct TripOptions { round_trip: RoundTrip, avoid_features: Vec<str> }
+
+@derive(std.Json)
+priv struct RoundTrip { length: u32, points: u32, seed: u32 }
+
+@derive(std.Json)
+priv struct ProviderRefusal { error: ProviderError }
+
+@derive(std.Json)
+priv struct ProviderError { code: u32 }
+
+@derive(std.Json)
+priv struct ProviderTrip { features: Vec<ProviderFeature> }
+
+@derive(std.Json)
+priv struct ProviderFeature { geometry: LineString, properties: ProviderProperties }
+
+@derive(std.Json)
+priv struct ProviderProperties { summary: ProviderSummary }
+
+@derive(std.Json)
+priv struct ProviderSummary { distance: f64 }
+
+priv fn is_on_earth(point: Point) -> bool { std.f64.abs(point.longitude) <= 180.0 && std.f64.abs(point.latitude) <= 90.0 }
+
+priv fn measured_trip(provided: ProviderTrip) -> Option<Trip> {
+    if provided.features.len() != 1 { return .None }
+    let feature = provided.features[0].clone()
+    let coordinates = feature.geometry.coordinates
+    if feature.geometry.kind != "LineString" || coordinates.len() < 2 || coordinates.len() > MAX_POINTS { return .None }
+    if !coordinates.all({ point => is_on_earth(point) }) { return .None }
+    let distance = length_of(coordinates)
+    let disagreement = std.f64.abs(feature.properties.summary.distance - distance)
+    if distance <= 0.0 || disagreement > distance * SUMMARY_AGREEMENT_PERCENT / 100.0 { return .None }
+    .Some(Trip { coordinates, distance })
+}
+
+priv fn round_trip(endpoint: Endpoint, origin: Point, activity: Activity, length: u32, seed: u32) -> Trip needs { http.Client, std.Log } fails { Refusal } {
+    let wanted = TripRequest {
+        coordinates: [origin]
+        preference: "recommended"
+        instructions: false
+        elevation: false
+        options: TripOptions {
+            round_trip: RoundTrip { length, points: 4, seed }
+            avoid_features: match activity { .Walking => ["ferries"], .Running => ["ferries", "steps"] }
+        }
+    }
+    let request = http.ClientRequest.post(endpoint.url).with_json(wanted).with_timeout(http.ClientTimeout { total_ms: PROVIDER_TIMEOUT_MS })
+        .with_header("accept", "application/geo+json") ?? fail .Unavailable
+    let response = http.Client.execute(request) catch { error => {
+        let detail = error.describe()
+        std.Log.warn("Route provider unreachable", [.Str("error", detail)])
+        fail .Unavailable
+    } }
+    if response.status == 200 {
+        let provided = response.json<ProviderTrip>() catch { _ => {
+            std.Log.warn("Route provider sent an unreadable loop", [])
+            fail .Unavailable
+        } }
+        let .Some(trip) = measured_trip(provided) else {
+            std.Log.warn("Route provider sent an invalid loop", [])
+            fail .Unavailable
+        }
+        return trip
+    }
+    let code: u32 = if (try response.json<ProviderRefusal>()) is .Ok(refused) { refused.error.code } else { 0 }
+    let is_client_error = response.status >= 400 && response.status <= 499
+    if is_client_error && (code == UNREACHABLE_POINT || code == UNROUTABLE_ORIGIN) { fail .NoRoute { is_origin_unroutable: code == UNROUTABLE_ORIGIN } }
+    std.Log.warn("Route provider refused a loop request", [.Uint("status", response.status.to_u64()), .Uint("code", code.to_u64())])
+    fail .Unavailable
+}

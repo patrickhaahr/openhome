@@ -1,0 +1,94 @@
+namespace reading_catalog
+
+priv const FOUND_AGAIN_SECONDS: i64 = 604_800
+priv const MISSING_AGAIN_SECONDS: i64 = 86_400
+priv const FAILED_AGAIN_SECONDS: i64 = 3_600
+priv const PASS_GAP_MS: u64 = 5_000
+priv const FIXTURE_PASS_GAP_MS: u64 = 300
+
+@derive(sql.Row)
+priv struct Job {
+    id: str
+    owner_id: str
+    title: str
+    format: str
+    year: Option<i64>
+    issue: Option<str>
+    isbn: Option<str>
+    catalog_source: Option<str>
+    catalog_work_id: Option<str>
+    catalog_edition_id: Option<str>
+    refresh_at: i64
+}
+
+priv fn Job.provider(job: Job) -> str {
+    if job.catalog_source is .Some(source) { return source.clone() }
+    match job.format {
+        format if format == "comic" => "metron"
+        format if format == "manga" || format == "light_novel" => "anilist"
+        _ => "hardcover"
+    }
+}
+
+priv fn Job.query(job: Job) -> str {
+    if job.issue is .Some(issue) && job.year is .Some(year) { return "${job.title} ($year) #$issue" }
+    if job.isbn is .Some(isbn) { isbn.clone() } else { job.title.clone() }
+}
+
+priv fn Job.accepts(job: Job, work: reading.Record) -> bool {
+    (work.format == job.format || (job.format == "novel" && work.format == "book"))
+        && work.year == job.year && work.issue == job.issue
+        && (job.isbn.is_some() || work.title.lower() == job.title.lower())
+}
+
+priv fn only_candidate(job: Job, found: Vec<reading.Record>) -> Option<reading.Record> {
+    let candidates = found.filter({ work => job.accepts(work) })
+    let work = candidates.get_cloned(0) ?? return .None
+    for index in 1..candidates.len() {
+        if candidates[index].external_id != work.external_id || job.isbn.is_some() { return .None }
+        work.edition_id = .None
+    }
+    .Some(work)
+}
+
+priv fn Job.lookup(job: Job, providers: integrations.Providers) -> Option<reading.Record> needs { Sources } fails { web.Failure } {
+    let provider = job.provider()
+    if job.catalog_work_id is .Some(id) { return .Some(detail(providers, job.owner_id, provider, id, job.catalog_edition_id)?) }
+    let work = only_candidate(job, search(providers, job.owner_id, provider, job.query())?) ?? return .None
+    let found = detail(providers, job.owner_id, provider, work.external_id, work.edition_id)?
+    if found.title == work.title && found.issue == work.issue && found.year == work.year { .Some(found) } else { .None }
+}
+
+priv fn refresh_due(providers: integrations.Providers) needs { Sources } fails { web.Failure } {
+    let job = db.opt<Job>(sql"SELECT id,owner_id,title,format,year,issue,json_extract(goodreads_metadata,'$$.isbn') AS isbn,
+        catalog_source,catalog_work_id,catalog_edition_id,refresh_at
+        FROM reading_entries WHERE refresh_at<=unixepoch() ORDER BY refresh_at, rowid LIMIT 1")? ?? return
+    let (work, delay) = match try job.lookup(providers) {
+        .Ok(.Some(found)) => (Option<reading.Record>.Some(found.clone()), FOUND_AGAIN_SECONDS)
+        .Ok(.None) => (Option<reading.Record>.None, MISSING_AGAIN_SECONDS)
+        .Err(_) => (Option<reading.Record>.None, FAILED_AGAIN_SECONDS)
+    }
+    let found = work ?? {
+        let _ = db.run(sql"UPDATE reading_entries SET refresh_at=unixepoch()+$delay WHERE ${job.unchanged()}")?
+        return
+    }
+    let total = found.total()
+    let takes_total = sql"(catalog_applied=1 AND status<>'complete' AND (source IS NULL OR source='goodreads')
+        AND $total>=progress AND unit=${found.unit} AND NOT (unit='page' AND status='reading' AND $total=progress))"
+    let _ = db.run(sql"UPDATE reading_entries SET refresh_at=unixepoch()+$delay,
+        catalog_source=${found.provider},catalog_work_id=${found.external_id},
+        catalog_edition_id=coalesce(${found.edition_id},catalog_edition_id),metadata=${std.json.encode(found)},
+        total=CASE WHEN $takes_total THEN $total ELSE total END,
+        revision=revision+CASE WHEN $takes_total AND total IS NOT $total THEN 1 ELSE 0 END
+        WHERE ${job.unchanged()}")?
+}
+
+priv fn Job.unchanged(job: Job) -> sql.Query {
+    sql"id=${job.id} AND refresh_at=${job.refresh_at} AND catalog_source IS ${job.catalog_source}
+        AND catalog_work_id IS ${job.catalog_work_id} AND catalog_edition_id IS ${job.catalog_edition_id}"
+}
+
+pub fn refresh_pass(providers: integrations.Providers) -> u64 needs { Sources, std.Log } {
+    refresh_due(providers) catch { _ => std.Log.warn("Reading metadata refresh unavailable", []) }
+    (if providers.fixture_base().is_some() { FIXTURE_PASS_GAP_MS } else { PASS_GAP_MS }) * 1_000_000
+}

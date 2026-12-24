@@ -1,0 +1,158 @@
+namespace recovery.routes_tests
+
+priv const OTHER_SOURCE: str = "3a3486dd-5030-4e17-a00d-a781399890f9"
+
+test "freshness follows the older namespace push" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover_real()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            assert recovery_on("2026-09-25").text("noop/freshness") == "confirmed"
+            assert recovery_on("2026-09-26").text("noop/freshness") == "partial"
+            let missing = recovery_on("2026-09-27")
+            assert missing.text("noop/freshness") == "unconfirmed"
+            assert missing.json("derived_scores/strain") == unmeasured("score_0_100")
+
+            training.routes_tests.push_days(IMPORTED, "2026-09-27", "2026-09-28", [
+                training.routes_tests.DailyMetric { day: "2026-09-27", strain: .Some(5.2) }
+            ], "2026-09-28T04:00:00.000Z")?
+            let half_synced = recovery_on("2026-09-27")
+            assert half_synced.json("derived_scores/strain") == measured("5.2", "score_0_100", IMPORTED)
+            assert half_synced.text("noop/last_push_at") == "2026-09-26T03:51:38+02:00"
+            assert half_synced.text("noop/freshness") == "unconfirmed"
+            assert half_synced.text("noop/coverage/daily_metrics") == "unknown"
+
+            training.routes_tests.push_days(COMPUTED, "2026-09-27", "2026-09-28", [
+                training.routes_tests.DailyMetric { day: "2026-09-27", strain: .Some(4.0), recovery: .Some(58.0) }
+            ], "2026-09-28T05:00:00.000Z")?
+            let synced = recovery_on("2026-09-27")
+            assert synced.text("noop/last_push_at") == "2026-09-26T03:51:38+02:00"
+            assert synced.text("noop/freshness") == "unconfirmed"
+            let recovered = measured("58.0", "score_0_100", COMPUTED)
+            let strain = measured("5.2", "score_0_100", IMPORTED)
+            let rest = unmeasured("score_0_100")
+            assert synced.json("derived_scores") == app.json("{\"recovery\":$recovered,\"strain\":$strain,\"rest\":$rest}")
+            assert synced.json("noop/coverage") == coverage("covered", "unknown", "unknown")
+
+            for device in [IMPORTED, COMPUTED] {
+                training.routes_tests.push_nights(device, 1_790_373_600, 1_790_546_400, [], "2026-09-28T06:00:00.000Z")?
+            }
+            let completed = recovery_on("2026-09-27")
+            assert completed.text("noop/last_push_at") == "2026-09-28T06:00:00+02:00"
+            assert completed.text("noop/freshness") == "confirmed"
+        }
+    }
+}
+
+test "staged replacements do not advance recovery freshness" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover_real()?
+        for device in [IMPORTED, COMPUTED] {
+            training.routes_tests.push_days(device, "2026-09-13", "2026-09-27", [
+                training.routes_tests.DailyMetric { day: "2026-09-26", recovery: .Some(75.0) }
+            ], "2026-09-27T04:00:00.000Z", SOURCE, 2)?
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let body = recovery_on("2026-09-26")
+            assert body.text("noop/freshness") == "partial"
+            assert body.text("noop/last_push_at") == "2026-09-26T03:51:38+02:00"
+            assert body.json("derived_scores/recovery") == unmeasured("score_0_100")
+        }
+    }
+}
+
+test "confirming recovery requires completed daily and sleep windows" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover_real()?
+        for device in [IMPORTED, COMPUTED] { push_real_days(device, [], "2026-09-27T04:00:00.000Z")? }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let daily_only = recovery_on("2026-09-26")
+            assert daily_only.text("noop/freshness") == "partial"
+            assert daily_only.text("noop/last_push_at") == "2026-09-26T03:51:38+02:00"
+
+            for device in [IMPORTED, COMPUTED] { push_real_nights(device, [], "2026-09-27T05:00:00.000Z")? }
+            let completed = recovery_on("2026-09-26")
+            assert completed.text("noop/freshness") == "confirmed"
+            assert completed.text("noop/last_push_at") == "2026-09-27T06:00:00+02:00"
+        }
+    }
+}
+
+test "historical replacements do not confirm a more recent day" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover_real()?
+        for device in [IMPORTED, COMPUTED] {
+            training.routes_tests.push_days(device, "2026-09-19", "2026-09-21", [], "2026-09-27T04:00:00.000Z")?
+            training.routes_tests.push_nights(device, SEP_20 - 86_400, SEP_20 + 86_400, [], "2026-09-27T04:00:00.000Z")?
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let body = recovery_on("2026-09-26")
+            assert body.text("noop/freshness") == "partial"
+            assert body.json("noop/coverage") == coverage("covered", "covered", "unknown")
+        }
+    }
+}
+
+test "freshness is unknown until both namespaces pushed" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_real_days(IMPORTED, real_imported_days(), REAL_PUSH_AT)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let body = recovery_on("2026-09-14")
+            assert body.text("noop/installation_id") == SOURCE
+            assert body.json("noop/last_push_at") == "null"
+            assert body.text("noop/freshness") == "unknown"
+            assert body.text("noop/coverage/daily_metrics") == "unknown"
+            assert body.json("derived_scores/strain") == measured("3.1", "score_0_100", IMPORTED)
+        }
+    }
+}
+
+test "only applied windows in both namespaces establish coverage" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover_real()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let no_night = recovery_on("2026-09-14")
+            assert no_night.json("sleep/sessions") == "[]"
+            assert no_night.json("noop/coverage") == coverage("covered", "covered", "unknown")
+            assert recovery_on("2026-09-13").json("noop/coverage") == coverage("covered", "unknown", "unknown")
+            assert recovery_on("2026-09-27").json("noop/coverage") == coverage("unknown", "unknown", "unknown")
+        }
+    }
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_real_days(IMPORTED, [], REAL_PUSH_AT)?
+        training.routes_tests.push_days(COMPUTED, "2026-09-20", "2026-09-27", [], REAL_PUSH_AT)?
+        push_real_nights(IMPORTED, [], REAL_PUSH_AT)?
+        training.routes_tests.push_nights(COMPUTED, REAL_FROM, SEP_20, [], REAL_PUSH_AT)?
+        training.routes_tests.push_nights(COMPUTED, SEP_20, REAL_TO, [], REAL_PUSH_AT)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            assert recovery_on("2026-09-20").json("noop/coverage") == coverage("covered", "covered", "unknown")
+            assert recovery_on("2026-09-15").text("noop/coverage/daily_metrics") == "unknown"
+        }
+    }
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_real_nights(IMPORTED, [], REAL_PUSH_AT)?
+        training.routes_tests.push_nights(COMPUTED, REAL_FROM, REAL_TO, [session(SEP_20 - 3600, SEP_20 + 3600)], REAL_PUSH_AT, SOURCE, 2)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            assert recovery_on("2026-09-20").text("noop/coverage/sleep_sessions") == "unknown"
+        }
+    }
+}
+
+test "reads only the active installation and strap namespaces" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        for device in [IMPORTED, COMPUTED] {
+            training.routes_tests.push_days(device, "2026-09-13", "2026-09-27", [
+                training.routes_tests.DailyMetric { day: "2026-09-14", recovery: .Some(99.0) }
+            ], "2026-09-20T00:00:00.000Z", OTHER_SOURCE)?
+        }
+        for device in [IMPORTED, COMPUTED] { push_real_days(device, [], REAL_PUSH_AT)? }
+        push_real_days("other-strap", [training.routes_tests.DailyMetric { day: "2026-09-14", recovery: .Some(77.0) }], "2026-09-27T00:00:00.000Z")?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let body = recovery_on("2026-09-14")
+            assert body.text("noop/installation_id") == SOURCE
+            assert body.json("noop/last_push_at") == "null"
+            assert body.text("noop/freshness") == "unknown"
+            assert body.json("derived_scores/recovery") == unmeasured("score_0_100")
+            assert body.text("noop/coverage/daily_metrics") == "covered"
+        }
+    }
+}

@@ -1,13 +1,5 @@
 namespace fitness.scale_history_tests
 
-priv const FULL: str = r#"{"measured_at":"2026-07-10T12:00:00Z","impedance_ohm":512,"body_fat_pct":22.0,"body_water_pct":57.0,"muscle_pct":41.0,"bone_mass_kg":2.8,"bmr_kcal_per_day":1410,"amr_kcal_per_day":2240,"bmi":20.1,"body_fat_kg":17.61,"body_water_kg":45.63,"muscle_kg":32.82}"#
-priv const PARTIAL: str = r#"{"measured_at":"2026-07-11T12:00:00Z","impedance_ohm":null,"body_fat_pct":null,"body_water_pct":null,"muscle_pct":null,"bone_mass_kg":null,"bmr_kcal_per_day":1410,"amr_kcal_per_day":2240,"bmi":20.1,"body_fat_kg":null,"body_water_kg":null,"muscle_kg":null}"#
-
-priv fn backfill() needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE body_weight SET bf700_composition = CASE date WHEN '2026-07-10' THEN $FULL ELSE $PARTIAL END
-        WHERE bf700_sample IS NOT NULL AND bf700_composition IS NULL".exec()?
-}
-
 test "scale history backfills once without exposing raw samples or changing manual rows" {
     provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
         assert app.post("/api/body_weight", r#"{"date":"2026-07-12","weight_kg":81.0}"#).status == 201
@@ -19,7 +11,7 @@ test "scale history backfills once without exposing raw samples or changing manu
             for word in words { sample.push_u16_be(word) }
             let _ = sql"INSERT INTO body_weight (date, weight_kg, bf700_measured_at, bf700_sample) VALUES ($date, 80.05, $seconds, $sample)".exec()?
         }
-        for _ in 0..2 { backfill()? }
+        for _ in 0..2 { scale.backfill()? }
         let list = app.get("/api/body_weight")
         assert list.status == 200
         assert list.len("") == 3

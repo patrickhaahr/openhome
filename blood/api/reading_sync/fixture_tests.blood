@@ -1,0 +1,171 @@
+namespace reading_sync
+
+priv const FIXTURE: str = "http://127.0.0.1:1234"
+
+@derive(Copy, Eq)
+pub enum Scenario { Normal, Throttle, Missing, Excluded, RejectFirst, ConcurrentEdit, LostResponse }
+
+@derive(Copy)
+pub struct Shelf { scenario: Scenario = .Normal, progress: i64 = 0, is_complete: bool = false, saves: u64 = 0, blocks_disconnect: bool = false }
+
+pub shareable service Tracker {
+    fn shelf() -> Shelf
+    fn put(shelf: Shelf)
+}
+
+pub layer Tracker.Memory: Tracker {
+    let kept: Shared<Mutex<Shelf>> = Shared.new_mutex(Shelf {})
+    fn shelf() -> Shelf { Shared.with_mutex(kept, { mut current => current }) }
+    fn put(shelf: Shelf) { Shared.with_mutex(kept, { mut current => current = shelf }) }
+}
+
+pub layer Tracker.Gated: integrations.Traffic needs { integrations.Traffic, Tracker } {
+    fn enter(gate: integrations.Gate) {
+        integrations.Traffic.enter(gate)
+        if gate == .ReadingDelivery { Tracker.put(Shelf { blocks_disconnect: true, ..Tracker.shelf() }) }
+    }
+    fn leave(gate: integrations.Gate) {
+        if gate == .ReadingDelivery { Tracker.put(Shelf { blocks_disconnect: false, ..Tracker.shelf() }) }
+        integrations.Traffic.leave(gate)
+    }
+    ..
+}
+
+pub layer Tracker.Served: http.Client needs { http.Client, app.Upstream, Tracker } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if app.sent_path(req) == "/anilist" {
+            let shelf = Tracker.shelf()
+            let reply = respond(mut shelf, std.json.Value.parse(app.sent_text(req)) ?? .Null)
+            Tracker.put(shelf)
+            app.Upstream.mount(app.Mock { path: .Some("/anilist"), limit: 1, ..reply })
+        }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+pub layer Vault: integrations.Secrets {
+    fn members() -> Option<Map<str, str>> {
+        let digests: Map<str, str> = Map.new()
+        for owner in ["a", "b"] { digests.insert(owner.clone(), std.enc.hex_str(std.crypto.sha256(code_of(owner)))) }
+        .Some(digests)
+    }
+    fn keys() -> Option<Vec<str>> { .Some([std.enc.base64_str(Vec.filled(32, 1u8), .Standard)]) }
+    fn applications() -> Option<integrations.Applications> { .None }
+}
+
+pub bundle Home = { app.Machine, Vault, integrations.Traffic.Live, Tracker.Memory, Tracker.Gated, Tracker.Served }
+
+priv bundle Household = { http.App, http.Client, app.Upstream, Tracker, integrations.Secrets, integrations.Traffic, sql.Db, std.sys.Clock, std.sys.Random }
+
+priv fn code_of(owner: str) -> str { "fixture-$owner-member-verification-code-only" }
+
+priv fn data(json: str) -> app.Mock { app.Mock { body: "{\"data\":$json}" } }
+
+priv fn listing(id: i64, media: i64, shelf: Shelf) -> str {
+    let status = if shelf.is_complete { "COMPLETED" } else { "CURRENT" }
+    """
+    {"id":$id,"mediaId":$media,"userId":77,"status":"$status","progress":${shelf.progress},"progressVolumes":0,
+     "media":{"format":"MANGA","chapters":12,"volumes":2,"title":{"userPreferred":"Moonlight"}}}
+    """
+}
+
+priv fn respond(mut shelf: Shelf, request: std.json.Value) -> app.Mock {
+    if shelf.scenario == .Throttle { return app.Mock { status: 429, reply_headers: [("Retry-After", "720")] } }
+    let query = (request.get("query") ?? .Null).as_str() ?? ""
+    let variables = request.get("variables") ?? .Null
+    if query.contains("Membership") {
+        let entries = if shelf.scenario == .Excluded { r#"[{"id":91}]"# } else { "[]" }
+        return data("{\"Viewer\":{\"id\":77},\"Page\":{\"mediaList\":$entries}}")
+    }
+    if query.contains("Viewer") { return data(r#"{"Viewer":{"id":77}}"#) }
+    if query.contains("SaveMediaListEntry") { return save(mut shelf, variables) }
+    if shelf.scenario == .Missing || shelf.scenario == .Excluded {
+        return data(r#"{"Page":{"pageInfo":{"hasNextPage":false},"mediaList":[]}}"#)
+    }
+    if shelf.scenario == .ConcurrentEdit && integer(variables, "mediaId").is_some() { shelf.progress = 9 }
+    let entries: Vec<str> = [listing(91, 101, shelf)]
+    if shelf.scenario == .RejectFirst { entries.push(listing(92, 102, shelf)) }
+    data("{\"Page\":{\"pageInfo\":{\"hasNextPage\":false},\"mediaList\":[${std.text.join(entries, ",")}]}}")
+}
+
+priv fn save(mut shelf: Shelf, variables: std.json.Value) -> app.Mock {
+    assert shelf.blocks_disconnect
+    if shelf.scenario == .RejectFirst && integer(variables, "id") == .Some(91) { return app.Mock { status: 400 } }
+    if shelf.scenario == .Missing {
+        assert integer(variables, "mediaId") == .Some(101)
+        shelf.scenario = .Normal
+    }
+    shelf.saves += 1
+    let progress = integer(variables, "progress")
+    assert progress.is_some()
+    shelf.progress = progress ?? 0
+    shelf.is_complete = (variables.get("status") ?? .Null).as_str() == .Some("COMPLETED")
+    if shelf.scenario == .LostResponse { return app.Mock { status: 502 } }
+    data("{\"SaveMediaListEntry\":${variables.encode()}}")
+}
+
+priv fn play(scenario: Scenario) needs { Tracker } { Tracker.put(Shelf { scenario, ..Tracker.shelf() }) }
+priv fn turn_to(progress: i64) needs { Tracker } { Tracker.put(Shelf { progress, ..Tracker.shelf() }) }
+
+priv fn fixture() -> integrations.Providers { integrations.Providers.fixture(FIXTURE) }
+
+priv fn move_in() needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"INSERT INTO household_users VALUES ('a','Alex'),('b','Robin')")?
+}
+
+priv fn call(method: http.Method, owner: str, suffix: str, body: str, expected: u16) -> app.Reply needs { Household } fails { web.Failure } {
+    let session = integrations.verify_member(owner, code_of(owner))?
+    let request = http.TestReq.new(method, "/api/household-users/$owner/reading$suffix").header("x-member-session", session)
+    let reply = app.send(if body == "" { request } else { request.body_json(body) })
+    assert reply.status == expected
+    reply
+}
+
+priv fn connect(owner: str) needs { Household } fails { web.Failure } { let _ = call(.Put, owner, "/connections/anilist", "{}", 204)? }
+
+priv fn connect_books() needs { Household } fails { web.Failure } { let _ = call(.Put, "a", "/connections/hardcover", "{}", 204)? }
+
+priv fn disconnect(owner: str) needs { Household } fails { web.Failure } { let _ = call(.Delete, owner, "/connections/anilist", "", 204)? }
+
+priv fn library(owner: str) -> app.Reply needs { Household } fails { web.Failure } { call(.Get, owner, "", "", 200)? }
+
+priv fn connections(owner: str) -> app.Reply needs { Household } fails { web.Failure } { call(.Get, owner, "/connections", "", 200)? }
+
+priv fn edit(status: str, progress: i64) needs { Household } fails { web.Failure } {
+    let entry = library("a")?
+    let _ = call(.Patch, "a", "/entries/${entry.text("entries/0/id")}", """
+        {"revision":${entry.int("entries/0/revision")},"status":"$status","progress":$progress}
+        """, 200)?
+}
+
+priv fn resolve_with(connection: u64, choice: str, expected: u16) needs { Household } fails { web.Failure } {
+    let current = connections("a")?
+    let conflict = "$connection/conflicts/0"
+    let _ = call(.Post, "a", "/connections/${current.text("$connection/provider")}/resolve", """
+        {"entry_id":"${current.text("$conflict/entry_id")}","conflict_id":"${current.text("$conflict/conflict_id")}","choice":"$choice"}
+        """, expected)?
+}
+
+priv fn make_due() needs { sql.Db } fails { web.Failure } { let _ = db.run(sql"UPDATE reading_connections SET next_at=0")? }
+
+priv fn tick() needs { Household } fails { web.Failure } {
+    make_due()?
+    poll(fixture(), .Anilist)?
+}
+
+priv fn lift_limits() needs { sql.Db } fails { web.Failure } { let _ = db.run(sql"DELETE FROM reading_provider_limits")? }
+
+priv fn hardcover_pull(edition: i64, pages: i64) needs { Household } fails { web.Failure } {
+    app.Upstream.mount(app.Mock { path: .Some("/hardcover"), limit: 1, times: .Some(1), body: """
+        {"data":{"me":[{"id":9,"user_books":[{"id":91,"book_id":55,"status_id":2,
+         "book":{"title":"North Wind","pages":320},"edition":{"id":$edition,"pages":320,"isbn_13":"9780306406157"},
+         "user_book_reads":[{"id":88,"progress_pages":$pages,"edition":{"id":$edition,"pages":320,"isbn_13":"9780306406157"},"finished_at":null}]}]}]}}
+        """ })
+    make_due()?
+    poll(fixture(), .Hardcover)?
+}
+
+priv fn import(csv: str) -> app.Reply needs { Household } fails { web.Failure } {
+    call(.Post, "a", "/goodreads", "{\"csv\":${std.json.encode(csv)}}", 200)?
+}

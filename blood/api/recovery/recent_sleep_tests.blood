@@ -1,0 +1,108 @@
+namespace recovery.routes_tests
+
+priv fn slept(day: calendar.Day, total: f64) -> training.routes_tests.DailyMetric {
+    training.routes_tests.DailyMetric { day: day.text(), total_sleep_min: .Some(total), efficiency: .Some(0.8), deep_min: .Some(60.0) }
+}
+
+priv fn night_into(day: calendar.Day, edited: bool) -> training.routes_tests.SleepSession {
+    let start_ts = day.start().unix() - 2 * 3600
+    let end_ts = day.start().unix() + 6 * 3600
+    let stages_json: Option<str> = if edited { .Some("[{\"start\":$start_ts,\"end\":$end_ts,\"stage\":\"light\"}]") } else { .None }
+    training.routes_tests.SleepSession { start_ts, end_ts, stages_json, user_edited: edited }
+}
+
+priv fn recent(count: str) -> app.Reply needs { http.App } {
+    let reply = app.get("/api/training/sleep/recent/$count")
+    assert reply.status == 200
+    reply
+}
+
+test "reports newest first with explicit unsynced and covered gaps" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let today = calendar.today()
+        let yesterday = today.plus(-1)
+        let earlier = today.plus(-2)
+        let first = today.plus(-3).text()
+        let last = today.plus(1).text()
+        let start = today.plus(-3).start().unix()
+        let end = today.plus(1).start().unix()
+        let pushed_at = calendar.Moment.now().text()
+        training.routes_tests.push_days(IMPORTED, first, last, [slept(earlier, 440.0), slept(today, 470.0)], pushed_at)?
+        training.routes_tests.push_days(COMPUTED, first, last, [slept(today, 455.0)], pushed_at)?
+        training.routes_tests.push_nights(IMPORTED, start, end, [night_into(earlier, false), night_into(today, false)], pushed_at)?
+        training.routes_tests.push_nights(COMPUTED, start, end, [night_into(today, true)], pushed_at)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let body = recent("3")
+            assert body.len("nights") == 3
+            assert body.text("nights/0/wake_day") == today.text()
+            assert body.text("nights/1/wake_day") == yesterday.text()
+            assert body.text("nights/2/wake_day") == earlier.text()
+            assert body.json("nights/0/sleep/total") == measured("455.0", "min", COMPUTED)
+            assert body.flag("nights/0/sleep/sessions/0/user_edited")
+            assert body.json("nights/2/sleep/total") == measured("440.0", "min", IMPORTED)
+            assert body.text("nights/2/sleep/sessions/0/start") == earlier.start().plus(-2 * 3600).local_text()
+            assert body.json("nights/1/sleep/total") == unmeasured("min")
+            assert body.json("nights/1/sleep/sessions") == "[]"
+            assert body.json("nights/1/noop/coverage") == app.json(r#"{"daily_metrics":"covered","sleep_sessions":"covered"}"#)
+        }
+    }
+}
+
+test "late sync changes an unknown gap to a recorded night" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let before = recent("1")
+            assert before.json("nights/0/noop/coverage") == app.json(r#"{"daily_metrics":"unknown","sleep_sessions":"unknown"}"#)
+            assert before.len("nights") == 1
+            assert before.json("nights/0/sleep/total/value") == "null"
+
+            let today = calendar.today()
+            let accepted = calendar.Moment.now().text()
+            for device in [IMPORTED, COMPUTED] {
+                let rows: Vec<training.routes_tests.DailyMetric> = if device == IMPORTED { [slept(today, 420.0)] } else { [] }
+                training.routes_tests.push_days(device, today.plus(-1).text(), today.plus(1).text(), rows, accepted)?
+                training.routes_tests.push_nights(device, today.plus(-1).start().unix(), today.plus(1).start().unix(), [], accepted)?
+            }
+            let after = recent("1")
+            assert after.num("nights/0/sleep/total/value") == 420.0
+            assert after.json("nights/0/noop/coverage") == app.json(r#"{"daily_metrics":"covered","sleep_sessions":"covered"}"#)
+        }
+    }
+}
+
+test "journal changes do not affect recent sleep or training context" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let today = calendar.today()
+        let first = today.plus(-1).text()
+        let last = today.plus(1).text()
+        let accepted = calendar.Moment.now().text()
+        training.routes_tests.push_days(IMPORTED, first, last, [slept(today, 420.0)], accepted)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let paths = ["/api/training/sleep/recent/1", "/api/training/context/$today/$today"]
+            let before: Vec<str> = []
+            for path in paths {
+                let reply = app.get(path)
+                assert reply.status == 200
+                before.push(reply.json(""))
+            }
+            let entries: Vec<training.routes_tests.JournalAnswer> = Vec.from_fn(65, { index => answer(today.text(), "Q$index") })
+            training.routes_tests.push_journal("noop-journal", first, last, entries, accepted)?
+            assert app.get("/api/training/days/$today/recovery").status == 422
+            for index in 0..paths.len() {
+                let after = app.get(paths[index])
+                assert after.status == 200
+                assert after.json("") == before[index]
+            }
+        }
+    }
+}
+
+test "rejects invalid counts and requires authentication" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            for count in ["0", "15", "-1", "abc"] { assert app.get("/api/training/sleep/recent/$count").status == 400 }
+            assert app.send(http.TestReq.get("/api/training/sleep/recent/1")).status == 401
+            assert recent("14").len("nights") == 14
+        }
+    }
+}

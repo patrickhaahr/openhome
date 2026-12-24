@@ -1,0 +1,65 @@
+namespace backlight
+
+priv const HOME: str = "01:02:03:04:05:06"
+
+priv fn lamp(responses: Vec<bluez.Response>) -> bluez.Radio {
+    bluez.Radio { address: HOME, service: "govee", uuids: [WRITE, NOTIFY], responses: responses.clone() }
+}
+
+priv fn hex(payload: [u8]) -> str { std.text.to_hex(std.slice.to_vec(frame(payload))) }
+
+priv fn answering(to: [u8], frames: Vec<str>) -> bluez.Response { bluez.Response { to: hex(to), frames: frames.clone() } }
+
+priv fn home() -> bluez.Address fails { NotFound } { bluez.Address.parse(HOME).get()? }
+
+test "an exchange discovers, connects, writes and collects checked replies" {
+    let radio = lamp([
+        answering([0xaa, 1], ["aa01", hex([0xaa, 4, 9]), hex([0xaa, 1, 1])])
+        answering([0xaa, 4], [hex([0xaa, 4, 60])])
+    ])
+    radio.known = false
+    radio.appears = true
+    provide { app.Machine, bluez.Radio.Fake(radio) } {
+        let before = std.sys.Clock.now()
+        let exchange = converse(home()?, [frame([0x33, 1, 1])], [[0xaa, 1], [0xaa, 4], [0xaa, 5, 1], [0xaa, 1]], { () -> bool => true })?
+        assert exchange.reconnected
+        assert exchange.writes_accepted
+        assert exchange.replies == [frame([0xaa, 1, 1]), frame([0xaa, 4, 60])]
+        assert std.sys.Clock.now() - before == 3_150 * MILLISECOND
+        assert bluez.Tape.log()[5..] == [
+            "GetManagedObjects", "SetDiscoveryFilter", "StartDiscovery", "GetManagedObjects", "Get Connected", "Connect"
+            "Get ServicesResolved", "GetManagedObjects", "StartNotify"
+            "WriteValue ${hex([0x33, 1, 1])} command"
+            "WriteValue ${hex([0xaa, 1])} command", "WriteValue ${hex([0xaa, 4])} command", "WriteValue ${hex([0xaa, 5, 1])} command"
+        ][..]
+    }
+}
+
+test "a superseded exchange writes nothing and keeps the connection" {
+    let radio = lamp([])
+    radio.connected = true
+    provide { app.Machine, bluez.Radio.Fake(radio) } {
+        assert (try converse(home()?, [frame([0x33, 1, 1])], [], { () -> bool => false })) is .Err(Unanswered.Superseded)
+        assert !bluez.Tape.log().any({ call => call == "Disconnect" || std.text.starts_with(call, "WriteValue") })
+    }
+}
+
+test "a failed operation disconnects" {
+    let radio = lamp([])
+    radio.connected = true
+    radio.refuses = "StartNotify"
+    provide { app.Machine, bluez.Radio.Fake(radio) } {
+        assert (try converse(home()?, [], [], { () -> bool => true })) is .Err(Unanswered.Unavailable)
+        assert bluez.Tape.log().contains("Disconnect")
+    }
+}
+
+test "a device that never appears is given up after the exchange limit" {
+    let radio = lamp([])
+    radio.known = false
+    provide { app.Machine, bluez.Radio.Fake(radio) } {
+        let before = std.sys.Clock.now()
+        assert (try converse(home()?, [], [], { () -> bool => true })) is .Err(Unanswered.Unavailable)
+        assert std.sys.Clock.now() - before == EXCHANGE_LIMIT
+    }
+}

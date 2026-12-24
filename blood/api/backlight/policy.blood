@@ -1,0 +1,62 @@
+namespace backlight
+
+@derive(Copy, Eq, std.Json)
+pub struct Override { pub selection: Selection, pub expires_at: Option<calendar.Moment> }
+
+@derive(Copy, Eq)
+pub enum Control { Automatic, Manual(Override) }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ControlSource { Automatic, Manual }
+
+pub struct Policy { pub bedtime: Bedtime, pub control: Control }
+
+pub struct Target {
+    pub bedtime: Bedtime
+    pub control: Control
+    pub selection: Selection
+    pub next_transition: Option<calendar.Moment>
+}
+
+pub fn Control.source(control: Control) -> ControlSource { if control is .Automatic { .Automatic } else { .Manual } }
+
+pub fn Control.expires_at(control: Control) -> Option<calendar.Moment> {
+    match control { .Automatic => .None, .Manual(manual) => manual.expires_at }
+}
+
+priv fn Control.at(control: Control, now: calendar.Moment) -> Control {
+    if control.expires_at() is .Some(expiry) && now >= expiry { .Automatic } else { control }
+}
+
+priv fn target(bedtime: Bedtime, control: Control, evaluation: Evaluation) -> Target {
+    Target {
+        bedtime: bedtime.clone()
+        control
+        selection: match control { .Automatic => evaluation.selection, .Manual(manual) => manual.selection }
+        next_transition: evaluation.next_transition
+    }
+}
+
+pub fn Target.policy(target: Target) -> Policy { Policy { bedtime: target.bedtime.clone(), control: target.control } }
+
+pub fn Policy.resolve(policy: Policy, now: calendar.Moment) -> Target {
+    target(policy.bedtime, policy.control.at(now), evaluate(policy.bedtime, now))
+}
+
+pub fn Policy.automatic(policy: Policy, now: calendar.Moment) -> Target { target(policy.bedtime, .Automatic, evaluate(policy.bedtime, now)) }
+
+pub fn Policy.select(policy: Policy, selection: Selection, now: calendar.Moment) -> Target {
+    let evaluation = evaluate(policy.bedtime, now)
+    target(policy.bedtime, .Manual(Override { selection, expires_at: evaluation.next_transition }), evaluation)
+}
+
+pub fn Policy.edit(policy: Policy, update: BedtimeUpdate, now: calendar.Moment) -> Target fails { web.Failure } {
+    let bedtime = policy.bedtime.updated(update)?
+    let evaluation = evaluate(bedtime, now)
+    let control: Control = match policy.control.at(now) {
+        .Manual(manual) if update.enabled is .Unchanged => .Manual(Override { selection: manual.selection, expires_at: evaluation.next_transition })
+        _ => .Automatic
+    }
+    target(bedtime, control, evaluation)
+}

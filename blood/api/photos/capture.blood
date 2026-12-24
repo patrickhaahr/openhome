@@ -1,0 +1,44 @@
+namespace photos
+
+@derive(Copy, Eq, Show)
+pub struct MonthDay { priv month: u8, priv day: u8 }
+
+pub fn MonthDay.parse(text: str) -> MonthDay fails { Failure } {
+    if text.len() != 5 { fail .InvalidDate }
+    MonthDay.of(calendar.Day.parse("2000-$text") ?? fail .InvalidDate)
+}
+
+pub fn MonthDay.of(date: calendar.Day) -> MonthDay { MonthDay { month: date.month(), day: date.day_of_month() } }
+
+pub fn MonthDay.text(day: MonthDay) -> str { "${two_digits(day.month)}-${two_digits(day.day)}" }
+
+priv fn two_digits(value: u8) -> str { if value < 10 { "0$value" } else { "$value" } }
+
+priv fn matches(day: MonthDay, date: calendar.Day, year: i32) -> bool {
+    let taken = MonthDay.of(date)
+    taken == day || (taken == (MonthDay { month: 2, day: 29 }) && day == (MonthDay { month: 2, day: 28 }) && !std.time.is_leap(year))
+}
+
+@derive(Copy, Eq, Ord)
+priv struct LocalTime { as_if_utc: calendar.Moment }
+
+priv fn local_time(captured: str, is_zoned: bool) -> Option<LocalTime> {
+    let moment = calendar.Moment.parse(captured) ?? return .None
+    .Some(LocalTime { as_if_utc: if is_zoned { moment } else { moment.plus(calendar.copenhagen_offset(moment.unix())) } })
+}
+
+priv fn local_text(time: LocalTime) -> str { time.as_if_utc.text().replace("Z", "") }
+priv fn local_day(time: LocalTime) -> calendar.Day { calendar.Day.of(std.time.civil_from_days(time.as_if_utc.unix().div_floor(86400))) }
+priv fn local_month(time: LocalTime) -> str { local_day(time).text()[0..7].clone() }
+
+priv struct Capture { taken_at: Option<LocalTime>, location: Option<str> }
+
+@derive(std.Json)
+priv struct Details {
+    @std.Json(omit_empty: true) taken_at: Option<Option<str>> = .None
+    @std.Json(omit_empty: true) location: Option<Option<str>> = .None
+}
+
+priv fn details(capture: Capture) -> Details {
+    Details { taken_at: .Some(capture.taken_at.map({ move time => local_text(time) })), location: .Some(capture.location.clone()) }
+}

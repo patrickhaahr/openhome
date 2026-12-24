@@ -1,0 +1,84 @@
+namespace route_loop
+
+@derive(Eq, std.Json)
+@std.Json(tag: "state", rename_all: "kebab-case")
+pub enum LoopRead {
+    Generated { plan: LoopPlan }
+    Unavailable { reason: LoopUnavailable }
+}
+
+@derive(Eq, std.Json)
+pub struct LoopPlan {
+    pub activity: Activity
+    pub target: Target
+    pub step_length_cm: u32
+    pub tolerance_percent: f64
+    pub sought: u64
+    pub search: SearchEnd
+    pub loops: Vec<GeneratedLoop>
+}
+
+@derive(Eq, std.Json)
+pub struct GeneratedLoop {
+    pub id: str
+    pub distance_meters: f64
+    pub deviation_meters: f64
+    pub deviation_percent: f64
+    pub within_tolerance: bool
+    pub estimated_steps: u32
+    pub geometry: LineString
+}
+
+@derive(Eq, std.Json)
+pub struct LineString {
+    @std.Json(rename: "type") pub kind: str
+    pub coordinates: Vec<Point>
+}
+
+priv fn describe(request: LoopRequest, found: Found) -> LoopPlan {
+    let target = request.target.meters().to_f64()
+    let step_length = request.step_length_cm.to_f64() / 100.0
+    LoopPlan {
+        activity: request.activity
+        target: request.target
+        step_length_cm: request.step_length_cm
+        tolerance_percent: TOLERANCE_PERCENT
+        sought: SOUGHT_LOOPS
+        search: found.end
+        loops: found.loops.map({ measured => GeneratedLoop {
+            id: candidate_id(request, measured.coordinates)
+            distance_meters: std.f64.round(measured.distance)
+            deviation_meters: std.f64.round(measured.distance - target)
+            deviation_percent: rounded_percent(measured.deviation_percent)
+            within_tolerance: is_match(measured)
+            estimated_steps: std.f64.round(measured.distance / step_length).to_u32()
+            geometry: LineString { kind: "LineString", coordinates: measured.coordinates.clone() }
+        } })
+    }
+}
+
+priv fn candidate_id(request: LoopRequest, coordinates: Vec<Point>) -> str {
+    let seed = std.bytes.Bytes.new()
+    seed.push_str("openhome-loop-v1")
+    seed.push_byte(match request.activity { .Walking => 0, .Running => 1 })
+    match request.target {
+        .Distance { meters } => {
+            seed.push_byte(0)
+            seed.push_u32_le(meters)
+        }
+        .Steps { steps, meters } => {
+            seed.push_byte(1)
+            seed.push_u32_le(steps)
+            seed.push_u32_le(meters)
+        }
+    }
+    seed.push_u32_le(request.step_length_cm)
+    for point in coordinates {
+        seed.push_u64_le(point.longitude.to_bits())
+        seed.push_u64_le(point.latitude.to_bits())
+    }
+    let digest = std.crypto.sha256(seed)
+    let high = std.bytes.load_u64_le(digest, 0).swap_bytes()
+    let low = std.bytes.load_u64_le(digest, 8).swap_bytes()
+    (std.Uuid { hi: (high & 0xffffffffffff0fff) | 0x4000, lo: std.uuid.VARIANT | (low & std.uuid.LOW_BITS) }).text()
+}

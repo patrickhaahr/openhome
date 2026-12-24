@@ -1,0 +1,42 @@
+namespace photos.routes_tests
+
+priv const ALBUM: str = "00000000-0000-4000-8000-000000000001"
+priv const ASSET: str = "00000000-0000-4000-8000-000000000002"
+priv const OTHER: str = "00000000-0000-4000-8000-000000000003"
+priv const SECOND: str = "00000000-0000-4000-8000-000000000004"
+priv const IMMICH_KEY: str = "private-immich-key"
+
+priv fn immich(albums: Vec<str>) -> Option<photos.Immich> fails { photos.InvalidImmich } {
+    photos.Immich.configure(.Some(app.UPSTREAM), .Some(IMMICH_KEY), .Some(std.text.join(albums, ",")))?
+}
+
+priv fn id(number: u64) -> str { (std.Uuid { hi: 0, lo: number }).text() }
+
+priv fn photo(id: str) -> str {
+    "{\"id\":\"$id\",\"type\":\"IMAGE\",\"originalPath\":\"private/path\",\"exifInfo\":{\"latitude\":55.1},\"people\":[\"private-person\"]}"
+}
+
+priv fn dated(id: str, taken: str) -> str {
+    "{\"id\":\"$id\",\"type\":\"IMAGE\",\"localDateTime\":\"$taken\",\"fileCreatedAt\":\"$taken\",\"originalFileName\":\"private-name.jpg\",\"exifInfo\":{\"city\":\"private-city\"}}"
+}
+
+priv fn named(id: str, name: str, assets: Vec<str>, extra: str = "") -> str {
+    "{\"id\":\"$id\",\"albumName\":\"$name\",\"assets\":[${std.text.join(assets, ",")}]$extra}"
+}
+
+priv fn album(assets: Vec<str>) -> str {
+    named(ALBUM, "Demo places", assets, r#","owner":{"name":"private-person"},"hasSharedLink":true"#)
+}
+
+priv fn mount(id: str, body: str) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/api/albums/$id"), body: body.clone() })
+}
+
+priv fn mount_album(body: str) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/api/albums/$ALBUM"), headers: [("x-api-key", IMMICH_KEY)], body: body.clone() })
+}
+
+priv fn hides(reply: app.Reply, secrets: [str]) -> bool {
+    let text = reply.raw.body_text() ?? ""
+    !secrets.any({ secret => text.contains(secret) })
+}

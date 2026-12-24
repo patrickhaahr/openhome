@@ -1,0 +1,111 @@
+namespace reading_catalog
+
+priv const COLLISION: str = "This work already has a library entry. Select it and check the current revision."
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Application {
+    request_id: str
+    provider: str
+    external_id: str
+    edition_id: Option<str>
+    entry_id: Option<str>
+    revision: Option<i64>
+    status: Option<reading.Status>
+    progress: Option<i64>
+    list_id: Option<str>
+}
+
+@derive(sql.Row)
+priv struct Receipt { entry_id: str, payload: str }
+
+priv fn replayed(owner: str, key: str, payload: str) -> Option<reading.EntryAddition> needs { sql.Db } fails { web.Failure } {
+    let receipt = db.opt<Receipt>(sql"SELECT entry_id,payload FROM reading_applications WHERE owner_id=$owner AND request_id=$key")? ?? return .None
+    if receipt.payload != payload { fail reading.reused_request() }
+    .Some(reading.EntryAddition { entry: reading.find_entry(owner, receipt.entry_id)?, replayed: true })
+}
+
+priv fn matches(owner: str, work: reading.Record) -> Vec<reading.Entry> needs { sql.Db } fails { web.Failure } {
+    db.all<reading.Entry>(sql"SELECT ${reading.entry_columns()} FROM reading_entries WHERE owner_id=$owner AND (
+        (catalog_source=${work.provider} AND catalog_work_id=${work.external_id}) OR
+        (format='comic' AND title=${work.title} COLLATE NOCASE AND year=${work.year} AND issue=${work.issue} COLLATE NOCASE) OR
+        (${work.provider}='hardcover' AND json_extract(goodreads_metadata,'$$.isbn')=${work.isbn}))")?
+}
+
+priv fn selected(owner: str, id: str, input: Application, work: reading.Record) -> reading.Entry needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let others = matches(owner, work)?.filter({ entry => entry.id != id })
+    if others.len() > 1 { fail .Conflict(COLLISION) }
+    if others.get_view(0) is .Some(import) && !adopt_import(owner, id, import.id, work.provider, work.external_id, work.edition_id)? {
+        fail .Conflict(COLLISION)
+    }
+    let entry = reading.find_entry(owner, id)?
+    if input.revision != .Some(entry.revision) { fail .Conflict(COLLISION) }
+    entry
+}
+
+priv fn is_same_work(entry: reading.Entry, work: reading.Record) -> bool {
+    if entry.unit != work.unit { return false }
+    if entry.format != work.format && !(entry.format == "novel" && work.format == "book") { return false }
+    if entry.format == "comic" && (entry.year != work.year || entry.issue != work.issue) { return false }
+    let source = entry.source ?? ""
+    if source != "anilist" && source != "hardcover" { return true }
+    let remote = (try std.text.split_once(entry.external_id ?? "", ":")).ok()
+    source == work.provider && remote is .Some(parts) && parts.after == work.external_id
+}
+
+priv fn existing(owner: str, input: Application, work: reading.Record) -> Option<reading.Entry> needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let entry = if input.entry_id is .Some(id) {
+        selected(owner, id, input, work)?
+    } else {
+        let found = matches(owner, work)?
+        if found.len() > 1 { fail .Conflict(COLLISION) }
+        found.get_cloned(0) ?? return .None
+    }
+    if !is_same_work(entry, work) { fail .Conflict("The selected work does not match this entry's identity or progress unit") }
+    if work.provider == "hardcover" && work.edition_id is .None
+        && db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM reading_entries WHERE id=${entry.id} AND catalog_edition_id IS NOT NULL)")? {
+        fail .Conflict("Choose an edition before replacing these details")
+    }
+    .Some(entry)
+}
+
+pub fn apply(providers: integrations.Providers, owner: str, input: Application) -> reading.EntryAddition needs { Sources } fails { web.Failure } {
+    let wanted = input.clone()
+    wanted.request_id = web.request_id(input.request_id)?
+    if input.revision.is_some() != input.entry_id.is_some() { fail .Validation("Provide both entry_id and revision for an existing entry") }
+    let payload = std.json.encode(wanted)
+    if replayed(owner, wanted.request_id, payload)? is .Some(earlier) { return earlier.clone() }
+    let work = detail(providers, owner, wanted.provider, wanted.external_id, wanted.edition_id)?
+    db.write({ tx => provide { sql.InTx(tx) } { save_work(owner, wanted, payload, work)? } })?
+}
+
+priv fn save_work(owner: str, input: Application, payload: str, work: reading.Record) -> reading.EntryAddition needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    if replayed(owner, input.request_id, payload)? is .Some(earlier) { return earlier.clone() }
+    let prior = existing(owner, input, work)?
+    let (known_progress, known_total, known_status) = match prior {
+        .Some(entry) => (entry.progress, entry.total, entry.status)
+        .None => (0i64, Option<i64>.None, reading.Status.Planning)
+    }
+    let progress = input.progress ?? known_progress
+    let work_total = work.total()
+    let total = if work_total.is_some() { work_total } else { known_total }
+    let status = input.status ?? if known_status == .Planning && progress > 0 { reading.Status.Reading } else { known_status }
+    if status == .Complete && input.progress is .None { progress = total ?? progress }
+    status.check(progress, total)?
+    progress = status.recorded(.Some(work.provider.clone()), progress, total)?
+    if prior is .Some(entry) && input.entry_id is .None {
+        let is_other_edition = entry.detail("edition_id") != work.edition_id && entry.detail("provider") == .Some(work.provider.clone())
+        if entry.status != status || entry.progress != progress || is_other_edition { fail .Conflict(COLLISION) }
+    }
+    let id = if prior is .Some(entry) { entry.id.clone() } else { web.new_id()? }
+    if prior is .None {
+        let _ = db.run(sql"INSERT INTO reading_entries(id,owner_id,title,format,unit,year,issue,revision)
+            VALUES($id,$owner,${work.title},${work.format},${work.unit},${work.year},${work.issue},0)")?
+    }
+    let entry = db.returning<reading.Entry>(sql"UPDATE reading_entries SET catalog_source=${work.provider}, catalog_work_id=${work.external_id}, catalog_edition_id=${work.edition_id},
+        catalog_applied=1,metadata=${std.json.encode(work)},refresh_at=unixepoch()+604800,status=$status,progress=$progress,total=$total,revision=revision+1
+        WHERE owner_id=$owner AND id=$id RETURNING ${reading.entry_columns()}")? ?? fail .Internal("an applied reading entry was not returned")
+    if input.list_id is .Some(list) { reading.append_to_list(owner, list, id)? }
+    let _ = db.run(sql"INSERT INTO reading_applications(owner_id,request_id,entry_id,payload) VALUES($owner,${input.request_id},$id,$payload)")?
+    reading.EntryAddition { entry, replayed: false }
+}

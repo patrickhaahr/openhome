@@ -1,0 +1,92 @@
+namespace photos
+
+@derive(http.Query)
+priv struct PageQuery { page: u64 = 0, slideshow: bool = false }
+
+@derive(http.Query)
+priv struct OnThisDayQuery { date: Option<str>, page: u64 = 0, slideshow: bool = false }
+
+@derive(std.Json)
+priv struct Albums { state: str, albums: Vec<AlbumSummary> }
+
+@derive(std.Json)
+priv struct Ready<T> { state: str, photos: T }
+
+@derive(std.Json)
+priv struct Unavailable { state: str, reason: str }
+
+priv fn unavailable(status: u16, reason: str) -> Option<http.Response> {
+    .Some(http.Response.json(status, Unavailable { state: "unavailable", reason: reason.clone() }))
+}
+
+priv fn ready<T: std.Json>(move photos: T) -> http.Response { http.Response.json(200, Ready { state: "ready", photos: move photos }) }
+
+priv fn id(req: http.Request, index: u64) -> Id fails { web.Failure } {
+    Id.parse(web.param(req, index)?) ?? fail .Rejected { status: 400, message: "Invalid URL" }
+}
+
+priv fn size(req: http.Request) -> PhotoSize fails { web.Failure } {
+    match web.param(req, 2)? {
+        "thumbnail" => .Thumbnail
+        "preview" => .Preview
+        _ => fail .Rejected { status: 400, message: "Invalid URL" }
+    }
+}
+
+priv fn requested_day(date: Option<str>) -> MonthDay needs { Library, std.sys.Clock } fails { Failure } {
+    let _ = Library.selected()?
+    if date is .Some(text) { MonthDay.parse(text)? } else { MonthDay.of(calendar.today()) }
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { Library, std.sys.Clock } fails { web.Failure, Failure } {
+    if req.method() != .Get { return .None }
+    match req.route_pattern() ?? return .None {
+        "/api/photos/albums" => .Some(http.Response.json(200, Albums { state: "ready", albums: albums()? }))
+        "/api/photos/all" => {
+            let query: PageQuery = web.query(req)?
+            .Some(ready(merged(query.page, query.slideshow)?))
+        }
+        "/api/photos/on-this-day" => {
+            let query: OnThisDayQuery = web.query(req)?
+            .Some(ready(on_this_day(requested_day(query.date)?, calendar.today(), query.page, query.slideshow)?))
+        }
+        "/api/photos/albums/{album}" => {
+            let album = id(req, 0)?
+            let query: PageQuery = web.query(req)?
+            .Some(ready(album_page(album, query.page, query.slideshow)?))
+        }
+        "/api/photos/albums/{album}/assets/{asset}/{size}" => {
+            let image = Library.image(id(req, 0)?, id(req, 1)?, size(req)?)?
+            .Some(http.Response.bytes(200, image.bytes).with_content_type(image.content_type))
+        }
+        _ => .None
+    }
+}
+
+pub layer Library.Routes: http.App needs { http.App, Library, std.sys.Clock, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/photos/albums")
+            (.Get, "/api/photos/all")
+            (.Get, "/api/photos/on-this-day")
+            (.Get, "/api/photos/albums/{album}")
+            (.Get, "/api/photos/albums/{album}/assets/{asset}/{size}")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch {
+            Failure.MissingConfiguration => unavailable(503, "missing-configuration")
+            Failure.NotFound => unavailable(404, "not-found")
+            Failure.ProviderUnavailable => unavailable(503, "provider-unavailable")
+            Failure.InvalidPage => unavailable(400, "invalid-page")
+            Failure.InvalidDate => unavailable(400, "invalid-date")
+            failure => .Some(failure.response())
+        }
+        match move answer {
+            .Some(response) => response.with_header("cache-control", "no-store").with_header("x-content-type-options", "nosniff")
+            .None => http.App.handle(mut req)
+        }
+    }
+}

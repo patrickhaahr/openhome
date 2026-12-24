@@ -1,0 +1,51 @@
+namespace bluez
+
+priv const LIMIT: u64 = 10_000_000_000
+
+priv fn soon(ns: u64 = LIMIT) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ns }
+
+test "a session authenticates, says hello and listens to bluez alone" {
+    provide { app.Machine, Radio.Fake(Radio {}) } {
+        let _ = Bus.open(soon())?
+        assert Tape.log() == ["\0AUTH EXTERNAL\r\nDATA", "BEGIN", "Hello", "AddMatch", "AddMatch"]
+    }
+}
+
+test "addresses need six hexadecimal pairs" {
+    assert Address.parse("0a:0B:01:02:03:fF").get()?.node() == "dev_0A_0B_01_02_03_FF"
+    assert Address.parse("0a:0b:01:02:03") == .None
+    assert Address.parse("0a:0b:01:02:03:zz") == .None
+    assert Address.parse("0a0b01020304") == .None
+}
+
+test "the first adapter by name is used when hci0 is missing" {
+    provide { app.Machine, Radio.Fake(Radio { adapters: ["hci2", "hci1"] }) } {
+        let bus = Bus.open(soon())?
+        assert bus.peripheral(Address.parse("01:02:03:04:05:06").get()?, soon())?.path == "/org/bluez/hci1/dev_01_02_03_04_05_06"
+    }
+    provide { app.Machine, Radio.Fake(Radio { adapters: [] }) } {
+        let bus = Bus.open(soon())?
+        assert (try bus.peripheral(Address.parse("01:02:03:04:05:06").get()?, soon())) is .Err(Fault.Absent(_))
+    }
+}
+
+test "a missing signal strength means out of range and services may resolve late" {
+    provide { app.Machine, Radio.Fake(Radio { in_range: false, connected: true, resolved: false, service: "svc", uuids: ["one", "two"] }) } {
+        let bus = Bus.open(soon())?
+        let device = bus.peripheral(Address.parse("01:02:03:04:05:06").get()?, soon())?
+        assert !device.is_in_range(mut bus, soon())?
+        assert device.channels(mut bus, .Some("svc"), ["two", "one"], soon())?.len() == 2
+        assert (try device.channels(mut bus, .Some("other"), ["two"], soon())) is .Err(Fault.Absent(_))
+    }
+}
+
+test "silence ends at the deadline and refusals carry their name" {
+    provide { app.Machine, Radio.Fake(Radio { refuses: "Connect" }) } {
+        let bus = Bus.open(soon())?
+        let device = bus.peripheral(Address.parse("01:02:03:04:05:06").get()?, soon())?
+        assert (try device.connect(mut bus, soon())) is .Err(Fault.Refused("org.bluez.Error.Failed"))
+        let until = soon()
+        assert (try device.next_sighting(mut bus, until)) is .Err(Fault.Late)
+        assert std.sys.Clock.now() == until
+    }
+}

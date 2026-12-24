@@ -1,0 +1,70 @@
+namespace reading_sync
+
+priv fn hardcover() -> Account { Account { provider: .Hardcover, url: app.UPSTREAM, token: "synthetic" } }
+
+priv struct Read { id: i64, pages: i64 = 27 }
+
+priv fn read_book(id: i64, status: i64, read: Read) -> str {
+    let finished = if status == 3 { "\"2025-01-02\"" } else { "null" }
+    """
+    {"id":$id,"book_id":${id + 500},"status_id":$status,"book":{"title":"North Wind","pages":204},"edition":{"pages":203},
+     "user_book_reads":[{"id":${read.id},"progress_pages":${read.pages},"edition":{"pages":202},"finished_at":$finished}]}
+    """
+}
+
+priv fn book(id: i64, status: i64) -> str { read_book(id, status, Read { id: id + 1000 }) }
+
+priv fn remote_of(book: str) -> Remote fails { std.json.Bad, integrations.Failure } { shelved(std.json.decode<UserBook>(book)?)? }
+
+test "paginates then updates the active read and finishes the library entry" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        let books: Vec<str> = Vec.from_fn(100, { index => book(index.to_i64() + 1, 2) })
+        exchange(r#"{"after":0}"#, "{\"me\":[{\"id\":7,\"user_books\":[${std.text.join(books, ",")}]}]}")
+        exchange(r#"{"after":100}"#, "{\"me\":[{\"id\":7,\"user_books\":[${book(101, 3)}]}]}")
+        let library = pull(hardcover())?
+        assert library.member == 7
+        assert library.entries.len() == 101
+        let entry = library.entries[0].clone()
+        assert entry.media_id == 501
+        assert entry.status == .Reading
+        assert entry.progress == 27
+        assert entry.total == .Some(202)
+        assert library.entries[100].status == .Complete
+        assert library.entries[100].progress == 202
+        exchange(r#"{"id":1001,"pages":19}"#, r#"{"update_user_book_read":{"error":null,"user_book_read":{"id":1001,"progress_pages":19}}}"#)
+        push(hardcover(), .Update(entry.clone()), .Reading, 19)?
+        assert (try push(hardcover(), .Update(entry.clone()), .Reading, 202)) is .Err(integrations.Failure.Invalid)
+        exchange(r#"{"id":1,"status":3}"#, "{\"update_user_book\":{\"error\":null,\"user_book\":${book(1, 3)}}}")
+        push(hardcover(), .Update(entry), .Complete, 202)?
+        assert app.Upstream.received().len() == 4
+    }
+}
+
+test "uses the new read on reread and skips an already applied retry" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        let resumed = read_book(1, 2, Read { id: 7001, pages: 0 })
+        exchange(r#"{"id":1,"status":2}"#, "{\"update_user_book\":{\"error\":null,\"user_book\":$resumed}}")
+        exchange(r#"{"id":7001,"pages":9}"#, r#"{"update_user_book_read":{"error":null,"user_book_read":{"id":7001,"progress_pages":9}}}"#)
+        push(hardcover(), .Update(remote_of(book(1, 3))?), .Reading, 9)?
+        push(hardcover(), .Update(remote_of(read_book(1, 2, Read { id: 7001, pages: 9 }))?), .Reading, 9)?
+        assert app.Upstream.received().len() == 2
+    }
+}
+
+test "refuses to acknowledge a failed mutation" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        exchange(r#"{"id":1,"status":3}"#, r#"{"update_user_book":{"error":"failed","user_book":null}}"#)
+        assert (try push(hardcover(), .Update(remote_of(book(1, 2))?), .Complete, 202)) is .Err(integrations.Failure.Invalid)
+    }
+}
+
+test "creates the selected edition only when no status exists" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        exchange(r#"{"book":57}"#, r#"{"me":[{"id":7,"user_books":[{"id":11}]}]}"#)
+        exchange(r#"{"book":55}"#, r#"{"me":[{"id":7,"user_books":[]}]}"#)
+        assert !absent(hardcover(), 7, 57)?
+        assert absent(hardcover(), 7, 55)?
+        exchange(r#"{"book":55,"status":2,"edition":551}"#, r#"{"insert_user_book":{"error":null,"user_book":{"book_id":55,"status_id":2,"edition_id":551}}}"#)
+        push(hardcover(), .Create { media_id: 55, edition: .Some(551), unit: "page" }, .Reading, 0)?
+    }
+}

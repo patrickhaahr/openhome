@@ -1,0 +1,121 @@
+namespace trakt
+
+test "uuid and headers identify the authorized account" {
+    provide { Machine } {
+        app.Upstream.mount(app.Mock {
+            path: .Some("/trakt/users/settings")
+            headers: [("Authorization", "Bearer example"), ("trakt-api-key", "client"), ("trakt-api-version", "2")]
+            body: r#"{"user":{"username":"changeable","ids":{"uuid":"stable"}}}"#, times: .Some(1)
+        })
+        assert client().account()? == "stable"
+    }
+}
+
+priv fn watched_show(id: i64, status: str) -> str {
+    """
+    {"show":{"title":"Mountains","ids":{"tmdb":$id,"trakt":$id},"status":"$status","aired_episodes":2},
+     "seasons":[{"number":0,"episodes":[{"number":1,"plays":1}]},{"number":1,"episodes":[{"number":1,"plays":2},{"number":2,"plays":1}]}]}
+    """
+}
+
+test "watched series need ended status and exact episode coverage including hidden seasons" {
+    provide { Machine } {
+        serve("sync/watchlist/movies", r#"[{"movie":{"title":"Same ID","ids":{"tmdb":1}}},{"movie":{"title":"No match","ids":{"tmdb":null}}}]"#)
+        serve("sync/watched/movies", r#"[{"movie":{"title":"Same ID","ids":{"tmdb":1}},"plays":2,"last_watched_at":"2026-03-04T00:00:00Z"}]"#)
+        serve("sync/watchlist/shows", "[]")
+        serve("sync/watched/shows", "[${watched_show(1, "ended")},${watched_show(2, "returning series")},${watched_show(3, "ended")}]")
+        for (id, second) in [(1i64, 2i64), (3, 3)] {
+            app.Upstream.mount(app.Mock {
+                path: .Some("/trakt/shows/$id/progress/watched"), query: [("hidden", "true"), ("specials", "false")], times: .Some(1)
+                body: """
+                    {"aired":2,"completed":2,"seasons":[{"number":1,"episodes":[{"number":1,"completed":true},{"number":$second,"completed":true}]}]}
+                    """
+            })
+        }
+        let entries = client().pull()?
+        assert entries.len() == 4
+        assert entries[0].planned && entries[0].completed
+        assert entries[0].watched_at == calendar.Day.parse("2026-03-04")
+        assert entries[1].completed
+        assert entries[1].episodes.len() == 2
+        assert !entries[2].completed
+        assert !entries[3].completed
+        serve("search/tmdb/1", r#"[{"type":"show","show":{"ids":{"tmdb":1,"trakt":333}}}]"#)
+        serve("sync/history/shows/333", r#"[{"show":{"ids":{"tmdb":1}},"episode":{"season":1,"number":2}}]"#)
+        assert client().has_watched(.Series, 1, .Episode { season: 1, episode: 2 })?
+        assert !client().has_watched(.Series, 1, .Episode { season: 1, episode: 3 })?
+    }
+}
+
+test "partial lists and malformed histories cannot authorize new writes" {
+    provide { Machine } {
+        app.Upstream.mount(app.Mock { path: .Some("/trakt/sync/watchlist/movies"), reply_headers: [("x-pagination-item-count", "12")], body: "[]" })
+        serve("search/tmdb/1", r#"[{"type":"show","show":{"ids":{"tmdb":1,"trakt":333}}}]"#)
+        serve("sync/history/shows/333", r#"[{"show":{"ids":{"tmdb":1},"title":"No detail"}}]"#)
+        assert (try client().pull()).err() == .Some(.Invalid)
+        assert (try client().has_watched(.Series, 1, .Episode { season: 1, episode: 1 })) == .Err(.Invalid)
+    }
+}
+
+test "sends only the explicit episode and never retries an ambiguous play" {
+    provide { Machine } {
+        app.Upstream.mount(app.Mock {
+            method: .Some(.Post), path: .Some("/trakt/sync/history"), status: 502, times: .Some(1)
+            json: .Some(r#"{"shows":[{"ids":{"tmdb":2},"seasons":[{"number":3,"episodes":[{"number":4,"watched_at":"unknown"}]}]}]}"#)
+        })
+        assert (try client().push(.Series, 2, .Movie)) is .Err(Failure.Invalid)
+        assert (try client().push(.Series, 2, .Episode { season: 3, episode: 4 })) is .Err(Failure.Uncertain)
+        assert app.Upstream.received().len() == 1
+    }
+}
+
+test "rate limits and missing items have distinct outcomes" {
+    provide { Machine } {
+        app.Upstream.mount(app.Mock {
+            path: .Some("/trakt/sync/watchlist/remove"), json: .Some(r#"{"movies":[{"ids":{"tmdb":1}}]}"#)
+            status: 429, reply_headers: [("Retry-After", "91")], times: .Some(1)
+        })
+        app.Upstream.mount(app.Mock {
+            path: .Some("/trakt/sync/history"), status: 201, times: .Some(1)
+            body: r#"{"added":{"movies":0},"not_found":{"movies":[{"ids":{"tmdb":2}}]}}"#
+        })
+        assert (try client().push(.Movie, 1, .Unplan)) is .Err(Failure.Retry(91))
+        assert (try client().push(.Movie, 2, .Movie)) is .Err(Failure.Invalid)
+    }
+}
+
+test "effective page size can be smaller than requested and epoch is unknown" {
+    provide { Machine } {
+        for page in [1u64, 2] {
+            app.Upstream.mount(app.Mock {
+                path: .Some("/trakt/sync/watched/movies"), query: [("page", "$page"), ("limit", "250")]
+                reply_headers: page_headers(page, 2, 2), times: .Some(1)
+                body: """
+                    [{"movie":{"title":"Episode","ids":{"tmdb":$page}},"plays":1,"last_watched_at":"1970-01-01T00:00:00.000Z"}]
+                    """
+            })
+        }
+        for route in ["sync/watchlist/movies", "sync/watchlist/shows", "sync/watched/shows"] { serve(route, "[]") }
+        let entries = client().pull()?
+        assert entries.len() == 2
+        assert entries[1].tmdb == 2
+        assert entries[1].watched_at == .None
+    }
+}
+
+test "changed page totals abort merge and account limit is distinct" {
+    provide { Machine } {
+        for page in [1u64, 2] {
+            app.Upstream.mount(app.Mock {
+                path: .Some("/trakt/sync/watchlist/movies"), query: [("page", "$page")]
+                reply_headers: page_headers(page, 2, page + 1), times: .Some(1)
+                body: """
+                    [{"movie":{"title":"Episode","ids":{"tmdb":$page}}}]
+                    """
+            })
+        }
+        app.Upstream.mount(app.Mock { path: .Some("/trakt/sync/watchlist"), status: 420, times: .Some(1) })
+        assert (try client().pull()).err() == .Some(.Invalid)
+        assert (try client().push(.Movie, 1, .Plan)) is .Err(Failure.Limit)
+    }
+}

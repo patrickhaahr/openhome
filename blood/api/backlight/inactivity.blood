@@ -1,0 +1,28 @@
+namespace backlight
+
+pub fn read_inactivity() -> Inactivity needs { Backlight, Device, std.sys.Clock } fails { web.Failure } {
+    Backlight.enter(.Device)
+    defer Backlight.leave(.Device)
+    exchange_inactivity([])?
+}
+
+pub fn hold_same_tone(seconds: u16) -> Inactivity needs { Backlight, Device, std.sys.Clock } fails { web.Failure } {
+    if !is_hold(seconds) { fail .Validation("Inactivity hold must be between 120 and 1800 seconds") }
+    Backlight.enter(.Device)
+    defer Backlight.leave(.Device)
+    let current = exchange_inactivity([])?
+    let desired = Inactivity { enabled: true, mode: .SameTone, same_tone_seconds: seconds, ..current }
+    let observed = exchange_inactivity([desired.write()])?
+    if observed != desired { fail .ServiceUnavailable("Backlight inactivity setting was not confirmed") }
+    observed
+}
+
+priv fn exchange_inactivity(writes: [[u8; 20]]) -> Inactivity needs { Backlight, Device, std.sys.Clock } fails { web.Failure } {
+    if !Device.is_configured() { fail .ServiceUnavailable("Backlight is not configured") }
+    let queries = light_queries()
+    queries.push([0xaa, 0xa9, 0x0a])
+    let exchange = Device.exchange(writes, queries, { () -> bool => true }) catch { _ => fail .ServiceUnavailable("Backlight could not be reached") }
+    observe(exchange)
+    if !writes.is_empty() && !exchange.writes_accepted { fail .ServiceUnavailable("Backlight inactivity setting was not accepted") }
+    Inactivity.capture(exchange.replies) ?? fail .ServiceUnavailable("Backlight inactivity settings are unavailable")
+}

@@ -1,0 +1,25 @@
+namespace bluez
+
+@derive(Copy, Eq, Show)
+pub struct Address { priv bytes: [u8; 6] }
+
+pub fn Address.parse(text: str) -> Option<Address> {
+    let fields = std.text.split(text, ":")
+    if fields.len() != 6 { return .None }
+    let bytes: [u8; 6] = [0; 6]
+    for index in 0u64..6 {
+        let field = std.text.from_hex(fields[index]) ?? return .None
+        if field.len() != 1 { return .None }
+        bytes[index] = field[0]
+    }
+    .Some(Address { bytes })
+}
+
+pub fn Address.node(address: Address) -> str {
+    let name = "dev"
+    for byte in address.bytes {
+        name.push("_")
+        std.text.push_hex_u64_upper(mut name, byte.to_u64(), 2)
+    }
+    name
+}

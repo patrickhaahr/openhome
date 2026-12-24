@@ -1,0 +1,67 @@
+namespace reading
+
+priv const GOODREADS_BODY_LIMIT: u64 = 10 * 1024 * 1024
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Export { csv: str }
+
+@derive(http.Query)
+priv struct Lookup { q: str }
+
+priv fn respond(providers: integrations.Providers, req: http.Request) -> Option<http.Response> needs { http.Client, integrations.Secrets, integrations.Traffic, sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    let path = std.text.strip_prefix(req.route_pattern() ?? return .None, "/api/household-users/{owner_id}/reading") ?? return .None
+    let owner = web.param(req, 0)?
+    let response = match (req.method(), path) {
+        (.Get, "") => {
+            let filter: Filter = web.strict_query(req)?
+            http.Response.json(200, filtered(library(owner)?, filter)?)
+        }
+        (.Post, "/entries") => {
+            let addition = add_entry(owner, web.body(req)?)?
+            web.created(addition.replayed, addition)
+        }
+        (.Patch, "/entries/{id}") => http.Response.json(200, edit_entry(owner, web.param(req, 1)?, web.body(req)?)?)
+        (.Get, "/entries/{id}/chapters") => http.Response.json(200, snapshot(owner, web.param(req, 1)?)?)
+        (.Put, "/entries/{id}/chapters") => http.Response.json(200, set_chapter(owner, web.param(req, 1)?, web.body(req)?)?)
+        (.Post, "/lists") => {
+            let addition = add_list(owner, web.body(req)?)?
+            web.created(addition.replayed, addition)
+        }
+        (.Put, "/lists/{id}") => http.Response.json(200, replace_order(owner, web.param(req, 1)?, web.body(req)?)?)
+        (.Post, "/goodreads") => {
+            let export: Export = web.body(req)?
+            require_owner(owner)?
+            http.Response.json(200, import_goodreads(owner, export.csv)?)
+        }
+        (.Get, "/metron") => {
+            let lookup: Lookup = web.query(req)?
+            require_owner(owner)?
+            http.Response.json(200, lookup_issues(providers.with_saved(owner, [.Metron]), owner, lookup.q)?)
+        }
+        _ => return .None
+    }
+    .Some(response)
+}
+
+pub layer Library.Routes(providers: integrations.Providers): http.App needs { http.App, http.Client, integrations.Secrets, integrations.Traffic, sql.Db, std.Log, std.sys.Clock, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/household-users/{owner_id}/reading")
+            (.Post, "/api/household-users/{owner_id}/reading/entries")
+            (.Patch, "/api/household-users/{owner_id}/reading/entries/{id}")
+            (.Get, "/api/household-users/{owner_id}/reading/entries/{id}/chapters")
+            (.Put, "/api/household-users/{owner_id}/reading/entries/{id}/chapters")
+            (.Post, "/api/household-users/{owner_id}/reading/lists")
+            (.Put, "/api/household-users/{owner_id}/reading/lists/{id}")
+            (.Get, "/api/household-users/{owner_id}/reading/metron")
+        ])?
+        b.add(.Post, "/api/household-users/{owner_id}/reading/goodreads", b.len().to_u32(), http.RoutePolicy { max_body: .Some(GOODREADS_BODY_LIMIT) })?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(providers, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

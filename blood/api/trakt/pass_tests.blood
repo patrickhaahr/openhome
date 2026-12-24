@@ -1,0 +1,54 @@
+namespace trakt
+
+priv fn vault() -> integrations.SecretFiles {
+    integrations.SecretFiles { members: .Some("/members.json"), keys: .Some("/keys.json"), applications: .Some("/applications.json") }
+}
+
+priv fn connect() needs { integrations.Secrets, sql.Db, std.sys.Fs, std.sys.Random } fails { web.Failure, std.sys.IoError } {
+    let member = std.enc.hex_str_in(std.crypto.sha256("member"), .Upper)
+    let key = std.enc.base64_str(Vec.filled(32, 1u8), .Standard)
+    std.sys.write_text("/members.json", """
+        {"a":"$member"}
+        """)?
+    std.sys.write_text("/keys.json", """
+        ["$key"]
+        """)?
+    std.sys.write_text("/applications.json", r#"{"origin":"http://localhost:3000","trakt":{"client_id":"client","client_secret":"private"}}"#)?
+    integrations.save_credential("a", .Trakt, integrations.Credential { token: "example", username: .None, refresh: .None, expires_at: .Some(4_102_444_800) })?
+}
+
+@derive(Eq, Show, sql.Row)
+priv struct Outcome { state: str, error: Option<str>, is_scheduled: bool }
+
+priv fn outcome() -> Outcome needs { sql.Db } fails { web.Failure } {
+    db.one(sql"SELECT state,error,next_at>unixepoch() AS is_scheduled FROM trakt_connections WHERE owner_id='a'")?
+}
+
+test "a pass imports the due account and schedules the next exchange" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(vault()) } {
+        let _ = connected_job()?
+        connect()?
+        serve("users/settings", r#"{"user":{"ids":{"uuid":"viewer"}}}"#)
+        serve("sync/watchlist/movies", r#"[{"movie":{"title":"Film","ids":{"tmdb":13}}}]"#)
+        for route in ["sync/watched/movies", "sync/watchlist/shows", "sync/watched/shows"] { serve(route, "[]") }
+        for _ in 0..2 { assert sync(integrations.Providers.fixture(FIXTURE)) == 2_000_000_000 }
+        assert db.column<str>(sql"SELECT title FROM watchlist_entries WHERE owner_id='a'")? == ["Film"]
+        assert outcome()? == Outcome { state: "connected", error: .None, is_scheduled: true }
+        assert app.Upstream.received().len() == 5
+    }
+}
+
+test "a pass asks for sign in when the account changed or its credential is gone" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(vault()) } {
+        let _ = connected_job()?
+        connect()?
+        serve("users/settings", r#"{"user":{"ids":{"uuid":"someone else"}}}"#)
+        let _ = sync(integrations.Providers.fixture(FIXTURE))
+        assert outcome()?.state == "reauthorize"
+        integrations.remove_credential("a", .Trakt)?
+        sql.exec_script("UPDATE trakt_connections SET state='connected',next_at=0")?
+        let _ = sync(integrations.Providers.fixture(FIXTURE))
+        assert outcome()?.state == "reauthorize"
+        assert app.Upstream.received().len() == 1
+    }
+}

@@ -1,0 +1,64 @@
+namespace watchlist
+
+priv const MAX_TITLES: u64 = 500
+
+priv struct ExportRow { imdb_id: str, title: str, category: str }
+
+priv struct Columns { imdb_id: u64, title: u64, category: u64, count: u64 }
+
+priv fn malformed_export() -> web.Failure { .Validation("Use an IMDb Watchlist CSV with Const, Title and Title Type columns") }
+
+priv fn kind_of(row: ExportRow) -> Option<Kind> {
+    match row.category.lower() {
+        "movie" | "tv movie" | "tvmovie" | "short" | "video" | "tv special" | "tvspecial" => .Some(.Movie)
+        "tv series" | "tvseries" | "tv mini series" | "tv mini-series" | "tvminiseries" => .Some(.Series)
+        _ => .None
+    }
+}
+
+priv fn next_fields(mut reader: csv.Cursor, data: [u8]) -> Option<Vec<str>> fails { web.Failure } {
+    let record = csv.OwnedRecord.new()
+    while (reader.next_record(data, csv.Options {}, mut record) ?? fail malformed_export()) is .Some(row) {
+        if row.fields == 0 { continue }
+        let fields: Vec<str> = []
+        for index in 0..record.len() { fields.push(web.trim(std.text.from_utf8_lossy(record.field(index)))) }
+        return .Some(fields)
+    }
+    .None
+}
+
+priv fn column(headers: Vec<str>, name: str) -> u64 fails { web.Failure } {
+    let found = headers.index_of(name) ?? fail malformed_export()
+    if headers[found + 1..].any({ header => header == name }) { fail malformed_export() }
+    found
+}
+
+priv fn columns(headers: Vec<str>) -> Columns fails { web.Failure } {
+    Columns { imdb_id: column(headers, "Const")?, title: column(headers, "Title")?, category: column(headers, "Title Type")?, count: headers.len() }
+}
+
+priv fn is_imdb_id(id: str) -> bool {
+    let digits = std.text.strip_prefix(id, "tt") ?? return false
+    digits.len() >= 7 && digits.len() <= 12 && std.bytes.of_str(digits).all({ byte => byte >= '0' && byte <= '9' })
+}
+
+priv fn parse_export(input: str) -> Vec<ExportRow> fails { web.Failure } {
+    let data = std.bytes.of_str(input)
+    let reader = csv.Cursor.new(csv.bom_len(data), 1)
+    let headers = next_fields(mut reader, data)? ?? []
+    let titles: Vec<ExportRow> = []
+    loop {
+        let next = try next_fields(mut reader, data)
+        if next is .Ok(.None) { break }
+        if titles.len() == MAX_TITLES { fail .Validation("Preview up to $MAX_TITLES IMDb titles at a time") }
+        let fields = next? ?? []
+        let columns = columns(headers)?
+        if fields.len() != columns.count { fail malformed_export() }
+        let row = ExportRow { imdb_id: fields[columns.imdb_id].clone(), title: fields[columns.title].clone(), category: fields[columns.category].clone() }
+        let _ = web.text(row.title, "Title", 500)?
+        if !is_imdb_id(row.imdb_id) { fail .Validation("Invalid IMDb title identifier in Const") }
+        titles.push(row)
+    }
+    if titles.is_empty() { fail .Validation("The IMDb Watchlist CSV is empty") }
+    titles
+}

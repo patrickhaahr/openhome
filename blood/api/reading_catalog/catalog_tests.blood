@@ -1,0 +1,110 @@
+namespace reading_catalog
+
+priv const ISSUE: str = r#"{"id":40,"number":"40","series":{"name":"Cloud","year_began":2012},"desc":"<i>Signal</i> &amp; echo<script>bad()</script>","image":"https://static.metron.cloud@attacker.example/file"}"#
+
+priv fn correction(overrides: str) -> Correction fails { std.json.Bad } {
+    std.json.decode("{\"revision\":1,\"overrides\":$overrides}")?
+}
+
+priv fn application(body: str) -> Application fails { std.json.Bad } { std.json.decode(body)? }
+
+test "enrich and refresh preserve corrections and last good metadata on failure" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(files()), integrations.Traffic.Live } {
+        add_members()?
+        provision("a")?
+        integrations.save_credential("a", .Metron, integrations.Credential { token: "personal", username: .None, refresh: .None, expires_at: .None })?
+        let entry = reading.add_entry("a", std.json.decode(r#"{"request_id":"manual","format":"comic","title":"Cloud","year":2012,"issue":"40","unit":"issue","status":"complete","progress":1}"#)?)?.entry
+        let personal: Vec<(str, str)> = [("Authorization", "Bearer personal")]
+        app.Upstream.mount(app.Mock { path: .Some("/metron/"), headers: personal.clone(), body: "{\"results\":[$ISSUE]}", times: .Some(1) })
+        app.Upstream.mount(app.Mock { path: .Some("/metron/40/"), headers: personal, body: ISSUE, limit: 1, times: .Some(1) })
+        refresh_due(fixture())?
+        let saved = only_entry("a")?
+        assert saved.detail("synopsis") == .Some("Signal & echo")
+        assert saved.detail("cover_url") is .None
+        assert saved.revision == entry.revision
+        assert (try correct("a", entry.id, correction(r#"{"cover_url":"javascript:alert(1)"}"#)?)) is .Err(_)
+        let _ = correct("a", entry.id, correction(r#"{"title":"My cloud"}"#)?)?
+        for mock in [
+            app.Mock { path: .Some("/metron/40/"), limit: 1, times: .Some(1), body: r#"{"id":40,"number":"40","series":{"name":"Cloud","year_began":2012},"desc":"Revised"}"# }
+            app.Mock { path: .Some("/metron/40/"), limit: 1, times: .Some(1), status: 429, reply_headers: [("Retry-After", "300")] }
+        ] {
+            app.Upstream.mount(mock)
+            let _ = db.run(sql"UPDATE reading_entries SET refresh_at=0")?
+            refresh_due(fixture())?
+            let kept = only_entry("a")?
+            assert kept.status == .Complete
+            assert kept.revision == 2
+            assert kept.detail("title") == .Some("My cloud")
+            assert kept.detail("synopsis") == .Some("Revised")
+        }
+        let sent = app.Upstream.received().len()
+        assert (try search(fixture(), "b", "metron", "Cloud")) is .Err(web.Failure.ServiceUnavailable(_))
+        assert app.Upstream.received().len() == sent
+    }
+}
+
+test "retry reuses the entry without network or progress reversion" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(files()), integrations.Traffic.Live } {
+        add_members()?
+        app.Upstream.mount(app.Mock { path: .Some("/metron/40/"), body: ISSUE, times: .Some(2) })
+        let first = r#"{"request_id":"first","provider":"metron","external_id":"40"}"#
+        let entry = apply(fixture(), "a", application(first)?)?.entry
+        let again = apply(fixture(), "a", application(r#"{"request_id":"again","provider":"metron","external_id":"40"}"#)?)?.entry
+        assert entry.id == again.id
+        let _ = db.run(sql"UPDATE reading_entries SET status='complete',progress=1")?
+        let saved = apply(fixture(), "a", application(first)?)?
+        assert saved.replayed
+        assert saved.entry.status == .Complete
+        assert reading.library("b")?.entries.is_empty()
+        assert reading.library("a")?.entries.len() == 1
+    }
+}
+
+test "never attach page counts to chapter progress" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(files()), integrations.Traffic.Live } {
+        add_members()?
+        let entry = reading.add_entry("a", std.json.decode(r#"{"request_id":"manual","format":"book","title":"Cloud","unit":"chapter","status":"reading","progress":2}"#)?)?.entry
+        let _ = db.run(sql"UPDATE reading_entries SET catalog_source='hardcover',catalog_work_id='5'")?
+        app.Upstream.mount(app.Mock { path: .Some("/hardcover"), body: r#"{"data":{"books":[{"id":5,"title":"Cloud","pages":250}]}}"# })
+        assert (try apply(fixture(), "a", application(r#"{"request_id":"apply","provider":"hardcover","external_id":"5"}"#)?)) is .Err(web.Failure.Conflict(_))
+        let saved = only_entry("a")?
+        assert saved.id == entry.id
+        assert saved.total is .None
+    }
+}
+
+test "linking a finished goodreads work keeps its id and both histories" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(files()), integrations.Traffic.Live } {
+        add_members()?
+        let export = "Book Id,Title,Exclusive Shelf,Number of Pages\n99,Cloud,read,320"
+        let _ = reading.import_goodreads("a", export)?
+        let local = only_entry("a")?
+        app.Upstream.mount(app.Mock { path: .Some("/hardcover"), body: r#"{"data":{"books":[{"id":5,"title":"Cloud","editions":[{"id":55,"pages":300}]}]}}"# })
+        let _ = db.run(sql"INSERT INTO reading_connections(owner_id,provider,generation,account) VALUES('a','hardcover','one','7')")?
+        let _ = db.run(sql"INSERT INTO reading_entries(id,owner_id,title,format,unit,status,progress,total,source,external_id,catalog_source,catalog_work_id,catalog_edition_id) VALUES('import','a','Cloud','book','page','reading',40,300,'hardcover','7:5','hardcover','5','55')")?
+        let _ = db.run(sql"INSERT INTO reading_sync_points(entry_id,status,progress) VALUES('import','reading',40)")?
+        let entry = apply(fixture(), "a", application("""
+            {"request_id":"merge","provider":"hardcover","external_id":"5","edition_id":"55","entry_id":"${local.id}","revision":1}
+            """)?)?.entry
+        assert entry.id == local.id
+        assert entry.progress == 300
+        assert entry.status == .Complete
+        assert entry.external_id == .Some("7:5")
+        assert db.scalar<i64>(sql"SELECT progress FROM reading_conflicts WHERE owner_id='a'")? == 40
+        let _ = reading.import_goodreads("a", export)?
+        assert reading.library("a")?.entries.len() == 1
+    }
+}
+
+test "refresh updates unknown totals on selected works without progress changes" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(files()), integrations.Traffic.Live } {
+        add_members()?
+        let _ = db.run(sql"INSERT INTO reading_entries(id,owner_id,title,format,unit,status,progress,catalog_source,catalog_work_id,catalog_applied) VALUES('chosen','a','Sky','manga','chapter','reading',3,'anilist','12',1)")?
+        app.Upstream.mount(app.Mock { path: .Some("/anilist"), body: r#"{"data":{"Media":{"id":12,"title":{"userPreferred":"Sky"},"format":"MANGA","chapters":10}}}"# })
+        refresh_due(fixture())?
+        let entry = only_entry("a")?
+        assert entry.total == .Some(10)
+        assert entry.progress == 3
+        assert entry.revision == 2
+    }
+}

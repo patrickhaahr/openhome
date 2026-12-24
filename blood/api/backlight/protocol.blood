@@ -1,0 +1,141 @@
+namespace backlight
+
+@derive(Copy, Eq, std.Json)
+pub struct Observation {
+    pub power: bool
+    pub brightness: u8
+    pub mode: ObservedMode
+    pub observed_at: calendar.Moment
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ObservedMode { TvSync, Color, Other }
+
+@derive(Copy, Eq, std.Json)
+pub struct Inactivity {
+    pub enabled: bool
+    pub mode: InactivityMode
+    pub low_brightness_seconds: u16
+    pub same_tone_seconds: u16
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum InactivityMode { LowBrightness, SameTone }
+
+@derive(Copy, Eq)
+pub struct Profile { priv video: [u8; 20], priv brightness: [u8; 20] }
+
+@derive(std.Json)
+priv struct StoredProfile { video: Vec<u8>, brightness: Vec<u8> }
+
+pub fn frame(payload: [u8]) -> [u8; 20] {
+    let packet: [u8; 20] = [0; 20]
+    for index in 0..payload.len() { packet[index] = payload[index] }
+    packet[19] = 0
+    packet[19] = checksum(packet)
+    packet
+}
+
+pub fn packet(bytes: [u8]) -> Option<[u8; 20]> {
+    if bytes.len() != 20 { return .None }
+    let packet: [u8; 20] = [0; 20]
+    for index in 0u64..20 { packet[index] = bytes[index] }
+    .Some(packet)
+}
+
+priv fn checksum(packet: [u8; 20]) -> u8 {
+    let sum: u8 = 0
+    for byte in packet { sum ^= byte }
+    sum
+}
+
+pub fn answers(packet: [u8; 20], query: [u8]) -> bool {
+    packet[0] == query[0] && packet[1] == query[1] && checksum(packet) == 0
+}
+
+priv fn answer(replies: [[u8; 20]], command: u8, fits: [u8; 20] -> bool) -> Option<[u8; 20]> {
+    for reply in replies {
+        if answers(reply, [0xaa, command]) && fits(reply) { return .Some(reply) }
+    }
+    .None
+}
+
+pub fn Profile.capture(replies: [[u8; 20]]) -> Option<Profile> {
+    let video = answer(replies, 5, { reply => reply[2] == 0 }) ?? return .None
+    let brightness = answer(replies, 4, { reply => reply[2] <= 100 }) ?? return .None
+    .Some(Profile { video, brightness })
+}
+
+pub fn Profile.stored(profile: Profile) -> str {
+    std.json.encode(StoredProfile { video: std.slice.to_vec(profile.video), brightness: std.slice.to_vec(profile.brightness) })
+}
+
+pub fn Profile.parse(text: str) -> Option<Profile> {
+    let stored: StoredProfile = std.json.decode(text) ?? return .None
+    Profile.capture([packet(stored.video) ?? return .None, packet(stored.brightness) ?? return .None])
+}
+
+priv fn Profile.writes(profile: Profile, brightness: Option<Brightness>) -> Vec<[u8; 20]> {
+    let video = profile.video
+    video[0] = 0x33
+    let percent = if brightness is .Some(chosen) { chosen.percent() } else { profile.brightness[2] }
+    [frame([0x33, 1, 1]), frame(video[..19]), frame([0x33, 4, percent])]
+}
+
+priv fn observation(replies: [[u8; 20]], observed_at: calendar.Moment) -> Option<Observation> {
+    let power = answer(replies, 1, { reply => reply[2] <= 1 }) ?? return .None
+    let brightness = answer(replies, 4, { reply => reply[2] <= 100 }) ?? return .None
+    let mode = answer(replies, 5, { _ => true }) ?? return .None
+    .Some(Observation {
+        power: power[2] == 1
+        brightness: brightness[2]
+        mode: match mode[2] { 0 => .TvSync, 0x15 => .Color, _ => .Other }
+        observed_at
+    })
+}
+
+priv fn word(packet: [u8; 20], at: u64) -> u16 { packet[at].to_u16() | (packet[at + 1].to_u16() << 8) }
+
+pub fn Inactivity.capture(replies: [[u8; 20]]) -> Option<Inactivity> {
+    let reply = answer(replies, 0xa9, { reply => reply[2] == 0x0a && reply[3] == 6 }) ?? return .None
+    let enabled = match reply[4] { 0 => false, 1 => true, _ => return .None }
+    let mode: InactivityMode = match reply[5] { 1 => .LowBrightness, 2 => .SameTone, _ => return .None }
+    let low_brightness_seconds = word(reply, 6)
+    let same_tone_seconds = word(reply, 8)
+    if low_brightness_seconds < 5 || low_brightness_seconds > 300 { return .None }
+    if !is_hold(same_tone_seconds) { return .None }
+    .Some(Inactivity { enabled, mode, low_brightness_seconds, same_tone_seconds })
+}
+
+priv fn is_hold(seconds: u16) -> bool { seconds >= 120 && seconds <= 1800 }
+
+pub fn Inactivity.write(settings: Inactivity) -> [u8; 20] {
+    let low = settings.low_brightness_seconds
+    let same = settings.same_tone_seconds
+    frame([
+        0x33, 0xa9, 0x0a, 6
+        if settings.enabled { 1 } else { 0 }
+        match settings.mode { .LowBrightness => 1, .SameTone => 2 }
+        low.to_u8(), (low >> 8).to_u8(), same.to_u8(), (same >> 8).to_u8()
+    ])
+}
+
+pub fn Selection.writes(selection: Selection, profile: Option<Profile>) -> Option<Vec<[u8; 20]>> {
+    match selection {
+        .Off => .Some([frame([0x33, 1, 0])])
+        .TvSync { brightness } => .Some((profile ?? return .None).writes(brightness))
+        .Color { rgb, brightness } => .Some([
+            frame([0x33, 1, 1])
+            frame([0x33, 5, 0x15, 1, rgb.red, rgb.green, rgb.blue, 0, 0, 0, 0, 0, 0xff, 0x7f])
+            frame([0x33, 4, brightness.percent()])
+        ])
+        .Effect { effect, brightness } => {
+            let writes = upload(effect)
+            writes.push(frame([0x33, 1, 1]))
+            writes.push(frame([0x33, 4, brightness.percent()]))
+            .Some(writes)
+        }
+    }
+}

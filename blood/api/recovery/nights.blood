@@ -1,0 +1,150 @@
+namespace recovery
+
+priv const MAX_SLEEP_SESSIONS: u64 = 24
+
+@derive(std.Json)
+priv struct Sleep {
+    total: training.Measurement<f64>
+    deep: training.Measurement<f64>
+    rem: training.Measurement<f64>
+    light: training.Measurement<f64>
+    efficiency: training.Measurement<f64>
+    disturbances: training.Measurement<i64>
+    sessions: Vec<SleepSession>
+}
+
+@derive(std.Json)
+priv struct SleepSession {
+    start: str
+    end: str
+    detected_start: str
+    duration_min: f64
+    stage_min: Option<training.StageMinutes>
+    stages: Option<Vec<SleepStage>>
+    efficiency_fraction: Option<f64>
+    resting_hr_bpm: Option<f64>
+    hrv_rmssd_ms: Option<f64>
+    user_edited: bool
+    staging_sparse: Option<bool>
+    source: str
+}
+
+@derive(std.Json)
+priv struct SleepStage { start: str, end: str, stage: training.Stage }
+
+@derive(std.Json)
+priv struct RecentSleepNights { time_zone: str, nights: Vec<SleepNight> }
+
+@derive(std.Json)
+priv struct SleepNight {
+    wake_day: calendar.Day
+    wake_day_start: str
+    wake_day_end: str
+    sleep: Sleep
+    noop: training.NoopSync<training.NoopCoverage>
+}
+
+priv struct Nights {
+    installation: Option<training.Installation>
+    sync: training.SyncRange
+    metrics: training.DailyMetrics
+    sessions: Map<calendar.Day, Vec<training.SessionRow>>
+}
+
+priv fn load_nights(from: calendar.Day, to: calendar.Day) -> Nights needs { db.Noop, std.sys.Clock } fails { web.Failure } {
+    let installation = training.active_installation()?
+    let sync = training.SyncRange.load(installation, training.RECOVERY_STREAMS, from, to)?
+    let metrics = training.DailyMetrics.load(installation, from, to, false)?
+    let sessions = sleep_sessions(installation, from, to)?
+    for day in sessions.keys_view() {
+        let edited = sessions.lookup(day) ?? []
+        if edited.any({ session => session.device == .Computed && session.user_edited }) { metrics.mark_edited(day) }
+    }
+    Nights { installation, sync, metrics, sessions }
+}
+
+priv fn night_of(nights: Nights, day: calendar.Day) -> (Sleep, training.ResolvedDaily) fails { web.Failure } {
+    let daily = nights.metrics.resolve(day)
+    let sessions: Vec<SleepSession> = []
+    for session in training.merge_sleep_sessions(nights.sessions.lookup(day) ?? []) { sessions.push(sleep_session(session)?) }
+    let sleep = Sleep {
+        total: daily.total_sleep.clone()
+        deep: daily.deep.clone()
+        rem: daily.rem.clone()
+        light: daily.light.clone()
+        efficiency: daily.efficiency.clone()
+        disturbances: daily.disturbances.clone()
+        sessions
+    }
+    (sleep, daily)
+}
+
+priv fn recent_sleep_nights(count: i64) -> RecentSleepNights needs { db.Noop, std.sys.Clock } fails { web.Failure } {
+    let today = calendar.today()
+    let loaded = load_nights(today.plus(1 - count), today)?
+    let nights: Vec<SleepNight> = []
+    for ago in 0..count {
+        let day = today.plus(-ago)
+        let (sleep, _) = night_of(loaded, day)?
+        nights.push(SleepNight {
+            wake_day: day
+            wake_day_start: day.start().local_text()
+            wake_day_end: day.plus(1).start().local_text()
+            sleep
+            noop: training.NoopSync.new(loaded.installation, loaded.sync.last_push_at, training.recovery_day_sync(loaded.sync, day))
+        })
+    }
+    RecentSleepNights { time_zone: training.TIME_ZONE.clone(), nights }
+}
+
+priv fn sleep_sessions(installation: Option<training.Installation>, from: calendar.Day, to: calendar.Day) -> Map<calendar.Day, Vec<training.SessionRow>> needs { db.Noop } fails { web.Failure } {
+    let by_day: Map<calendar.Day, Vec<training.SessionRow>> = Map.new()
+    let .Some(current) = installation else { return by_day }
+    let limit = (from.until(to) + 1) * MAX_SLEEP_SESSIONS.to_i64() + 1
+    let rows: Vec<training.SessionRow> = provide { db.OnNoop } {
+        db.all(sql"SELECT device_id, start_ts, end_ts, efficiency, resting_hr, avg_hrv, stages_json, user_edited, start_ts_adjusted, staging_sparse
+            FROM sleep_session
+            WHERE source_id = ${current.source_id} AND device_id IN (${training.IMPORTED_DEVICE_ID}, ${training.COMPUTED_DEVICE_ID})
+                AND end_ts >= ${from.start().unix()} AND end_ts < ${to.plus(1).start().unix()}
+            ORDER BY device_id, start_ts LIMIT $limit")?
+    }
+    for row in rows {
+        let day = training.noop_moment(row.end_ts)?.day()
+        if (by_day.get_view(day) is .Some(same_night)) && same_night.len() == MAX_SLEEP_SESSIONS {
+            fail .Unprocessable("The Sleep Night waking on $day has more than $MAX_SLEEP_SESSIONS sleep sessions; refusing to return a truncated night")
+        }
+        by_day.push_entry(day, row.clone())
+    }
+    by_day
+}
+
+priv fn sleep_session(session: training.SessionRow) -> SleepSession fails { web.Failure } {
+    let start = session.effective_start_ts()
+    SleepSession {
+        start: training.noop_moment(start)?.local_text()
+        end: training.noop_moment(session.end_ts)?.local_text()
+        detected_start: training.noop_moment(session.start_ts)?.local_text()
+        duration_min: (session.end_ts - start).to_f64() / 60.0
+        stage_min: training.stage_minutes(session.stages_json ?? "")
+        stages: sleep_stages(session, start)?
+        efficiency_fraction: session.efficiency
+        resting_hr_bpm: session.resting_hr
+        hrv_rmssd_ms: session.avg_hrv
+        user_edited: session.user_edited
+        staging_sparse: session.staging_sparse
+        source: session.device.id()
+    }
+}
+
+priv fn sleep_stages(session: training.SessionRow, start: i64) -> Option<Vec<SleepStage>> fails { web.Failure } {
+    let segments = training.stage_segments(session.stages_json ?? "", start, session.end_ts) ?? return .None
+    let stages: Vec<SleepStage> = []
+    for segment in segments {
+        stages.push(SleepStage {
+            start: training.noop_moment(segment.start)?.local_text()
+            end: training.noop_moment(segment.end)?.local_text()
+            stage: segment.stage
+        })
+    }
+    .Some(stages)
+}

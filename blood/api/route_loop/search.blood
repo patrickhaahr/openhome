@@ -1,0 +1,79 @@
+namespace route_loop
+
+priv const SOUGHT_LOOPS: u64 = 3
+priv const MAX_ATTEMPTS: u32 = 6
+priv const SEARCH_BUDGET_NS: u64 = 20_000_000_000
+priv const LEAST_CALIBRATION: f64 = 0.6
+priv const MOST_CALIBRATION: f64 = 1.4
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum LoopUnavailable { MissingOrigin, MissingProvider, ProviderUnavailable, NoRoute, UnsuitableRoute }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum SearchEnd { Complete, Exhausted, Interrupted }
+
+priv struct Found { loops: Vec<MeasuredLoop>, end: SearchEnd }
+
+priv struct Progress { kept: Vec<MeasuredLoop>, overshoot: Vec<f64>, empty_reason: LoopUnavailable }
+
+@derive(Copy)
+priv enum Verdict { Continue, Unsuitable, End(SearchEnd) }
+
+priv fn calibrated_length(target: f64, overshoot: Vec<f64>) -> u32 {
+    if overshoot.is_empty() { return std.f64.round(target).to_u32() }
+    let sum = 0.0f64
+    for ratio in overshoot { sum += ratio }
+    std.f64.round(target * std.f64.clamp(1.0 / (sum / overshoot.len().to_f64()), LEAST_CALIBRATION, MOST_CALIBRATION)).to_u32()
+}
+
+priv fn keep(mut kept: Vec<MeasuredLoop>, candidate: MeasuredLoop) {
+    let retraced = kept.filter({ other => !is_distinct(candidate, other) })
+    if !retraced.is_empty() && (!is_match(candidate) || retraced.any({ other => is_match(other) })) { return }
+    kept.retain({ other => is_distinct(candidate, other) })
+    kept.push(candidate.clone())
+}
+
+priv fn absorb(mut progress: Progress, origin: Point, target: f64, length: u32, reply: Result<Trip, Refusal>) -> Verdict {
+    match reply {
+        .Ok(trip) => {
+            progress.overshoot.push(trip.distance / length.to_f64())
+            let .Some(candidate) = suitable(origin, target, trip) else {
+                progress.empty_reason = .UnsuitableRoute
+                return .Unsuitable
+            }
+            keep(mut progress.kept, candidate)
+            if progress.kept.filter({ kept => is_match(kept) }).len() >= SOUGHT_LOOPS { .End(.Complete) } else { .Continue }
+        }
+        .Err(.NoRoute { is_origin_unroutable }) => if is_origin_unroutable && progress.kept.is_empty() { .End(.Exhausted) } else { .Continue }
+        .Err(.Unavailable) => .End(.Interrupted)
+    }
+}
+
+priv fn finish(progress: Progress, end: SearchEnd) -> Found fails { LoopUnavailable } {
+    if progress.kept.is_empty() { fail if end == .Interrupted { LoopUnavailable.ProviderUnavailable } else { progress.empty_reason } }
+    let loops = progress.kept.clone()
+    loops.sort_by({ a, b => is_match(b).cmp(is_match(a)).then(std.f64.abs(a.deviation_percent).cmp(std.f64.abs(b.deviation_percent))) })
+    loops.truncate(SOUGHT_LOOPS)
+    Found { loops, end }
+}
+
+priv fn search(endpoint: Endpoint, origin: Point, request: LoopRequest, deadline: u64) -> Found needs { http.Client, std.sys.Clock, std.Log } fails { LoopUnavailable } {
+    let target = request.target.meters().to_f64()
+    let progress = Progress { kept: [], overshoot: [], empty_reason: .NoRoute }
+    for seed in 1..=MAX_ATTEMPTS {
+        if std.sys.Clock.now() >= deadline {
+            std.Log.warn("Route search ran out of time", [.Uint("seed", seed.to_u64())])
+            return finish(progress, .Interrupted)?
+        }
+        let length = calibrated_length(target, progress.overshoot)
+        let reply = try round_trip(endpoint, origin, request.activity, length, seed)
+        match absorb(mut progress, origin, target, length, reply) {
+            .Continue => {}
+            .Unsuitable => std.Log.warn("Rejected a loop from the route provider", [.Uint("seed", seed.to_u64())])
+            .End(end) => return finish(progress, end)?
+        }
+    }
+    finish(progress, .Exhausted)?
+}

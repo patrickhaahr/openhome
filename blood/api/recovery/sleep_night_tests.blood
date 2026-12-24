@@ -1,0 +1,117 @@
+namespace recovery.routes_tests
+
+test "requires the api key" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover_real()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            let request = http.TestReq.get("/api/training/days/2026-09-15/recovery")
+            for reply in [app.send(request), app.send(request.clone().bearer("wrong-key"))] {
+                assert reply.status == 401
+                assert reply.json("") == app.json(r#"{"error":"Missing or invalid API key","status":401}"#)
+            }
+        }
+    }
+}
+
+test "rejects days that are not canonical calendar dates" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            for day in ["2026-9-15", "2026-02-30", "20260915", "yesterday"] {
+                let reply = app.get("/api/training/days/$day/recovery")
+                assert reply.status == 400
+                assert reply.json("") == app.json("{\"error\":\"Invalid day '$day': must be a Europe/Copenhagen calendar date written YYYY-MM-DD\",\"status\":400}")
+            }
+        }
+    }
+}
+
+test "reports unknown state before any push" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            assert recovery_on("2026-09-15").json("") == app.json("""
+                {
+                    "day":"2026-09-15","time_zone":"Europe/Copenhagen",
+                    "day_start":"2026-09-15T00:00:00+02:00","day_end":"2026-09-16T00:00:00+02:00",
+                    "sleep":{
+                        "total":${unmeasured("min")},"deep":${unmeasured("min")},"rem":${unmeasured("min")},"light":${unmeasured("min")},
+                        "efficiency":${unmeasured("fraction")},"disturbances":${unmeasured("count")},"sessions":[]
+                    },
+                    "resting_hr":${unmeasured("beats/min")},"hrv_rmssd":${unmeasured("ms")},"skin_temp_deviation":${unmeasured("degC")},
+                    "respiratory_rate":${unmeasured("breaths/min")},"spo2":${unmeasured("percent")},"steps":${unmeasured("count")},
+                    "derived_scores":{"recovery":${unmeasured("score_0_100")},"strain":${unmeasured("score_0_100")},"rest":${unmeasured("score_0_100")}},
+                    "journal":[],
+                    "noop":{
+                        "installation_id":null,"imported_device_id":"$IMPORTED","computed_device_id":"$COMPUTED","last_push_at":null,
+                        "freshness":"unknown","coverage":${coverage("unknown", "unknown", "unknown")}
+                    }
+                }
+                """)
+        }
+    }
+}
+
+priv const NIGHT_A: str = r#"{
+    "start":"2026-09-14T23:58:00+02:00","end":"2026-09-15T01:34:46+02:00","detected_start":"2026-09-14T23:58:00+02:00",
+    "duration_min":96.76666666666667,
+    "stage_min":{"awake":0.0,"light":49.5,"deep":30.266666666666666,"rem":17.0},
+    "stages":[
+        {"start":"2026-09-14T23:58:00+02:00","end":"2026-09-15T00:13:00+02:00","stage":"deep"},
+        {"start":"2026-09-15T00:13:00+02:00","end":"2026-09-15T00:20:30+02:00","stage":"light"},
+        {"start":"2026-09-15T00:20:30+02:00","end":"2026-09-15T00:26:30+02:00","stage":"deep"},
+        {"start":"2026-09-15T00:26:30+02:00","end":"2026-09-15T00:46:30+02:00","stage":"light"},
+        {"start":"2026-09-15T00:46:30+02:00","end":"2026-09-15T01:03:30+02:00","stage":"rem"},
+        {"start":"2026-09-15T01:03:30+02:00","end":"2026-09-15T01:25:30+02:00","stage":"light"},
+        {"start":"2026-09-15T01:25:30+02:00","end":"2026-09-15T01:34:46+02:00","stage":"deep"}
+    ],
+    "efficiency_fraction":1.0,"resting_hr_bpm":47.0,"hrv_rmssd_ms":88.2272585751,"user_edited":false,"staging_sparse":false,"source":"my-whoop-noop"
+}"#
+
+priv const NIGHT_B: str = r#"{
+    "start":"2026-09-15T01:23:00+02:00","end":"2026-09-15T09:00:00+02:00","detected_start":"2026-09-15T01:23:00+02:00",
+    "duration_min":457.0,
+    "stage_min":{"awake":354.75,"light":24.25,"deep":36.5,"rem":41.5},
+    "stages":[
+        {"start":"2026-09-15T01:23:00+02:00","end":"2026-09-15T01:59:30+02:00","stage":"deep"},
+        {"start":"2026-09-15T01:59:30+02:00","end":"2026-09-15T02:04:30+02:00","stage":"light"},
+        {"start":"2026-09-15T02:04:30+02:00","end":"2026-09-15T02:34:30+02:00","stage":"rem"},
+        {"start":"2026-09-15T02:34:30+02:00","end":"2026-09-15T02:41:30+02:00","stage":"light"},
+        {"start":"2026-09-15T02:41:30+02:00","end":"2026-09-15T02:48:00+02:00","stage":"rem"},
+        {"start":"2026-09-15T02:48:00+02:00","end":"2026-09-15T02:57:30+02:00","stage":"light"},
+        {"start":"2026-09-15T02:57:30+02:00","end":"2026-09-15T03:02:30+02:00","stage":"rem"},
+        {"start":"2026-09-15T03:02:30+02:00","end":"2026-09-15T03:05:15+02:00","stage":"light"},
+        {"start":"2026-09-15T03:05:15+02:00","end":"2026-09-15T09:00:00+02:00","stage":"awake"}
+    ],
+    "efficiency_fraction":1.0,"resting_hr_bpm":45.0,"hrv_rmssd_ms":103.6740725999,"user_edited":true,"staging_sparse":false,"source":"my-whoop-noop"
+}"#
+
+test "returns the real edited sleep night" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        cover_real()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), recovery.Recovery.Routes, web.RequireKey(app.KEY) } {
+            assert recovery_on("2026-09-15").json("") == app.json("""
+                {
+                    "day":"2026-09-15","time_zone":"Europe/Copenhagen",
+                    "day_start":"2026-09-15T00:00:00+02:00","day_end":"2026-09-16T00:00:00+02:00",
+                    "sleep":{
+                        "total":${measured("102.25", "min", COMPUTED)},"deep":${measured("36.5", "min", COMPUTED)},
+                        "rem":${measured("41.5", "min", COMPUTED)},"light":${measured("24.25", "min", COMPUTED)},
+                        "efficiency":${measured("0.2237417943", "fraction", COMPUTED)},"disturbances":${unmeasured("count")},
+                        "sessions":[$NIGHT_A,$NIGHT_B]
+                    },
+                    "resting_hr":${unmeasured("beats/min")},"hrv_rmssd":${unmeasured("ms")},"skin_temp_deviation":${unmeasured("degC")},
+                    "respiratory_rate":${unmeasured("breaths/min")},"spo2":${unmeasured("percent")},"steps":${unmeasured("count")},
+                    "derived_scores":{
+                        "recovery":${unmeasured("score_0_100")},"strain":${measured("25.92", "score_0_100", COMPUTED)},
+                        "rest":${measured("40.13", "score_0_100", DERIVED)}
+                    },
+                    "journal":[],
+                    "noop":{
+                        "installation_id":"$SOURCE","imported_device_id":"$IMPORTED","computed_device_id":"$COMPUTED",
+                        "last_push_at":"2026-09-26T03:51:38+02:00","freshness":"confirmed",
+                        "coverage":${coverage("covered", "covered", "unknown")}
+                    }
+                }
+                """)
+        }
+    }
+}

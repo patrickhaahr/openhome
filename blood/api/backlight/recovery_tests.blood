@@ -1,0 +1,134 @@
+namespace backlight.routes_tests
+
+test "restart recovers current custom window and only unexpired overrides" {
+    provide { app.Machine, backlight.Hands.At("2026-10-23T20:00:00Z"), backlight.Bench.Fake } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true) } {
+            provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+                let _ = edited(r#"{"enabled":true,"start":"22:30","end":"02:00","brightness":31}"#)
+                let _ = chosen(r#"{"mode":"off"}"#)
+            }
+        }
+        for (now, expected, source) in [
+            ("2026-10-23T20:10:00Z", "off", "manual")
+            ("2026-10-23T20:45:00Z", "color", "automatic")
+            ("2026-10-24T10:00:00Z", "tv-sync", "automatic")
+        ] {
+            backlight.Hands.set(now)
+            backlight.Bench.tune({ mut strip => strip.exchanges.clear() })
+            provide { sql.sqlite.Open(app.MAIN, trusted: true) } {
+                provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+                    let rounds = backlight.Rounds.new()
+                    let recovered = recovers(mut rounds, expected)
+                    assert recovered.text("control_source") == source
+                    assert recovered.text("recovery") == "recovered"
+                    let writes = backlight.Bench.look().changes()
+                    assert writes.len() == 1
+                    if expected == "color" { assert writes[0][2][..3] == [0x33, 4, 31] }
+                    if expected == "tv-sync" {
+                        assert writes[0][1][..6] == [0x33, 5, 0, 7, 42, 19]
+                        assert writes[0][2][..3] == [0x33, 4, 45]
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn one_pass() -> Option<u64> needs { backlight.Backlight, backlight.Device, std.sys.Clock, std.sys.Fs, std.Log } {
+    let rounds = backlight.Rounds.new()
+    provide { sql.sqlite.Open(app.MAIN, trusted: true) } { .Some(backlight.pass(mut rounds)) } catch { _ => .None }
+}
+
+test "outage retains stale observation and recovers only latest target during concurrent commands" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake, std.tasks.PoolTasks } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let _ = chosen(r#"{"mode":"tv-sync"}"#)
+            backlight.Bench.tune({ mut strip => { strip.online = false } })
+            let disconnected = refreshed()
+            assert disconnected.text("reachability") == "unreachable"
+            assert disconnected.flag("stale")
+            assert disconnected.at("observed").is_object()
+            assert disconnected.text("recovery") == "retrying"
+            let _ = chosen(color(255, 0, 0, 29))
+            let _ = chosen(color(0, 255, 0, 29))
+            backlight.Bench.tune({ mut strip => { strip.exchanges.clear(); strip.hold = .OnceOnEntry } })
+            let latest = color(0, 0, 255, 29)
+            scope {
+                let retry = fork { one_pass() }
+                assert backlight.Bench.entered()
+                let command = fork { elsewhere(.Put, "/api/backlight/selection", latest) }
+                let _ = pending(latest)
+                backlight.Bench.release()
+                assert command.join_ok().is_some()
+                assert retry.join_ok().is_some()
+            }
+            backlight.Bench.tune({ mut strip => { strip.online = true } })
+            let rounds = backlight.Rounds.new()
+            let recovered = recovers(mut rounds, "color")
+            assert recovered.json("acknowledged") == latest
+            assert recovered.text("recovery") == "recovered"
+            let writes = backlight.Bench.look().changes()
+            assert writes.view_of().all({ sent => sent[1][4..7] == [0, 0, 255] })
+            for _ in 0..3 { let _ = refreshed() }
+            assert backlight.Bench.look().changes().len() == writes.len()
+        }
+    }
+}
+
+test "silent reconnect reapplies current target but healthy refresh does not" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let _ = chosen(r#"{"mode":"tv-sync"}"#)
+            backlight.Bench.tune({ mut strip => { strip.exchanges.clear(); strip.reconnected = true } })
+            let _ = refreshed()
+            let rounds = backlight.Rounds.new()
+            let _ = recovers(mut rounds, "tv-sync")
+            run(mut rounds, 1100)
+            assert backlight.Bench.look().changes().len() == 1
+        }
+    }
+}
+
+test "failed transition persistence is retried with current clock before any device write" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Hands.At("2026-10-23T20:00:00Z"), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let _ = edited(r#"{"enabled":true}"#)
+            let _ = db.run(sql"CREATE TRIGGER unavailable_backlight_storage BEFORE UPDATE ON backlight BEGIN SELECT RAISE(FAIL, 'storage unavailable'); END")?
+            backlight.Bench.tune({ mut strip => strip.exchanges.clear() })
+            backlight.Hands.set("2026-10-23T21:30:00Z")
+            let rounds = backlight.Rounds.new()
+            run(mut rounds, 100)
+            let failed = read()
+            assert failed.text("recovery") == "retrying"
+            assert failed.text("command") == "failed"
+            assert backlight.Bench.look().exchanges.is_empty()
+            backlight.Hands.set("2026-10-24T10:00:00Z")
+            let _ = db.run(sql"DROP TRIGGER unavailable_backlight_storage")?
+            let _ = recovers(mut rounds, "tv-sync")
+            let exchanges = backlight.Bench.look().exchanges
+            assert exchanges.len() == 1
+            assert exchanges[0][1][..6] == [0x33, 5, 0, 7, 42, 19]
+        }
+    }
+}
+
+test "incomplete readback stays stale until current target has been recovered" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let _ = chosen(r#"{"mode":"tv-sync"}"#)
+            backlight.Bench.tune({ mut strip => { strip.readable = false } })
+            let unreadable = refreshed()
+            assert unreadable.flag("stale")
+            assert unreadable.text("recovery") == "retrying"
+            let selected = chosen(r#"{"mode":"off"}"#)
+            assert selected.text("command") == "acknowledged"
+            assert selected.flag("stale")
+            assert selected.text("recovery") == "retrying"
+            backlight.Bench.tune({ mut strip => { strip.readable = true } })
+            let rounds = backlight.Rounds.new()
+            let recovered = recovers(mut rounds, "off")
+            assert recovered.text("recovery") == "recovered"
+            assert !recovered.flag("stale")
+        }
+    }
+}

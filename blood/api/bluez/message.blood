@@ -1,0 +1,108 @@
+namespace bluez
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Call, Return, Error, Signal }
+
+@derive(Copy, Eq, Show)
+pub enum Field { Path, Interface, Member, ErrorName, ReplyTo, Destination, Sender, Signature }
+
+@derive(Eq, Show)
+pub struct Header { field: Field, value: Value }
+
+@derive(Eq, Show)
+pub struct Message {
+    pub kind: Kind
+    pub serial: u32
+    pub headers: Vec<Header>
+    pub body: Vec<Value>
+}
+
+priv const FIXED_HEADER: u64 = 16
+priv const LARGEST: u64 = 134_217_728
+priv const HEADER_TYPES: str = "yyyyuua(yv)"
+
+priv fn Kind.code(kind: Kind) -> u8 { match kind { .Call => 1, .Return => 2, .Error => 3, .Signal => 4 } }
+
+priv fn kind_of(code: u64) -> Option<Kind> {
+    match code { 1 => .Some(.Call), 2 => .Some(.Return), 3 => .Some(.Error), 4 => .Some(.Signal), _ => .None }
+}
+
+priv fn Field.code(field: Field) -> u8 {
+    match field { .Path => 1, .Interface => 2, .Member => 3, .ErrorName => 4, .ReplyTo => 5, .Destination => 6, .Sender => 7, .Signature => 8 }
+}
+
+priv fn field_of(code: u64) -> Option<Field> {
+    match code {
+        1 => .Some(.Path), 2 => .Some(.Interface), 3 => .Some(.Member), 4 => .Some(.ErrorName)
+        5 => .Some(.ReplyTo), 6 => .Some(.Destination), 7 => .Some(.Sender), 8 => .Some(.Signature), _ => .None
+    }
+}
+
+pub fn Message.header(message: Message, field: Field) -> Option<Value> {
+    for header in message.headers {
+        if header.field == field { return .Some(header.value.clone()) }
+    }
+    .None
+}
+
+pub fn Message.text(message: Message, field: Field) -> str {
+    let value = message.header(field) ?? return ""
+    value.as_text() ?? ""
+}
+
+pub fn Message.reply_to(message: Message) -> Option<u32> {
+    let value = message.header(.ReplyTo) ?? return .None
+    if value is .Fixed { bits, .. } { .Some(bits.to_u32()) } else { .None }
+}
+
+pub fn Message.encode(message: Message) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for value in message.body { value.write(mut body) }
+    let items: Vec<Value> = message.headers.map({ header => Value.Record { kind: '(', fields: [byte(header.field.code()), variant(header.value)] } })
+    if !message.body.is_empty() {
+        items.push(.Record { kind: '(', fields: [byte(Field.Signature.code()), variant(.Text { kind: 'g', text: signature(message.body) })] })
+    }
+    let flags: u8 = if message.kind == .Call { 0 } else { 1 }
+    let out = std.bytes.Bytes.new()
+    for value in [
+        byte('l'), byte(message.kind.code()), byte(flags), byte(1)
+        number(body.len().to_u32()), number(message.serial)
+        .List { element: "(yv)", items }
+    ] { value.write(mut out) }
+    pad(mut out, 8)
+    out.push_bytes(body.view_of())
+    out.into_vec()
+}
+
+priv fn length_at(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() | (bytes[at + 1].to_u64() << 8) | (bytes[at + 2].to_u64() << 16) | (bytes[at + 3].to_u64() << 24)
+}
+
+pub fn frame_size(bytes: [u8]) -> Option<u64> fails { Malformed } {
+    if bytes.len() < FIXED_HEADER { return .None }
+    let headers = length_at(bytes, 12)
+    let body = length_at(bytes, 4)
+    if bytes[0] != 'l' || headers > LARGEST || body > LARGEST { fail Malformed {} }
+    .Some((FIXED_HEADER + headers + 7) / 8 * 8 + body)
+}
+
+pub fn decode(bytes: [u8]) -> Message fails { Malformed } {
+    let (start, end) = read(bytes, 0, HEADER_TYPES)?
+    let .Fixed { bits: code, .. } = start[1] else { fail Malformed {} }
+    let .Fixed { bits: serial, .. } = start[5] else { fail Malformed {} }
+    let .List { items, .. } = start[6] else { fail Malformed {} }
+    let headers: Vec<Header> = []
+    let types = ""
+    for item in items {
+        let .Record { fields, .. } = item else { fail Malformed {} }
+        let .Fixed { bits, .. } = fields[0] else { fail Malformed {} }
+        let value = fields[1].unwrapped()
+        match field_of(bits) {
+            .Some(.Signature) => { types = value.as_text() ?? fail Malformed {} }
+            .Some(field) => headers.push(Header { field, value })
+            .None => ()
+        }
+    }
+    let (body, _) = read(bytes, (end + 7) / 8 * 8, types)?
+    Message { kind: kind_of(code) ?? fail Malformed {}, serial: serial.to_u32(), headers, body }
+}

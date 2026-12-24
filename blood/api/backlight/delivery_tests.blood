@@ -1,0 +1,72 @@
+namespace backlight.routes_tests
+
+test "disconnecting after durable acceptance completes the accepted device work" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake, std.tasks.PoolTasks } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let _ = chosen(r#"{"mode":"tv-sync"}"#)
+            let latest = color(0, 0, 255, 10)
+            backlight.Bench.tune({ mut strip => { strip.exchanges.clear(); strip.hold = .OnceOnEntry } })
+            scope {
+                let request = fork { elsewhere(.Put, "/api/backlight/selection", latest) }
+                assert backlight.Bench.entered()
+                let durable = read()
+                assert durable.json("intended") == latest
+                assert durable.text("command") == "pending"
+                std.tasks.Task.cancel(move request)
+                backlight.Bench.release()
+            }
+            let finished = read()
+            assert finished.text("command") == "acknowledged"
+            assert finished.json("acknowledged") == latest
+            assert finished.text("recovery") == "recovered"
+            let strip = backlight.Bench.look()
+            assert strip.changes().len() == 1
+            assert strip.exchanges[0][1][4..7] == [0, 0, 255]
+        }
+    }
+}
+
+test "off write not applied reports failure while readback stays honest" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            backlight.Bench.tune({ mut strip => { strip.accepts_writes = false } })
+            let reply = chosen(r#"{"mode":"off"}"#)
+            assert reply.text("command") == "failed"
+            assert reply.text("recovery") == "retrying"
+            assert reply.text("reachability") == "reachable"
+            assert reply.json("acknowledged") == "null"
+            assert reply.int("observed/brightness") == 45
+            assert !reply.flag("stale")
+        }
+    }
+}
+
+test "a superseded exchange that finished writing stays acknowledged" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake, std.tasks.PoolTasks } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let _ = chosen(r#"{"mode":"tv-sync"}"#)
+            let first = color(0, 0, 255, 10)
+            let second = app.json(r#"{"mode":"tv-sync","brightness":10}"#)
+            backlight.Bench.tune({ mut strip => { strip.hold = .BeforeEveryReply } })
+            scope {
+                let earlier = fork { elsewhere(.Put, "/api/backlight/selection", first) }
+                assert backlight.Bench.entered()
+                let newer = fork { elsewhere(.Put, "/api/backlight/selection", second) }
+                let _ = pending(second)
+                backlight.Bench.release()
+                let superseded = earlier.join_ok()
+                backlight.Bench.release()
+                let current = newer.join_ok()
+                let superseded = superseded.get()?
+                assert superseded.json("acknowledged") == first
+                assert superseded.text("command") == "pending"
+                assert superseded.text("recovery") == "pending"
+                let current = current.get()?
+                assert current.status == 200
+                assert current.text("command") == "acknowledged"
+                assert current.json("acknowledged") == second
+                assert current.text("recovery") == "recovered"
+            }
+        }
+    }
+}

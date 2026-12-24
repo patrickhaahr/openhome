@@ -1,0 +1,99 @@
+namespace route_loop
+
+priv const CACHE_TTL_NS: u64 = 1_800_000_000_000
+priv const CACHE_CAPACITY: u64 = 32
+priv const QUEUE_CHECK_MS: i64 = 10
+
+@derive(Copy, Eq, Hash)
+priv struct Wanted { activity: Activity, meters: u32 }
+
+priv struct Kept { stored_at: u64, found: Found }
+
+@derive(Copy, Eq)
+priv enum Turn { Free, Searching }
+
+priv struct Desk { turn: Turn, answers: Map<Wanted, Kept> }
+
+priv enum Event {
+    Asked { deadline: u64 }
+    Settled { reusable: Option<Found> }
+}
+
+priv enum Next {
+    Reuse(Found)
+    Search
+    Wait
+    GiveUp
+    Leave
+}
+
+priv fn store(mut answers: Map<Wanted, Kept>, wanted: Wanted, kept: Kept) {
+    if answers.len() >= CACHE_CAPACITY {
+        let oldest = wanted
+        let stored_at = std.u64.MAX
+        answers.for_each({ key, held => if held.stored_at < stored_at { oldest = key; stored_at = held.stored_at } })
+        let _ = answers.remove(oldest)
+    }
+    answers.insert(wanted, kept.clone())
+}
+
+priv fn advance(mut desk: Desk, wanted: Wanted, event: Event, now: u64) -> Next {
+    match event {
+        .Settled { reusable } => {
+            desk.turn = .Free
+            if reusable is .Some(found) { store(mut desk.answers, wanted, Kept { stored_at: now, found: found.clone() }) }
+            .Leave
+        }
+        .Asked { deadline } => {
+            desk.answers.retain({ _, kept => now.saturating_sub(kept.stored_at) < CACHE_TTL_NS })
+            if desk.answers.get_view(wanted) is .Some(kept) { return .Reuse(kept.found.clone()) }
+            if desk.turn == .Free {
+                desk.turn = .Searching
+                return .Search
+            }
+            if now >= deadline { .GiveUp } else { .Wait }
+        }
+    }
+}
+
+priv fn find_loops(desk: std.sync.Shared<std.sync.Mutex<Desk>>, endpoint: Endpoint, origin: Point, request: LoopRequest) -> Found needs { http.Client, std.sys.Clock, std.Log } fails { LoopUnavailable } {
+    let wanted = Wanted { activity: request.activity, meters: request.target.meters() }
+    let deadline = std.sys.Clock.now() + SEARCH_BUDGET_NS
+    loop {
+        let now = std.sys.Clock.now()
+        match std.sync.Shared.with_mutex(desk, { mut desk => advance(mut desk, wanted, .Asked { deadline }, now) }) {
+            .Reuse(found) => return found.clone()
+            .Search => break
+            .Wait if !std.tasks.scope_cancelled() => std.sys.Clock.sleep(std.time.millis(QUEUE_CHECK_MS))
+            _ => {
+                std.Log.warn("Route provider busy with another search", [])
+                fail .ProviderUnavailable
+            }
+        }
+    }
+    let result = try search(endpoint, origin, request, deadline)
+    let reusable: Option<Found> = match result {
+        .Ok(found) if found.end != .Interrupted => .Some(found.clone())
+        _ => .None
+    }
+    let now = std.sys.Clock.now()
+    let _ = std.sync.Shared.with_mutex(desk, { mut desk => advance(mut desk, wanted, .Settled { reusable: reusable.clone() }, now) })
+    result?
+}
+
+pub shareable service Planner {
+    fn generate(request: LoopRequest) -> LoopRead
+}
+
+pub layer Planner.Live(origin: Option<map.Origin>, endpoint: Option<Endpoint>): Planner needs { http.Client, std.sys.Clock, std.Log } {
+    let desk: std.sync.Shared<std.sync.Mutex<Desk>> = std.sync.Shared.new_mutex(Desk { turn: .Free, answers: Map.new() })
+
+    fn generate(request: LoopRequest) -> LoopRead {
+        let .Some(home) = origin else { return .Unavailable { reason: .MissingOrigin } }
+        let .Some(provider) = endpoint else { return .Unavailable { reason: .MissingProvider } }
+        match try find_loops(desk, provider, Point { longitude: home.longitude, latitude: home.latitude }, request) {
+            .Ok(found) => .Generated { plan: describe(request, found) }
+            .Err(reason) => .Unavailable { reason }
+        }
+    }
+}

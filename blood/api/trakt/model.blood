@@ -1,0 +1,39 @@
+namespace trakt
+
+@derive(Eq, Show)
+pub enum Failure { Auth, Retry(u64), Limit, Invalid, Uncertain }
+
+@derive(Copy, Eq, Ord, Show, std.Json, sql.Row)
+@std.Json(deny_unknown_fields: true)
+pub struct Episode { pub season: i64, pub episode: i64 }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Action { Plan, Unplan, Movie, Episode { season: i64, episode: i64 } }
+
+impl sql.Param for Action { fn write_sql(action: Action, mut b: sql.QueryBuilder) { b.push_to_val(action) } }
+impl sql.ToVal for Action { fn to_val(action: Action) -> sql.Val fails { sql.Error } { sql.text(std.json.encode(action)) } }
+impl sql.FromVal for Action { fn from_val(value: sql.Val) -> Action fails { sql.Error } { from_json<Action>(value)? } }
+
+@derive(sql.Row)
+priv struct Job { owner_id: str, account: str, generation: str }
+
+priv struct Remote {
+    kind: watchlist.Kind
+    tmdb: i64
+    title: str
+    planned: bool
+    completed: bool
+    episodes: Vec<Episode>
+    watched_at: Option<calendar.Day>
+}
+
+priv struct Push { id: str, status: watchlist.Status, kind: watchlist.Kind, tmdb: i64, action: Action }
+
+priv fn from_json<T: std.Json>(value: sql.Val) -> T fails { sql.Error } {
+    let .Text(text) = value else { fail .Decode }
+    std.json.decode<T>(text) ?? fail .Decode
+}
+
+priv fn holds(episodes: Vec<Episode>, episode: Episode) -> bool { (try episodes.binary_search(episode)).is_ok() }
+
+priv fn missing(episodes: Vec<Episode>, known: Vec<Episode>) -> Vec<Episode> { episodes.filter({ episode => !holds(known, episode) }) }

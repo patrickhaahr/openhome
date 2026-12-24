@@ -1,0 +1,77 @@
+namespace route_loop
+
+priv const START: Point = Point { longitude: 12.5692, latitude: 55.6869 }
+priv const BLOCK_SIDE_DEGREES: f64 = 0.01
+priv const SMALL_BLOCK_SIDE_DEGREES: f64 = 0.004
+priv const TWENTY_METERS_IN_DEGREES: f64 = 0.00018
+priv const EASTWARD: f64 = 1.0
+priv const WESTWARD: f64 = -1.0
+priv const TARGET_METERS: f64 = 5000.0
+
+test "measures the distance of a block of latitude on the earth sphere" {
+    let north = Point { longitude: START.longitude, latitude: START.latitude + BLOCK_SIDE_DEGREES }
+    assert std.f64.abs(haversine(START, north) - BLOCK_SIDE_DEGREES * 111_195.0) < 1.0
+}
+
+priv fn square(direction: f64, side: f64) -> MeasuredLoop {
+    let east = direction * side / std.f64.cos(radians(START.latitude))
+    let corners = [
+        START
+        Point { longitude: START.longitude, latitude: START.latitude + side }
+        Point { longitude: START.longitude + east, latitude: START.latitude + side }
+        Point { longitude: START.longitude + east, latitude: START.latitude }
+        START
+    ]
+    let coordinates: Vec<Point> = []
+    for corner in 1u64..5 {
+        let from = corners[corner - 1]
+        let to = corners[corner]
+        for step in 0u32..20 {
+            let t = step.to_f64() / 20.0
+            coordinates.push(Point {
+                longitude: from.longitude + (to.longitude - from.longitude) * t
+                latitude: from.latitude + (to.latitude - from.latitude) * t
+            })
+        }
+    }
+    coordinates.push(START)
+    MeasuredLoop { distance: 0.0, deviation_percent: 0.0, coordinates }
+}
+
+test "a loop is not distinct from itself" {
+    let east = square(EASTWARD, BLOCK_SIDE_DEGREES)
+    assert !is_distinct(east, east)
+}
+
+test "a loop nudged within the shared way distance follows the same ways" {
+    let east = square(EASTWARD, BLOCK_SIDE_DEGREES)
+    let nudged = MeasuredLoop {
+        coordinates: east.coordinates.map({ point => Point { latitude: point.latitude + TWENTY_METERS_IN_DEGREES, ..point } })
+        ..east.clone()
+    }
+    assert !is_distinct(nudged, east)
+}
+
+test "a loop to the west shares only the northbound street from the origin" {
+    assert is_distinct(square(WESTWARD, BLOCK_SIDE_DEGREES), square(EASTWARD, BLOCK_SIDE_DEGREES))
+}
+
+test "a larger loop around a small one in its corner adds new ways" {
+    assert is_distinct(square(EASTWARD, BLOCK_SIDE_DEGREES), square(EASTWARD, SMALL_BLOCK_SIDE_DEGREES))
+}
+
+priv fn requests_length(overshoot: Vec<f64>, expected: f64) -> bool {
+    std.f64.abs(calibrated_length(TARGET_METERS, overshoot).to_f64() - expected) <= 0.5
+}
+
+test "requests the target length when no loop overshot yet" {
+    assert requests_length([], TARGET_METERS)
+}
+
+test "a loop a quarter too long asks for four fifths of the target" {
+    assert requests_length([1.25], TARGET_METERS / 1.25)
+}
+
+test "a wildly long loop is not chased below the calibration floor" {
+    assert requests_length([3.0], 3000.0)
+}

@@ -1,0 +1,35 @@
+namespace reading_catalog
+
+@derive(sql.Row)
+priv struct Adoption { external_id: str, local: str, imported: str }
+
+pub fn adopt_import(owner: str, id: str, import: str, provider: str, work: str, edition: Option<str>) -> bool needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let adoption = db.opt<Adoption>(sql"SELECT e.external_id AS external_id, local.chapters AS local, e.chapters AS imported FROM reading_entries e
+        JOIN reading_sync_points p ON p.entry_id=e.id
+        JOIN reading_connections c ON c.owner_id=e.owner_id AND c.provider=e.source
+        JOIN reading_entries local ON local.owner_id=e.owner_id AND local.id=$id
+        WHERE e.owner_id=$owner AND e.id=$import AND e.source=$provider AND e.external_id=c.account||':'||$work
+        AND (e.catalog_edition_id IS NULL OR e.catalog_edition_id=$edition)
+        AND e.request_id IS NULL AND e.goodreads_id IS NULL AND e.catalog_applied=0
+        AND e.overrides='{}' AND e.status=p.status AND e.progress=p.progress
+        AND p.conflict_id IS NULL AND p.sending_status IS NULL
+        AND (local.source IS NULL OR local.source='goodreads')")? ?? return false
+    let chapters = reading.parse_chapters(adoption.local)?
+    let imported = reading.parse_chapters(adoption.imported)?
+    if !imported.all({ chapter => chapters.contains(chapter) }) {
+        chapters.append_copy(imported)
+        chapters.sort()
+        chapters.dedup()
+        reading.save_chapters(owner, id, chapters)?
+    }
+    let _ = db.run(sql"UPDATE OR IGNORE reading_list_entries SET entry_id=$id WHERE owner_id=$owner AND entry_id=$import")?
+    let _ = db.run(sql"UPDATE reading_sync_points SET entry_id=$id, conflict_id=${web.new_id()?},
+        conflict_revision=(SELECT revision+1 FROM reading_entries WHERE id=$id),
+        conflict_status=status, conflict_progress=progress,
+        conflict_total=(SELECT total FROM reading_entries WHERE id=$import),
+        conflict_edition_id=(SELECT catalog_edition_id FROM reading_entries WHERE id=$import)
+        WHERE entry_id=$import")?
+    let _ = db.run(sql"DELETE FROM reading_entries WHERE id=$import AND owner_id=$owner")?
+    let _ = db.run(sql"UPDATE reading_entries SET source=$provider,external_id=${adoption.external_id} WHERE owner_id=$owner AND id=$id")?
+    true
+}

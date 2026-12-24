@@ -1,0 +1,108 @@
+namespace reading_catalog
+
+pub bundle Wire = { http.Client, integrations.Traffic, std.sys.Clock }
+pub bundle Sources = { Wire, integrations.Secrets, sql.Db, std.sys.Random }
+
+priv const MAX_RESULTS: u64 = 50
+priv const MAX_SYNOPSIS: u64 = 10_000
+
+priv fn is_fixture_art(raw: str) -> bool {
+    let name = std.text.strip_suffix(std.text.strip_prefix(raw, "/reading-art/") ?? return false, ".svg") ?? return false
+    name != "" && std.bytes.of_str(name).all({ byte => byte == '-' || std.text.is_ascii_alnum(byte) })
+}
+
+priv fn is_allowed_image(raw: str, is_fixture: bool) -> bool {
+    if is_fixture && is_fixture_art(raw) { return true }
+    if raw.len() > 2048 { return false }
+    let url = std.url.parse(raw) ?? return false
+    url.scheme == "https" && url.userinfo == "" && url.port is .None
+        && is_one_of(url.host, ["s4.anilist.co", "assets.hardcover.app", "static.metron.cloud", "metron.cloud"])
+}
+
+priv fn plain_text(source: str) -> str {
+    let text = html.visible_text(source)
+    let kept = 0u64
+    for (at, _) in std.text.char_indices(text) {
+        if kept == MAX_SYNOPSIS { return text[..at].clone() }
+        kept += 1
+    }
+    text
+}
+
+priv fn cleaned(record: reading.Record, is_fixture: bool) -> reading.Record fails { web.Failure } {
+    let clean = record.clone()
+    clean.title = web.text(record.title, "title", 500)?
+    if clean.cover_url is .Some(url) && !is_allowed_image(url, is_fixture) { clean.cover_url = .None }
+    if clean.banner_url is .Some(url) && !is_allowed_image(url, is_fixture) { clean.banner_url = .None }
+    if record.synopsis is .Some(source) {
+        let text = plain_text(source)
+        clean.synopsis = if text == "" { .None } else { .Some(text) }
+    }
+    clean
+}
+
+priv fn catalog_of(owner: str, name: str) -> integrations.Provider needs { sql.Db } fails { web.Failure } {
+    match integrations.Provider.parse(name) {
+        .Some(provider) if provider != .Trakt => {
+            integrations.catalog_ready(owner, provider)?
+            provider
+        }
+        _ => {
+            reading.require_owner(owner)?
+            fail .Validation("Unknown reading catalog")
+        }
+    }
+}
+
+priv fn search_remote(providers: integrations.Providers, owner: str, provider: integrations.Provider, query: str) -> Vec<reading.Record> needs { Wire } fails { integrations.Failure } {
+    let (url, token) = providers.credentials(owner, provider)?
+    match provider {
+        .Anilist => search_anilist(url, token, query)?
+        .Hardcover => search_hardcover(url, token, query)?
+        .Metron => search_metron(url, token, query)?
+        .Trakt => fail .Invalid
+    }
+}
+
+priv fn detail_remote(providers: integrations.Providers, owner: str, provider: integrations.Provider, id: i64, edition: Option<i64>) -> reading.Record needs { Wire } fails { integrations.Failure } {
+    let (url, token) = providers.credentials(owner, provider)?
+    match provider {
+        .Anilist => detail_anilist(url, token, id, edition)?
+        .Hardcover => detail_hardcover(url, token, id, edition)?
+        .Metron => detail_metron(url, token, id, edition)?
+        .Trakt => fail .Invalid
+    }
+}
+
+pub fn search(providers: integrations.Providers, owner: str, name: str, query: str) -> Vec<reading.Record> needs { Sources } fails { web.Failure } {
+    let wanted = web.text(query, "query", 500)?
+    let provider = catalog_of(owner, name)?
+    let found = search_remote(providers.with_saved(owner, [provider]), owner, provider, wanted) catch {
+        failure => fail integrations.catalog_failure(provider, failure)?
+    }
+    let results: Vec<reading.Record> = []
+    for index in 0..std.num.min(found.len(), MAX_RESULTS) {
+        if (try cleaned(found[index], providers.fixture_base().is_some())) is .Ok(record) { results.push(record.clone()) }
+    }
+    results
+}
+
+priv fn parse_id(text: str) -> i64 fails { web.Failure } {
+    let id = std.num.parse_i64(text) ?? 0
+    if id <= 0 || "$id" != text { fail .Validation("Invalid catalog ID") }
+    id
+}
+
+pub fn detail(providers: integrations.Providers, owner: str, name: str, id: str, edition: Option<str>) -> reading.Record needs { Sources } fails { web.Failure } {
+    let number = parse_id(id)?
+    let selection: Option<i64> = if edition is .Some(text) { .Some(parse_id(text)?) } else { .None }
+    if selection.is_some() && name != "hardcover" { fail .Validation("Only Hardcover accepts an edition") }
+    let provider = catalog_of(owner, name)?
+    let record = detail_remote(providers.with_saved(owner, [provider]), owner, provider, number, selection) catch {
+        failure => fail integrations.catalog_failure(provider, failure)?
+    }
+    if record.external_id != id || record.provider != name || (edition.is_some() && record.edition_id != edition) {
+        fail .Conflict("Catalog selection changed")
+    }
+    cleaned(record, providers.fixture_base().is_some())?
+}

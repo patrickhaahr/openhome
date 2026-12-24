@@ -1,0 +1,113 @@
+namespace trakt
+
+priv const TRAKT: str = "https://api.trakt.tv"
+priv const MAX_PAGES: u64 = 512
+priv const MAX_ITEMS: u64 = 128_000
+priv const MAX_LISTED_BYTES: u64 = 64 * 1024 * 1024
+
+pub bundle Calling = { http.Client, integrations.Traffic, std.sys.Clock }
+
+pub struct Client { priv access: integrations.TraktAccess, priv base: str }
+
+@derive(std.Json)
+priv struct Settings { user: Viewer }
+
+@derive(std.Json)
+priv struct Viewer { ids: ViewerIds }
+
+@derive(std.Json)
+priv struct ViewerIds { uuid: str }
+
+pub fn Client.new(providers: integrations.Providers, access: integrations.TraktAccess) -> Client {
+    Client { access: access.clone(), base: if providers.fixture_base() is .Some(fixture) { "$fixture/trakt" } else { TRAKT } }
+}
+
+priv fn request(client: Client, path: str, write: Option<Action>, body: str) -> http.ClientResponse needs { Calling } fails { Failure } {
+    if client.base == TRAKT { integrations.paced(if write.is_some() { .TraktWrite } else { .TraktRead }) }
+    let outgoing = integrations.trakt_request(if write.is_some() { .Post } else { .Get }, "${client.base}$path", client.access) ?? fail .Auth
+    let lost: Failure = if write is .Some(.Movie | .Episode { .. }) { .Uncertain } else { .Retry(0) }
+    let response = http.Client.execute(if write.is_some() { (move outgoing).with_json_body(body) } else { outgoing }) ?? fail lost
+    let delay: Option<u64> = try std.num.parse_u64(response.header("retry-after") ?? "")
+    match response.status {
+        200 | 201 => response
+        401 | 403 => fail .Auth
+        420 => fail .Limit
+        429 => fail .Retry(std.num.max(delay ?? 60, 1))
+        status if status == 408 || (status >= 500 && status <= 599) => fail if lost == .Uncertain { lost } else { Failure.Retry(delay ?? 0) }
+        _ => fail .Invalid
+    }
+}
+
+priv fn read<T: std.Json>(client: Client, path: str) -> T needs { Calling } fails { Failure } {
+    request(client, path, .None, "")?.json<T>() ?? fail .Invalid
+}
+
+priv fn page_number(response: http.ClientResponse, name: str) -> u64 fails { Failure } {
+    std.num.parse_u64(response.header(name) ?? "") ?? fail .Invalid
+}
+
+priv fn read_pages<T: std.Json>(client: Client, path: str, limit: u64, extra: str) -> Vec<T> needs { Calling } fails { Failure } {
+    let rows: Vec<T> = []
+    let expected: Option<(u64, u64)> = .None
+    let received = 0u64
+    for page in 1..=MAX_PAGES {
+        let response = request(client, "$path?page=$page&limit=$limit$extra", .None, "")?
+        received += response.body.len()
+        let pages = page_number(response, "x-pagination-page-count")?
+        let total = page_number(response, "x-pagination-item-count")?
+        if page_number(response, "x-pagination-page")? != page || pages > MAX_PAGES || total > MAX_ITEMS || received > MAX_LISTED_BYTES { fail .Invalid }
+        if expected is .Some(counts) && counts != (pages, total) { fail .Invalid }
+        expected = .Some((pages, total))
+        let batch = response.json<Vec<T>>() ?? fail .Invalid
+        if batch.len() > limit || (batch.is_empty() && total > 0) || rows.len() + batch.len() > total { fail .Invalid }
+        rows.append_move(move batch)
+        if page >= pages {
+            if rows.len() != total || (pages == 0 && total > 0) { fail .Invalid }
+            return rows
+        }
+    }
+    fail .Invalid
+}
+
+priv fn collection(kind: watchlist.Kind) -> str { match kind { .Movie => "movies", .Series => "shows" } }
+
+priv fn is_syncable(season: i64, episode: i64) -> bool { season >= 1 && season <= 65535 && episode >= 1 && episode <= 65535 }
+
+pub fn Client.account(client: Client) -> str needs { Calling } fails { Failure } {
+    let id = read<Settings>(client, "/users/settings")?.user.ids.uuid.clone()
+    if web.trim(id) == "" || id.len() > 128 || web.has_control(id) { fail .Invalid }
+    id
+}
+
+priv fn counted(answer: std.json.Value, outcome: str, key: str) -> Option<u64> {
+    ((answer.get_view(outcome) ?? return .None).get_view(key) ?? return .None).as_u64()
+}
+
+priv fn is_all_found(answer: std.json.Value, key: str) -> bool {
+    let missed = (answer.get_view("not_found") ?? return false).get_view(key) ?? return false
+    missed.is_array() && missed.len() == 0
+}
+
+pub fn Client.push(client: Client, kind: watchlist.Kind, tmdb: i64, action: Action) needs { Calling } fails { Failure } {
+    if tmdb <= 0 { fail .Invalid }
+    let key = collection(kind)
+    let (path, body, result) = match (kind, action) {
+        (_, .Plan) => ("/sync/watchlist", "{\"$key\":[{\"ids\":{\"tmdb\":$tmdb}}]}", key)
+        (_, .Unplan) => ("/sync/watchlist/remove", "{\"$key\":[{\"ids\":{\"tmdb\":$tmdb}}]}", key)
+        (.Movie, .Movie) => ("/sync/history", "{\"movies\":[{\"ids\":{\"tmdb\":$tmdb},\"watched_at\":\"unknown\"}]}", key)
+        (.Series, .Episode { season, episode }) => {
+            if !is_syncable(season, episode) { fail .Invalid }
+            ("/sync/history", "{\"shows\":[{\"ids\":{\"tmdb\":$tmdb},\"seasons\":[{\"number\":$season,\"episodes\":[{\"number\":$episode,\"watched_at\":\"unknown\"}]}]}]}", "episodes")
+        }
+        _ => fail .Invalid
+    }
+    let answer = std.json.Value.parse_bytes(request(client, path, .Some(action), body)?.body) ?? fail .Uncertain
+    match counted(answer, if action == .Unplan { "deleted" } else { "added" }, result) {
+        .Some(1) => ()
+        .Some(0) => {
+            let is_settled = (action == .Plan && counted(answer, "existing", result) == .Some(1)) || (action == .Unplan && is_all_found(answer, result))
+            if !is_settled { fail .Invalid }
+        }
+        _ => fail .Uncertain
+    }
+}

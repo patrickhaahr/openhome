@@ -1,0 +1,131 @@
+namespace backlight
+
+pub shareable service Hands { fn set(instant: str) }
+
+priv fn at(instant: str) -> std.time.Timestamp { std.time.parse_rfc3339(instant) ?? std.time.Timestamp { ns: 0 } }
+
+priv fn dial(start: str) -> std.sync.Shared<std.sync.Mutex<std.time.Timestamp>> { std.sync.Shared.new_mutex<std.time.Timestamp>(at(start)) }
+
+pub layer Hands.At(start: str): std.sys.Clock, Hands needs { std.sys.Clock } {
+    let shown: std.sync.Shared<std.sync.Mutex<std.time.Timestamp>> = dial(start)
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.sync.Shared.with_mutex(shown, { mut time => time }) }
+    fn zone_offset(_time: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(duration: std.time.Duration) { std.sys.Clock.sleep(duration) }
+    fn set(instant: str) { std.sync.Shared.with_mutex(shown, { mut time => { time = at(instant) } }) }
+}
+
+@derive(Copy, Eq)
+pub enum Hold { Never, OnceOnEntry, OnceAfterFirstFrame, BeforeEveryReply }
+
+priv fn held_two_minutes() -> [u8; 20] { frame([0xaa, 0xa9, 0x0a, 6, 1, 2, 10, 0, 120, 0]) }
+
+pub struct Strip {
+    pub exchanges: Vec<Vec<[u8; 20]>> = []
+    pub frames: Vec<[u8; 20]> = []
+    pub hold: Hold = .Never
+    pub online: bool = true
+    pub readable: bool = true
+    pub accepts_writes: bool = true
+    pub accepts_settings: bool = true
+    pub reconnected: bool = false
+    pub video_mode: u8 = 0
+    pub settings: [u8; 20] = held_two_minutes()
+    pub busy: bool = false
+}
+
+pub fn Strip.changes(strip: Strip) -> Vec<Vec<[u8; 20]>> { strip.exchanges.filter({ writes => !writes.is_empty() }) }
+
+pub fn Strip.last(strip: Strip) -> Vec<[u8; 20]> {
+    assert !strip.exchanges.is_empty()
+    strip.exchanges[strip.exchanges.len() - 1].clone()
+}
+
+priv fn lit() -> std.sync.Shared<std.sync.Mutex<Strip>> { std.sync.Shared.new_mutex<Strip>(Strip {}) }
+
+pub shareable service Bench {
+    fn look() -> Strip
+    fn tune(change: (mut Strip) -> ())
+    fn entered() -> bool
+    fn release()
+}
+
+priv fn reply(strip: Strip, query: [u8]) -> [u8; 20] {
+    match query[1] {
+        1 => frame([0xaa, 1, 1])
+        4 => frame([0xaa, 4, 45])
+        5 => frame([0xaa, 5, strip.video_mode, 7, 42, 19])
+        _ => strip.settings
+    }
+}
+
+priv fn begin(mut strip: Strip) -> Hold {
+    assert !strip.busy
+    strip.busy = true
+    let hold = strip.hold
+    if hold is .OnceOnEntry { strip.hold = .Never }
+    hold
+}
+
+priv fn received(mut strip: Strip, write: [u8; 20]) -> bool {
+    strip.frames.push(write)
+    if write[1] == 0xa9 && strip.accepts_settings {
+        let held = write
+        held[0] = 0xaa
+        strip.settings = frame(held[..19])
+    }
+    let holds = strip.hold is .OnceAfterFirstFrame
+    if holds { strip.hold = .Never }
+    holds
+}
+
+priv fn answered(mut strip: Strip, writes: [[u8; 20]], queries: [Vec<u8>]) -> Exchange {
+    strip.exchanges.push(std.slice.to_vec(writes))
+    let reconnected = std.mem.replace(mut strip.reconnected, false)
+    let replies: Vec<[u8; 20]> = []
+    if strip.readable { for query in queries { replies.push(reply(strip, query)) } }
+    Exchange { reconnected, writes_accepted: strip.accepts_writes && !writes.is_empty(), replies }
+}
+
+pub layer Bench.Fake: Bench, Device {
+    let strip: std.sync.Shared<std.sync.Mutex<Strip>> = lit()
+    let arrivals: std.sync.Semaphore = std.sync.Semaphore.new(0)
+    let permits: std.sync.Semaphore = std.sync.Semaphore.new(0)
+
+    fn look() -> Strip { std.sync.Shared.with_mutex(strip, { mut strip => strip.clone() }) }
+    fn tune(change: (mut Strip) -> ()) { std.sync.Shared.with_mutex(strip, { mut strip => change(mut strip) }) }
+    fn entered() -> bool { arrivals.acquire_timeout(1, std.time.Duration { ns: 5_000_000_000 }) }
+    fn release() { permits.release(1) }
+
+    fn is_configured() -> bool { true }
+    fn matches(identity: str) -> bool { identity == "AA:BB:CC:DD:EE:FF" }
+
+    fn exchange(writes: [[u8; 20]], queries: [Vec<u8>], is_current: () -> bool) -> Exchange fails { Unanswered } {
+        let hold = std.sync.Shared.with_mutex(strip, { mut strip => begin(mut strip) })
+        defer std.sync.Shared.with_mutex(strip, { mut strip => { strip.busy = false } })
+        if hold is .OnceOnEntry {
+            arrivals.release(1)
+            permits.acquire(1)
+        }
+        if !std.sync.Shared.with_mutex(strip, { mut strip => strip.online }) { fail .Unavailable }
+        for write in writes {
+            if !is_current() { fail .Superseded }
+            if std.sync.Shared.with_mutex(strip, { mut strip => received(mut strip, write) }) {
+                arrivals.release(1)
+                permits.acquire(1)
+            }
+        }
+        if !is_current() { fail .Superseded }
+        if hold is .BeforeEveryReply {
+            arrivals.release(1)
+            permits.acquire(1)
+        }
+        std.sync.Shared.with_mutex(strip, { mut strip => answered(mut strip, writes, queries) })
+    }
+}
+
+pub layer Device.Absent: Device {
+    fn is_configured() -> bool { false }
+    fn matches(_identity: str) -> bool { false }
+    fn exchange(_writes: [[u8; 20]], _queries: [Vec<u8>], _is_current: () -> bool) -> Exchange fails { Unanswered } { fail .Unavailable }
+}

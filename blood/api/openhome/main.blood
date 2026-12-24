@@ -2,6 +2,7 @@ namespace openhome
 
 priv const DRAIN_MS: u64 = 10_000
 priv const TICK_MS: u64 = 250
+priv const MAX_BODY: u64 = 2 * 1024 * 1024
 
 @derive(Eq, Show)
 pub enum StartFailure {
@@ -19,19 +20,21 @@ pub enum LaneFailure { Routes, Socket { kind: std.sys.IoKind } }
 
 pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, http.Client, http.HostLookup }
 
-pub bundle Shared = { broadcast.Lan, photo.Encoder, cards.Turns, integrations.Secrets, integrations.Traffic, weather.Forecasts, departures.Boards, foods.Catalog, wishlist.Shops }
-pub bundle Backend = { Machine, Shared, sql.Db, db.Noop, db.Food, hosts.Hosts, puzzles.Puzzles }
+pub bundle Shared = { sockets.Lan, sockets.Local, photo.Encoder, cards.Turns, integrations.Secrets, integrations.Traffic, weather.Forecasts, departures.Boards, foods.Catalog, wishlist.Shops, photos.Library, route_loop.Planner, backlight.Device }
+pub bundle Backend = { Machine, Shared, sql.Db, db.Noop, db.Food, hosts.Hosts, puzzles.Puzzles, backlight.Backlight }
 
 priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 priv const PUBLIC_SHOPS: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true }
 
 priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
     defer stop.notify_all()
-    let options = http.ServeOptions { tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
+    let options = http.ServeOptions { config: http.Config { max_body: MAX_BODY }, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
     provide {
         web.Unrouted
         fitness.Fitness.Routes
         training.Training.Routes
+        recovery.Recovery.Routes
+        workout_detail.WorkoutDetail.Routes
         web.Gzip.Large
         web.Health.Routes
         http.ClientFetch(HOME_NETWORK)
@@ -47,11 +50,19 @@ priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) n
             cards.Cards.Routes(cards.CATALOGUE)
             binder.Binder.Routes(cards.CATALOGUE)
             wishlist.Wishlists.Routes(settings.default_wishlist.clone())
+            watchlist.Watchlist.Routes(settings.movies.clone())
+            trakt.Tracking.Routes(settings.movies.clone())
+            reading.Library.Routes(settings.providers.clone())
+            reading_catalog.Catalog.Routes(settings.providers.clone())
+            reading_sync.Connections.Routes(settings.providers.clone())
             weather.Forecasts.Routes
             departures.Boards.Routes
             hosts.Hosts.Routes
             puzzles.Puzzles.Routes(settings.lichess.clone())
             map.Origin.Routes(settings.map_origin)
+            route_loop.Planner.Routes
+            photos.Library.Routes
+            backlight.Backlight.Routes(settings.backlight_backup.clone())
             foods.Foods.Routes
             products.Products.Routes(products.PRODUCTION_URL)
             web.RequireKey(settings.api_key)
@@ -118,8 +129,10 @@ priv fn with_databases(settings: Settings) needs { Machine, Shared, std.sys.Env,
                 provide { db.Food.Current } {
                     provide { sql.sqlite.Open(settings.database, readers: 4) } {
                         migrate(settings.database, db.MAIN)?
+                        scale.backfill() catch { failure => fail .Preparation(failure) }
                         let machines = hosts.restored(hosts.configured()) catch { failure => fail .Preparation(failure) }
-                        provide { hosts.Hosts.Live(machines), puzzles.Puzzles.Live } { serve(settings)? }
+                        let light = backlight.restore() catch { failure => fail .Preparation(failure) }
+                        provide { hosts.Hosts.Live(machines), puzzles.Puzzles.Live, backlight.Backlight.Live(move light) } { serve(settings)? }
                     }
                 }
             }
@@ -137,12 +150,19 @@ pub fn main() fails { StartFailure, sql.Error, std.os.Errno } {
             http.DnsLookup
         } {
             let settings = Settings.read()?
-            provide { http.ClientFetch(HOME_NETWORK), departures.Boards.Live(settings.departures.clone()) } {
+            provide {
+                http.ClientFetch(HOME_NETWORK)
+                departures.Boards.Live(settings.departures.clone())
+                photos.Library.Live(settings.photos.clone())
+                route_loop.Planner.Live(settings.map_origin, settings.route_provider.clone())
+            } {
                 provide { http.ClientFetch(PUBLIC_SHOPS), wishlist.Shops.Current } {
                     provide {
                         http.Client.Live
-                        broadcast.Socket
-                        broadcast.Lan.Live
+                        sockets.Native
+                        sockets.Lan.Live
+                        sockets.Local.Live
+                        backlight.Device.Bluetooth(settings.backlight)
                         photo.Encoder.Live
                         cards.Turns.Live
                         integrations.Secrets.Files(settings.secrets.clone())

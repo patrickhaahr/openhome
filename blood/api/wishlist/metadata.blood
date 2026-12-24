@@ -79,23 +79,12 @@ priv fn preview(value: str) -> Preview needs { Shops, http.HostLookup, std.sys.C
 }
 
 priv fn suggestion(value: str, max: u64) -> Option<str> {
-    let collapsed = ""
-    let gap = false
-    for char in std.text.chars(value) {
-        if std.text.is_whitespace(std.text.Char(char)) {
-            gap = collapsed != ""
-            continue
-        }
-        if gap { collapsed.push(" ") }
-        gap = false
-        std.text.push_scalar(mut collapsed, char)
-    }
-    if collapsed == "" || collapsed.char_count() > max || web.has_control(collapsed) { return .None }
-    .Some(collapsed)
+    let text = html.collapsed(value)
+    if text == "" || text.char_count() > max || web.has_control(text) { .None } else { .Some(text) }
 }
 
-priv fn extract(url: std.url.Url, html: str) -> Preview {
-    let page = read_page(html, META)
+priv fn extract(url: std.url.Url, source: str) -> Preview {
+    let page = read_page(source, META)
     let title = meta(page, ["og:title", "twitter:title"]).and_then({ move text => suggestion(text, 500) })
     if title.is_none() { title = page.title.clone().and_then({ move text => suggestion(text, 500) }) }
     let image_url = meta(page, ["og:image", "twitter:image"]).and_then({ move link => suggested_url(url, link) })

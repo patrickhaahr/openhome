@@ -1,0 +1,100 @@
+namespace trakt
+
+@derive(sql.Row)
+priv struct Tracked { id: str, status: watchlist.Status, kind: watchlist.Kind, tmdb_id: i64 }
+
+@derive(sql.Row)
+priv struct Removed { kind: watchlist.Kind, tmdb_id: i64, unplan: bool }
+
+@derive(sql.Row)
+priv struct Watch { entry_id: str, season: i64, episode: i64 }
+
+priv fn watches(owner: str) -> Map<str, Vec<Episode>> needs { sql.Db } fails { web.Failure } {
+    let entries: Map<str, Vec<Episode>> = Map.new()
+    for watch in db.all<Watch>(sql"SELECT w.entry_id, w.season, w.episode FROM watchlist_episodes w JOIN watchlist_entries e ON e.id=w.entry_id
+        WHERE e.owner_id=$owner ORDER BY w.entry_id, w.season, w.episode")? {
+        entries.push_entry(watch.entry_id.clone(), Episode { season: watch.season, episode: watch.episode })
+    }
+    entries
+}
+
+priv fn merge(job: Job, items: [Remote]) -> Vec<Push> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    db.write({ tx => provide { sql.InTx(tx) } { merge_all(job, items)? } })?
+}
+
+priv fn merge_all(job: Job, items: [Remote]) -> Vec<Push> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    if !db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM trakt_connections WHERE generation=${job.generation})")? { return [] }
+    let pushes: Vec<Push> = []
+    let remote = accept(job, items, mut pushes)?
+    let points: Map<str, Point> = Map.new()
+    for point in db.all<Point>(sql"SELECT entry_id,status,episode_count,remote,ignored,pending,conflict_id,resolution FROM trakt_points
+        WHERE owner_id=${job.owner_id} AND account=${job.account}")? {
+        points.insert(point.entry_id.clone(), point.clone())
+    }
+    let elsewhere: Set<str> = Set.new()
+    for id in db.column<str>(sql"SELECT DISTINCT entry_id FROM trakt_points WHERE owner_id=${job.owner_id} AND account<>${job.account}")? { let _ = elsewhere.insert(id.clone()) }
+    let episodes = watches(job.owner_id)?
+    for entry in db.all<Tracked>(sql"SELECT id,status,kind,tmdb_id FROM watchlist_entries WHERE owner_id=${job.owner_id} AND tmdb_id IS NOT NULL ORDER BY id")? {
+        let local = Local {
+            id: entry.id.clone(), status: entry.status, kind: entry.kind, tmdb: entry.tmdb_id
+            episodes: episodes.lookup(entry.id) ?? [], has_other_account: elsewhere.contains(entry.id)
+        }
+        let item = remote.lookup(watchlist.Identity { kind: entry.kind, tmdb_id: entry.tmdb_id })
+        for action in reconcile(job, local, item, points.lookup(entry.id))? {
+            pushes.push(Push { id: entry.id.clone(), status: action.0, kind: entry.kind, tmdb: entry.tmdb_id, action: action.1 })
+        }
+    }
+    pushes
+}
+
+priv fn accept(job: Job, items: [Remote], mut pushes: Vec<Push>) -> Map<watchlist.Identity, Remote> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    let removals: Map<watchlist.Identity, bool> = Map.new()
+    for removed in db.all<Removed>(sql"SELECT kind,tmdb AS tmdb_id,unplan FROM trakt_removed WHERE owner_id=${job.owner_id} AND account=${job.account}")? {
+        removals.insert(watchlist.Identity { kind: removed.kind, tmdb_id: removed.tmdb_id }, removed.unplan)
+    }
+    let accepted: Map<watchlist.Identity, Remote> = Map.new()
+    let today = calendar.today()
+    for item in items {
+        let identity = watchlist.Identity { kind: item.kind, tmdb_id: item.tmdb }
+        if removals.contains(identity) {
+            if item.planned && removals.remove(identity) == .Some(true) {
+                pushes.push(Push { id: "", status: .Planned, kind: item.kind, tmdb: item.tmdb, action: .Unplan })
+            }
+            continue
+        }
+        let _ = db.run(sql"INSERT INTO watchlist_entries(id,owner_id,kind,title,date_added,tmdb_id)
+            VALUES(${web.new_id()?},${job.owner_id},${item.kind},${item.title},${std.num.min(item.watched_at ?? today, today)},${item.tmdb})
+            ON CONFLICT(owner_id,kind,tmdb_id) WHERE tmdb_id IS NOT NULL DO NOTHING")?
+        accepted.insert(identity, item.clone())
+    }
+    for (identity, unplan) in removals.entries() {
+        if !unplan { continue }
+        let _ = db.run(sql"UPDATE trakt_removed SET unplan=0 WHERE owner_id=${job.owner_id} AND account=${job.account} AND kind=${identity.kind} AND tmdb=${identity.tmdb_id}")?
+    }
+    accepted
+}
+
+priv fn reconcile(job: Job, local: Local, item: Option<Remote>, point: Option<Point>) -> Vec<(watchlist.Status, Action)> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    let remote = snapshot_of(item)
+    let decision = decide(local, remote, point)
+    let added = missing(remote.episodes, local.episodes)
+    for watched in added {
+        let _ = db.run(sql"INSERT INTO watchlist_episodes(entry_id,season,episode) VALUES(${local.id},${watched.season},${watched.episode})")?
+    }
+    if decision.status != local.status {
+        let watched_at: Option<calendar.Day> = if item is .Some(found) { found.watched_at } else { .None }
+        let _ = db.run(sql"UPDATE watchlist_entries SET status=${decision.status},
+            completion_date=CASE WHEN ${decision.status}='completed' THEN max(date_added,${watched_at ?? calendar.today()}) END WHERE id=${local.id}")?
+    }
+    let count = (local.episodes.len() + added.len()).to_i64()
+    let conflict_id: Option<str> = if decision.conflict.is_some() { .Some(web.new_id()?) } else { .None }
+    let _ = db.run(sql"INSERT INTO trakt_points(owner_id,account,entry_id,status,episode_count,remote,ignored,conflict,conflict_id)
+        VALUES(${job.owner_id},${job.account},${local.id},${decision.status},$count,$remote,${decision.ignored},${decision.conflict},$conflict_id)
+        ON CONFLICT(owner_id,account,entry_id) DO UPDATE SET
+        status=excluded.status,episode_count=excluded.episode_count,remote=excluded.remote,ignored=excluded.ignored,pending=NULL,resolution=NULL,
+        conflict=CASE WHEN conflict_id IS NOT NULL AND excluded.conflict_id IS NOT NULL
+            AND status=excluded.status AND remote=excluded.remote AND episode_count=excluded.episode_count THEN conflict ELSE excluded.conflict END,
+        conflict_id=CASE WHEN conflict_id IS NOT NULL AND excluded.conflict_id IS NOT NULL
+            AND status=excluded.status AND remote=excluded.remote AND episode_count=excluded.episode_count THEN conflict_id ELSE excluded.conflict_id END")?
+    decision.actions.map({ action => (decision.status, action) })
+}

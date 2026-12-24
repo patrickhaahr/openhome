@@ -1,0 +1,67 @@
+namespace reading
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Status { Planning, Reading, Complete }
+
+impl sql.Param for Status { fn write_sql(status: Status, mut b: sql.QueryBuilder) { b.push_to_val(status) } }
+impl sql.ToVal for Status { fn to_val(status: Status) -> sql.Val fails { sql.Error } { db.word(status) } }
+impl sql.FromVal for Status { fn from_val(value: sql.Val) -> Status fails { sql.Error } { db.from_word<Status>(value)? } }
+
+@derive(std.Json, sql.Row)
+pub struct Entry {
+    pub id: str
+    pub owner_id: str
+    pub title: str
+    pub format: str
+    pub unit: str
+    pub year: Option<i64>
+    pub issue: Option<str>
+    pub status: Status
+    pub progress: i64
+    pub total: Option<i64>
+    pub source: Option<str>
+    pub external_id: Option<str>
+    pub revision: i64
+    @std.Json(raw: true) pub metadata: str
+    @std.Json(raw: true) pub overrides: str
+    pub catalog_applied: bool
+}
+
+priv const COLUMNS: str = "id, owner_id, title, format, unit, year, issue, status, progress, total, source, external_id, revision,
+    coalesce(display_metadata, 'null') AS metadata, overrides, catalog_applied"
+
+pub fn entry_columns() -> sql.Query { sql.unsafe_raw(COLUMNS) }
+
+pub fn Entry.detail(entry: Entry, key: str) -> Option<str> {
+    let metadata = std.json.Value.parse(entry.metadata) ?? return .None
+    text_at(metadata, key)
+}
+
+pub fn find_entry(owner: str, id: str) -> Entry needs { sql.Db } fails { web.Failure } {
+    db.opt<Entry>(sql"SELECT ${entry_columns()} FROM reading_entries WHERE owner_id=$owner AND id=$id")? ?? fail .NotFound("Reading entry not found")
+}
+
+pub fn Status.check(status: Status, progress: i64, total: Option<i64>) fails { web.Failure } {
+    let is_past_total = if total is .Some(count) { count <= 0 || progress > count } else { false }
+    if progress < 0 || is_past_total { fail .Validation("Progress must be non-negative and cannot exceed a positive total") }
+    if status == .Planning && progress != 0 { fail .Validation("A planned work starts at zero") }
+}
+
+pub fn Status.recorded(status: Status, source: Option<str>, progress: i64, total: Option<i64>) -> i64 fails { web.Failure } {
+    if source != .Some("hardcover") { return progress }
+    let count = total ?? return progress
+    if status == .Reading && progress == count { fail .Validation("Mark the book complete to record the final page") }
+    if status == .Complete { count } else { progress }
+}
+
+pub fn append_to_list(owner: str, list: str, entry: str) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"INSERT INTO reading_list_entries (owner_id, list_id, entry_id, position)
+        SELECT $owner, $list, $entry, COALESCE(MAX(position) + 1, 0) FROM reading_list_entries WHERE list_id = $list
+        ON CONFLICT(list_id,entry_id) DO NOTHING") catch {
+        web.Failure.Database(sql.Error.ForeignKeyViolation) => fail .NotFound("Reading list not found")
+        failure => fail failure
+    }
+}
+
+pub fn reused_request() -> web.Failure { .Conflict("This request_id was used for a different addition") }

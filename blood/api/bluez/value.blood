@@ -1,0 +1,77 @@
+namespace bluez
+
+@derive(Eq, Show)
+pub enum Value {
+    Fixed { kind: u8, bits: u64 }
+    Text { kind: u8, text: str }
+    List { element: str, items: Vec<Value> }
+    Record { kind: u8, fields: Vec<Value> }
+    Variant(Vec<Value>)
+}
+
+@derive(Copy, Eq, Show)
+pub struct Malformed {}
+
+pub fn text(value: str) -> Value { .Text { kind: 's', text: value.clone() } }
+pub fn path(value: str) -> Value { .Text { kind: 'o', text: value.clone() } }
+pub fn byte(value: u8) -> Value { .Fixed { kind: 'y', bits: value.to_u64() } }
+pub fn number(value: u32) -> Value { .Fixed { kind: 'u', bits: value.to_u64() } }
+pub fn flag(value: bool) -> Value { .Fixed { kind: 'b', bits: if value { 1 } else { 0 } } }
+pub fn variant(value: Value) -> Value { .Variant([value.clone()]) }
+
+pub fn bytes(raw: [u8]) -> Value {
+    let items: Vec<Value> = []
+    for each in raw { items.push(byte(each)) }
+    .List { element: "y", items }
+}
+
+pub fn options(entries: [(str, Value)]) -> Value {
+    let items: Vec<Value> = []
+    for (key, value) in entries { items.push(.Record { kind: '{', fields: [text(key), variant(value)] }) }
+    .List { element: "{sv}", items }
+}
+
+pub fn Value.signature(value: Value) -> str {
+    match value {
+        .Fixed { kind, .. } | .Text { kind, .. } => std.text.from_utf8_lossy([kind])
+        .List { element, .. } => "a$element"
+        .Record { kind, fields } => if kind == '{' { "{${signature(fields)}}" } else { "(${signature(fields)})" }
+        .Variant(_) => "v"
+    }
+}
+
+pub fn signature(values: [Value]) -> str {
+    let types = ""
+    for value in values { types.push(value.signature()) }
+    types
+}
+
+pub fn Value.as_text(value: Value) -> Option<str> { if value is .Text { text, .. } { .Some(text.clone()) } else { .None } }
+pub fn Value.as_flag(value: Value) -> Option<bool> { if value is .Fixed { kind: 'b', bits } { .Some(bits != 0) } else { .None } }
+
+pub fn Value.as_bytes(value: Value) -> Option<Vec<u8>> {
+    let .List { element, items } = value else { return .None }
+    if element != "y" { return .None }
+    let raw: Vec<u8> = []
+    for item in items { if item is .Fixed { bits, .. } { raw.push(bits.to_u8()) } }
+    .Some(raw)
+}
+
+pub fn Value.entries(value: Value) -> Vec<(str, Value)> {
+    let found: Vec<(str, Value)> = []
+    if value is .List { items, .. } {
+        for item in items {
+            if item is .Record { fields, .. } && fields.len() == 2 && fields[0] is .Text { text, .. } { found.push((text.clone(), fields[1].clone())) }
+        }
+    }
+    found
+}
+
+pub fn Value.get(value: Value, key: str) -> Option<Value> {
+    for (name, held) in value.entries() {
+        if name == key { return .Some(held.unwrapped()) }
+    }
+    .None
+}
+
+pub fn Value.unwrapped(value: Value) -> Value { if value is .Variant(inner) { inner[0].clone() } else { value.clone() } }

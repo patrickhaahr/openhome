@@ -16,8 +16,10 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `db` | query wrappers that fail with `web.Failure`, `write` transactions, `Noop` and `Food` databases, migrations |
 | `calendar` | `Day` and `Moment` (JSON, order, Copenhagen day and wall clock), `today()` |
 | `photo` (its own package) | `Encoder`: JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides, one at a time; links libavif through `native.c` |
-| `broadcast` (its own package) | `Lan`: UDP to a broadcast address, which `std.sys.Net` refuses; its only native symbol is `setsockopt` |
-| `openhome` | the server: `Settings`, `DotEnv`, four serving lanes, `Jobs` |
+| `sockets` (its own package) | `Lan` (UDP to a broadcast address) and `Local` (Unix sockets), which `std.sys.Net` cannot open; native symbols `connect`, `setsockopt`, `socket` |
+| `bluez` | Bluetooth LE through the BlueZ D-Bus service: `Bus`, `Peripheral`, `Channel`; tests play a device with `bluez.Radio.Fake` |
+| `html` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send |
+| `openhome` | the server: `Settings`, `DotEnv`, the serving lanes, `Jobs` |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
 
 ## Tests
@@ -60,17 +62,17 @@ test "removed dates are gone" {
 ## Traps in Blood 0.0.22
 
 - Arithmetic, indexing and narrowing trap, and a trap ends the server: bound request data first, use `get_view` and checked operations.
-- `"""` needs a line break after the opening quotes; `r#".."#` does not interpolate; `$` is `$$`.
+- `"""` needs a line break after the opening quotes; `r#".."#` does not interpolate; `$` is `$$`, also in `sql".."`; `"${1.0}"` prints `1.0`.
 - `catch` takes a bare binder only when one error type is left, and its arms name the type (`web.Failure.NotFound(_)`).
 - Closures cannot be stored, cannot name a failure type and use the services visible where they are written, so `provide` goes inside `db.write`'s closure.
-- `try` wraps one failure type unless its target is an `Option`; a bare `.None` in an `if`/`else` needs a typed `let`; `@std.Json(flatten)` refuses enums.
+- `try` wraps one failure type unless its target is an `Option`; `(try f()) is .Ok(x)` tests a failing call in a condition; a bare `.None` in an `if`/`else` needs a typed `let`.
 - A closure that crosses into a worker cannot capture `sql.Db`. A function with `needs { sql.Db }` may run in a `fork`; a helper that takes the closure needs `@inline`.
 - A long `needs` list is a `pub bundle Name = { .. }` of services, which `needs { Name }` accepts.
 - A layer operation cannot return a view of layer state; clone it. A `bundle` cannot pass arguments to its members.
 - `all { .. }` can fail to compile (`UseUninit`) with three or more arms or large arguments; use `scope` with one `fork` per task. A recursive function that forks itself fails to link (`bad_callback`).
 - `all { .. }` does not guarantee which arm starts first. Linear values (tasks, watchers) are consumed on every path; a `for` loop cannot consume them.
 - One `provide` cannot hold two independent layers of the same service (`ambiguous_provider`); nest a second `provide`.
-- A package that provides a layer over an `extern service` needs `ffi` itself, except in `main` and tests; that is why `photo` and `broadcast` own their layers.
+- A package that provides a layer over an `extern service` needs `ffi` itself, except in `main` and tests; that is why `photo` and `sockets` own their layers.
 - A route conflict answers every test request with 500 and no log line. Two causes: a `Routes` layer stacked on an app that already has those routes (start inner stacks from `web.Unrouted`), and two names for one position (`{id}` beside `{list_id}/items/{id}`).
 - `blood check` can say `ok` while the test build refuses code: only a test run with `refused=0` proves an area.
 - A slice `text[a..b]` passed to a function whose result is kept fails with `view_escapes`; pass a `.clone()`.
@@ -86,4 +88,13 @@ test "removed dates are gone" {
 - Tuples compare with `==` but have no `.cmp`; chain `a.x.cmp(b.x).then(a.y.cmp(b.y))`.
 - bsqlite has no `WITH RECURSIVE`, `json_group_array`, `json_group_object` or `ORDER BY` inside an aggregate; build those lists in code.
 - `Val` does not turn an integer column into `f64`; use `CAST(x AS REAL)` where SQLite may hold an integer.
+- `DROP COLUMN` fails while a trigger names the table; `ON CONFLICT DO UPDATE SET rowid = (SELECT ..)` fails at run time.
+- `@std.Json(flatten)` refuses enums and `Option`. A tuple variant that holds a struct encodes as `{"V":{"0":..}}`: use a struct variant. Tuples have no `std.Json`.
+- `http.ParamValue` accepts `movie` and `Movie` unless each variant has a `rename`; `http.Query` reads `1` and `0` as booleans.
+- `{param}` never matches an empty segment, `%2F`, a control character or a trailing dot or space, so such a request is answered before the area sees it; `http.RoutePolicy { encoding: .Encoded }` hands the segment over undecoded. `RoutePolicy { max_body: .. }` lifts the server's body limit for one route.
+- `..base` moves the fields it takes: write `..base.clone()` to keep `base`. `a ?? b` on borrowed fields fails with `view_escapes`.
+- A `priv layer` cannot be provided from another file, a shareable layer cannot need a service that is not shareable, and a parameter named like a function hides it.
+- A closure over a field inside a `fork`'s closure is refused; give the task its own method. A closure called from several branches can fail with `UseUninit`; return a list instead.
+- `Semaphore.acquire_timeout` waits in real time, and sleeping on the pinned clock returns at once: a test of a queue needs `std.sys.Clock.Live` or a scaled clock.
+- A run with refused code or a failed assertion in a forked task can hang: start it with `timeout`.
 - `None` encodes as `null`; `@std.Json(omit_empty: true)` leaves it out. Missing `Option` fields decode as `.None`.

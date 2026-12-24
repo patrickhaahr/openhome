@@ -1,0 +1,129 @@
+namespace trakt
+
+@derive(std.Json)
+priv struct EntryProgress { entry_id: str, episodes: Vec<Episode>, conflict: Option<str>, conflict_id: Option<str> }
+
+@derive(sql.Row)
+priv struct Conflicted { entry_id: str, conflict: Option<str>, conflict_id: Option<str> }
+
+@derive(std.Json, sql.Row)
+priv struct SyncStatus { state: str, last_success: Option<str> }
+
+@derive(sql.Row)
+priv struct Target { kind: watchlist.Kind, tmdb_id: Option<i64>, recorded: bool }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+priv enum Choice { Local, Remote }
+
+impl sql.Param for Choice { fn write_sql(choice: Choice, mut b: sql.QueryBuilder) { b.push_to_val(choice) } }
+impl sql.ToVal for Choice { fn to_val(choice: Choice) -> sql.Val fails { sql.Error } { db.word(choice) } }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Resolution { choice: Choice, conflict_id: str }
+
+priv fn require_owner(owner: str) needs { sql.Db } fails { web.Failure } {
+    if db.scalar_opt<i64>(sql"SELECT 1 FROM household_users WHERE id = $owner")? is .None { fail .NotFound("Household User not found") }
+}
+
+priv fn conflicts(owner: str, id: Option<str>) -> Vec<Conflicted> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT e.id AS entry_id, p.conflict, p.conflict_id FROM watchlist_entries e
+        LEFT JOIN trakt_connections c ON c.owner_id=e.owner_id AND c.state<>'disconnected'
+        LEFT JOIN trakt_points p ON p.owner_id=c.owner_id AND p.account=c.account AND p.entry_id=e.id AND p.resolution IS NULL
+        WHERE e.owner_id=$owner AND ($id IS NULL OR e.id=$id) ORDER BY e.id")?
+}
+
+priv fn progress_of(entry: Conflicted, episodes: Vec<Episode>) -> EntryProgress {
+    EntryProgress { entry_id: entry.entry_id.clone(), episodes: episodes.clone(), conflict: entry.conflict.clone(), conflict_id: entry.conflict_id.clone() }
+}
+
+priv fn tracking(owner: str) -> Vec<EntryProgress> needs { sql.Db } fails { web.Failure } {
+    require_owner(owner)?
+    let episodes = watches(owner)?
+    conflicts(owner, .None)?.map({ entry => progress_of(entry, episodes.lookup(entry.entry_id) ?? []) })
+}
+
+priv fn sync_status(owner: str) -> SyncStatus needs { sql.Db } fails { web.Failure } {
+    require_owner(owner)?
+    db.opt<SyncStatus>(sql"SELECT state,last_success FROM trakt_connections WHERE owner_id=$owner")? ?? SyncStatus { state: "disconnected", last_success: .None }
+}
+
+priv fn wake(owner: str) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"UPDATE trakt_connections SET next_at=0 WHERE owner_id=$owner AND attempts=0 AND state IN ('connected','conflict')")?
+}
+
+priv fn log_episode(owner: str, id: str, catalog: Option<tmdb.Catalog>, watched: Episode) -> EntryProgress needs { http.Client, sql.Db } fails { web.Failure } {
+    let Episode { season, episode } = watched
+    if season < 0 || season > 65535 || episode < 1 || episode > 65535 { fail .Validation("Use season 0–65535 and episode 1–65535") }
+    let target = db.opt<Target>(sql"SELECT kind,tmdb_id,EXISTS(SELECT 1 FROM watchlist_episodes WHERE entry_id=e.id AND season=$season AND episode=$episode) AS recorded
+        FROM watchlist_entries e WHERE owner_id=$owner AND id=$id")? ?? fail .NotFound("Watchlist Entry not found")
+    if target.kind != .Series { fail .Validation("Only series have episodes") }
+    if !target.recorded && catalog is .Some(provider) && target.tmdb_id is .Some(series) {
+        let is_aired = provider.has_episode(series, season, episode) catch { _ => fail .ServiceUnavailable("Could not verify this episode with TMDB. Try again later.") }
+        if !is_aired { fail .Validation("TMDB has no such episode for this series. Check the season and episode.") }
+    }
+    db.write({ tx => provide { sql.InTx(tx) } { record(owner, id, target.tmdb_id, watched)? } })?
+}
+
+priv fn record(owner: str, id: str, tmdb_id: Option<i64>, watched: Episode) -> EntryProgress needs { sql.Db } fails { web.Failure } {
+    let added = db.run(sql"INSERT INTO watchlist_episodes(entry_id,season,episode)
+        SELECT id,${watched.season},${watched.episode} FROM watchlist_entries WHERE id=$id AND owner_id=$owner AND tmdb_id IS $tmdb_id
+        ON CONFLICT(entry_id,season,episode) DO NOTHING")?
+    if added > 0 {
+        let _ = db.run(sql"UPDATE watchlist_entries SET status='watching' WHERE owner_id=$owner AND id=$id AND status='planned'")?
+        wake(owner)?
+    }
+    if !db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM watchlist_entries WHERE id=$id AND owner_id=$owner AND tmdb_id IS $tmdb_id)")? {
+        fail .Conflict("This series changed. Refresh before logging an episode.")
+    }
+    let episodes = db.all<Episode>(sql"SELECT season,episode FROM watchlist_episodes WHERE entry_id=$id ORDER BY season,episode")?
+    progress_of(conflicts(owner, .Some(id.clone()))?[0], episodes)
+}
+
+priv fn resolve(owner: str, id: str, resolution: Resolution) needs { sql.Db } fails { web.Failure } {
+    let resolved = db.run(sql"UPDATE trakt_points SET resolution=${resolution.choice} WHERE owner_id=$owner AND entry_id=$id
+        AND conflict_id=${resolution.conflict_id} AND conflict IS NOT NULL AND resolution IS NULL
+        AND status=(SELECT e.status FROM watchlist_entries e WHERE e.id=trakt_points.entry_id AND e.owner_id=trakt_points.owner_id)
+        AND episode_count=(SELECT count(*) FROM watchlist_episodes w WHERE w.entry_id=trakt_points.entry_id)
+        AND account=(SELECT account FROM trakt_connections WHERE owner_id=$owner AND state<>'disconnected')")?
+    if resolved == 0 { fail .Conflict("This conflict changed. Refresh the Watchlist before resolving it.") }
+    wake(owner)?
+}
+
+priv fn respond(catalog: Option<tmdb.Catalog>, req: http.Request) -> Option<http.Response> needs { http.Client, integrations.Secrets, sql.Db } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/household-users/{owner_id}/watchlist/tracking") => .Some(http.Response.json(200, tracking(web.param(req, 0)?)?))
+        (.Get, "/api/household-users/{owner_id}/watchlist/sync") => .Some(http.Response.json(200, sync_status(web.param(req, 0)?)?))
+        (.Post, "/api/household-users/{owner_id}/watchlist/entries/{id}/episodes") => {
+            .Some(http.Response.json(200, log_episode(web.param(req, 0)?, web.param(req, 1)?, catalog, web.body(req)?)?))
+        }
+        (.Post, "/api/household-users/{owner_id}/watchlist/entries/{id}/resolve") => {
+            let owner = web.param(req, 0)?
+            let resolution: Resolution = web.body(req)?
+            integrations.require_member(owner, req.header("x-member-session"))?
+            db.write({ tx => provide { sql.InTx(tx) } { resolve(owner, web.param(req, 1)?, resolution)? } })?
+            .Some(http.Response.no_content())
+        }
+        _ => .None
+    }
+}
+
+pub service Tracking {}
+
+pub layer Tracking.Routes(catalog: Option<tmdb.Catalog>): http.App needs { http.App, http.Client, integrations.Secrets, sql.Db, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/household-users/{owner_id}/watchlist/tracking")
+            (.Get, "/api/household-users/{owner_id}/watchlist/sync")
+            (.Post, "/api/household-users/{owner_id}/watchlist/entries/{id}/episodes")
+            (.Post, "/api/household-users/{owner_id}/watchlist/entries/{id}/resolve")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(catalog, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

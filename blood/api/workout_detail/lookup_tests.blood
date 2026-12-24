@@ -1,0 +1,225 @@
+namespace workout_detail.routes_tests
+
+test "repeats the listed workout and its training day sync" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let day = workouts_on("2026-09-27")
+            let body = detail_of(day.text("noop_workouts/0/source"), day.text("noop_workouts/0/start"))
+            for field in ["start", "end", "sport", "origin", "source", "duration_min", "distance_m", "energy_kcal", "strain_score"] {
+                assert body.json(field) == day.json("noop_workouts/0/$field")
+            }
+            assert body.json("noop") == day.json("noop")
+            assert !body.json("").contains("route-stand-in")
+        }
+    }
+}
+
+test "the strap log preserves detail and limits for each training day" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let path = "/api/training/noop-workouts?from=2026-09-26&to=2026-09-27"
+            assert app.send(http.TestReq.get(path)).status == 401
+            let log = app.get(path)
+            assert log.status == 200
+            let listed = app.get("/api/training/context/2026-09-26/2026-09-27").at("days/1/noop_workouts/0")
+            assert listed.is_object()
+            let entry = app.json_of(listed)
+            let opened = detail_of(IMPORTED, REFERENCE_START).json("")
+            let summary = entry[0..entry.len() - 1]
+            assert log.json("") == app.json("[$summary,\"detail\":$opened}]")
+            for (from, to, status) in [("2026-09-27", "2026-09-26", 400u16), ("2026-09-01", "2026-11-30", 400), ("2026-06-29", "2026-09-26", 200)] {
+                let reply = app.get("/api/training/noop-workouts?from=$from&to=$to")
+                assert reply.status == status
+                if status == 200 { assert reply.json("") == "[]" }
+            }
+        }
+    }
+}
+
+test "start is matched as an instant whatever its offset" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let listed = detail_of(IMPORTED, REFERENCE_START).json("")
+            for start in ["2026-09-27T14:33:52Z", "2026-09-27T14:33:52.000Z", "2026-09-27T09:33:52-05:00"] {
+                assert detail_of(IMPORTED, start).json("") == listed
+            }
+        }
+    }
+}
+
+test "opens only workouts in the merged list" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            assert detail(IMPORTED, "2026-09-26T18:00:00+02:00").status == 404
+
+            let manual = training.routes_tests.NoopActivity { start_ts: 1_790_438_400, end_ts: 1_790_442_600, sport: "Calisthenics", avg_hr: .Some(96.0) }
+            push(IMPORTED, [manual.clone()])?
+            push(COMPUTED, [
+                manual.clone()
+                training.routes_tests.NoopActivity { start_ts: 1_790_437_800, end_ts: 1_790_443_200, sport: "detected", source: COMPUTED, avg_hr: .Some(90.0) }
+            ])?
+            let listed = workouts_on("2026-09-26")
+            assert listed.len("noop_workouts") == 1
+            assert listed.text("noop_workouts/0/source") == IMPORTED
+            assert listed.text("noop_workouts/0/start") == "2026-09-26T18:00:00+02:00"
+            let _ = detail_of(IMPORTED, "2026-09-26T18:00:00+02:00")
+
+            for (source, start) in [
+                (COMPUTED, "2026-09-26T18:00:00+02:00")
+                (COMPUTED, "2026-09-26T17:50:00+02:00")
+                (IMPORTED, "2026-09-26T18:00:01+02:00")
+                ("apple-health", "2026-09-26T18:00:00+02:00")
+            ] {
+                let reply = detail(source, start)
+                assert reply.status == 404
+                assert reply.json("") == failure(404, "No NOOP Workout from '$source' starts at $start")
+            }
+        }
+    }
+}
+
+test "requires the api key" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let request = http.TestReq.get("/api/training/noop-workouts/$IMPORTED/$REFERENCE_START")
+            for reply in [app.send(request), app.send(request.clone().bearer("wrong-key"))] {
+                assert reply.status == 401
+                assert reply.json("") == failure(401, "Missing or invalid API key")
+            }
+        }
+    }
+}
+
+test "rejects a start that is not rfc 3339" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            for start in ["2026-09-27", "2026-09-27T16:33:52", "2026-09-27T25:33:52+02:00", "1790519632", "2026-02-30T16:33:52+02:00"] {
+                let reply = detail(IMPORTED, start)
+                assert reply.status == 400
+                assert reply.json("") == failure(400, "Invalid start '$start': must be an RFC 3339 timestamp with an offset, as workouts_on_day lists it")
+            }
+        }
+    }
+}
+
+test "rejects an empty or malformed source" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            for (source, shown) in [("", r#""""#), ("my-whoop%0A", r#""my-whoop\n""#), ("%09", r#""\t""#)] {
+                let reply = detail(source, REFERENCE_START)
+                assert reply.status == 400
+                assert reply.json("") == failure(400, "Invalid source $shown: must be a NOOP device namespace as workouts_on_day lists it")
+            }
+        }
+    }
+}
+
+test "rejects oversized workouts and days instead of truncating" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push(IMPORTED, [
+            training.routes_tests.NoopActivity { start_ts: 1_790_402_400, end_ts: 1_790_488_801, sport: "Hiking" }
+            training.routes_tests.NoopActivity { start_ts: 1_790_406_000, end_ts: 1_790_492_400, sport: "Walking" }
+        ])?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let path = "/api/training/noop-workouts?from=2026-09-26&to=2026-09-26"
+            let exactly_a_day = detail_of(IMPORTED, "2026-09-26T09:00:00+02:00")
+            let entries = app.get(path)
+            assert entries.status == 200
+            assert entries.text("0/sport") == "Hiking"
+            assert entries.body.at_view(0).get()?.get_view("detail").get()?.is_null()
+            assert entries.json("0/detail") == "null"
+            assert entries.json("1/detail") == exactly_a_day.json("")
+            let long = detail(IMPORTED, "2026-09-26T08:00:00+02:00")
+            assert long.status == 422
+            assert long.json("") == failure(422, "The NOOP Workout from 'my-whoop' starting at 2026-09-26T08:00:00+02:00 lasts more than 24 hours; refusing to read its heart rate")
+
+            let crowded: Vec<training.routes_tests.NoopActivity> = Vec.from_fn(25, { index =>
+                let start_ts = 1_790_373_600 + index.to_i64() * 3000
+                training.routes_tests.NoopActivity { start_ts, end_ts: start_ts + 600, sport: "Running" }
+            })
+            push(IMPORTED, crowded)?
+            assert app.get(path).status == 422
+            let refused = detail(IMPORTED, "2026-09-26T00:00:00+02:00")
+            assert refused.status == 422
+            assert refused.json("") == failure(422, "More than 24 NOOP workouts start on 2026-09-26; refusing to return a truncated day")
+        }
+    }
+}
+
+test "the listed sport tells apart workouts sharing a source and start" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push(IMPORTED, [
+            training.routes_tests.NoopActivity { start_ts: RUN_START_TS, end_ts: 1_790_401_500, sport: "Running", distance_m: .Some(7400.0) }
+            training.routes_tests.NoopActivity { start_ts: RUN_START_TS, end_ts: 1_790_402_400, sport: "Cycling", distance_m: .Some(20000.0) }
+        ])?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let day = workouts_on("2026-09-26")
+            let sports: Vec<str> = []
+            for index in 0..day.len("noop_workouts") {
+                assert day.text("noop_workouts/$index/source") == IMPORTED
+                assert day.text("noop_workouts/$index/start") == RUN_START
+                sports.push(day.text("noop_workouts/$index/sport"))
+            }
+            sports.sort()
+            assert sports == ["Cycling", "Running"]
+            for sport in sports {
+                let body = detail_of(IMPORTED, "$RUN_START/$sport")
+                assert body.text("sport") == sport
+                assert body.text("start") == RUN_START
+            }
+
+            let ambiguous = detail(IMPORTED, RUN_START)
+            assert ambiguous.status == 409
+            assert ambiguous.json("") == failure(409, "2 NOOP Workouts from 'my-whoop' start at 2026-09-26T07:00:00+02:00 (Cycling, Running); pass the listed sport to choose one")
+
+            for sport in ["running", "RUNNING"] { assert detail_of(IMPORTED, "$RUN_START/$sport").text("sport") == "Running" }
+            let missing = detail(IMPORTED, "$RUN_START/Walking")
+            assert missing.status == 404
+            assert missing.text("error") == "No Walking NOOP Workout from 'my-whoop' starts at 2026-09-26T07:00:00+02:00"
+        }
+    }
+}
+
+test "an exact sport wins over one differing only in case" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push(IMPORTED, [
+            training.routes_tests.NoopActivity { start_ts: RUN_START_TS, end_ts: RUN_START_TS, sport: "Running" }
+            training.routes_tests.NoopActivity { start_ts: RUN_START_TS, end_ts: RUN_START_TS, sport: "running" }
+        ])?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            for sport in ["Running", "running"] { assert detail_of(IMPORTED, "$RUN_START/$sport").text("sport") == sport }
+            let ambiguous = detail(IMPORTED, "$RUN_START/RUNNING")
+            assert ambiguous.status == 409
+            assert ambiguous.text("error") == "2 NOOP Workouts from 'my-whoop' start at 2026-09-26T07:00:00+02:00 (Running, running); pass the listed sport to choose one"
+        }
+    }
+}
+
+test "a unique workout opens with or without its sport" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            assert detail_of(IMPORTED, "$REFERENCE_START/Running").json("") == detail_of(IMPORTED, REFERENCE_START).json("")
+            for (sport, shown) in [("%0A", r#""\n""#), ("Run%09ning", r#""Run\tning""#)] {
+                let reply = detail(IMPORTED, "$REFERENCE_START/$sport")
+                assert reply.status == 400
+                assert reply.text("error") == "Invalid sport $shown: must be a NOOP Workout sport as workouts_on_day lists it"
+            }
+        }
+    }
+}
+
+test "a sport containing a slash opens when it is percent encoded" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push(IMPORTED, [training.routes_tests.NoopActivity { start_ts: RUN_START_TS, end_ts: RUN_START_TS + 60, sport: "Hiking/Rucking" }])?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            assert detail_of(IMPORTED, "$RUN_START/Hiking%2FRucking").text("sport") == "Hiking/Rucking"
+        }
+    }
+}

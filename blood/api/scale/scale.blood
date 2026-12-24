@@ -1,0 +1,22 @@
+namespace scale
+
+pub struct Scale {
+    pub address: bluez.Address
+    pub owner: [u8; 8]
+    pub range: GramRange
+    pub clear_after_import: bool
+}
+
+pub fn Scale.parse(binding: str, clear_after_import: bool) -> Option<Scale> {
+    let parts: Vec<std.json.Value> = std.json.decode(binding) ?? return .None
+    if parts.len() != 4 { return .None }
+    let address = parts[0].as_str() ?? return .None
+    let user = parts[1].as_str() ?? return .None
+    let min = parts[2].as_u64() ?? return .None
+    let max = parts[3].as_u64() ?? return .None
+    if min == 0 || min > max || max > 180_000 || user.len() != 16 { return .None }
+    let digits = std.text.from_hex(user) ?? return .None
+    let owner: [u8; 8] = [0; 8]
+    for index in 0u64..8 { owner[index] = digits[index] }
+    .Some(Scale { address: bluez.Address.parse(address) ?? return .None, owner, range: GramRange { min: min.to_u32(), max: max.to_u32() }, clear_after_import })
+}

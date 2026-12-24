@@ -1,0 +1,158 @@
+namespace workout_detail.routes_tests
+
+priv fn steady_run(duration_s: i64) -> Vec<(i64, i64)> {
+    Vec.from_fn(((duration_s + 14) / 15).to_u64(), { index => (index.to_i64() * 15, 120i64) })
+}
+
+test "the reference run reports heart rate from the strap samples" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let body = detail_of(IMPORTED, REFERENCE_START)
+            assert body.text("hr/basis") == "strap_samples"
+            assert close(body.num("hr/avg_bpm"), 166.075912408759)
+            assert body.num("hr/min_bpm") == 84.0
+            assert body.num("hr/max_bpm") == 185.0
+            assert close(body.num("avg_pace_s_per_km"), 382.12053039235946)
+            assert body.json("") == app.json("""
+                {
+                    "start":"$REFERENCE_START","end":"2026-09-27T17:19:32+02:00","sport":"Running","origin":"manual","source":"$IMPORTED",
+                    "duration_min":45.6597,"distance_m":7169.41850045851,"energy_kcal":817.170682229156,"strain_score":58.45,"steps":null,
+                    "has_route":false,"avg_pace_s_per_km":${body.json("avg_pace_s_per_km")},
+                    "hr":{"basis":"strap_samples","avg_bpm":${body.json("hr/avg_bpm")},"min_bpm":84.0,"max_bpm":185.0},
+                    "hr_series":${body.json("hr_series")},"hr_zones":null,"hr_recovery":null,
+                    "unavailable":{"hr_zones":"hr_max_not_configured","hr_recovery":"hr_max_not_configured"},
+                    "noop":{
+                        "installation_id":"$SOURCE","imported_device_id":"$IMPORTED","computed_device_id":"$COMPUTED",
+                        "last_push_at":"2026-09-28T06:00:00+02:00","freshness":"confirmed","coverage":{"workouts":"covered"}
+                    }
+                }
+                """)
+        }
+    }
+}
+
+test "heart rate comes from the strap whatever namespace recorded the workout" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push(IMPORTED, [])?
+        push("apple-health", [training.routes_tests.NoopActivity {
+            start_ts: 1_790_398_801, end_ts: 1_790_398_861, sport: "Running", source: "apple-health", avg_hr: .Some(150.0), max_hr: .Some(170.0)
+        }])?
+        training.routes_tests.push_heart_rate(IMPORTED, [
+            (1_790_398_800, 200)
+            (1_790_398_801, 120)
+            (1_790_398_815, 123)
+            (1_790_398_831, 141)
+            (1_790_398_860, 130)
+            (1_790_398_861, 40)
+        ], PUSHED_AT)?
+        training.routes_tests.push_heart_rate(COMPUTED, [(1_790_398_810, 30)], PUSHED_AT)?
+        training.routes_tests.push_heart_rate("apple-health", [(1_790_398_811, 31)], PUSHED_AT)?
+        training.routes_tests.push_heart_rate(IMPORTED, [(1_790_398_812, 32)], "2026-09-01T00:00:00.000Z", "6b1f0a52-0d6e-4a0b-9d3e-3f1c2b7a9e10")?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let body = detail_of("apple-health", "2026-09-26T07:00:01+02:00")
+            assert body.text("origin") == "health_import"
+            assert body.text("source") == "apple-health"
+            assert body.json("hr_series") == app.json(r#"{"bucket_s":15,"points":[{"t_s":0,"bpm":121.5},{"t_s":30,"bpm":141.0},{"t_s":45,"bpm":130.0}]}"#)
+            assert body.json("hr") == app.json(r#"{"basis":"strap_samples","avg_bpm":128.5,"min_bpm":120.0,"max_bpm":141.0}"#)
+        }
+    }
+}
+
+test "heart rate series widens only as needed to keep at most 300 buckets" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            for (duration_s, bucket_s, count, last_t_s) in [
+                (4500i64, 15i64, 300u64, 4485i64)
+                (4501, 30, 151, 4500)
+                (9000, 30, 300, 8970)
+                (9001, 45, 201, 9000)
+                (86400, 300, 288, 86100)
+            ] {
+                push_run(duration_s, steady_run(duration_s))?
+                let body = detail_of(IMPORTED, RUN_START)
+                assert body.int("hr_series/bucket_s") == bucket_s
+                assert body.len("hr_series/points") == count
+                assert count <= 300
+                assert body.json("hr_series/points/0") == app.json(r#"{"t_s":0,"bpm":120.0}"#)
+                assert body.json("hr_series/points/${count - 1}") == app.json("{\"t_s\":$last_t_s,\"bpm\":120.0}")
+                let points = body.at("hr_series/points")
+                for index in 0..count {
+                    let point = points.at_view(index).get()?
+                    assert point.get_view("t_s").get()?.as_i64() == .Some(index.to_i64() * bucket_s)
+                }
+            }
+        }
+    }
+}
+
+test "heart rate falls back to the row only without strap samples" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push(IMPORTED, [
+            training.routes_tests.NoopActivity { start_ts: RUN_START_TS, end_ts: 1_790_401_500, sport: "Running", avg_hr: .Some(150.0), max_hr: .Some(170.0) }
+            training.routes_tests.NoopActivity { start_ts: 1_790_438_400, end_ts: 1_790_442_600, sport: "Calisthenics" }
+        ])?
+        training.routes_tests.push_heart_rate(IMPORTED, [(1_790_398_799, 90), (1_790_401_500, 150)], PUSHED_AT)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            set_hr_max(.Some(193))
+            let run = detail_of(IMPORTED, RUN_START)
+            assert run.json("hr") == app.json(r#"{"basis":"workout_row","avg_bpm":150.0,"min_bpm":null,"max_bpm":170.0}"#)
+            for field in ["hr_series", "hr_zones", "hr_recovery"] { assert run.body.get_view(field).get()?.is_null() }
+            let nothing = app.json(NO_STRAP_SAMPLES)
+            assert run.json("unavailable") == nothing
+
+            let session = detail_of(IMPORTED, "2026-09-26T18:00:00+02:00")
+            assert session.json("hr") == app.json(r#"{"basis":null,"avg_bpm":null,"min_bpm":null,"max_bpm":null}"#)
+            assert session.body.get_view("hr_series").get()?.is_null()
+            assert session.json("unavailable") == nothing
+        }
+    }
+}
+
+test "pace needs a positive distance" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let distances: Vec<Option<f64>> = [.Some(5000.0), .None, .Some(0.0), .Some(-10.0)]
+        let rows: Vec<training.routes_tests.NoopActivity> = Vec.from_fn(4, { index =>
+            let start_ts = RUN_START_TS + index.to_i64() * 7200
+            training.routes_tests.NoopActivity { start_ts, end_ts: start_ts + 1500, sport: "Running", duration_s: .Some(1500.0), distance_m: distances[index] }
+        })
+        push(IMPORTED, rows)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            for (time, pace) in [("07", "300.0"), ("09", "null"), ("11", "null"), ("13", "null")] {
+                assert detail_of(IMPORTED, "2026-09-26T$time:00:00+02:00").json("avg_pace_s_per_km") == app.json(pace)
+            }
+        }
+    }
+}
+
+test "a captured route is decoded to latitude longitude pairs with the steps" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push(IMPORTED, [training.routes_tests.NoopActivity {
+            start_ts: 1_790_438_400, end_ts: 1_790_442_000, sport: "Running", duration_s: .Some(3600.0), steps: .Some(5812), route_polyline: .Some("_p~iF~ps|U_ulLnnqC")
+        }])?
+        push(COMPUTED, [])?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let day = workouts_on("2026-09-26")
+            assert day.int("noop_workouts/0/steps") == 5812
+            let source = day.text("noop_workouts/0/source")
+            let start = day.text("noop_workouts/0/start")
+            let body = detail_of(source, start)
+            assert body.int("steps") == 5812
+            assert body.flag("has_route")
+            assert body.body.get_view("route").is_none()
+
+            let log = app.get("/api/training/noop-workouts?from=2026-09-26&to=2026-09-26&route=true")
+            assert log.status == 200
+            assert log.json("0/detail") == body.json("")
+            assert !log.json("").contains("38.5")
+
+            let path = "/api/training/noop-workouts/$source/$start/Running?route=true"
+            let with_route = app.get(path)
+            assert with_route.status == 200
+            assert with_route.json("route") == app.json("[[38.5,-120.2],[40.7,-120.95]]")
+            let refused = app.send(http.TestReq.get(path))
+            assert refused.status == 401
+            assert !refused.json("").contains("38.5")
+        }
+    }
+}

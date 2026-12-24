@@ -9,7 +9,7 @@ priv fn requested(host: str, command: str) -> Action fails { web.Failure } {
     }
 }
 
-priv fn power(host: str, command: str) -> Status needs { Hosts, broadcast.Lan, sql.Db, std.sys.Process, std.sys.Clock, std.sys.Random, std.Log } fails { web.Failure } {
+priv fn power(host: str, command: str) -> Status needs { Hosts, sockets.Lan, sql.Db, std.sys.Process, std.sys.Random, std.Log } fails { web.Failure } {
     let _ = Hosts.find(host)?
     let action = requested(host, command)?
     let result: Result<Status, web.Failure> = try dispatch(host, action)
@@ -19,7 +19,7 @@ priv fn power(host: str, command: str) -> Status needs { Hosts, broadcast.Lan, s
     match result { .Ok(status) => status.clone(), .Err(failure) => fail failure.clone() }
 }
 
-priv fn respond(req: http.Request) -> Option<http.Response> needs { Hosts, broadcast.Lan, sql.Db, std.sys.Process, std.sys.Clock, std.sys.Random, std.Log } fails { web.Failure } {
+priv fn respond(req: http.Request) -> Option<http.Response> needs { Hosts, sockets.Lan, sql.Db, std.sys.Process, std.sys.Clock, std.sys.Random, std.Log } fails { web.Failure } {
     match (req.method(), req.route_pattern() ?? return .None) {
         (.Get, "/api/hosts/{host}/status") => .Some(http.Response.json(200, status(web.param(req, 0)?)?))
         (.Post, "/api/hosts/{host}/{action}") => .Some(http.Response.json(202, power(web.param(req, 0)?, web.param(req, 1)?)?))
@@ -27,7 +27,7 @@ priv fn respond(req: http.Request) -> Option<http.Response> needs { Hosts, broad
     }
 }
 
-pub layer Hosts.Routes: http.App needs { http.App, Hosts, broadcast.Lan, sql.Db, std.sys.Process, std.sys.Clock, std.sys.Random, std.Log } {
+pub layer Hosts.Routes: http.App needs { http.App, Hosts, sockets.Lan, sql.Db, std.sys.Process, std.sys.Clock, std.sys.Random, std.Log } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         web.add_routes(mut b, [(.Get, "/api/hosts/{host}/status"), (.Post, "/api/hosts/{host}/{action}")])?

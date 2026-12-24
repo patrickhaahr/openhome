@@ -16,6 +16,12 @@ pub struct Settings {
     pub weather: Option<weather.Location>
     pub departures: Option<departures.Provider>
     pub default_wishlist: Option<str>
+    pub movies: Option<tmdb.Catalog>
+    pub photos: Option<photos.Immich>
+    pub route_provider: Option<route_loop.Endpoint>
+    pub backlight: Option<bluez.Address>
+    pub backlight_backup: Option<str>
+    pub scale: Option<scale.Scale>
     pub secrets: integrations.SecretFiles
     pub providers: integrations.Providers
 }
@@ -50,6 +56,24 @@ priv fn resolver() -> Option<adguard.Resolver> needs { std.Log, std.sys.Env } fa
     .Some(adguard.Resolver.new(host, set("ADGUARD_USERNAME") ?? "", set("ADGUARD_PASSWORD") ?? ""))
 }
 
+priv fn movies() -> Option<tmdb.Catalog> needs { std.Log, std.sys.Env } {
+    let catalog = tmdb.Catalog.new(set("TMDB_READ_ACCESS_TOKEN") ?? return .None, "https://api.themoviedb.org/3/")
+    if catalog is .None { std.Log.warn("TMDB configuration is invalid; manual watchlists remain available") }
+    catalog
+}
+
+priv fn backlight_address() -> Option<bluez.Address> needs { std.sys.Env } fails { StartFailure } {
+    let address = set("BACKLIGHT_BLUETOOTH_ADDRESS") ?? return .None
+    .Some(bluez.Address.parse(address) ?? fail .Invalid("BACKLIGHT_BLUETOOTH_ADDRESS"))
+}
+
+priv fn bathroom_scale() -> Option<scale.Scale> needs { std.Log, std.sys.Env } {
+    let binding = set("BF700_BINDING") ?? return .None
+    let found = scale.Scale.parse(binding, set("BF700_CLEAR_AFTER_IMPORT") == .Some("true"))
+    if found is .None { std.Log.error("Invalid BF700_BINDING, scale sync disabled") }
+    found
+}
+
 priv fn push_token(api_key: str) -> noop_push.Token needs { std.sys.Env } fails { StartFailure } {
     let secret = std.sys.Env.var("NOOP_PUSH_TOKEN") ?? fail .Missing("NOOP_PUSH_TOKEN")
     let token = noop_push.Token.new(secret) catch { problem => fail .Unusable("$problem") }
@@ -76,6 +100,12 @@ pub fn Settings.read() -> Settings needs { std.Log, std.sys.Env, std.sys.Fs } fa
         weather: weather.Location.parse(set("WEATHER_LATITUDE"), set("WEATHER_LONGITUDE")) catch { problem => fail .Unusable(problem.message) }
         departures: departures.Provider.parse(set("MOVIA_API_URL"), set("MOVIA_STOP_ID")) catch { problem => fail .Unusable(problem.message) }
         default_wishlist: set("WISHLIST_DEFAULT_LIST_ID")
+        movies: movies()
+        photos: photos.Immich.configure(set("IMMICH_URL"), set("IMMICH_API_KEY"), set("IMMICH_ALBUM_IDS")) catch { problem => fail .Unusable(problem.message) }
+        route_provider: route_loop.Endpoint.parse(set("OPENROUTESERVICE_URL")) catch { problem => fail .Unusable(problem.message) }
+        backlight: backlight_address()?
+        backlight_backup: set("BACKLIGHT_PROFILE_BACKUP")
+        scale: bathroom_scale()
         secrets: integrations.SecretFiles {
             members: set("INTEGRATIONS_MEMBERS_FILE")
             keys: set("INTEGRATIONS_KEY_FILE")

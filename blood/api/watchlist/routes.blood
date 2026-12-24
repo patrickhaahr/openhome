@@ -1,0 +1,69 @@
+namespace watchlist
+
+@derive(http.Query)
+priv struct Search { kind: Kind, query: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Enrichment { tmdb_id: i64 }
+
+priv fn configured(catalog: Option<tmdb.Catalog>) -> view tmdb.Catalog fails { web.Failure } {
+    match catalog {
+        .Some(value) => value
+        .None => fail tmdb.unavailable()
+    }
+}
+
+priv fn search(catalog: Option<tmdb.Catalog>, request: Search) -> Vec<tmdb.Metadata> needs { http.Client } fails { web.Failure } {
+    let query = web.trim(request.query)
+    if query == "" || query.char_count() > 200 || web.has_control(query) { fail .Validation("Search requires 1-200 characters without control characters") }
+    configured(catalog)?.search(request.kind, query)?
+}
+
+priv fn respond(catalog: Option<tmdb.Catalog>, req: http.Request) -> Option<http.Response> needs { Importing } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/watchlist/search") => .Some(http.Response.json(200, search(catalog, web.strict_query(req)?)?))
+        (.Get, "/api/watchlist/entries") => .Some(http.Response.json(200, entries(web.strict_query(req)?)?))
+        (.Post, "/api/watchlist/entries") => {
+            let addition = add(catalog, web.body(req)?)?
+            .Some(web.created(addition.replayed, addition))
+        }
+        (.Get, "/api/household-users/{owner_id}/watchlist/entries/{id}") => .Some(http.Response.json(200, entry(web.param(req, 0)?, web.param(req, 1)?)?))
+        (.Patch, "/api/household-users/{owner_id}/watchlist/entries/{id}") => {
+            .Some(http.Response.json(200, edit(web.param(req, 0)?, web.param(req, 1)?, web.body(req)?)?))
+        }
+        (.Delete, "/api/household-users/{owner_id}/watchlist/entries/{id}") => {
+            remove(web.param(req, 0)?, web.param(req, 1)?)?
+            .Some(http.Response.no_content())
+        }
+        (.Post, "/api/household-users/{owner_id}/watchlist/entries/{id}/metadata") => {
+            let request: Enrichment = web.body(req)?
+            .Some(http.Response.json(200, enrich(catalog, web.param(req, 0)?, web.param(req, 1)?, request.tmdb_id)?))
+        }
+        (.Post, "/api/household-users/{owner_id}/watchlist/imdb") => .Some(http.Response.json(200, import_export(web.param(req, 0)?, catalog, web.body(req)?)?))
+        _ => .None
+    }
+}
+
+pub service Watchlist {}
+
+pub layer Watchlist.Routes(catalog: Option<tmdb.Catalog>): http.App needs { http.App, Importing, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/watchlist/search")
+            (.Get, "/api/watchlist/entries")
+            (.Post, "/api/watchlist/entries")
+            (.Get, "/api/household-users/{owner_id}/watchlist/entries/{id}")
+            (.Patch, "/api/household-users/{owner_id}/watchlist/entries/{id}")
+            (.Delete, "/api/household-users/{owner_id}/watchlist/entries/{id}")
+            (.Post, "/api/household-users/{owner_id}/watchlist/entries/{id}/metadata")
+            (.Post, "/api/household-users/{owner_id}/watchlist/imdb")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(catalog, req) catch { failure => .Some(failure.or_taken("This request is already in use").response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

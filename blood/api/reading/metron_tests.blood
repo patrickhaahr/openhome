@@ -1,0 +1,43 @@
+namespace reading
+
+priv const FIXTURE: str = "http://127.0.0.1:1234"
+
+test "both counters must reset before the next request" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        let burst = [("X-RateLimit-Burst-Remaining", "0"), ("X-RateLimit-Burst-Reset", "30")]
+        for (remaining, reset) in [("1", 30i64), ("0", 8000)] {
+            app.Upstream.mount(app.Mock {
+                host: .Some("metron.cloud"), body: "{}", limit: 1, times: .Some(1)
+                reply_headers: [
+                    (burst[0].0.clone(), burst[0].1.clone()), (burst[1].0.clone(), burst[1].1.clone())
+                    ("X-RateLimit-Sustained-Remaining", remaining.clone()), ("X-RateLimit-Sustained-Reset", "8000")
+                ]
+            })
+            let _ = integrations.metron("https://metron.cloud/api/issue/", "fixture")?
+            assert integrations.Traffic.metron_reset() == reset
+        }
+    }
+}
+
+test "lookup encodes filters and preserves issue numbers" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        app.Upstream.mount(app.Mock {
+            method: .Some(.Get), path: .Some("/metron/"), headers: [("Authorization", "Bearer fixture")]
+            query: [("series_name", "North & South"), ("series_year_began", "2013"), ("number", "29.1")]
+            body: r#"{"results":[{"series":{"name":"North & South","year_began":2013},"number":"29.1","image":"unused"}]}"#
+            times: .Some(1)
+        })
+        let found = lookup_issues(integrations.Providers.fixture(FIXTURE), "a", "North & South (2013) #29.1")?
+        assert app.json(std.json.encode(found)) == app.json(r#"[{"title":"North & South","year":2013,"issue":"29.1"}]"#)
+    }
+}
+
+test "failures do not leak provider messages or retry" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        app.Upstream.mount(app.Mock { path: .Some("/metron/"), query: [("number", "Annual")], status: 429, body: "private message", times: .Some(1) })
+        match try lookup_issues(integrations.Providers.fixture(FIXTURE), "a", "Stars #Annual") {
+            .Err(web.Failure.ServiceUnavailable(message)) => { assert !message.contains("private message") }
+            _ => { assert false }
+        }
+    }
+}

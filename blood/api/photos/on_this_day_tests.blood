@@ -1,0 +1,97 @@
+namespace photos.routes_tests
+
+priv fn zoned(id: str, taken: str, zone: str) -> str {
+    "{\"id\":\"$id\",\"type\":\"IMAGE\",\"localDateTime\":\"$taken\",\"originalFileName\":\"private-name.jpg\",\"exifInfo\":{\"timeZone\":\"$zone\",\"city\":\"private-city\"}}"
+}
+
+priv fn on_this_day(query: str) -> app.Reply needs { http.App } { app.get("/api/photos/on-this-day?$query") }
+
+test "on this day matches the local capture day in earlier years only" {
+    provide { app.Machine, photos.Library.Live(immich([ALBUM, SECOND, OTHER])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+        let this_year = calendar.today().year().to_i64()
+        mount(ALBUM, named(ALBUM, "Coast", [
+            dated(id(1), "2024-02-13T23:30:00.000Z")
+            dated(id(2), "2024-02-14T23:30:00.000Z")
+            zoned(id(3), "2025-02-14T23:30:00.000Z", "Asia/Tokyo")
+            dated(id(4), "$this_year-02-14T12:00:00.000Z")
+            dated(id(5), "2024-03-14T12:00:00.000Z")
+            "{\"id\":\"${id(6)}\",\"type\":\"IMAGE\"}"
+            "{\"id\":\"${id(7)}\",\"type\":\"VIDEO\",\"localDateTime\":\"2022-02-14T12:00:00.000Z\"}"
+            dated(id(8), "2021-02-14T12:00:00.000Z")
+        ]))
+        mount(SECOND, named(SECOND, "Garden", [
+            dated(id(8), "2021-02-14T12:00:00.000Z")
+            dated(id(9), "2023-02-14T08:00:00.000Z")
+        ]))
+        let reply = on_this_day("date=02-14")
+        assert reply.status == 200
+        assert hides(reply, ["private-name", "private-city", "Asia/Tokyo", "localDateTime", "23:30", "2024-02"])
+        assert reply.text("photos/date") == "02-14"
+        assert reply.int("photos/photo_count") == 4
+        assert reply.json("photos/next_page") == "null"
+        assert reply.len("photos/items") == 4
+        for (index, album, asset, year) in [(0u64, ALBUM, id(3), 2025i64), (1, ALBUM, id(1), 2024), (2, SECOND, id(9), 2023), (3, ALBUM, id(8), 2021)] {
+            assert reply.json("photos/items/$index") == app.json("{\"album\":\"$album\",\"asset\":\"$asset\",\"year\":$year,\"years_ago\":${this_year - year}}")
+        }
+        let next_day = on_this_day("date=02-15")
+        assert next_day.text("photos/items/0/asset") == id(2)
+        assert next_day.int("photos/photo_count") == 1
+        app.Upstream.mount(app.Mock {
+            method: .Some(.Get)
+            path: .Some("/api/assets/${id(9)}/thumbnail")
+            reply_headers: [("content-type", "image/webp")]
+            bytes: [1]
+        })
+        assert app.get("/api/photos/albums/$SECOND/assets/${id(9)}/thumbnail").status == 200
+        assert app.get("/api/photos/albums/$ALBUM/assets/${id(9)}/thumbnail").status == 404
+    }
+}
+
+test "on this day checks the date and pages within the gallery bounds" {
+    provide { app.Machine, photos.Library.Live(immich([ALBUM])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+        mount_album(album(Vec.from_fn(65, { index => dated(id(index + 100), "${1990 + index % 30}-06-03T10:00:00.000Z") })))
+        for (page, count, next) in [(0u64, photos.PAGE_SIZE, "1"), (1, 5, "null")] {
+            let reply = on_this_day("date=06-03&page=$page")
+            assert reply.status == 200
+            assert reply.int("photos/photo_count") == 65
+            assert reply.len("photos/items") == count
+            assert reply.json("photos/next_page") == next
+        }
+        let beyond = on_this_day("date=06-03&page=2")
+        assert beyond.status == 400
+        assert beyond.text("reason") == "invalid-page"
+        for date in ["6-03", "06-3", "0603", "06-03x", "13-01", "00-10", "02-30", "04-31", "+6-03"] {
+            let reply = on_this_day("date=$date")
+            assert "$date ${reply.status}" == "$date 400"
+            assert reply.text("reason") == "invalid-date"
+        }
+        let leap_day = on_this_day("date=02-29")
+        assert leap_day.status == 200
+        assert leap_day.int("photos/photo_count") == 0
+        let today = on_this_day("")
+        assert today.status == 200
+        assert today.text("photos/date") == "12-24"
+        assert app.Upstream.received().len() == 1
+    }
+    provide { app.Machine, photos.Library.Live(.None), photos.Library.Routes, web.RequireKey(app.KEY) } {
+        assert on_this_day("date=06-03").text("reason") == "missing-configuration"
+    }
+}
+
+test "leap day photos come round on 28 february in common years" {
+    provide { app.Machine, photos.Library.Live(immich([ALBUM])?) } {
+        let leap = id(29)
+        let day_before = id(28)
+        mount_album(album([dated(leap, "2024-02-29T12:00:00.000Z"), dated(day_before, "2023-02-28T12:00:00.000Z")]))
+        let cases: Vec<(str, str, Vec<(str, i32)>)> = [
+            ("02-28", "2027-02-28", [(leap.clone(), 3), (day_before.clone(), 4)])
+            ("02-28", "2028-02-28", [(day_before, 5)])
+            ("02-29", "2028-02-29", [(leap, 4)])
+            ("03-01", "2027-03-01", [])
+        ]
+        for (day, today, expected) in cases {
+            let page = photos.on_this_day(photos.MonthDay.parse(day)?, calendar.Day.parse(today).get()?, 0)?
+            assert page.photos.items.map({ item => (item.asset.text(), item.years_ago) }) == expected
+        }
+    }
+}

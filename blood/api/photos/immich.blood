@@ -1,0 +1,180 @@
+namespace photos
+
+pub const MAX_ALBUMS: u64 = 24
+priv const MAX_ASSETS: u64 = 20_000
+priv const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024
+priv const SEARCH_SIZE: u64 = 250
+
+pub struct Immich { priv api: str, priv key: str, priv albums: Vec<Id> }
+
+@derive(Eq, Show)
+pub struct InvalidImmich { pub message: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ProviderAlbum {
+    id: Id
+    album_name: str
+    album_thumbnail_asset_id: Option<Id>
+    assets: Option<Vec<ProviderAsset>>
+    asset_count: Option<u64>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ProviderAsset {
+    id: Id
+    @std.Json(rename: "type") kind: str
+    is_trashed: bool = false
+    is_offline: bool = false
+    local_date_time: Option<str>
+    exif_info: Option<ProviderExif>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ProviderExif { time_zone: Option<str>, city: Option<str>, country: Option<str> }
+
+@derive(std.Json)
+priv struct Search { assets: SearchPage }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SearchPage { items: Vec<ProviderAsset>, next_cursor: Option<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SearchQuery {
+    filter: SearchFilter
+    with_exif: bool
+    size: u64
+    @std.Json(omit_empty: true) cursor: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SearchFilter { album_ids: AnyOf }
+
+@derive(std.Json)
+priv struct AnyOf { any: Vec<Id> }
+
+pub fn Immich.configure(base: Option<str>, key: Option<str>, albums: Option<str>) -> Option<Immich> fails { InvalidImmich } {
+    let (base, key, albums) = match (base, key, albums) {
+        (.None, .None, .None) => return .None
+        (.Some(base), .Some(key), .Some(albums)) => (base.clone(), web.trim(key), albums.clone())
+        _ => fail InvalidImmich { message: "Set IMMICH_URL, IMMICH_API_KEY and IMMICH_ALBUM_IDS together" }
+    }
+    let url = std.url.parse(base) ?? fail InvalidImmich { message: "Invalid IMMICH_URL" }
+    let listed: Vec<Id> = []
+    for album in std.text.split(albums, ",") {
+        listed.push(Id.parse(web.trim(album)) ?? fail InvalidImmich { message: "IMMICH_ALBUM_IDS must contain comma-separated UUIDs" })
+    }
+    let is_plain_root = (url.scheme == "https" || url.scheme == "http") && url.userinfo == "" && url.query.is_none() && url.fragment.is_none()
+    if !is_plain_root || listed.len() > MAX_ALBUMS || key == "" {
+        fail InvalidImmich { message: "Invalid Immich configuration (server root, key and 1–$MAX_ALBUMS album IDs required)" }
+    }
+    let path = url.path.clone()
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    let headers = http.ClientHeaders.new()
+    headers.set("x-api-key", key) ?? fail InvalidImmich { message: "Invalid IMMICH_API_KEY" }
+    let albums: Set<Id> = Set.new()
+    for album in listed { let _ = albums.insert(album) }
+    .Some(Immich { api: "${url.origin()}$path/api", key, albums: albums.items() })
+}
+
+priv fn send(immich: Immich, move request: http.ClientRequest, limit: u64) -> http.ClientResponse needs { http.Client } fails { Failure } {
+    let authorized = (move request).with_header("x-api-key", immich.key) ?? fail .ProviderUnavailable
+    http.Client.execute((move authorized).with_timeout(http.ClientTimeout { total_ms: 5000 }).with_max_response_bytes(limit)) ?? fail .ProviderUnavailable
+}
+
+priv fn fetch(immich: Immich, path: str, limit: u64) -> http.ClientResponse needs { http.Client } fails { Failure } {
+    let response = send(immich, http.ClientRequest.get("${immich.api}/$path"), limit)?
+    match response.status {
+        404 => fail .NotFound
+        status if status >= 200 && status <= 299 => response
+        _ => fail .ProviderUnavailable
+    }
+}
+
+priv fn search_album(immich: Immich, album: Id, count: u64) -> Vec<ProviderAsset> needs { http.Client } fails { Failure } {
+    if count > MAX_ASSETS { fail .ProviderUnavailable }
+    let query = SearchQuery { filter: SearchFilter { album_ids: AnyOf { any: [album] } }, with_exif: true, size: SEARCH_SIZE, cursor: .None }
+    let seen: Set<Id> = Set.new()
+    let assets: Vec<ProviderAsset> = []
+    while assets.len() < count {
+        let response = send(immich, http.ClientRequest.post("${immich.api}/search/metadata").with_json(query), MAX_METADATA_BYTES)?
+        if response.status >= 400 { fail .ProviderUnavailable }
+        let page = (response.json<Search>() ?? fail .ProviderUnavailable).assets
+        if assets.len() + page.items.len() > count { fail .ProviderUnavailable }
+        for asset in page.items {
+            if !seen.insert(asset.id) { fail .ProviderUnavailable }
+            assets.push(asset.clone())
+        }
+        let .Some(cursor) = page.next_cursor else { break }
+        if page.items.is_empty() || cursor == "" || assets.len() == count || query.cursor == .Some(cursor.clone()) { fail .ProviderUnavailable }
+        query.cursor = .Some(cursor.clone())
+    }
+    assets
+}
+
+priv fn capture(asset: ProviderAsset) -> Capture {
+    let exif = asset.exif_info.clone() ?? ProviderExif { time_zone: .None, city: .None, country: .None }
+    let places: Vec<str> = []
+    for place in [exif.city, exif.country] {
+        let name = web.trim(place ?? "")
+        if name != "" && name.len() <= 160 && !web.has_control(name) { places.push(name) }
+    }
+    Capture {
+        taken_at: local_time(asset.local_date_time ?? "", web.trim(exif.time_zone ?? "") != "")
+        location: if places.is_empty() { .None } else { .Some(std.text.join(places, ", ")) }
+    }
+}
+
+priv fn read_album(immich: Immich, id: Id) -> Album needs { http.Client } fails { Failure } {
+    let album = fetch(immich, "albums/${id.text()}", MAX_METADATA_BYTES)?.json<ProviderAlbum>() ?? fail .ProviderUnavailable
+    let name = album.album_name
+    if album.id != id || web.trim(name) == "" || name.char_count() > 200 || web.has_control(name) { fail .ProviderUnavailable }
+    let assets = match album.assets {
+        .Some(assets) if assets.len() <= MAX_ASSETS => assets.clone()
+        .Some(_) => fail .ProviderUnavailable
+        .None => search_album(immich, id, album.asset_count ?? fail .ProviderUnavailable)?
+    }
+    let photos: Vec<Photo> = []
+    let first: Option<LocalTime> = .None
+    let last: Option<LocalTime> = .None
+    for asset in assets {
+        if asset.kind != "IMAGE" || asset.is_trashed || asset.is_offline { continue }
+        let photo = Photo { asset: asset.id, capture: capture(asset) }
+        if photo.capture.taken_at is .Some(time) {
+            if first.is_none() || photo.capture.taken_at < first { first = .Some(time) }
+            if photo.capture.taken_at > last { last = .Some(time) }
+        }
+        photos.push(photo)
+    }
+    let cover = album.album_thumbnail_asset_id.filter({ cover => photos.any({ photo => photo.asset == cover }) })
+    let first_photo: Option<Id> = if photos.get_view(0) is .Some(photo) { .Some(photo.asset) } else { .None }
+    Album {
+        summary: AlbumSummary {
+            id
+            name: name.clone()
+            photo_count: photos.len()
+            cover_id: if cover.is_some() { cover } else { first_photo }
+            first_month: first.map({ move time => local_month(time) })
+            last_month: last.map({ move time => local_month(time) })
+            missing: false
+        }
+        photos
+    }
+}
+
+priv fn read_image(immich: Immich, asset: Id, size: PhotoSize) -> Image needs { http.Client } fails { Failure } {
+    let (name, limit) = match size {
+        .Thumbnail => ("thumbnail", 2u64 * 1024 * 1024)
+        .Preview => ("preview", 12u64 * 1024 * 1024)
+    }
+    let response = fetch(immich, "assets/${asset.text()}/thumbnail?size=$name", limit)?
+    match response.header("content-type") ?? "" {
+        "image/jpeg" | "image/webp" | "image/png" => Image { content_type: response.header("content-type") ?? "", bytes: response.body }
+        _ => fail .ProviderUnavailable
+    }
+}

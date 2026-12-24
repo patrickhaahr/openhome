@@ -65,8 +65,9 @@ priv fn metron_limit(response: http.ClientResponse) -> i64 {
     reset
 }
 
-pub fn metron(url: str, token: str) -> std.json.Value needs { http.Client, std.sys.Clock, Traffic } fails { Failure } {
-    let request = bearer_request(.Get, url, token, METRON_LIMIT) ?? fail .Retry(60)
+pub fn metron(url: str, token: str, patience_ms: u64 = 15_000) -> std.json.Value needs { http.Client, std.sys.Clock, Traffic } fails { Failure } {
+    let patience = http.ClientTimeout { connect_ms: patience_ms, headers_ms: patience_ms, total_ms: patience_ms, idle_ms: patience_ms }
+    let request = (bearer_request(.Get, url, token, METRON_LIMIT) ?? fail .Retry(60)).with_timeout(patience)
     if !url.starts_with("https://metron.cloud/") { return accepted_json(received(request)?)? }
     let response = gated(.Metron, { =>
         let left = Traffic.metron_reset() - seconds()

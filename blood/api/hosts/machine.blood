@@ -99,13 +99,13 @@ pub fn Machine.probe(machine: Machine) -> Probe needs { std.sys.Process } {
     classify(output.status == .Code(0), output.stdout, output.stderr)
 }
 
-pub fn Machine.send(machine: Machine, action: Action) -> bool needs { broadcast.Lan, std.sys.Process } {
+pub fn Machine.send(machine: Machine, action: Action) -> bool needs { sockets.Lan, std.sys.Process } {
     let command = match action {
         .Shutdown => "shutdown"
         .Reboot => "reboot"
         .Wake => {
             let .Some(target) = machine.wake else { return false }
-            return (broadcast.Lan.send(std.sys.SocketAddr.v4(target.address, WAKE_PORT), packet(target.mac)) ?? 0) == PACKET_BYTES
+            return (sockets.Lan.send(std.sys.SocketAddr.v4(target.address, WAKE_PORT), packet(target.mac)) ?? 0) == PACKET_BYTES
         }
     }
     let output = machine.ssh(command, SEND_TIMEOUT_NS) ?? return false

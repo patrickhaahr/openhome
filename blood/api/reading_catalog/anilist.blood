@@ -1,0 +1,151 @@
+namespace reading_catalog
+
+priv const MAX_ID: i64 = 2_147_483_647
+
+priv const ANILIST_SUMMARY: str = r"
+    fragment ReadingSummary on Media {
+        id format chapters volumes status(version: 2)
+        title { userPreferred romaji english native }
+        startDate { year month day }
+        coverImage { extraLarge large medium }
+        staff(perPage: $staffLimit) { edges { role node { name { full } } } }
+    }
+"
+
+priv const ANILIST_SEARCH: str = r"
+    query CatalogSearch($q: String!, $staffLimit: Int = 5) {
+        Page(page: 1, perPage: 10) {
+            media(search: $q, type: MANGA, sort: [SEARCH_MATCH]) { ...ReadingSummary }
+        }
+    }
+"
+
+priv const ANILIST_DETAIL: str = r"
+    query CatalogDetail($id: Int!, $staffLimit: Int = 25) {
+        Media(id: $id, type: MANGA) {
+            ...ReadingSummary
+            description(asHtml: true) bannerImage genres averageScore
+            tags { name isGeneralSpoiler isMediaSpoiler }
+            relations { edges { relationType(version: 3) node {
+                id title { userPreferred romaji english native }
+            } } }
+        }
+    }
+"
+
+priv fn search_anilist(url: str, token: str, query: str) -> Vec<reading.Record> needs { Wire } fails { integrations.Failure } {
+    let data = integrations.graphql(.Anilist, url, token, "$ANILIST_SEARCH$ANILIST_SUMMARY", "{\"q\":${std.json.encode(query)}}")?
+    if !(reading.at(data, "Page/media") ?? fail .Invalid).is_array() { fail .Invalid }
+    let works: Vec<reading.Record> = []
+    for media in reading.rows_at(data, "Page/media") {
+        if anilist_record(media) is .Some(work) { works.push(work.clone()) }
+    }
+    works
+}
+
+priv fn detail_anilist(url: str, token: str, id: i64, edition: Option<i64>) -> reading.Record needs { Wire } fails { integrations.Failure } {
+    if edition.is_some() || id < 1 || id > MAX_ID { fail .Invalid }
+    let data = integrations.graphql(.Anilist, url, token, "$ANILIST_DETAIL$ANILIST_SUMMARY", "{\"id\":$id}")?
+    if reading.int_at(data, "Media/id") != .Some(id) { fail .Invalid }
+    anilist_record(reading.at(data, "Media") ?? fail .Invalid) ?? fail .Invalid
+}
+
+priv fn anilist_title(media: std.json.Value) -> Option<str> {
+    for key in ["userPreferred", "romaji", "english", "native"] {
+        let title = web.trim(reading.text_at(media, "title/$key") ?? "")
+        if title != "" { return .Some(title) }
+    }
+    .None
+}
+
+priv fn anilist_date(media: std.json.Value) -> Option<str> {
+    let year = reading.int_at(media, "startDate/year") ?? 0
+    if year < 1 || year > 9999 { return .None }
+    let date = ""
+    std.text.push_u64_pad_start(mut date, year.to_u64(), 4, std.text.Char('0'))
+    for (key, last) in [("month", 12i64), ("day", 31)] {
+        let part = reading.int_at(media, "startDate/$key") ?? 0
+        if part < 1 || part > last { break }
+        date.push("-")
+        std.text.push_u64_pad_start(mut date, part.to_u64(), 2, std.text.Char('0'))
+    }
+    .Some(date)
+}
+
+priv fn positive_at(value: std.json.Value, path: str) -> Option<i64> { reading.int_at(value, path).filter({ number => number > 0 }) }
+
+priv fn anilist_cover(media: std.json.Value) -> Option<str> {
+    for key in ["extraLarge", "large", "medium"] {
+        let url = reading.text_at(media, "coverImage/$key") ?? ""
+        if url != "" { return .Some(url) }
+    }
+    .None
+}
+
+priv fn is_spoiler(tag: std.json.Value) -> bool {
+    for key in ["isGeneralSpoiler", "isMediaSpoiler"] {
+        if tag.get_view(key) is .Some(.Bool(value)) && value { return true }
+    }
+    false
+}
+
+priv fn anilist_relation(edge: std.json.Value) -> Option<str> {
+    let relation = (reading.text_at(edge, "relationType") ?? return .None).replace("_", " ")
+    let node = edge.get_view("node") ?? return .None
+    let title = anilist_title(node) ?? return .None
+    .Some("$relation · $title (AniList ${positive_at(node, "id") ?? return .None})")
+}
+
+priv fn add_once(mut names: Vec<str>, name: str) { if !names.contains(name) { names.push(name.clone()) } }
+
+priv fn is_one_of(word: str, words: [str]) -> bool { words.any({ known => known == word }) }
+
+priv fn anilist_record(media: std.json.Value) -> Option<reading.Record> {
+    let kind = reading.text_at(media, "format") ?? return .None
+    let is_novel = kind == "NOVEL"
+    if !is_novel && kind != "MANGA" && kind != "ONE_SHOT" { return .None }
+    let id = positive_at(media, "id") ?? return .None
+    if id > MAX_ID { return .None }
+    let score: Option<f64> = if media.get_view("averageScore") is .Some(value) { value.as_f64() } else { .None }
+    let work = reading.Record {
+        provider: "anilist"
+        external_id: "$id"
+        title: anilist_title(media) ?? return .None
+        format: if is_novel { "light_novel" } else { "manga" }
+        unit: if is_novel { "volume" } else { "chapter" }
+        chapters: positive_at(media, "chapters")
+        volumes: positive_at(media, "volumes")
+        publishing_status: reading.text_at(media, "status").map({ move status => status.replace("_", " ") })
+        release_date: anilist_date(media)
+        cover_url: anilist_cover(media)
+        banner_url: reading.text_at(media, "bannerImage")
+        synopsis: reading.text_at(media, "description")
+        score: score.filter({ value => value >= 0.0 && value <= 100.0 })
+    }
+    for genre in reading.rows_at(media, "genres") {
+        if genre.as_str() is .Some(name) { work.genres.push(name.clone()) }
+    }
+    for tag in reading.rows_at(media, "tags") {
+        if !is_spoiler(tag) && reading.text_at(tag, "name") is .Some(name) { work.tags.push(name.clone()) }
+    }
+    for edge in reading.rows_at(media, "relations/edges") {
+        if anilist_relation(edge) is .Some(relation) { work.relations.push(relation.clone()) }
+    }
+    for edge in reading.rows_at(media, "staff/edges") {
+        let name = reading.text_at(edge, "node/name/full") ?? continue
+        let role = std.text.ascii_lower_str(reading.text_at(edge, "role") ?? "")
+        for word in ascii_words(role) {
+            if is_one_of(word, ["story", "author", "writer", "writing", "script"]) { add_once(mut work.authors, name) }
+            if is_one_of(word, ["art", "artist", "illustration", "illustrations", "illustrator"]) { add_once(mut work.artists, name) }
+        }
+    }
+    .Some(work)
+}
+
+priv fn ascii_words(text: str) -> Vec<str> {
+    let spaced = ""
+    for char in std.text.chars(text) {
+        if char < 128 && std.text.is_ascii_alpha(char.to_u8()) { std.text.push_scalar(mut spaced, char) } else { spaced.push(" ") }
+    }
+    std.text.split_whitespace(spaced)
+}

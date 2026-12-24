@@ -1,0 +1,131 @@
+namespace trakt
+
+@derive(Eq, std.Json)
+priv struct Snapshot { planned: bool = false, completed: bool = false, episodes: Vec<Episode> = [] }
+
+impl sql.Param for Snapshot { fn write_sql(snapshot: Snapshot, mut b: sql.QueryBuilder) { b.push_to_val(snapshot) } }
+impl sql.ToVal for Snapshot { fn to_val(snapshot: Snapshot) -> sql.Val fails { sql.Error } { sql.text(std.json.encode(snapshot)) } }
+impl sql.FromVal for Snapshot { fn from_val(value: sql.Val) -> Snapshot fails { sql.Error } { from_json<Snapshot>(value)? } }
+
+@derive(sql.Row)
+priv struct Point {
+    entry_id: str
+    status: watchlist.Status
+    episode_count: i64
+    remote: Snapshot
+    ignored: Snapshot
+    pending: Option<Action>
+    conflict_id: Option<str>
+    resolution: Option<str>
+}
+
+priv struct Local { id: str, status: watchlist.Status, kind: watchlist.Kind, tmdb: i64, episodes: Vec<Episode>, has_other_account: bool }
+
+priv struct Decision { status: watchlist.Status, ignored: Snapshot, actions: Vec<Action>, conflict: Option<str> }
+
+priv enum Verdict { Pause(str), AcceptLocal, AcceptRemote, Merge { is_incoming: bool } }
+
+priv fn sorted(episodes: Vec<Episode>) -> Vec<Episode> {
+    let ordered = episodes.clone()
+    ordered.sort()
+    ordered.dedup()
+    ordered
+}
+
+priv fn snapshot_of(remote: Option<Remote>) -> Snapshot {
+    match remote {
+        .Some(item) => Snapshot { planned: item.planned, completed: item.completed, episodes: sorted(item.episodes) }
+        .None => Snapshot {}
+    }
+}
+
+priv fn confirmed(snapshot: Snapshot, action: Action) -> Snapshot {
+    let next = Snapshot { planned: action == .Plan, ..snapshot.clone() }
+    match action {
+        .Movie => { next.completed = true }
+        .Episode { season, episode } => {
+            next.episodes.push(Episode { season, episode })
+            next.episodes = sorted(next.episodes)
+        }
+        .Plan | .Unplan => ()
+    }
+    next
+}
+
+priv fn reflects(remote: Snapshot, action: Action) -> bool {
+    match action {
+        .Plan => remote.planned
+        .Unplan => !remote.planned
+        .Movie => remote.completed
+        .Episode { season, episode } => holds(remote.episodes, Episode { season, episode })
+    }
+}
+
+priv fn caught_up(status: watchlist.Status, remote: Snapshot) -> watchlist.Status {
+    if remote.completed { .Completed } else if !remote.episodes.is_empty() && status == .Planned { .Watching } else { status }
+}
+
+priv fn review(local: Local, remote: Snapshot, point: Point) -> Verdict {
+    let old = point.remote
+    let is_edited = local.status != point.status
+    let is_incoming = remote != old
+    let is_advanced = remote.completed || !remote.episodes.is_empty()
+    if point.conflict_id.is_some() {
+        if is_incoming || is_edited || point.episode_count != local.episodes.len().to_i64() { return .Pause("Viewing details changed. Review again.") }
+        return match point.resolution ?? "" {
+            "local" => .AcceptLocal
+            "remote" => .AcceptRemote
+            _ => .Pause("Review differences before syncing.")
+        }
+    }
+    if point.pending is .Some(action) && !reflects(remote, action) { return .Pause("A Trakt write could not be confirmed. Verify before retrying.") }
+    if !missing(old.episodes, remote.episodes).is_empty() || (old.completed && !remote.completed) {
+        return .Pause("Trakt history changed. Local watches were kept.")
+    }
+    if old.planned && !remote.planned && !is_advanced && local.status == .Planned {
+        return .Pause("Removed from the Trakt watchlist. Keep this plan locally or send it again.")
+    }
+    if is_edited && local.status != .Completed && remote.completed {
+        return .Pause("Trakt has this marked watched. Reopening locally keeps Trakt history.")
+    }
+    if is_edited && is_incoming && is_advanced && local.status == .Planned { return .Pause("Both viewing statuses changed.") }
+    .Merge { is_incoming }
+}
+
+priv fn decide(local: Local, remote: Snapshot, previous: Option<Point>) -> Decision {
+    let ignored = Snapshot {}
+    let verdict: Verdict = .Merge { is_incoming: true }
+    if previous is .Some(point) {
+        ignored = point.ignored.clone()
+        if local.status != point.status { ignored = Snapshot { planned: false, completed: false, ..ignored } }
+        verdict = review(local, remote, point)
+    } else if local.has_other_account {
+        verdict = .Pause("This entry was linked to a different Trakt account.")
+    }
+    match verdict {
+        .Pause(message) => Decision { status: local.status, ignored, actions: [], conflict: .Some(message.clone()) }
+        .AcceptRemote => Decision {
+            status: caught_up(local.status, remote)
+            ignored: Snapshot { planned: !remote.planned, completed: !remote.completed, episodes: missing(local.episodes, remote.episodes) }
+            actions: []
+            conflict: .None
+        }
+        .AcceptLocal => merged(local, local.status, remote, Snapshot {})
+        .Merge { is_incoming } => merged(local, if is_incoming { caught_up(local.status, remote) } else { local.status }, remote, ignored)
+    }
+}
+
+priv fn merged(local: Local, status: watchlist.Status, remote: Snapshot, ignored: Snapshot) -> Decision {
+    let kept = Snapshot {
+        planned: ignored.planned && !remote.planned
+        completed: ignored.completed && !remote.completed
+        episodes: missing(ignored.episodes, remote.episodes)
+    }
+    let actions: Vec<Action> = []
+    if status == .Planned && !remote.planned && !kept.planned { actions.push(.Plan) }
+    if local.kind == .Movie && status == .Completed && !remote.completed && !kept.completed { actions.push(.Movie) }
+    for watched in missing(local.episodes, remote.episodes) {
+        if watched.season > 0 && !holds(kept.episodes, watched) { actions.push(.Episode { season: watched.season, episode: watched.episode }) }
+    }
+    Decision { status, ignored: kept, actions, conflict: .None }
+}

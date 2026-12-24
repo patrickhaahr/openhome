@@ -110,7 +110,7 @@ test "a price needs an amount and a currency" {
 }
 
 test "hostile markup is read in linear time" {
-    for part in ["<", "<!--", "<!---", "<script>", "<title>", "<a b", "&", "&a", "&#", "<meta property='og:title' content='&not"] {
+    for part in ["<", "<!--", "<!---", "<script>", "<title>", "<title>&a;", "<a b", "&", "&a", "&#", "<meta property='og:title' content='&not"] {
         let _ = read(std.text.repeat(part, 1048576 / part.len()))?
     }
 }

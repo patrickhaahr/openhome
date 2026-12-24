@@ -1,0 +1,120 @@
+namespace backlight.routes_tests
+
+test "missing or invalid profile blocks recovery without capturing or guessing camera settings" {
+    for invalid in [Option<str>.None, Option<str>.Some(r#"{"schema_version":99}"#)] {
+        provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+            let _ = db.run(sql"UPDATE backlight SET tv_sync_profile = $invalid, manual_override = NULL, intended = '{\"mode\":\"tv-sync\"}' WHERE id = 1")?
+            provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+                let rounds = backlight.Rounds.new()
+                run(mut rounds, 100)
+                let status = read()
+                assert status.text("setup") == "incomplete"
+                assert status.text("recovery") == "profile-required"
+                assert backlight.Bench.look().exchanges.is_empty()
+                let _ = chosen(r#"{"mode":"off"}"#)
+            }
+        }
+    }
+}
+
+test "incomplete profile expires off override and persists current automatic target without writes" {
+    for invalid in [Option<str>.None, Option<str>.Some(r#"{"schema_version":99}"#)] {
+        provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Hands.At("2026-10-23T20:59:59Z"), backlight.Bench.Fake } {
+            let bedtime = r#"{"enabled":true,"start":"23:00","end":"00:00","brightness":20}"#
+            let off = r#"{"selection":{"mode":"off"},"expires_at":"2026-10-23T21:00:00Z"}"#
+            let _ = db.run(sql"UPDATE backlight SET tv_sync_profile = $invalid, bedtime = $bedtime, manual_override = $off WHERE id = 1")?
+            provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+                let before = read()
+                assert before.text("intended/mode") == "off"
+                assert before.text("control_source") == "manual"
+                backlight.Hands.set("2026-10-23T21:00:00Z")
+                let rounds = backlight.Rounds.new()
+                run(mut rounds, 100)
+                let current = read()
+                assert current.text("control_source") == "automatic"
+                assert current.json("intended") == RED
+                assert current.json("override_expires_at") == "null"
+                assert current.text("next_transition") == "2026-10-23T22:00:00Z"
+                assert current.text("setup") == "incomplete"
+                assert current.text("recovery") == "profile-required"
+                assert current.text("command") == "failed"
+                assert app.json(db.scalar<str>(sql"SELECT intended FROM backlight WHERE id = 1")?) == RED
+                assert db.scalar<bool>(sql"SELECT manual_override IS NULL FROM backlight WHERE id = 1")?
+                assert backlight.Bench.look().exchanges.is_empty()
+            }
+        }
+    }
+}
+
+test "manual command expiring while waiting for the worker never reaches hardware" {
+    for waiting_for_worker in [true, false] {
+        provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Hands.At("2026-10-23T20:59:59Z"), backlight.Bench.Fake, std.tasks.PoolTasks } {
+            provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+                let _ = edited(r#"{"enabled":true}"#)
+                backlight.Bench.tune({ mut strip => { strip.exchanges.clear(); strip.hold = .OnceOnEntry } })
+                scope {
+                    if waiting_for_worker {
+                        let refresh = fork { elsewhere(.Post, "/api/backlight/refresh", "") }
+                        assert backlight.Bench.entered()
+                        let command = fork { elsewhere(.Put, "/api/backlight/selection", r#"{"mode":"off"}"#) }
+                        let _ = pending(r#"{"mode":"off"}"#)
+                        backlight.Hands.set("2026-10-23T21:05:00Z")
+                        backlight.Bench.release()
+                        assert refresh.join_ok().is_some()
+                        assert command.join_ok().is_some()
+                    } else {
+                        let command = fork { elsewhere(.Put, "/api/backlight/selection", r#"{"mode":"off"}"#) }
+                        assert backlight.Bench.entered()
+                        let _ = pending(r#"{"mode":"off"}"#)
+                        backlight.Hands.set("2026-10-23T21:05:00Z")
+                        backlight.Bench.release()
+                        assert command.join_ok().is_some()
+                    }
+                }
+                assert backlight.Bench.look().changes().is_empty()
+                let rounds = backlight.Rounds.new()
+                let _ = recovers(mut rounds, "color")
+            }
+        }
+    }
+}
+
+test "saving a valid profile resumes profile required delivery" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        let _ = db.run(sql"UPDATE backlight SET tv_sync_profile = NULL, manual_override = NULL, intended = '{\"mode\":\"tv-sync\"}' WHERE id = 1")?
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let rounds = backlight.Rounds.new()
+            run(mut rounds, 100)
+            assert read().text("recovery") == "profile-required"
+            assert backlight.Bench.look().exchanges.is_empty()
+            let saved = app.post("/api/backlight/profile", r#"{"source":"capture"}"#)
+            assert saved.status == 200
+            assert saved.text("setup") == "ready"
+            assert saved.text("recovery") == "pending"
+            assert recovers(mut rounds, "tv-sync").text("recovery") == "recovered"
+        }
+    }
+}
+
+priv fn backup(address: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("""
+        {"schema_version":1,"bluetooth_address":"$address","responses":{
+            "video_mode":"aa 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 af",
+            "brightness":"aa 04 32 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 9c","other":null}}
+        """)
+    out.into_vec()
+}
+
+test "a private backup restores the profile only for its own controller" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        std.sys.Fs.write("/backup.json", backup("AA:BB:CC:DD:EE:FF"))?
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.Some("/backup.json")), web.RequireKey(app.KEY) } {
+            let saved = app.post("/api/backlight/profile", r#"{"source":"backup"}"#)
+            assert saved.status == 200
+            assert saved.text("setup") == "ready"
+            std.sys.Fs.write("/backup.json", backup("another controller"))?
+            assert app.post("/api/backlight/profile", r#"{"source":"backup"}"#).status == 400
+        }
+    }
+}

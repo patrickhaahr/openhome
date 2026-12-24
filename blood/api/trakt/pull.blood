@@ -1,0 +1,120 @@
+namespace trakt
+
+@derive(std.Json)
+priv struct Listed { movie: Option<Media>, show: Option<Media>, plays: Option<u64>, last_watched_at: Option<str>, seasons: Option<Vec<WatchedSeason>> }
+
+@derive(std.Json)
+priv struct Media { ids: Ids, title: str, status: Option<str>, aired_episodes: Option<u64> }
+
+@derive(std.Json)
+priv struct WatchedSeason { number: i64, episodes: Vec<WatchedEpisode> }
+
+@derive(std.Json)
+priv struct WatchedEpisode { number: i64, plays: u64 }
+
+@derive(std.Json)
+priv struct Coverage { aired: u64, completed: u64, seasons: Vec<CoveredSeason> }
+
+@derive(std.Json)
+priv struct CoveredSeason { number: i64, episodes: Vec<CoveredEpisode> }
+
+@derive(std.Json)
+priv struct CoveredEpisode { number: i64, completed: bool }
+
+priv fn media(item: Listed, kind: watchlist.Kind) -> Media fails { Failure } {
+    match (kind, item.movie, item.show) {
+        (.Movie, .Some(found), .None) | (.Series, .None, .Some(found)) => found.clone()
+        _ => fail .Invalid
+    }
+}
+
+priv fn watched_episodes(item: Listed) -> Vec<Episode> fails { Failure } {
+    let episodes: Vec<Episode> = []
+    for season in item.seasons.clone() ?? fail .Invalid {
+        if season.number == 0 { continue }
+        for watched in season.episodes {
+            if !is_syncable(season.number, watched.number) { fail .Invalid }
+            if watched.plays > 0 { episodes.push(Episode { season: season.number, episode: watched.number }) }
+        }
+    }
+    sorted(episodes)
+}
+
+priv fn watched_day(item: Listed) -> Option<calendar.Day> {
+    let text = item.last_watched_at.clone() ?? return .None
+    let moment = calendar.Moment.parse(text) ?? return .None
+    if moment.unix() == 0 { .None } else { calendar.Day.parse(text[..10]) }
+}
+
+priv fn planned_items(client: Client, kind: watchlist.Kind) -> Vec<Listed> needs { Calling } fails { Failure } {
+    read_pages(client, "/sync/watchlist/${collection(kind)}", 250, "")?
+}
+
+priv fn watched_items(client: Client, kind: watchlist.Kind) -> Vec<Listed> needs { Calling } fails { Failure } {
+    match kind {
+        .Movie => read_pages(client, "/sync/watched/movies", 250, "")?
+        .Series => read_pages(client, "/sync/watched/shows", 100, "&extended=progress")?
+    }
+}
+
+pub fn Client.pull(client: Client) -> Vec<Remote> needs { Calling } fails { Failure } {
+    let entries: Vec<Remote> = []
+    for kind in [watchlist.Kind.Movie, watchlist.Kind.Series] {
+        let rows: std.BTreeMap<i64, Remote> = std.BTreeMap.new()
+        collect(client, kind, planned_items(client, kind)?, true, mut rows)?
+        collect(client, kind, watched_items(client, kind)?, false, mut rows)?
+        while rows.pop_first() is .Some((_, row)) { entries.push(row) }
+    }
+    entries
+}
+
+priv fn collect(client: Client, kind: watchlist.Kind, items: [Listed], are_plans: bool, mut rows: std.BTreeMap<i64, Remote>) needs { Calling } fails { Failure } {
+    let seen: Set<i64> = Set.new()
+    for item in items {
+        let media = media(item, kind)?
+        let tmdb = media.ids.tmdb ?? 0
+        if tmdb <= 0 { continue }
+        if !seen.insert(tmdb) { fail .Invalid }
+        let title = web.text(media.title, "title", 500) ?? fail .Invalid
+        let row = Remote { kind, tmdb, title, planned: are_plans || rows.contains(tmdb), completed: false, episodes: [], watched_at: .None }
+        if !are_plans {
+            row.watched_at = watched_day(item)
+            match kind {
+                .Movie => {
+                    if (item.plays ?? fail .Invalid) == 0 { continue }
+                    row.completed = true
+                }
+                .Series => {
+                    row.episodes = watched_episodes(item)?
+                    if row.episodes.is_empty() { continue }
+                    row.completed = is_complete(client, media, row.episodes)?
+                }
+            }
+        }
+        rows.insert(tmdb, row)
+    }
+}
+
+priv fn is_complete(client: Client, show: Media, watched: Vec<Episode>) -> bool needs { Calling } fails { Failure } {
+    let id = show.ids.trakt ?? return false
+    let aired = show.aired_episodes ?? return false
+    if id <= 0 || aired == 0 || watched.len() < aired { return false }
+    let status = show.status.clone()
+    if status is .None {
+        let full = read<Media>(client, "/shows/$id?extended=full")?
+        if full.ids.trakt != .Some(id) || full.ids.tmdb != show.ids.tmdb || full.aired_episodes != .Some(aired) { return false }
+        status = full.status.clone()
+    }
+    if status != .Some("ended") && status != .Some("canceled") { return false }
+    let coverage = read<Coverage>(client, "/shows/$id/progress/watched?hidden=true&specials=false")?
+    if coverage.aired != aired || coverage.completed != aired { return false }
+    let covered: Vec<Episode> = []
+    for season in coverage.seasons {
+        for item in season.episodes {
+            let episode = Episode { season: season.number, episode: item.number }
+            if episode.season <= 0 || !item.completed || !holds(watched, episode) { return false }
+            covered.push(episode)
+        }
+    }
+    sorted(covered).len() == aired
+}

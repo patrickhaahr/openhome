@@ -1,0 +1,92 @@
+namespace recovery
+
+@derive(std.Json)
+priv struct DerivedScores { recovery: training.Measurement<f64>, strain: training.Measurement<f64>, rest: training.Measurement<f64> }
+
+@derive(std.Json)
+priv struct RecoveryPoint {
+    day: calendar.Day
+    skin_temp_deviation: training.Measurement<f64>
+    respiratory_rate: training.Measurement<f64>
+    steps: training.Measurement<i64>
+    derived_scores: DerivedScores
+}
+
+@derive(std.Json)
+priv struct RecoveryDay {
+    @std.Json(flatten: true) point: RecoveryPoint
+    time_zone: str
+    day_start: str
+    day_end: str
+    sleep: Sleep
+    resting_hr: training.Measurement<f64>
+    hrv_rmssd: training.Measurement<f64>
+    spo2: training.Measurement<f64>
+    journal: Vec<JournalEntry>
+    noop: training.NoopSync<RecoveryCoverage>
+}
+
+@derive(Copy, std.Json)
+priv struct RecoveryCoverage { daily_metrics: training.Coverage, sleep_sessions: training.Coverage, journal: training.Coverage }
+
+priv fn recovery_point(day: calendar.Day, daily: training.ResolvedDaily, rest: Option<f64>) -> RecoveryPoint {
+    RecoveryPoint {
+        day
+        skin_temp_deviation: daily.skin_temp_deviation.clone()
+        respiratory_rate: daily.respiratory_rate.clone()
+        steps: daily.steps.clone()
+        derived_scores: DerivedScores {
+            recovery: daily.recovery.clone()
+            strain: daily.strain.clone()
+            rest: training.measured(rest, "score_0_100", training.REST_SOURCE)
+        }
+    }
+}
+
+priv fn recovery_range(from: calendar.Day, to: calendar.Day) -> Vec<RecoveryPoint> needs { db.Noop, std.sys.Clock } fails { web.Failure } {
+    let installation = training.active_installation()?
+    let metrics = training.DailyMetrics.load(installation, from, to, true)?
+    let days = training.days(from, to)
+    let rests: Map<calendar.Day, f64> = Map.new()
+    if installation is .Some(current) {
+        let history = training.RestHistory.new(current, to)
+        for day in days {
+            if history.score(day, metrics.resolve(day))? is .Some(score) { rests.insert(day, score) }
+        }
+    }
+    days.map({ day => recovery_point(day, metrics.resolve(day), rests.lookup(day)) })
+}
+
+priv fn recovery_day(day: calendar.Day) -> RecoveryDay needs { db.Noop, std.sys.Clock } fails { web.Failure } {
+    let nights = load_nights(day, day)?
+    let (sleep, daily) = night_of(nights, day)?
+    let journal: Vec<JournalEntry> = []
+    let journal_coverage = training.Coverage.Unknown
+    let rest: Option<f64> = .None
+    if nights.installation is .Some(installation) {
+        journal = journal_entries(installation, day)?
+        journal_coverage = training.SyncRange.load(nights.installation, [.Journal], day, day)?.coverage(.Journal, day)
+        let history = training.RestHistory.new(installation, day)
+        rest = history.score(day, daily)?
+    }
+    let synced = training.recovery_day_sync(nights.sync, day)
+    RecoveryDay {
+        point: recovery_point(day, daily, rest)
+        time_zone: training.TIME_ZONE.clone()
+        day_start: day.start().local_text()
+        day_end: day.plus(1).start().local_text()
+        sleep
+        resting_hr: daily.resting_hr.clone()
+        hrv_rmssd: daily.hrv_rmssd.clone()
+        spo2: daily.spo2.clone()
+        journal
+        noop: training.NoopSync.new(nights.installation, nights.sync.last_push_at, training.DaySync {
+            freshness: synced.freshness
+            coverage: RecoveryCoverage {
+                daily_metrics: synced.coverage.daily_metrics
+                sleep_sessions: synced.coverage.sleep_sessions
+                journal: journal_coverage
+            }
+        })
+    }
+}

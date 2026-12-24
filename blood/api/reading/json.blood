@@ -1,0 +1,19 @@
+namespace reading
+
+pub fn at(value: std.json.Value, path: str) -> Option<view std.json.Value> {
+    let cut = (try path.find("/")).ok() ?? return value.get_view(path)
+    at(value.get_view(path[..cut]) ?? return .None, path[cut + 1..])
+}
+
+pub fn text_at(value: std.json.Value, path: str) -> Option<str> { (at(value, path) ?? return .None).as_str() }
+
+pub fn int_at(value: std.json.Value, path: str) -> Option<i64> { (at(value, path) ?? return .None).as_i64() }
+
+pub fn rows_at(value: std.json.Value, path: str) -> Vec<view std.json.Value> {
+    let rows: Vec<view std.json.Value> = []
+    let list = at(value, path) ?? return rows
+    for index in 0..list.len() {
+        if list.at_view(index) is .Some(row) { rows.push(move row) }
+    }
+    rows
+}

@@ -1,0 +1,65 @@
+namespace reading_catalog
+
+test "search keeps distinct works with the same title and skips missing identity" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        app.Upstream.mount(answers("synthetic", r#"{"q":"Moonlight Express"}"#, r#"{"Page":{"media":[
+            {"id":101,"format":"MANGA","title":{"userPreferred":"Moonlight Express"},
+             "chapters":12,"volumes":2,"startDate":{"year":2024,"month":2,"day":12}},
+            {"id":102,"format":"NOVEL","title":{"romaji":"Moonlight Express"},
+             "chapters":null,"volumes":4,"startDate":{"year":2021}},
+            {"format":"MANGA","title":{"userPreferred":"No ID"}},
+            {"id":103,"format":"MANGA","title":null},
+            null
+        ]}}"#))
+        let works = search_anilist(LINK, "synthetic", "Moonlight Express")?
+        assert works.len() == 2
+        assert works[0].title == works[1].title
+        assert works[0].external_id == "101"
+        assert works[0].unit == "chapter"
+        assert works[0].chapters == .Some(12)
+        assert works[0].release_date == .Some("2024-02-12")
+        assert works[1].external_id == "102"
+        assert works[1].unit == "volume"
+        assert works[1].volumes == .Some(4)
+        assert works[1].release_date == .Some("2021")
+        assert works[1].cover_url is .None
+    }
+}
+
+test "detail maps creators and sequels without spoiler tags" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        app.Upstream.mount(answers("synthetic", r#"{"id":101}"#, r#"{"Media":{
+            "id":101,"format":"ONE_SHOT","title":{"english":"Moonlight Express"},
+            "status":"FINISHED","averageScore":82,"genres":["Fantasy"],
+            "description":"An imaginary train journey.",
+            "coverImage":{"large":"https://s4.anilist.co/cover.jpg"},
+            "bannerImage":"https://s4.anilist.co/banner.jpg",
+            "staff":{"edges":[
+                {"role":"Story & Art","node":{"name":{"full":"Nao Aoki"}}},
+                {"role":"Original Story","node":{"name":{"full":"Nao Aoki"}}},
+                {"role":"Illustration","node":{"name":{"full":"Haru Tanaka"}}},
+                {"role":"Translator","node":{"name":{"full":"Ana"}}}
+            ]},
+            "tags":[{"name":"Trains"},{"name":"Twist","isGeneralSpoiler":true},
+                    {"name":"Missing","isMediaSpoiler":true}],
+            "relations":{"edges":[{"relationType":"SEQUEL","node":{"id":103,
+                "title":{"userPreferred":"Dawn Station"}}},null]}
+        }}"#))
+        let work = detail_anilist(LINK, "synthetic", 101, .None)?
+        assert work.authors == ["Nao Aoki"]
+        assert work.artists == ["Nao Aoki", "Haru Tanaka"]
+        assert work.relations == ["SEQUEL · Dawn Station (AniList 103)"]
+        assert work.tags == ["Trains"]
+        assert work.genres == ["Fantasy"]
+        assert work.score == .Some(82.0)
+        assert work.publishing_status == .Some("FINISHED")
+        assert work.cover_url.is_some() && work.banner_url.is_some()
+    }
+}
+
+test "mismatched work id is rejected" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        app.Upstream.mount(answers("synthetic", r#"{"id":101}"#, r#"{"Media":{"id":102,"format":"MANGA","title":{"romaji":"Another"}}}"#))
+        assert (try detail_anilist(LINK, "synthetic", 101, .None)) is .Err(integrations.Failure.Invalid)
+    }
+}

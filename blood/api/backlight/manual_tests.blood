@@ -1,0 +1,111 @@
+namespace backlight.routes_tests
+
+test "backlight requires authorization and reports incomplete setup" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Device.Absent } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            assert app.send(http.TestReq.get("/api/backlight")).status == 401
+            let reply = read()
+            assert reply.text("setup") == "incomplete"
+            assert reply.text("reachability") == "unconfigured"
+            assert reply.json("observed") == "null"
+            assert select(r#"{"mode":"tv-sync"}"#).status == 409
+        }
+    }
+}
+
+test "off remains available without bluetooth and does not claim acceptance" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Device.Absent } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let _ = chosen(r#"{"mode":"off"}"#)
+            let reply = read()
+            assert reply.text("intended/mode") == "off"
+            assert reply.text("command") == "failed"
+            assert reply.json("acknowledged") == "null"
+        }
+    }
+}
+
+test "captured profile is private durable and cannot be replaced from static mode" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        provide { backlight.Bench.Fake } {
+            provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+                let captured = app.post("/api/backlight/profile", r#"{"source":"capture"}"#)
+                assert captured.status == 200
+                assert captured.text("setup") == "ready"
+                assert captured.body.get_view("tv_sync_profile") is .None
+                assert captured.body.get_view("device") is .None
+                backlight.Bench.tune({ mut strip => { strip.video_mode = 0x15 } })
+                assert app.post("/api/backlight/profile", r#"{"source":"capture"}"#).status == 409
+                backlight.Bench.tune({ mut strip => { strip.video_mode = 0 } })
+                let selected = chosen(r#"{"mode":"tv-sync"}"#)
+                assert selected.text("acknowledged/mode") == "tv-sync"
+                assert selected.int("observed/brightness") == 45
+                assert backlight.Bench.look().frames[1] == [0x33, 5, 0, 7, 42, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8]
+            }
+        }
+        provide { backlight.Device.Absent } {
+            provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+                let restarted = read()
+                assert restarted.text("setup") == "ready"
+                assert restarted.text("intended/mode") == "tv-sync"
+                assert restarted.json("acknowledged") == "null"
+                assert restarted.json("observed") == "null"
+            }
+        }
+    }
+}
+
+test "accepted write without readback does not invent an observation" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            backlight.Bench.tune({ mut strip => { strip.readable = false } })
+            let reply = chosen(r#"{"mode":"off"}"#)
+            assert reply.text("intended/mode") == "off"
+            assert reply.text("acknowledged/mode") == "off"
+            assert reply.json("observed") == "null"
+            assert reply.flag("stale")
+            assert reply.text("setup") == "incomplete"
+        }
+    }
+}
+
+test "manual rgb is durable and tv sync restores its separate brightness" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let target = color(255, 128, 0, 20)
+            let result = chosen(target)
+            assert result.json("intended") == target
+            assert result.json("acknowledged") == target
+            assert result.at("observed").is_object()
+            assert result.at("observed").get_view("rgb") is .None
+            assert backlight.Bench.look().exchanges[1][1] == [0x33, 5, 0x15, 1, 255, 128, 0, 0, 0, 0, 0, 0, 255, 127, 0, 0, 0, 0, 0, 0xdd]
+            provide { backlight.Device.Absent } {
+                provide { backlight.Backlight.Live(backlight.restore()?), web.Unrouted, backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+                    assert read().json("intended") == target
+                }
+            }
+            let _ = chosen(r#"{"mode":"tv-sync","brightness":15}"#)
+            let _ = chosen(r#"{"mode":"tv-sync"}"#)
+            assert backlight.Bench.look().last()[2][..3] == [0x33, 4, 45]
+        }
+    }
+}
+
+test "invalid manual selections leave the durable target untouched" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Device.Absent } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            for invalid in [
+                r#"{"mode":"color","rgb":{"red":256,"green":0,"blue":0},"brightness":20}"#
+                r#"{"mode":"color","rgb":{"red":0,"green":0,"blue":0},"brightness":101}"#
+                r#"{"mode":"color","rgb":{"red":-1,"green":0,"blue":0},"brightness":20}"#
+                r#"{"mode":"color","rgb":{"red":0,"green":0,"blue":0},"brightness":1.5}"#
+                r#"{"mode":"color","rgb":{"red":0,"green":0,"blue":0}}"#
+                r#"{"mode":"tv-sync","brightness":101}"#
+                r#"{"mode":"off","brightness":10}"#
+            ] {
+                assert "$invalid ${select(invalid).status}" == "$invalid 422"
+            }
+            assert read().json("intended") == r#"{"mode":"off"}"#
+        }
+    }
+}

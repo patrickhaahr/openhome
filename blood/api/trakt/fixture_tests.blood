@@ -1,0 +1,43 @@
+namespace trakt
+
+priv const FIXTURE: str = "http://127.0.0.1:1234"
+priv const JOB: str = "INSERT INTO household_users VALUES('a','Alex'),('b','Robin'); INSERT INTO trakt_connections(owner_id,account,generation,state) VALUES('a','viewer','active','connected');"
+
+priv bundle Machine = { app.Machine, integrations.Traffic.Live }
+
+priv fn client() -> Client {
+    Client.new(integrations.Providers.fixture(FIXTURE), integrations.TraktAccess { token: "example", client_id: "client" })
+}
+
+priv fn connected_job() -> Job needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(JOB)?
+    Job { owner_id: "a", account: "viewer", generation: "active" }
+}
+
+priv fn planned(kind: watchlist.Kind) -> Remote {
+    Remote { kind, tmdb: 13, title: "Film", planned: true, completed: false, episodes: [], watched_at: .None }
+}
+
+priv fn page_headers(page: u64, pages: u64, items: u64) -> Vec<(str, str)> {
+    [("X-Pagination-Page", "$page"), ("X-Pagination-Page-Count", "$pages"), ("X-Pagination-Item-Count", "$items")]
+}
+
+priv fn serve(route: str, body: str) needs { app.Upstream } {
+    let items = if (try std.json.Value.parse(body)) is .Ok(value) { value.len() } else { 0 }
+    let query: Vec<(str, str)> = match route {
+        "sync/watched/shows" => [("page", "1"), ("limit", "100"), ("extended", "progress")]
+        listed if listed.starts_with("sync/") => [("page", "1"), ("limit", "250")]
+        _ => []
+    }
+    app.Upstream.mount(app.Mock {
+        method: .Some(.Get), path: .Some("/trakt/$route"), query, body: body.clone()
+        reply_headers: if route.starts_with("sync/") { page_headers(1, 1, items) } else { [] }
+    })
+}
+
+priv fn serve_unwatched_movie(tmdb: i64) needs { app.Upstream } {
+    serve("search/tmdb/$tmdb", """
+        [{"type":"movie","movie":{"ids":{"trakt":$tmdb,"tmdb":$tmdb}}}]
+        """)
+    app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/trakt/sync/history/movies/$tmdb"), body: "[]", reply_headers: page_headers(1, 1, 0) })
+}

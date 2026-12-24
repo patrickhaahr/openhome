@@ -1,0 +1,206 @@
+namespace photos.routes_tests
+
+test "selected albums paginate and strip private provider metadata" {
+    provide { app.Machine, photos.Library.Live(immich([ALBUM])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+        let assets: Vec<str> = Vec.from_fn(65, { index => photo(id(index + 100)) })
+        assets.push("{\"id\":\"$ASSET\",\"type\":\"VIDEO\"}")
+        assets.push("{\"id\":\"$OTHER\",\"type\":\"IMAGE\",\"isTrashed\":true}")
+        mount_album(album(assets))
+        let listed = app.get("/api/photos/albums")
+        assert listed.status == 200
+        assert listed.raw.header("cache-control") is .Some("no-store")
+        assert listed.int("albums/0/photo_count") == 65
+        assert hides(listed, ["private-person", "private/path", "latitude", IMMICH_KEY, "hasSharedLink"])
+        for (page, count, next) in [(0u64, photos.PAGE_SIZE, "1"), (1, 5, "null")] {
+            let reply = app.get("/api/photos/albums/$ALBUM?page=$page")
+            assert reply.status == 200
+            assert reply.len("photos/assets") == count
+            assert reply.json("photos/next_page") == next
+        }
+        assert app.get("/api/photos/albums/$ALBUM?page=2").status == 400
+        assert app.Upstream.received().len() == 1
+    }
+}
+
+test "albums carry their cover and months and merge newest first" {
+    provide { app.Machine, photos.Library.Live(immich([ALBUM, SECOND, OTHER])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+        let shared = id(7)
+        let newest = id(8)
+        let undated = id(9)
+        mount(ALBUM, named(ALBUM, "Coast", [
+            dated(ASSET, "2024-06-02T09:00:00.000Z")
+            dated(shared, "2025-08-30T18:00:00.000Z")
+            "{\"id\":\"$undated\",\"type\":\"IMAGE\"}"
+        ], ",\"albumThumbnailAssetId\":\"$shared\""))
+        mount(SECOND, named(SECOND, "Garden", [
+            dated(shared, "2025-08-30T18:00:00.000Z")
+            dated(newest, "2026-01-04T08:00:00.000Z")
+        ], ",\"albumThumbnailAssetId\":\"$OTHER\""))
+        let listed = app.get("/api/photos/albums")
+        assert listed.text("albums/0/cover_id") == shared
+        assert listed.text("albums/0/first_month") == "2024-06"
+        assert listed.text("albums/0/last_month") == "2025-08"
+        assert listed.text("albums/1/cover_id") == shared
+        assert listed.flag("albums/2/missing")
+        let merged = app.get("/api/photos/all?page=0")
+        assert merged.status == 200
+        assert merged.raw.header("cache-control") is .Some("no-store")
+        assert hides(merged, ["private-name", "private-city", "2025-08-30", "localDateTime"])
+        let order: Vec<(str, str)> = Vec.from_fn(merged.len("photos/items"), { index => (merged.text("photos/items/$index/album"), merged.text("photos/items/$index/asset")) })
+        assert order == [(SECOND, newest), (ALBUM, shared), (ALBUM, ASSET), (ALBUM, undated)]
+        assert merged.int("photos/photo_count") == 4
+        assert merged.json("photos/next_page") == "null"
+        assert app.get("/api/photos/all?page=1").status == 400
+    }
+}
+
+test "media requires auth and album membership and never serves originals" {
+    provide { app.Machine, photos.Library.Live(immich([ALBUM])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+        for url in [
+            "/api/photos/albums"
+            "/api/photos/all"
+            "/api/photos/on-this-day?date=02-14"
+            "/api/photos/albums/$ALBUM"
+            "/api/photos/albums/$ALBUM/assets/$ASSET/preview"
+        ] {
+            assert app.send(http.TestReq.get(url)).status == 401
+        }
+        assert app.get("/api/photos/albums/$OTHER").status == 404
+        assert app.Upstream.received().is_empty()
+        mount_album(album([photo(ASSET)]))
+        for (size, content_type) in [("thumbnail", "image/webp"), ("preview", "image/jpeg")] {
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Get)
+                path: .Some("/api/assets/$ASSET/thumbnail")
+                query: [("size", size.clone())]
+                headers: [("x-api-key", IMMICH_KEY)]
+                reply_headers: [("content-type", content_type.clone()), ("x-private-secret", IMMICH_KEY)]
+                bytes: [1, 2, 3]
+            })
+            let reply = app.get("/api/photos/albums/$ALBUM/assets/$ASSET/$size")
+            assert reply.status == 200
+            assert reply.raw.header("content-type") == .Some(content_type)
+            assert reply.raw.header("cache-control") is .Some("no-store")
+            assert reply.raw.header("x-content-type-options") is .Some("nosniff")
+            assert reply.raw.header("x-private-secret") is .None
+            assert reply.raw.body == [1, 2, 3]
+        }
+        let count = app.Upstream.received().len()
+        for (album, asset, size) in [(ALBUM, OTHER, "preview"), (OTHER, ASSET, "preview"), (ALBUM, ASSET, "original")] {
+            let status = app.get("/api/photos/albums/$album/assets/$asset/$size").status
+            assert status >= 400 && status < 500
+        }
+        assert app.Upstream.received().len() == count
+    }
+}
+
+test "missing setup albums photos and provider failures are distinct and sanitized" {
+    provide { app.Machine, photos.Library.Live(.None), photos.Library.Routes, web.RequireKey(app.KEY) } {
+        assert app.get("/api/photos/albums").text("reason") == "missing-configuration"
+    }
+    for (response, expected) in [
+        (app.Mock { status: 404 }, "missing")
+        (app.Mock { status: 401, body: IMMICH_KEY }, "provider-unavailable")
+        (app.Mock { status: 500 }, "provider-unavailable")
+        (app.Mock { body: "malformed" }, "provider-unavailable")
+        (app.Mock { status: 302, reply_headers: [("location", "${app.UPSTREAM}/leak")] }, "provider-unavailable")
+        (app.Mock { body: named(OTHER, "Wrong album", []) }, "provider-unavailable")
+        (app.Mock { bytes: Vec.filled(8 * 1024 * 1024 + 1, 0) }, "provider-unavailable")
+    ] {
+        provide { app.Machine, photos.Library.Live(immich([ALBUM])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+            app.Upstream.mount(app.Mock { method: .Some(.Get), ..response.clone() })
+            let reply = app.get("/api/photos/albums")
+            if expected == "missing" {
+                assert reply.status == 200
+                assert reply.flag("albums/0/missing")
+            } else {
+                assert reply.status == 503
+                assert reply.text("reason") == expected
+            }
+            assert hides(reply, [IMMICH_KEY])
+            assert app.Upstream.received().len() == 1
+        }
+    }
+    for response in [
+        app.Mock { status: 404 }
+        app.Mock { reply_headers: [("content-type", "text/html")], body: IMMICH_KEY }
+        app.Mock { reply_headers: [("content-type", "image/webp")], bytes: Vec.filled(2 * 1024 * 1024 + 1, 0) }
+    ] {
+        provide { app.Machine, photos.Library.Live(immich([ALBUM])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+            mount_album(album([photo(ASSET)]))
+            app.Upstream.mount(app.Mock { path: .Some("/api/assets/$ASSET/thumbnail"), ..response.clone() })
+            let reply = app.get("/api/photos/albums/$ALBUM/assets/$ASSET/thumbnail")
+            assert reply.status >= 400
+            assert hides(reply, [IMMICH_KEY])
+        }
+    }
+}
+
+test "partial or unsafe configuration cannot enable a library" {
+    assert photos.Immich.configure(.None, .None, .None)?.is_none()
+    let refused: Vec<(Option<str>, Option<str>, Option<str>)> = [
+        (.None, .Some("key"), .None)
+        (.Some("file:///tmp"), .Some("key"), .Some(ALBUM))
+        (.Some("https://user:secret@private.invalid"), .Some("key"), .Some(ALBUM))
+        (.Some("https://private.invalid?key=secret"), .Some("key"), .Some(ALBUM))
+        (.Some("https://private.invalid"), .Some("key"), .Some("not-an-id"))
+    ]
+    for (url, key, albums) in refused {
+        assert (try photos.Immich.configure(url, key, albums)).is_err()
+    }
+    let most = std.text.join(Vec.from_fn(photos.MAX_ALBUMS, { index => id(index + 1) }), " , ")
+    assert photos.Immich.configure(.Some("https://private.invalid"), .Some("key"), .Some(most))?.is_some()
+    let too_many = std.text.join(Vec.from_fn(photos.MAX_ALBUMS + 1, { index => id(index + 1) }), " , ")
+    assert (try photos.Immich.configure(.Some("https://private.invalid"), .Some("key"), .Some(too_many))).is_err()
+}
+
+test "slideshow metadata excludes coordinates and upload times" {
+    provide { app.Machine, photos.Library.Live(immich([ALBUM])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+        mount_album(album([
+            "{\"id\":\"$ASSET\",\"type\":\"IMAGE\",\"localDateTime\":\"2024-07-14T18:32:05Z\",\"exifInfo\":{\"timeZone\":\"Europe/Paris\",\"city\":\" Lyon \",\"country\":\"France\",\"latitude\":42}}"
+            "{\"id\":\"$OTHER\",\"type\":\"IMAGE\",\"createdAt\":\"2024-07-14T18:32:05Z\"}"
+        ]))
+        let reply = app.get("/api/photos/albums/$ALBUM?page=0&slideshow=true")
+        assert reply.json("photos/metadata/$ASSET") == app.json(r#"{"taken_at":"2024-07-14T18:32:05","location":"Lyon, France"}"#)
+        assert reply.json("photos/metadata/$OTHER") == app.json(r#"{"taken_at":null,"location":null}"#)
+    }
+}
+
+priv fn search_page(id: str, next: str) -> str { "{\"assets\":{\"items\":[$id],\"nextCursor\":$next}}" }
+
+test "metadata only albums follow scoped immich cursors and keep capture details" {
+    provide { app.Machine, photos.Library.Live(immich([ALBUM])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+        mount_album("{\"id\":\"$ALBUM\",\"albumName\":\"Demo\",\"assetCount\":2}")
+        for (cursor, next, id) in [("", "\"second\"", ASSET), (r#","cursor":"second""#, "null", OTHER)] {
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Post)
+                path: .Some("/api/search/metadata")
+                headers: [("x-api-key", IMMICH_KEY)]
+                json: .Some("{\"filter\":{\"albumIds\":{\"any\":[\"$ALBUM\"]}},\"withExif\":true,\"size\":250$cursor}")
+                body: search_page(dated(id, "2024-07-14T18:32:05"), next)
+                times: .Some(1)
+            })
+        }
+        let reply = app.get("/api/photos/albums/$ALBUM?slideshow=true")
+        assert reply.status == 200
+        assert reply.json("photos/assets") == "[\"$ASSET\",\"$OTHER\"]"
+        assert reply.text("photos/metadata/$OTHER/location") == "private-city"
+    }
+}
+
+test "metadata search never caches an unscoped or repeated page" {
+    for (count, requests) in [(1u64, 1u64), (3, 2)] {
+        provide { app.Machine, photos.Library.Live(immich([ALBUM])?), photos.Library.Routes, web.RequireKey(app.KEY) } {
+            mount_album("{\"id\":\"$ALBUM\",\"albumName\":\"Demo\",\"assetCount\":$count}")
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Post)
+                path: .Some("/api/search/metadata")
+                body: search_page(photo(ASSET), "\"repeat\"")
+                times: .Some(requests)
+            })
+            let reply = app.get("/api/photos/albums")
+            assert reply.status == 503
+            assert hides(reply, [ASSET])
+        }
+    }
+}

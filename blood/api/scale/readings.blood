@@ -1,0 +1,72 @@
+namespace scale
+
+priv const EARLIEST: i64 = 946_684_800
+
+@derive(Copy, Eq)
+pub struct GramRange { pub min: u32, pub max: u32 }
+
+@derive(sql.Row)
+priv struct Undecoded { id: i64, sample: Vec<u8> }
+
+priv fn grams(sample: [u8; 22]) -> u32 { word(sample, 4).to_u32() * 50 }
+
+priv fn newest_per_day(samples: [[u8; 22]], range: GramRange, now: calendar.Moment) -> Vec<(calendar.Day, [u8; 22])> {
+    let daily = std.BTreeMap.new<calendar.Day, [u8; 22]>()
+    for sample in samples {
+        let seconds = stamp(sample)
+        let weight = grams(sample)
+        if seconds < EARLIEST || seconds > now.unix() || weight < range.min || weight > range.max { continue }
+        let day = decode(sample).measured_at.day()
+        if daily.get_cloned(day) is .Some(kept) && stamp(kept) >= seconds { continue }
+        daily.insert(day, sample)
+    }
+    daily.entries_cloned()
+}
+
+priv fn save(day: calendar.Day, sample: [u8; 22]) -> i64 needs { sql.Db } fails { web.Failure } {
+    let measured_at = stamp(sample)
+    let weight_kg = grams(sample).to_f64() / 1000.0
+    let raw = std.slice.to_vec(sample)
+    let composition = std.json.encode(decode(sample))
+    let changed = db.run(sql"INSERT INTO body_weight (date, weight_kg, bf700_measured_at, bf700_sample, bf700_composition)
+        VALUES ($day, $weight_kg, $measured_at, $raw, $composition)
+        ON CONFLICT(date) DO UPDATE SET
+            weight_kg = excluded.weight_kg,
+            bf700_measured_at = excluded.bf700_measured_at,
+            bf700_sample = excluded.bf700_sample,
+            bf700_composition = excluded.bf700_composition
+        WHERE body_weight.bf700_measured_at < excluded.bf700_measured_at")?
+    let is_kept = db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM body_weight WHERE date = $day
+        AND (bf700_measured_at IS NULL OR bf700_measured_at > $measured_at
+            OR (bf700_measured_at = $measured_at AND bf700_sample = $raw AND weight_kg = $weight_kg AND bf700_composition = $composition)))")?
+    if !is_kept { fail .Internal("Missing imported BF700 measurement") }
+    changed
+}
+
+pub fn import(samples: [[u8; 22]], range: GramRange, now: calendar.Moment) -> i64 needs { sql.Db } fails { web.Failure } {
+    if samples.is_empty() { return 0 }
+    let daily = newest_per_day(samples, range, now)
+    let payload: Vec<u8> = []
+    for sample in samples { for byte in sample { payload.push(byte) } }
+    let changed = db.write({ tx => provide { sql.InTx(tx) } {
+        let _ = db.run(sql"INSERT INTO bf700_transfers (payload) VALUES ($payload) ON CONFLICT(payload) DO NOTHING")?
+        let changed = 0i64
+        for (day, sample) in daily { changed += save(day, sample)? }
+        changed
+    } })?
+    let is_backed_up = db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM bf700_transfers WHERE payload = $payload)")?
+    if !is_backed_up { fail .Internal("Incomplete BF700 backup") }
+    changed
+}
+
+pub fn backfill() needs { sql.Db } fails { web.Failure } {
+    db.write({ tx => provide { sql.InTx(tx) } {
+        let rows: Vec<Undecoded> = db.all(sql"SELECT id, bf700_sample AS sample FROM body_weight
+            WHERE bf700_sample IS NOT NULL AND bf700_composition IS NULL")?
+        for row in rows {
+            let sample: [u8; 22] = [0; 22]
+            for index in 0u64..22 { sample[index] = row.sample[index] }
+            let _ = db.run(sql"UPDATE body_weight SET bf700_composition = ${std.json.encode(decode(sample))} WHERE id = ${row.id}")?
+        }
+    } })?
+}

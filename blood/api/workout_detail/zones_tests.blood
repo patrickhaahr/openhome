@@ -1,0 +1,118 @@
+namespace workout_detail.routes_tests
+
+priv const NO_STRAP_SAMPLES: str = r#"{"hr_series":"no_strap_samples","hr_zones":"no_strap_samples","hr_recovery":"no_strap_samples"}"#
+
+priv fn zone_split(body: app.Reply) -> Vec<(f64, f64)> {
+    Vec.from_fn(body.len("hr_zones/zones"), { index =>
+        (body.num("hr_zones/zones/$index/minutes"), body.num("hr_zones/zones/$index/percent"))
+    })
+}
+
+priv fn split_is_close(actual: [(f64, f64)], expected: [(f64, f64)]) -> bool {
+    if actual.len() != expected.len() { return false }
+    for index in 0..actual.len() {
+        if !close(actual[index].0, expected[index].0) || !close(actual[index].1, expected[index].1) { return false }
+    }
+    true
+}
+
+priv fn lower_edges(body: app.Reply) -> Vec<i64> {
+    Vec.from_fn(body.len("hr_zones/zones"), { index => body.int("hr_zones/zones/$index/lower_bpm") })
+}
+
+test "the reference run splits into the apps heart rate zones" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            set_hr_max(.Some(193))
+            let body = detail_of(IMPORTED, REFERENCE_START)
+            assert body.int("hr_zones/hrmax_used") == 193
+            let bands: Vec<(i64, i64, i64)> = Vec.from_fn(body.len("hr_zones/zones"), { index =>
+                let zone = "hr_zones/zones/$index"
+                (body.int("$zone/zone"), body.int("$zone/lower_bpm"), body.int("$zone/upper_bpm"))
+            })
+            assert bands == [(1, 97, 115), (2, 116, 135), (3, 136, 154), (4, 155, 173), (5, 174, 193)]
+            let split = zone_split(body)
+            assert split.map({ zone => zone.1.round().to_i64() }) == [1, 4, 6, 39, 50]
+            assert split.map({ zone => zone.0.floor().to_i64() }) == [0, 1, 2, 17, 21]
+            assert body.json("unavailable") == "{}"
+        }
+    }
+}
+
+test "zone lower edges are inclusive and unrounded" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            let second = 1.0 / 60.0f64
+            let edges_of_200: Vec<i64> = [99, 100, 119, 120, 139, 140, 159, 160, 179, 180, 200, 230]
+            let edges_of_193: Vec<i64> = [96, 97, 115, 116, 135, 136, 154, 155, 173, 174]
+            for (hr_max, bpm, highest_zone_seconds) in [(200i64, edges_of_200, 3.0f64), (193, edges_of_193, 1.0)] {
+                let samples: Vec<(i64, i64)> = Vec.from_fn(bpm.len(), { index => (index.to_i64(), bpm[index]) })
+                push_run(bpm.len().to_i64(), samples)?
+                set_hr_max(.Some(hr_max))
+                let body = detail_of(IMPORTED, RUN_START)
+                assert body.int("hr_zones/hrmax_used") == hr_max
+                assert close(body.num("hr_zones/below_zone_min"), second)
+                let zoned = 8.0 + highest_zone_seconds
+                let expected: Vec<(f64, f64)> = Vec.from_fn(5, { zone =>
+                    let seconds = if zone == 4 { highest_zone_seconds } else { 2.0 }
+                    (seconds * second, seconds / zoned * 100.0)
+                })
+                assert split_is_close(zone_split(body), expected)
+            }
+        }
+    }
+}
+
+test "a sample is credited until the next one but at most the median interval" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_run(80, [(0, 150), (5, 150), (10, 150), (15, 150), (16, 190), (76, 190), (80, 110)])?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            set_hr_max(.Some(200))
+            let body = detail_of(IMPORTED, RUN_START)
+            assert split_is_close(zone_split(body), [
+                (0.0, 0.0)
+                (0.0, 0.0)
+                (16.0 / 60.0, 16.0 / 26.0 * 100.0)
+                (0.0, 0.0)
+                (10.0 / 60.0, 10.0 / 26.0 * 100.0)
+            ])
+            assert body.num("hr_zones/below_zone_min") == 0.0
+        }
+    }
+}
+
+test "zones need strap samples in the workout" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_run(600, [(-1, 150), (600, 150)])?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            set_hr_max(.Some(193))
+            let body = detail_of(IMPORTED, RUN_START)
+            assert body.body.get_view("hr_zones").get()?.is_null()
+            assert body.json("unavailable") == app.json(NO_STRAP_SAMPLES)
+        }
+    }
+}
+
+test "a changed max heart rate rezones the next read" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_reference_run()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, workout_detail.WorkoutDetail.Routes, web.RequireKey(app.KEY) } {
+            set_hr_max(.Some(193))
+            let at_193 = detail_of(IMPORTED, REFERENCE_START)
+            assert lower_edges(at_193) == [97, 116, 136, 155, 174]
+
+            set_hr_max(.Some(200))
+            let at_200 = detail_of(IMPORTED, REFERENCE_START)
+            assert at_200.int("hr_zones/hrmax_used") == 200
+            assert lower_edges(at_200) == [100, 120, 140, 160, 180]
+            assert at_200.int("hr_zones/zones/4/upper_bpm") == 200
+            assert zone_split(at_200) != zone_split(at_193)
+
+            set_hr_max(.None)
+            let cleared = detail_of(IMPORTED, REFERENCE_START)
+            assert cleared.body.get_view("hr_zones").get()?.is_null()
+            assert cleared.json("unavailable") == app.json(r#"{"hr_zones":"hr_max_not_configured","hr_recovery":"hr_max_not_configured"}"#)
+        }
+    }
+}

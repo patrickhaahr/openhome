@@ -1,0 +1,82 @@
+namespace scale
+
+@derive(Eq, Show)
+pub struct Unexpected { pub reason: str }
+
+@derive(Eq)
+pub enum Transfer {
+    Hello
+    Profile
+    History
+    Pages { total: u8, next: u8, records: Vec<[u8; 22]> }
+    Finished
+}
+
+@derive(Eq)
+pub enum Action {
+    Wait
+    ListProfiles
+    RequestHistory
+    Acknowledge([u8; 5])
+    Complete(Vec<[u8; 22]>)
+}
+
+pub fn require(holds: bool, reason: str) fails { Unexpected } {
+    if !holds { fail Unexpected { reason: reason.clone() } }
+}
+
+priv fn is_answer(frame: [u8], opcode: u8, command: u8) -> bool {
+    frame.len() >= 2 && frame[0] == opcode && frame[1] == command
+}
+
+pub fn Transfer.receive(mut transfer: Transfer, frame: [u8], owner: [u8; 8]) -> Action fails { Unexpected } {
+    match transfer {
+        .Hello => {
+            if frame.len() != 3 || !is_answer(frame, 0xe6, 0) { return .Wait }
+            transfer = .Profile
+            .ListProfiles
+        }
+        .Profile => {
+            if !is_answer(frame, 0xe7, 0x34) { return .Wait }
+            require(frame.len() == 16 && frame[2] == 1 && frame[3] == 1 && frame[4..12] == owner[..], "Unexpected scale profile")?
+            transfer = .History
+            .RequestHistory
+        }
+        .History => {
+            require(!is_answer(frame, 0xe7, 0x42), "Missing history size")?
+            if frame.len() != 5 || !is_answer(frame, 0xe7, 0xf0) || frame[2] != 0x41 { return .Wait }
+            let total = frame[3]
+            if total == 0 && frame[4] == 0 {
+                transfer = .Finished
+                return .Complete([])
+            }
+            require(total >= 2 && total <= 60 && total % 2 == 0, "Invalid scale history length")?
+            transfer = .Pages { total, next: 1, records: [] }
+            .Wait
+        }
+        .Pages { total, next, records } => {
+            if frame.len() < 4 || !is_answer(frame, 0xe7, 0x42) { return .Wait }
+            require(frame[2] == total && frame.len() == 15, "Malformed scale history")?
+            let seq = frame[3]
+            if seq != 0 && seq < next {
+                let index = (seq - 1).to_u64()
+                let offset = index % 2 * 11
+                require(records[index / 2][offset..offset + 11] == frame[4..], "Conflicting duplicate")?
+                return .Wait
+            }
+            require(seq == next, "Missing scale history packet")?
+            let gathered = records.clone()
+            if seq % 2 == 1 { gathered.push([0; 22]) }
+            let last = gathered.len() - 1
+            let offset: u64 = if seq % 2 == 1 { 0 } else { 11 }
+            for index in 0u64..11 { gathered[last][offset + index] = frame[4 + index] }
+            if seq == total {
+                transfer = .Finished
+                return .Complete(gathered)
+            }
+            transfer = .Pages { total, next: next + 1, records: gathered }
+            .Acknowledge([0xe7, 0xf1, 0x42, total, seq])
+        }
+        .Finished => .Wait
+    }
+}

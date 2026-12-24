@@ -1,0 +1,52 @@
+namespace sockets
+
+priv const SOL_SOCKET: i32 = 1
+priv const SO_BROADCAST: i32 = 6
+
+pub shareable extern service Native {
+    priv fn connect(fd: i32, address: [u8]) -> i32 fails { std.os.Errno } = "connect";
+    priv fn setsockopt(fd: i32, level: i32, name: i32, value: [u8]) -> i32 fails { std.os.Errno } = "setsockopt";
+    priv fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket";
+}
+
+pub shareable service Lan {
+    fn send(address: std.sys.SocketAddr, payload: [u8]) -> u64 fails { std.sys.IoError }
+}
+
+pub layer Lan.Live: Lan needs { std.sys.Net, Native } {
+    fn send(address: std.sys.SocketAddr, payload: [u8]) -> u64 fails { std.sys.IoError } {
+        let fd = std.sys.Net.socket(.V4, .Datagram)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.bind(fd, std.sys.SocketAddr.unspecified(0))?
+        let _ = Native.setsockopt(fd.borrow().raw_fd(), SOL_SOCKET, SO_BROADCAST, b"\x01\x00\x00\x00") catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "SO_BROADCAST")
+        }
+        std.sys.Net.send_to(fd, address, payload)?
+    }
+}
+
+pub shareable service Local {
+    fn dial(path: str) -> std.os.Fd from {} fails { std.sys.IoError }
+}
+
+pub layer Local.Live: Local needs { std.sys.Net, Native } {
+    fn dial(path: str) -> std.os.Fd fails { std.sys.IoError } {
+        let raw = Native.socket(std.os.AF_UNIX, std.os.SOCK_STREAM | std.os.SOCK_CLOEXEC, 0) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, path)
+        }
+        let fd = std.os.from_raw(raw)
+        if (try Native.connect(raw, address(path))) is .Err(std.os.Errno { code }) {
+            std.sys.Net.close_quiet(move fd)
+            fail std.sys.io_of(code, path)
+        }
+        fd
+    }
+}
+
+priv fn address(path: str) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes([std.os.AF_UNIX.to_u8(), 0])
+    bytes.push_str(path)
+    bytes.push_bytes([0])
+    bytes.into_vec()
+}

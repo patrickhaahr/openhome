@@ -1,0 +1,16 @@
+namespace backlight
+
+pub struct Exchange {
+    pub reconnected: bool
+    pub writes_accepted: bool
+    pub replies: Vec<[u8; 20]>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Unanswered { Unavailable, Superseded }
+
+pub shareable service Device {
+    fn is_configured() -> bool
+    fn matches(identity: str) -> bool
+    fn exchange(writes: [[u8; 20]], queries: [Vec<u8>], is_current: () -> bool) -> Exchange fails { Unanswered }
+}

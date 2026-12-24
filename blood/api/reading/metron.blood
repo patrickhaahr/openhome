@@ -1,0 +1,54 @@
+namespace reading
+
+priv const LOOKUP_PATIENCE_MS: u64 = 5_000
+
+@derive(std.Json)
+pub struct Issue { pub title: str, pub year: i64, pub issue: str }
+
+priv fn unavailable() -> web.Failure { .ServiceUnavailable("Metron is unavailable, you can still add a comic manually") }
+
+pub fn identify_issue(issue: std.json.Value) -> Option<Issue> {
+    let year = int_at(issue, "series/year_began") ?? return .None
+    if year < 1 || year > 9999 { return .None }
+    let title = web.text(text_at(issue, "series/name") ?? return .None, "title", 500) ?? return .None
+    let number = web.text(text_at(issue, "number") ?? return .None, "issue", 80) ?? return .None
+    .Some(Issue { title, year, issue: number })
+}
+
+pub fn issue_search_url(endpoint: str, query: str) -> str fails { web.Failure } {
+    let series = web.trim(query)
+    let number: Option<str> = .None
+    if (try std.text.rsplit_once(series, "#")) is .Ok(parts) {
+        number = .Some(web.trim(parts.after))
+        series = web.trim(parts.before)
+    }
+    let year: Option<str> = .None
+    if series.ends_with(")") && (try std.text.rsplit_once(series[..series.len() - 1], "(")) is .Ok(parts) {
+        if parts.after.len() == 4 && std.bytes.of_str(parts.after).all({ byte => std.text.is_ascii_digit(byte) }) {
+            year = .Some(parts.after.clone())
+            series = web.trim(parts.before)
+        }
+    }
+    let is_bad_number = if number is .Some(text) { text == "" || text.char_count() > 80 } else { false }
+    if series == "" || series.char_count() > 500 || is_bad_number { fail .Validation("Enter a series, optionally followed by (year) and #issue") }
+    let url = "$endpoint?series_name="
+    std.url.encode_form(mut url, series)
+    if year is .Some(text) { url.push("&series_year_began=$text") }
+    if number is .Some(text) {
+        url.push("&number=")
+        std.url.encode_form(mut url, text)
+    }
+    url
+}
+
+pub fn lookup_issues(providers: integrations.Providers, owner: str, query: str) -> Vec<Issue> needs { http.Client, integrations.Traffic, std.sys.Clock } fails { web.Failure } {
+    let (endpoint, token) = providers.credentials(owner, .Metron) catch { _ => fail unavailable() }
+    let page = integrations.metron(issue_search_url(endpoint, query)?, token, LOOKUP_PATIENCE_MS) catch { _ => fail unavailable() }
+    let results = page.get_view("results") ?? fail unavailable()
+    if !results.is_array() { fail unavailable() }
+    let issues: Vec<Issue> = []
+    for result in rows_at(page, "results") {
+        if identify_issue(result) is .Some(issue) { issues.push(issue.clone()) }
+    }
+    issues
+}

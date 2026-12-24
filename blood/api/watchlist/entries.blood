@@ -1,0 +1,154 @@
+namespace watchlist
+
+@derive(std.Json, sql.Row)
+priv struct Entry {
+    id: str
+    owner_id: str
+    kind: Kind
+    title: str
+    status: Status
+    date_added: calendar.Day
+    completion_date: Option<calendar.Day>
+    tmdb_id: Option<i64>
+    overview: Option<str>
+    poster_path: Option<str>
+    release_date: Option<str>
+}
+
+@derive(http.Query)
+priv struct EntriesFilter { owner_id: Option<str>, status: Option<Status> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AddEntry { owner_id: Option<str>, kind: Kind, title: str, request_id: str, tmdb_id: Option<i64> }
+
+@derive(std.Json)
+priv struct Addition { entry: Entry, replayed: bool }
+
+@derive(sql.Row)
+priv struct Receipt { tmdb_id: Option<i64>, entry_id: str, owner_id: str, kind: Kind, title: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EditEntry {
+    status: std.FieldPatch<Status> = .Unchanged
+    date_added: std.FieldPatch<str> = .Unchanged
+    completion_date: std.FieldPatch<str> = .Unchanged
+}
+
+@derive(std.Json)
+priv struct Clarification { code: str, error: str, question: str, choices: Vec<household.User>, status: u16 }
+
+priv fn entries(filter: EntriesFilter) -> Vec<Entry> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT id, owner_id, kind, title, status, date_added, completion_date, tmdb_id, overview, poster_path, release_date
+        FROM watchlist_entries WHERE (${filter.owner_id} IS NULL OR owner_id = ${filter.owner_id}) AND (${filter.status} IS NULL OR status = ${filter.status})
+        ORDER BY date_added DESC, id")?
+}
+
+priv fn entry(owner: str, id: str) -> Entry needs { sql.Db } fails { web.Failure } {
+    db.opt<Entry>(sql"SELECT id, owner_id, kind, title, status, date_added, completion_date, tmdb_id, overview, poster_path, release_date
+        FROM watchlist_entries WHERE id = $id AND owner_id = $owner")? ?? fail .NotFound("Watchlist Entry not found for this Household User")
+}
+
+priv fn receipt(request_id: str) -> Option<Receipt> needs { sql.Db } fails { web.Failure } {
+    db.opt(sql"SELECT tmdb_id, entry_id, owner_id, kind, title FROM watchlist_addition_receipts WHERE request_id = $request_id")?
+}
+
+priv fn replay(receipt: Receipt, request: AddEntry) -> Addition needs { sql.Db } fails { web.Failure } {
+    let same = request.owner_id == .Some(receipt.owner_id.clone()) && request.kind == receipt.kind && request.title == receipt.title && request.tmdb_id == receipt.tmdb_id
+    if !same { fail .Conflict("request_id was already used for a different addition; use a new ID for a new request") }
+    let entry = entry(receipt.owner_id, receipt.entry_id) catch {
+        web.Failure.NotFound(_) => fail .Conflict("The retried entry was removed; use a new request_id to add it again")
+        failure => fail failure
+    }
+    Addition { entry, replayed: true }
+}
+
+priv fn owner_required() -> web.Failure needs { sql.Db } fails { web.Failure } {
+    .Answer {
+        status: 409
+        body: std.json.encode(Clarification {
+            code: "watchlist_destination_required"
+            error: "Choose a Household User before adding a Watchlist Entry"
+            question: "Which household owner's watchlist should receive this entry?"
+            choices: household.users()?
+            status: 409
+        })
+    }
+}
+
+priv fn add(catalog: Option<tmdb.Catalog>, move request: AddEntry) -> Addition needs { http.Client, sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    request.title = web.text(request.title, "title", 500)?
+    request.request_id = web.request_id(request.request_id)?
+    if receipt(request.request_id)? is .Some(earlier) { return replay(earlier, request)? }
+    let owner = request.owner_id.clone() ?? fail owner_required()?
+    household.require_user(owner)?
+    let metadata: Option<tmdb.Metadata> = match request.tmdb_id {
+        .Some(id) => .Some(configured(catalog)?.details(request.kind, id)?)
+        .None => .None
+    }
+    let id = web.new_id()?
+    let added = db.write({ tx => provide { sql.InTx(tx) } { insert(id, owner, request, metadata)? } })?
+    if added is .Some(entry) { return Addition { entry: entry.clone(), replayed: false } }
+    let earlier = receipt(request.request_id)? ?? fail .Conflict("Retry receipt unavailable; refresh before trying again")
+    replay(earlier, request)?
+}
+
+priv fn insert(id: str, owner: str, request: AddEntry, metadata: Option<tmdb.Metadata>) -> Option<Entry> needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let claimed = db.run(sql"INSERT INTO watchlist_addition_receipts (request_id, entry_id, owner_id, kind, title, tmdb_id)
+        VALUES (${request.request_id}, $id, $owner, ${request.kind}, ${request.title}, ${request.tmdb_id}) ON CONFLICT(request_id) DO NOTHING")?
+    if claimed == 0 { return .None }
+    let _ = db.run(sql"INSERT INTO watchlist_entries (id, owner_id, kind, title, date_added) VALUES ($id, $owner, ${request.kind}, ${request.title}, ${calendar.today()})")?
+    let planned = entry(owner, id)?
+    .Some(if metadata is .Some(found) { identify(planned, found)? } else { planned })
+}
+
+priv fn remove(owner: str, id: str) needs { sql.Db } fails { web.Failure } {
+    if db.run(sql"DELETE FROM watchlist_entries WHERE id = $id AND owner_id = $owner")? == 0 { fail .NotFound("Watchlist Entry not found for this Household User") }
+}
+
+priv fn completion_date(status: Status, current: Entry, patch: std.FieldPatch<str>) -> Option<calendar.Day> needs { std.sys.Clock } fails { web.Failure } {
+    if status == .Completed {
+        return .Some(match patch {
+            .Unchanged => current.completion_date ?? calendar.today()
+            .Set(value) => web.day(value, "completion_date")?
+            .Clear => fail .Validation("Completed entries require a completion_date")
+        })
+    }
+    if patch is .Set(_) { fail .Validation("Only completed entries can have a completion_date") }
+    .None
+}
+
+priv fn edit(owner: str, id: str, request: EditEntry) -> Entry needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let current = entry(owner, id)?
+    let status = web.supplied(request.status, "status")? ?? current.status
+    let date_added = current.date_added
+    if web.supplied(request.date_added, "date_added")? is .Some(text) { date_added = web.day(text, "date_added")? }
+    let completed = completion_date(status, current, request.completion_date)?
+    if completed is .Some(day) && day < date_added { fail .Validation("completion_date cannot precede date_added; correct the dates together") }
+    db.returning<Entry>(sql"UPDATE watchlist_entries SET status = $status, date_added = $date_added, completion_date = $completed
+        WHERE id = $id AND owner_id = $owner AND status = ${current.status} AND date_added = ${current.date_added} AND completion_date IS ${current.completion_date}
+        RETURNING id, owner_id, kind, title, status, date_added, completion_date, tmdb_id, overview, poster_path, release_date")?
+        ?? fail .Conflict("Entry changed during this correction; refresh before retrying")
+}
+
+priv fn enrich(catalog: Option<tmdb.Catalog>, owner: str, id: str, tmdb_id: i64) -> Entry needs { http.Client, sql.Db } fails { web.Failure } {
+    let current = entry(owner, id)?
+    let metadata = configured(catalog)?.details(current.kind, tmdb_id)?
+    db.write({ tx => provide { sql.InTx(tx) } { identify(current, metadata)? } })?
+}
+
+priv fn identify(current: Entry, metadata: tmdb.Metadata) -> Entry needs { sql.Db } fails { web.Failure } {
+    let is_switched = current.tmdb_id is .Some(previous) && previous != metadata.tmdb_id
+    if is_switched && db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM watchlist_episodes WHERE entry_id=${current.id})
+        OR EXISTS(SELECT 1 FROM trakt_points WHERE entry_id=${current.id})")? {
+        fail .Conflict("A tracked title cannot be switched to another TMDB identity")
+    }
+    let entry = db.returning<Entry>(sql"UPDATE watchlist_entries SET tmdb_id = ${metadata.tmdb_id}, title = ${metadata.title}, overview = ${metadata.overview},
+        poster_path = ${metadata.poster_path}, release_date = ${metadata.release_date}
+        WHERE id = ${current.id} AND owner_id = ${current.owner_id} AND tmdb_id IS ${current.tmdb_id}
+        RETURNING id, owner_id, kind, title, status, date_added, completion_date, tmdb_id, overview, poster_path, release_date")?
+        ?? fail .Conflict("Entry metadata changed; refresh before retrying")
+    let _ = db.run(sql"DELETE FROM trakt_removed WHERE owner_id=${current.owner_id} AND kind=${current.kind} AND tmdb=${metadata.tmdb_id}")?
+    entry
+}

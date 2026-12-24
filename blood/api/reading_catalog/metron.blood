@@ -1,0 +1,74 @@
+namespace reading_catalog
+
+priv fn search_metron(url: str, token: str, query: str) -> Vec<reading.Record> needs { Wire } fails { integrations.Failure } {
+    let page = integrations.metron(reading.issue_search_url(url, query) ?? fail .Invalid, token)?
+    if !(page.get_view("results") ?? fail .Invalid).is_array() { fail .Invalid }
+    let works: Vec<reading.Record> = []
+    for issue in reading.rows_at(page, "results") {
+        if metron_record(issue) is .Some(work) { works.push(work.clone()) }
+    }
+    works
+}
+
+priv fn detail_metron(url: str, token: str, id: i64, edition: Option<i64>) -> reading.Record needs { Wire } fails { integrations.Failure } {
+    if id <= 0 || edition.is_some() { fail .Invalid }
+    let issue = integrations.metron("$url$id/", token)?
+    if reading.int_at(issue, "id") != .Some(id) { fail .Invalid }
+    metron_record(issue) ?? fail .Invalid
+}
+
+priv fn names_at(value: std.json.Value, path: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for row in reading.rows_at(value, path) {
+        if reading.text_at(row, "name") is .Some(name) { names.push(name.clone()) }
+    }
+    names
+}
+
+priv fn metron_synopsis(issue: std.json.Value) -> Option<str> {
+    let description = filled_at(issue, "desc") ?? return .None
+    for source in reading.rows_at(issue, "attribution") {
+        let name = reading.text_at(source, "source") ?? continue
+        description.push("\nSource: $name")
+        let url = reading.text_at(source, "url") ?? ""
+        if url.starts_with("https://") { description.push(" $url") }
+    }
+    .Some(description)
+}
+
+priv fn metron_record(issue: std.json.Value) -> Option<reading.Record> {
+    let id = positive_at(issue, "id") ?? return .None
+    let identity = reading.identify_issue(issue) ?? return .None
+    let score: Option<f64> = if issue.get_view("average_rating") is .Some(value) { value.as_f64() } else { .None }
+    let work = reading.Record {
+        provider: "metron"
+        external_id: "$id"
+        series: .Some(identity.title.clone())
+        title: identity.title
+        format: "comic"
+        unit: "issue"
+        year: .Some(identity.year)
+        issue: .Some(identity.issue)
+        cover_url: reading.text_at(issue, "image")
+        synopsis: metron_synopsis(issue)
+        publisher: reading.text_at(issue, "publisher/name")
+        release_date: reading.text_at(issue, "store_date")
+        characters: names_at(issue, "characters")
+        arcs: names_at(issue, "arcs")
+        genres: names_at(issue, "series/genres")
+        pages: positive_at(issue, "page_count")
+        score
+        isbn: reading.text_at(issue, "isbn")
+    }
+    for credit in reading.rows_at(issue, "credits") {
+        let creator = reading.text_at(credit, "creator") ?? continue
+        for name in names_at(credit, "role") {
+            let role = std.text.ascii_lower_str(name)
+            if is_one_of(role, ["writer", "story", "script", "plotter", "scripter"]) { add_once(mut work.authors, creator) }
+            if is_one_of(role, ["artist", "illustrator", "penciler", "penciller", "inker", "colorist", "colourist", "cover", "cover artist", "pencils", "inks"]) {
+                add_once(mut work.artists, creator)
+            }
+        }
+    }
+    .Some(work)
+}

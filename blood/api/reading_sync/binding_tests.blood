@@ -1,0 +1,225 @@
+namespace reading_sync
+
+priv const FINISHED_EXPORT: str = "Book Id,Title,Exclusive Shelf,Number of Pages,ISBN13\n91,Alternate title,read,320,9780306406157\n"
+
+priv fn catalog_entry(applied: bool) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"INSERT INTO reading_entries
+        (id,owner_id,title,format,unit,status,progress,total,catalog_source,catalog_work_id,catalog_applied)
+        VALUES ('picked','a','Moonlight','manga','chapter','reading',4,12,'anilist','101',$applied)")?
+}
+
+test "first contact preserves progress on both sides without duplicating the work" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        catalog_entry(true)?
+        turn_to(7)
+        connect("a")?
+        tick()?
+        tick()?
+        assert connections("a")?.int("0/conflicts/0/progress") == 7
+        let found = library("a")?
+        assert found.len("entries") == 1
+        assert found.text("entries/0/id") == "picked"
+        assert found.int("entries/0/progress") == 4
+        assert Tracker.shelf().saves == 0
+    }
+}
+
+test "a selection creates membership once then uses the library entry id" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        catalog_entry(true)?
+        play(.Missing)
+        tick()?
+        assert app.Upstream.received().is_empty()
+        connect("a")?
+        tick()?
+        tick()?
+        assert Tracker.shelf().saves == 1
+        assert Tracker.shelf().progress == 4
+        edit("complete", 12)?
+        tick()?
+        assert Tracker.shelf().saves == 2
+        assert Tracker.shelf().is_complete
+        assert library("a")?.len("entries") == 1
+    }
+}
+
+test "excluded remote status and metadata only matches never trigger creation" {
+    for (applied, scenario) in [(true, Scenario.Excluded), (false, Scenario.Missing)] {
+        provide {
+            Home, sql.sqlite.Open(app.MAIN, trusted: true)
+            reading.Library.Routes(fixture()), Connections.Routes(fixture())
+        } {
+            move_in()?
+            catalog_entry(applied)?
+            play(scenario)
+            connect("a")?
+            tick()?
+            assert Tracker.shelf().saves == 0
+            disconnect("a")?
+            play(.Missing)
+            tick()?
+            assert Tracker.shelf().saves == 0
+            assert library("a")?.int("entries/0/progress") == 4
+            connect("a")?
+            tick()?
+            assert Tracker.shelf().saves == 0
+        }
+    }
+}
+
+test "edition mismatch blocks writes and progress resolution even if page counts match" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        let _ = db.run(sql"INSERT INTO reading_entries
+            (id,owner_id,title,format,unit,status,progress,total,catalog_source,catalog_work_id,catalog_edition_id,catalog_applied)
+            VALUES ('picked','a','North Wind','book','page','reading',4,320,'hardcover','55','551',1)")?
+        connect_books()?
+        hardcover_pull(552, 28)?
+        let found = connections("a")?
+        assert found.flag("1/conflicts/0/edition_mismatch")
+        assert found.text("1/conflicts/0/remote_edition_id") == "552"
+        assert found.text("1/conflicts/0/entry_id") == "picked"
+        resolve_with(1, "remote", 409)?
+        assert library("a")?.int("entries/0/progress") == 4
+    }
+}
+
+test "an unconfirmed membership cannot move to a different account" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        catalog_entry(true)?
+        play(.Excluded)
+        connect("a")?
+        tick()?
+        disconnect("a")?
+        play(.Missing)
+        app.Upstream.mount(app.Mock {
+            path: .Some("/anilist"), times: .Some(2)
+            body: r#"{"data":{"Viewer":{"id":88},"Page":{"pageInfo":{"hasNextPage":false},"mediaList":[]}}}"#
+        })
+        connect("a")?
+        tick()?
+        assert library("a")?.text("entries/0/external_id") == "77:101"
+    }
+}
+
+test "migrated hardcover entries learn the original edition before later changes" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        let _ = db.run(sql"INSERT INTO reading_entries
+            (id,owner_id,title,format,unit,status,progress,total,source,external_id,catalog_source,catalog_work_id)
+            VALUES ('legacy','a','North Wind','book','page','reading',4,320,'hardcover','9:55','hardcover','55')")?
+        let _ = db.run(sql"INSERT INTO reading_sync_points(entry_id,status,progress) VALUES ('legacy','reading',4)")?
+        connect_books()?
+        hardcover_pull(551, 4)?
+        hardcover_pull(552, 28)?
+        assert connections("a")?.flag("1/conflicts/0/edition_mismatch")
+        assert library("a")?.int("entries/0/progress") == 4
+    }
+}
+
+test "exact goodreads isbn binds once and preserves a readers progress on reimport" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        let export = "Book Id,Title,Exclusive Shelf,Number of Pages,ISBN13\n91,Alternate title,currently-reading,320,9780306406157\n"
+        let _ = import(export)?
+        let before = library("a")?
+        edit("reading", 12)?
+        connect_books()?
+        hardcover_pull(551, 28)?
+        assert import(export)?.int("added") == 0
+        let found = library("a")?
+        assert found.len("entries") == 1
+        assert found.text("entries/0/id") == before.text("entries/0/id")
+        assert found.text("entries/0/external_id") == "9:55"
+        assert found.int("entries/0/progress") == 12
+        assert connections("a")?.int("1/conflicts/0/progress") == 28
+    }
+}
+
+test "ambiguous isbns and different selected editions remain local" {
+    for is_ambiguous in [true, false] {
+        provide {
+            Home, sql.sqlite.Open(app.MAIN, trusted: true)
+            reading.Library.Routes(fixture()), Connections.Routes(fixture())
+        } {
+            move_in()?
+            let export = "Book Id,Title,Exclusive Shelf,ISBN13\n91,North Wind,to-read,9780306406157\n"
+            if is_ambiguous { export.push("92,North Wind,to-read,9780306406157\n") }
+            let _ = import(export)?
+            if !is_ambiguous {
+                let _ = db.run(sql"UPDATE reading_entries SET catalog_source='hardcover',catalog_work_id='55',catalog_edition_id='552'")?
+            }
+            connect_books()?
+            hardcover_pull(551, 28)?
+            let found = library("a")?
+            let local: u64 = 0
+            for index in 0..found.len("entries") {
+                if found.at("entries/$index/source").as_str() == .Some("goodreads") { local += 1 }
+            }
+            assert local == (if is_ambiguous { 2 } else { 1 })
+        }
+    }
+}
+
+test "goodreads import after sync joins the clean remote copy" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        connect_books()?
+        hardcover_pull(551, 28)?
+        let _ = import(FINISHED_EXPORT)?
+        hardcover_pull(551, 28)?
+        let found = library("a")?
+        assert found.len("entries") == 1
+        assert found.text("entries/0/status") == "complete"
+        assert connections("a")?.int("1/conflicts/0/progress") == 28
+        assert import(FINISHED_EXPORT)?.int("added") == 0
+    }
+}
+
+test "chapters survive pulls and union when a goodreads import adopts a linked book" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        connect_books()?
+        hardcover_pull(551, 28)?
+        let path = "/entries/${library("a")?.text("entries/0/id")}/chapters"
+        let marked = call(.Put, "a", path, r#"{"revision":0,"chapter":3,"completed":true}"#, 200)?
+        hardcover_pull(551, 42)?
+        assert library("a")?.int("entries/0/progress") == 42
+        assert call(.Get, "a", path, "", 200)?.json("") == marked.json("")
+        let _ = import(FINISHED_EXPORT)?
+        let local_path = "/entries/${library("a")?.text("entries/0/id")}/chapters"
+        let _ = call(.Put, "a", local_path, r#"{"revision":0,"chapter":1,"completed":true}"#, 200)?
+        hardcover_pull(551, 42)?
+        let merged = call(.Get, "a", local_path, "", 200)?
+        assert merged.json("completed") == "[1,3]"
+        assert merged.int("revision") == 2
+        let _ = call(.Get, "a", path, "", 404)?
+    }
+}

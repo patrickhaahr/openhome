@@ -1,0 +1,65 @@
+namespace trakt
+
+priv const UNMATCHED: str = "Trakt could not match this title or accept this update."
+
+priv fn is_active(job: Job) -> bool needs { sql.Db } fails { web.Failure } {
+    db.scalar(sql"SELECT EXISTS(SELECT 1 FROM trakt_connections WHERE generation=${job.generation} AND state<>'disconnected')")?
+}
+
+priv fn rank(push: Push) -> u8 {
+    match push.action {
+        .Movie | .Episode { .. } => 0
+        .Unplan => 1
+        .Plan => 2
+    }
+}
+
+priv fn deliver(job: Job, client: Client, move pushes: Vec<Push>) -> Result<(), Failure> needs { http.Client, integrations.Traffic, sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    pushes.sort_by_key({ push => rank(push) })
+    let is_deferred = db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM trakt_connections WHERE generation=${job.generation} AND plan_retry_at>unixepoch())")?
+    for push in pushes {
+        if !is_active(job)? { break }
+        if push.action == .Plan && is_deferred { return .Err(.Limit) }
+        let present: Result<bool, Failure> = if rank(push) == 0 { try client.has_watched(push.kind, push.tmdb, push.action) } else { .Ok(false) }
+        (integrations.gated(.TraktDelivery, { => send(job, client, push, present)? })?)?
+    }
+    .Ok(())
+}
+
+priv fn send(job: Job, client: Client, push: Push, present: Result<bool, Failure>) -> Result<(), Failure> needs { http.Client, integrations.Traffic, sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    if !is_active(job)? { return .Ok(()) }
+    if push.action == .Unplan { return unplan(job, client, push)? }
+    let snapshot = db.returning<Baseline>(sql"UPDATE trakt_points SET pending=${push.action} WHERE owner_id=${job.owner_id} AND account=${job.account} AND entry_id=${push.id}
+        AND pending IS NULL AND conflict IS NULL AND EXISTS(SELECT 1 FROM watchlist_entries WHERE id=entry_id AND status=${push.status} AND tmdb_id=${push.tmdb})
+        RETURNING remote")? ?? return .Ok(())
+    let sent: Result<(), Failure> = match present {
+        .Ok(true) => .Ok(())
+        .Ok(false) => try client.push(push.kind, push.tmdb, push.action)
+        .Err(failure) => .Err(failure.clone())
+    }
+    match sent {
+        .Ok(_) => {
+            let _ = db.run(sql"UPDATE trakt_points SET remote=${confirmed(snapshot.remote, push.action)},pending=NULL WHERE account=${job.account} AND entry_id=${push.id}")?
+            .Ok(())
+        }
+        .Err(.Uncertain) => .Ok(())
+        .Err(.Invalid) => {
+            let _ = db.run(sql"UPDATE trakt_points SET pending=NULL,conflict=$UNMATCHED,conflict_id=${web.new_id()?} WHERE account=${job.account} AND entry_id=${push.id}")?
+            .Ok(())
+        }
+        .Err(failure) => {
+            let _ = db.run(sql"UPDATE trakt_points SET pending=NULL WHERE account=${job.account} AND entry_id=${push.id}")?
+            .Err(failure.clone())
+        }
+    }
+}
+
+@derive(sql.Row)
+priv struct Baseline { remote: Snapshot }
+
+priv fn unplan(job: Job, client: Client, push: Push) -> Result<(), Failure> needs { http.Client, integrations.Traffic, sql.Db, std.sys.Clock } fails { web.Failure } {
+    if !db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM trakt_removed WHERE owner_id=${job.owner_id} AND account=${job.account} AND kind=${push.kind} AND tmdb=${push.tmdb} AND unplan=1)")? { return .Ok(()) }
+    (try client.push(push.kind, push.tmdb, push.action))?
+    let _ = db.run(sql"UPDATE trakt_removed SET unplan=0 WHERE owner_id=${job.owner_id} AND account=${job.account} AND kind=${push.kind} AND tmdb=${push.tmdb}")?
+    .Ok(())
+}

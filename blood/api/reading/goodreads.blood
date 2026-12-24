@@ -1,0 +1,148 @@
+namespace reading
+
+priv const MAX_EXPORT_BYTES: u64 = 8 * 1024 * 1024
+priv const MAX_BOOKS: u64 = 10_000
+
+@derive(Eq, Show, std.Json)
+pub struct Imports { pub added: i64, pub skipped: i64 }
+
+priv struct Book { record: Record, shelf: str }
+
+priv fn invalid_export() -> web.Failure {
+    .Validation("Use a Goodreads library CSV with Book Id, Title and Exclusive Shelf columns")
+}
+
+priv fn cells(record: csv.OwnedRecord) -> Vec<str> {
+    Vec.from_fn(record.len(), { index => web.trim(std.text.from_utf8_lossy(record.field(index))) })
+}
+
+priv fn cell(header: Vec<str>, row: Vec<str>, name: str) -> str {
+    row.get_cloned((try header.index_of(name)).ok() ?? return "") ?? ""
+}
+
+priv fn parse_count(text: str) -> u64 fails { web.Failure } {
+    let digits = (try std.text.strip_prefix(text, "0x")).ok()
+    let radix: u8 = if digits.is_some() { 16 } else { 10 }
+    std.num.parse_u64_radix(digits ?? text, radix) ?? fail invalid_export()
+}
+
+priv fn parse_isbn(raw: str) -> Option<str> {
+    let start = std.text.skip_bytes(raw, 0, { byte => byte == '=' })
+    let bare = std.text.trim_matches(raw[start..].clone(), "\"")
+    let value = std.text.ascii_upper_str(bare.replace("-", "").replace(" ", ""))
+    let is_long = value.len() == 13 && (value.starts_with("978") || value.starts_with("979"))
+    if value.len() != 10 && !is_long { return .None }
+    let sum = 0u64
+    for index in 0..value.len() {
+        let byte = value.byte(index)
+        let digit: u64 = if byte == 'X' && index == 9 && !is_long { 10 } else if std.text.is_ascii_digit(byte) { (byte - '0').to_u64() } else { return .None }
+        let weight = if !is_long { 10 - index } else if index % 2 == 0 { 1 } else { 3 }
+        sum += weight * digit
+    }
+    if sum % (if is_long { 10 } else { 11 }) == 0 { .Some(value) } else { .None }
+}
+
+priv fn is_year(text: str) -> bool { text.len() == 4 && text != "0000" && std.bytes.of_str(text).all({ byte => std.text.is_ascii_digit(byte) }) }
+
+priv fn parse_book(header: Vec<str>, row: Vec<str>) -> Book fails { web.Failure } {
+    let id = parse_count(cell(header, row, "Book Id"))?
+    let title = cell(header, row, "Title")
+    let page_text = cell(header, row, "Number of Pages")
+    let pages: u64 = if page_text == "" { 0 } else { parse_count(page_text)? }
+    if id == 0 || pages > std.u32.MAX.to_u64() || (try web.text(title, "title", 500)).is_err() { fail invalid_export() }
+    let authors: Vec<str> = []
+    let names = std.text.split(cell(header, row, "Additional Authors"), ",")
+    let _ = try names.insert(0, cell(header, row, "Author"))
+    for name in names {
+        if authors.len() < 50 && (try web.text(name, "author", 500)) is .Ok(author) { authors.push(author.clone()) }
+    }
+    let years = ["Year Published", "Original Publication Year"]
+    let release_date: Option<str> = .None
+    for name in years {
+        let year = cell(header, row, name)
+        if release_date is .None && is_year(year) { release_date = .Some(year) }
+    }
+    let rating = std.num.parse_f64(cell(header, row, "Average Rating")) ?? -1.0
+    Book {
+        shelf: cell(header, row, "Exclusive Shelf")
+        record: Record {
+            provider: "goodreads"
+            external_id: "$id"
+            title
+            format: "book"
+            unit: "page"
+            pages: if pages > 0 { .Some(pages.to_i64()) } else { .None }
+            authors
+            publisher: (try web.text(cell(header, row, "Publisher"), "publisher", 500)).ok()
+            edition: (try web.text(cell(header, row, "Binding"), "binding", 100)).ok()
+            release_date
+            isbn: match parse_isbn(cell(header, row, "ISBN13")) {
+                .Some(isbn) => .Some(isbn.clone())
+                .None => parse_isbn(cell(header, row, "ISBN"))
+            }
+            score: if rating >= 0.0 && rating <= 5.0 { .Some(rating) } else { .None }
+        }
+    }
+}
+
+priv fn parse_export(export: str) -> Vec<Book> fails { web.Failure } {
+    if export.len() > MAX_EXPORT_BYTES { fail .Validation("Upload up to 8 MiB of Goodreads CSV at a time") }
+    let header: Vec<str> = []
+    let books: Vec<Book> = []
+    let record = csv.OwnedRecord.new()
+    let cursor = csv.Cursor.new(csv.bom_len(export), 1)
+    while (cursor.next_record(export, csv.Options.rfc4180(), mut record) ?? fail invalid_export()) is .Some(_) {
+        if record.is_empty() { continue }
+        let row = cells(record)
+        if header.is_empty() {
+            for name in ["Book Id", "Title", "Exclusive Shelf"] {
+                if !row.contains(name) { fail invalid_export() }
+            }
+            header = row
+            continue
+        }
+        if books.len() == MAX_BOOKS { fail .Validation("Import at most 10,000 books at a time") }
+        if row.len() != header.len() { fail invalid_export() }
+        books.push(parse_book(header, row)?)
+    }
+    if header.is_empty() { fail invalid_export() }
+    books
+}
+
+pub fn import_goodreads(owner: str, export: str) -> Imports needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let books = parse_export(export)?
+    db.write({ tx => provide { sql.InTx(tx) } { save_books(owner, books)? } })?
+}
+
+priv fn save_books(owner: str, books: Vec<Book>) -> Imports needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let done = Imports { added: 0, skipped: 0 }
+    for book in books {
+        let shelved: Option<(Status, i64)> = match book.shelf {
+            shelf if shelf == "to-read" => .Some((.Planning, 0))
+            shelf if shelf == "currently-reading" => .Some((.Reading, 0))
+            shelf if shelf == "read" => .Some((.Complete, book.record.pages ?? 0))
+            _ => .None
+        }
+        let is_added = if shelved is .Some((status, progress)) { save_book(owner, book.record, status, progress)? } else { false }
+        if is_added { done.added += 1 } else { done.skipped += 1 }
+    }
+    done
+}
+
+priv fn save_book(owner: str, record: Record, status: Status, progress: i64) -> bool needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let id = web.new_id()?
+    let saved = db.returning<Saved>(sql"INSERT INTO reading_entries
+        (id, owner_id, title, format, unit, status, progress, total, source, external_id, goodreads_id, goodreads_metadata)
+        VALUES ($id, $owner, ${record.title}, 'book', 'page', $status, $progress, ${record.pages}, 'goodreads', ${record.external_id}, ${record.external_id}, ${std.json.encode(record)})
+        ON CONFLICT(owner_id, goodreads_id) DO UPDATE SET
+            goodreads_metadata = json_patch(COALESCE(goodreads_metadata, '{}'), excluded.goodreads_metadata),
+            refresh_at = CASE WHEN catalog_work_id IS NULL
+                AND excluded.goodreads_metadata ->> 'isbn' IS NOT NULL
+                AND excluded.goodreads_metadata ->> 'isbn' IS NOT goodreads_metadata ->> 'isbn'
+                THEN 0 ELSE refresh_at END
+        RETURNING id")? ?? fail .Internal("an imported book was not returned")
+    saved.id == id
+}
+
+@derive(sql.Row)
+priv struct Saved { id: str }

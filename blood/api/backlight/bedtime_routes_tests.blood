@@ -1,0 +1,130 @@
+namespace backlight.routes_tests
+
+test "bedtime enable applies red and automatic clears a durable override" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Hands.At("2026-10-23T21:30:00Z"), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let initial = read()
+            assert initial.text("bedtime/start") == "23:00"
+            assert initial.text("bedtime/end") == "00:00"
+            assert initial.int("bedtime/brightness") == 20
+            let enabled = edited(r#"{"enabled":true}"#)
+            assert enabled.text("control_source") == "automatic"
+            assert enabled.json("intended") == RED
+            let manual = chosen(r#"{"mode":"off"}"#)
+            assert manual.text("control_source") == "manual"
+            assert manual.text("override_expires_at") != ""
+            provide { backlight.Device.Absent } {
+                provide { backlight.Backlight.Live(backlight.restore()?), web.Unrouted, backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+                    assert read().json("override_expires_at") == manual.json("override_expires_at")
+                }
+            }
+            let automatic = app.post("/api/backlight/automatic", "")
+            assert automatic.status == 200
+            assert automatic.text("control_source") == "automatic"
+            assert automatic.json("override_expires_at") == "null"
+            assert automatic.json("intended") == enabled.json("intended")
+        }
+    }
+}
+
+test "routine runs without dashboard expires off at start and restores saved tv sync at end" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Hands.At("2026-10-23T20:59:59Z"), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            assert edited(r#"{"enabled":true}"#).json("intended") == r#"{"mode":"tv-sync"}"#
+            assert chosen(r#"{"mode":"off"}"#).text("override_expires_at") == "2026-10-23T21:00:00Z"
+            let rounds = backlight.Rounds.new()
+            backlight.Hands.set("2026-10-23T21:00:00Z")
+            let red = recovers(mut rounds, "color")
+            assert red.json("intended") == RED
+            assert red.text("control_source") == "automatic"
+            assert red.json("override_expires_at") == "null"
+            let writes = backlight.Bench.look().exchanges.len()
+            run(mut rounds, 1100)
+            assert backlight.Bench.look().exchanges.len() == writes
+            assert chosen(r#"{"mode":"tv-sync","brightness":80}"#).text("override_expires_at") == "2026-10-23T22:00:00Z"
+            backlight.Hands.set("2026-10-23T22:00:00Z")
+            let restored = recovers(mut rounds, "tv-sync")
+            assert restored.text("control_source") == "automatic"
+            assert restored.text("command") == "acknowledged"
+            assert restored.int("bedtime/brightness") == 20
+            assert backlight.Bench.look().last()[2][..3] == [0x33, 4, 45]
+            let _ = chosen(r#"{"mode":"off"}"#)
+            let disabled = edited(r#"{"enabled":false}"#)
+            assert disabled.json("intended") == r#"{"mode":"tv-sync"}"#
+            assert disabled.json("next_transition") == "null"
+            assert disabled.text("control_source") == "automatic"
+            assert disabled.json("bedtime") == app.json(r#"{"enabled":false,"start":"23:00","end":"00:00","brightness":20}"#)
+            assert chosen(r#"{"mode":"off"}"#).json("override_expires_at") == "null"
+            backlight.Hands.set("2026-10-24T22:30:00Z")
+            run(mut rounds, 1100)
+            assert read().json("intended") == r#"{"mode":"off"}"#
+        }
+    }
+}
+
+test "omitted bedtime patch preserves settings and override without device writes" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Device.Absent } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let initial = read()
+            assert edited("{}").json("") == initial.json("")
+            assert app.patch("/api/backlight/bedtime", r#"{"enabled":null}"#).status == 400
+        }
+    }
+}
+
+test "bedtime edits apply now preserve manual expiry and persist while disabled" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Hands.At("2026-10-23T21:30:00Z"), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let enabled = edited(r#"{"enabled":true,"start":"22:00","end":"02:00","brightness":31}"#)
+            assert enabled.int("intended/brightness") == 31
+            assert enabled.text("next_transition") == "2026-10-24T00:00:00Z"
+            assert edited(r#"{"start":"00:30","end":"02:00"}"#).text("intended/mode") == "tv-sync"
+            assert chosen(r#"{"mode":"off"}"#).text("override_expires_at") == "2026-10-23T22:30:00Z"
+            let preserved = edited(r#"{"start":"01:00","brightness":0}"#)
+            assert preserved.json("intended") == r#"{"mode":"off"}"#
+            assert preserved.text("control_source") == "manual"
+            assert preserved.text("override_expires_at") == "2026-10-23T23:00:00Z"
+            let _ = edited(r#"{"enabled":false}"#)
+            let _ = chosen(r#"{"mode":"off"}"#)
+            let disabled = edited(r#"{"start":"22:30","end":"03:15","brightness":100}"#)
+            assert disabled.text("intended/mode") == "off"
+            assert disabled.json("override_expires_at") == "null"
+        }
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let saved = read()
+            assert saved.json("bedtime") == app.json(r#"{"enabled":false,"start":"22:30","end":"03:15","brightness":100}"#)
+            assert saved.text("intended/mode") == "off"
+        }
+    }
+}
+
+test "bedtime patch rejects ambiguous or malformed values atomically" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), backlight.Bench.Fake } {
+        provide { backlight.Backlight.Live(backlight.restore()?), backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            let _ = chosen(r#"{"mode":"off"}"#)
+            let before = read()
+            let writes = backlight.Bench.look().exchanges.len()
+            for body in [
+                r#"{"start":"00:00","brightness":31}"#
+                r#"{"start":"24:00"}"#
+                r#"{"end":"12:60"}"#
+                r#"{"start":"9:00"}"#
+                r#"{"start":"09:00:00"}"#
+                r#"{"end":"tomorrow"}"#
+                r#"{"start":null}"#
+                r#"{"end":null}"#
+                r#"{"brightness":null}"#
+                r#"{"brightness":101}"#
+                r#"{"brightness":-1}"#
+                r#"{"brightness":1.5}"#
+            ] {
+                let status = app.patch("/api/backlight/bedtime", body).status
+                assert "$body ${status == 400 || status == 422}" == "$body true"
+                let after = read()
+                assert after.json("bedtime") == before.json("bedtime")
+                assert after.json("intended") == before.json("intended")
+            }
+            assert backlight.Bench.look().exchanges.len() == writes
+        }
+    }
+}

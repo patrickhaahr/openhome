@@ -1,0 +1,122 @@
+namespace tmdb
+
+priv const BODY_LIMIT: u64 = 1024 * 1024
+priv const PATIENCE_MS: u64 = 3000
+priv const MAX_ID: i64 = 9_007_199_254_740_991
+priv const SEARCH_RESULTS: u64 = 20
+
+pub struct Catalog { priv base_url: str, priv token: str }
+
+@derive(std.Json)
+pub struct Metadata {
+    pub kind: watchlist.Kind
+    pub tmdb_id: i64
+    pub title: str
+    pub overview: Option<str>
+    pub poster_path: Option<str>
+    pub release_date: Option<str>
+}
+
+@derive(std.Json)
+priv struct Title {
+    id: i64
+    title: Option<str>
+    name: Option<str>
+    overview: Option<str>
+    poster_path: Option<str>
+    release_date: Option<str>
+    first_air_date: Option<str>
+}
+
+@derive(std.Json)
+priv struct SearchPage { results: Vec<Title> }
+
+@derive(std.Json)
+priv struct Matches { movie_results: Vec<Title>, tv_results: Vec<Title> }
+
+@derive(std.Json)
+priv struct Broadcast { id: i64, show_id: Option<i64>, season_number: i64, episode_number: i64 }
+
+pub fn unavailable() -> web.Failure { web.coded(503, "tmdb_unavailable", "TMDB is unavailable; you can still add a manual plan") }
+
+pub fn Catalog.new(token: str, base_url: str) -> Option<Catalog> {
+    let catalog = Catalog { base_url: std.text.trim_matches(base_url, "/"), token: web.trim(token) }
+    if (try catalog.request("/")).is_err() { return .None }
+    .Some(catalog)
+}
+
+priv fn Catalog.request(catalog: Catalog, target: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    http.ClientRequest.get("${catalog.base_url}$target")
+        .with_bearer(catalog.token)?
+        .with_timeout(http.ClientTimeout { connect_ms: PATIENCE_MS, headers_ms: PATIENCE_MS, total_ms: PATIENCE_MS, idle_ms: PATIENCE_MS })
+        .with_max_response_bytes(BODY_LIMIT)
+}
+
+priv fn Catalog.fetch<T: std.Json>(catalog: Catalog, target: str) -> Option<T> needs { http.Client } fails { web.Failure } {
+    let request = catalog.request(target) ?? fail unavailable()
+    let response = http.Client.execute(request) ?? fail unavailable()
+    if response.status == 404 { return .None }
+    if response.status < 200 || response.status > 299 { fail unavailable() }
+    .Some(response.json<T>() ?? fail unavailable())
+}
+
+pub fn Catalog.has_episode(catalog: Catalog, series: i64, season: i64, episode: i64) -> bool needs { http.Client } fails { web.Failure } {
+    let found = catalog.fetch<Broadcast>("/tv/$series/season/$season/episode/$episode")? ?? return false
+    if found.id <= 0 || (found.show_id ?? series) != series || found.season_number != season || found.episode_number != episode { fail unavailable() }
+    true
+}
+
+pub fn Catalog.search(catalog: Catalog, kind: watchlist.Kind, query: str) -> Vec<Metadata> needs { http.Client } fails { web.Failure } {
+    let target = "/search/${provider_kind(kind)}?include_adult=false&language=en-US&"
+    std.url.push_query(mut target, "query", query)
+    let page = catalog.fetch<SearchPage>(target)? ?? fail unavailable()
+    let found: Vec<Metadata> = []
+    for title in page.results {
+        if found.len() == SEARCH_RESULTS { break }
+        found.push(title.metadata(kind)?)
+    }
+    found
+}
+
+pub fn Catalog.by_imdb_id(catalog: Catalog, id: str, kind: watchlist.Kind) -> Option<Metadata> needs { http.Client } fails { web.Failure } {
+    let matches = catalog.fetch<Matches>("/find/$id?external_source=imdb_id&language=en-US")? ?? fail unavailable()
+    let titles = match kind { .Movie => matches.movie_results.clone(), .Series => matches.tv_results.clone() }
+    if titles.len() != 1 { return .None }
+    .Some(titles[0].metadata(kind)?)
+}
+
+pub fn Catalog.details(catalog: Catalog, kind: watchlist.Kind, id: i64) -> Metadata needs { http.Client } fails { web.Failure } {
+    if id <= 0 || id > MAX_ID { fail .Validation("tmdb_id must be a positive safe integer") }
+    let title = catalog.fetch<Title>("/${provider_kind(kind)}/$id?language=en-US")? ?? fail unavailable()
+    if title.id != id { fail unavailable() }
+    title.metadata(kind)?
+}
+
+priv fn provider_kind(kind: watchlist.Kind) -> str { match kind { .Movie => "movie", .Series => "tv" } }
+
+priv fn Title.metadata(found: Title, kind: watchlist.Kind) -> Metadata fails { web.Failure } {
+    let (named, dated) = match kind {
+        .Movie => (found.title.clone(), found.release_date.clone())
+        .Series => (found.name.clone(), found.first_air_date.clone())
+    }
+    let title = named ?? fail unavailable()
+    if web.trim(title) == "" || title.char_count() > 500 || web.has_control(title) { fail unavailable() }
+    if found.id <= 0 || found.id > MAX_ID { fail unavailable() }
+    Metadata {
+        kind
+        tmdb_id: found.id
+        title
+        overview: found.overview.clone().filter({ text => text != "" && text.char_count() <= 10_000 })
+        poster_path: found.poster_path.clone().filter({ path => is_poster_path(path) })
+        release_date: dated.filter({ date => date.len() == 10 && (try std.time.parse_date(date)).is_ok() })
+    }
+}
+
+priv fn is_alphanumeric(byte: u8) -> bool {
+    (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+}
+
+priv fn is_poster_path(path: str) -> bool {
+    if path.len() < 2 || path.len() > 200 || path.byte(0) != '/' || !is_alphanumeric(path.byte(1)) { return false }
+    std.bytes.of_str(path)[1..].all({ byte => is_alphanumeric(byte) || byte == '.' || byte == '_' || byte == '-' })
+}

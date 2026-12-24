@@ -1,0 +1,49 @@
+namespace trakt
+
+@derive(std.Json)
+priv struct Ids { tmdb: Option<i64>, trakt: Option<i64> }
+
+@derive(std.Json)
+priv struct Reference { ids: Ids }
+
+@derive(std.Json)
+priv struct Match { r#type: str, movie: Option<Reference>, show: Option<Reference> }
+
+@derive(std.Json)
+priv struct Broadcast { season: Option<i64>, number: Option<i64> }
+
+@derive(std.Json)
+priv struct Play { movie: Option<Reference>, show: Option<Reference>, episode: Option<Broadcast> }
+
+priv fn ids(kind: watchlist.Kind, movie: Option<Reference>, show: Option<Reference>) -> Ids fails { Failure } {
+    match kind {
+        .Movie => (movie.clone() ?? fail .Invalid).ids
+        .Series => (show.clone() ?? fail .Invalid).ids
+    }
+}
+
+priv fn trakt_id(client: Client, kind: watchlist.Kind, tmdb: i64) -> i64 needs { Calling } fails { Failure } {
+    let key = match kind { .Movie => "movie", .Series => "show" }
+    let matches = read<Vec<Match>>(client, "/search/tmdb/$tmdb?type=$key")?
+    if matches.len() != 1 || matches[0].r#type != key { fail .Invalid }
+    let found = ids(kind, matches[0].movie, matches[0].show)?
+    let id = found.trakt ?? fail .Invalid
+    if found.tmdb != .Some(tmdb) || id <= 0 { fail .Invalid }
+    id
+}
+
+pub fn Client.has_watched(client: Client, kind: watchlist.Kind, tmdb: i64, action: Action) -> bool needs { Calling } fails { Failure } {
+    let (wanted, limit): (Option<Episode>, u64) = match (kind, action) {
+        (.Movie, .Movie) => (.None, 1)
+        (.Series, .Episode { season, episode }) if is_syncable(season, episode) => (.Some(Episode { season, episode }), 250)
+        _ => fail .Invalid
+    }
+    let id = trakt_id(client, kind, tmdb)?
+    for play in read_pages<Play>(client, "/sync/history/${collection(kind)}/$id", limit, "")? {
+        if ids(kind, play.movie, play.show)?.tmdb != .Some(tmdb) { fail .Invalid }
+        let episode = wanted ?? return true
+        let watched = play.episode.clone() ?? fail .Invalid
+        if (watched.season ?? fail .Invalid) == episode.season && (watched.number ?? fail .Invalid) == episode.episode { return true }
+    }
+    false
+}

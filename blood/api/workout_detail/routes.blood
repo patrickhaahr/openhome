@@ -1,0 +1,89 @@
+namespace workout_detail
+
+priv const DETAIL_PREFIX: str = "/api/training/noop-workouts/"
+
+@derive(http.Query)
+priv struct LogQuery { from: str, to: str }
+
+@derive(http.Query)
+priv struct DetailQuery { route: str = "false" }
+
+priv fn escaped(char: u32) -> str {
+    match char {
+        0 => "\\0"
+        9 => "\\t"
+        10 => "\\n"
+        13 => "\\r"
+        34 => "\\\""
+        92 => "\\\\"
+        _ if char < 16 => "\\u{${std.text.from_scalar(std.enc.hex_digit_lower(char.to_u64()).to_u32())}}"
+        _ if char < 32 || (char >= 127 && char < 160) => "\\u{${std.enc.hex_str([char.to_u8()])}}"
+        _ => std.text.from_scalar(char)
+    }
+}
+
+priv fn require_listed(value: str, field: str, listing: str) fails { web.Failure } {
+    if value != "" && !web.has_control(value) { return }
+    let shown = ""
+    for char in std.text.chars(value) { shown.push(escaped(char)) }
+    fail .Validation("Invalid $field \"$shown\": must be a NOOP $listing as workouts_on_day lists it")
+}
+
+priv fn detail_segments(req: http.Request) -> Option<Vec<str>> fails { web.Failure } {
+    let path = std.text.from_utf8_slice(req.path()) ?? return .None
+    if req.method() != .Get || !path.starts_with(DETAIL_PREFIX) { return .None }
+    let raw = std.text.split(path[DETAIL_PREFIX.len()..path.len()].clone(), "/")
+    if raw.len() < 2 || raw.len() > 3 || raw[raw.len() - 1] == "" { return .None }
+    let segments: Vec<str> = []
+    for segment in raw {
+        let decoded = ""
+        std.url.decode_segment(segment, mut decoded) ?? fail .Rejected { status: 400, message: "Invalid URL" }
+        segments.push(decoded)
+    }
+    .Some(segments)
+}
+
+priv fn requested(req: http.Request, segments: [str]) -> Request fails { web.Failure } {
+    let query: DetailQuery = web.query(req)?
+    if query.route != "true" && query.route != "false" {
+        fail .Rejected { status: 400, message: "Failed to deserialize query string: route: provided string was not `true` or `false`" }
+    }
+    let source = segments[0].clone()
+    require_listed(source, "source", "device namespace")?
+    let sport: Option<str> = if segments.len() == 3 { .Some(segments[2].clone()) } else { .None }
+    if sport is .Some(name) { require_listed(name, "sport", "Workout sport")? }
+    let start = calendar.Moment.parse(segments[1])
+        ?? fail .Validation("Invalid start '${segments[1]}': must be an RFC 3339 timestamp with an offset, as workouts_on_day lists it")
+    Request { source, start, sport, include_route: query.route == "true" }
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { sql.Db, db.Noop } fails { web.Failure } {
+    if detail_segments(req)? is .Some(segments) {
+        return .Some(http.Response.json(200, noop_workout_detail(requested(req, segments)?)?))
+    }
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/training/noop-workouts") => {
+            let query: LogQuery = web.query(req)?
+            let (from, to) = training.parse_range("NOOP Workout log", query.from, query.to)?
+            .Some(http.Response.json(200, noop_workout_log(from, to)?))
+        }
+        _ => .None
+    }
+}
+
+pub service WorkoutDetail {}
+
+pub layer WorkoutDetail.Routes: http.App needs { http.App, sql.Db, db.Noop, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Get, "/api/training/noop-workouts")])?
+        for pattern in ["/api/training/noop-workouts/{source}/{start}", "/api/training/noop-workouts/{source}/{start}/{sport}"] {
+            b.add(.Get, pattern, b.len().to_u32(), http.RoutePolicy { encoding: .Encoded })?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

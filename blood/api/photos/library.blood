@@ -1,0 +1,98 @@
+namespace photos
+
+priv const CACHE_TTL_NS: u64 = 30_000_000_000
+priv const IMAGES_AT_ONCE: u64 = 4
+
+@derive(std.Json)
+pub struct AlbumSummary {
+    pub id: Id
+    pub name: str
+    pub photo_count: u64
+    pub cover_id: Option<Id>
+    pub first_month: Option<str>
+    pub last_month: Option<str>
+    pub missing: bool
+}
+
+pub struct Photo { pub asset: Id, priv capture: Capture }
+
+priv struct Album { summary: AlbumSummary, photos: Vec<Photo> }
+
+priv struct Held { fetched_at: u64, album: Album }
+
+@derive(Copy, Eq)
+pub enum PhotoSize { Thumbnail, Preview }
+
+pub struct Image { pub content_type: str, pub bytes: Vec<u8> }
+
+pub shareable service Library {
+    fn selected() -> Vec<Id> fails { Failure }
+    fn summary(album: Id) -> AlbumSummary fails { Failure }
+    fn photos(album: Id) -> Vec<Photo> fails { Failure }
+    fn image(album: Id, asset: Id, size: PhotoSize) -> Image fails { Failure }
+}
+
+priv fn is_fresh(albums: Map<Id, Held>, id: Id, now: u64) -> bool {
+    match albums.get_view(id) {
+        .Some(held) => now.saturating_sub(held.fetched_at) < CACHE_TTL_NS
+        .None => false
+    }
+}
+
+priv fn refresh(immich: Option<Immich>, id: Id, albums: std.sync.Shared<std.sync.Mutex<Map<Id, Held>>>, refreshes: std.sync.SingleFlight<Id, bool, Failure>) needs { http.Client, std.sys.Clock } fails { Failure } {
+    let .Some(immich) = immich else { fail .MissingConfiguration }
+    if !immich.albums.contains(id) { fail .NotFound }
+    let refreshed = refreshes.run_cloned(id, { =>
+        let now = std.sys.Clock.now()
+        if !std.sync.Shared.with_mutex(albums, { mut albums => is_fresh(albums, id, now) }) {
+            let album = read_album(immich, id)?
+            let held = Held { fetched_at: std.sys.Clock.now(), album }
+            std.sync.Shared.with_mutex(albums, { mut albums => albums.insert(id, held.clone()) })
+        }
+        .Ok(true)
+    }) ?? fail .ProviderUnavailable
+    let _ = refreshed?
+}
+
+priv fn release(move refreshes: std.sync.SingleFlight<Id, bool, Failure>) { std.sync.SingleFlight.release(move refreshes) }
+
+priv fn held(albums: Map<Id, Held>, id: Id) -> view Album fails { Failure } {
+    match albums.get_view(id) {
+        .Some(held) => held.album
+        .None => fail .ProviderUnavailable
+    }
+}
+
+pub layer Library.Live(immich: Option<Immich>): Library needs { http.Client, std.sys.Clock } {
+    let albums: std.sync.Shared<std.sync.Mutex<Map<Id, Held>>> = std.sync.Shared.new_mutex(Map.new<Id, Held>())
+    let refreshes: std.sync.SingleFlight<Id, bool, Failure> = std.sync.SingleFlight.new<Id, bool, Failure>()
+    let image_turns: std.sync.Semaphore = std.sync.Semaphore.new(IMAGES_AT_ONCE)
+    defer release(move refreshes)
+
+    fn selected() -> Vec<Id> fails { Failure } {
+        match immich {
+            .Some(immich) => immich.albums.clone()
+            .None => fail .MissingConfiguration
+        }
+    }
+
+    fn summary(album: Id) -> AlbumSummary fails { Failure } {
+        refresh(immich, album, albums, refreshes)?
+        std.sync.Shared.with_mutex(albums, { mut albums => held(albums, album)?.summary.clone() })
+    }
+
+    fn photos(album: Id) -> Vec<Photo> fails { Failure } {
+        refresh(immich, album, albums, refreshes)?
+        std.sync.Shared.with_mutex(albums, { mut albums => held(albums, album)?.photos.clone() })
+    }
+
+    fn image(album: Id, asset: Id, size: PhotoSize) -> Image fails { Failure } {
+        let .Some(server) = immich else { fail .MissingConfiguration }
+        if !image_turns.acquire_timeout(1, std.time.seconds(5)) { fail .ProviderUnavailable }
+        defer image_turns.release(1)
+        refresh(immich, album, albums, refreshes)?
+        let is_listed = std.sync.Shared.with_mutex(albums, { mut albums => held(albums, album)?.photos.any({ photo => photo.asset == asset }) })
+        if !is_listed { fail .NotFound }
+        read_image(server, asset, size)?
+    }
+}

@@ -1,0 +1,49 @@
+namespace scale
+
+priv const NOON: u32 = 1_783_684_800
+
+priv fn frame(stamp: u32, words: [u16]) -> [u8; 22] {
+    let data: [u8; 22] = [0; 22]
+    for index in 0u64..4 { data[index] = (stamp >> (24 - index * 8).to_u32()).to_u8() }
+    for index in 0..words.len() {
+        data[4 + index * 2] = (words[index] >> 8).to_u8()
+        data[5 + index * 2] = words[index].to_u8()
+    }
+    data
+}
+
+test "sentinels and impossible percentages decode as missing" {
+    let sample = frame(0x8000_0000 + NOON, [1000, 0, 1001, std.u16.MAX, 0, std.u16.MAX, 0, std.u16.MAX, 0])
+    assert app.json(std.json.encode(decode(sample))) == app.json("""
+        {"measured_at":"2026-07-10T12:00:00Z","impedance_ohm":null,"body_fat_pct":null,
+         "body_water_pct":null,"muscle_pct":null,"bone_mass_kg":null,
+         "bmr_kcal_per_day":null,"amr_kcal_per_day":null,"bmi":null,
+         "body_fat_kg":null,"body_water_kg":null,"muscle_kg":null}
+        """)
+}
+
+test "missing weight keeps percentages without fabricating masses" {
+    for weight in [0u16, std.u16.MAX] {
+        let composition = decode(frame(NOON, [weight, 512, 1000, 570, 410, 56, 1410, 2240, 201]))
+        assert composition.body_fat_pct == .Some(100.0)
+        assert composition.muscle_pct == .Some(41.0)
+        assert composition.body_fat_kg == .None
+        assert composition.body_water_kg == .None
+        assert composition.muscle_kg == .None
+    }
+}
+
+test "derived masses round to the nearest ten grams" {
+    let composition = decode(frame(NOON, [1617, 512, 223, 1000, 1, 56, 1410, 2240, 201]))
+    assert composition.body_fat_kg == .Some(18.03)
+    assert composition.body_water_kg == .Some(80.85)
+    assert composition.muscle_kg == .Some(0.08)
+}
+
+test "compositions keep the exact text the rust api stored" {
+    let composition = decode(frame(NOON, [1000, 512, 220, 570, 410, 56, 1410, 2240, 0]))
+    assert std.json.encode(composition) == std.text.join([
+        r#"{"measured_at":"2026-07-10T12:00:00Z","impedance_ohm":512,"body_fat_pct":22.0,"body_water_pct":57.0,"muscle_pct":41.0,"#
+        r#""bone_mass_kg":2.8,"bmr_kcal_per_day":1410,"amr_kcal_per_day":2240,"bmi":null,"body_fat_kg":11.0,"body_water_kg":28.5,"muscle_kg":20.5}"#
+    ], "")
+}

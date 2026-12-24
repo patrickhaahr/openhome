@@ -1,0 +1,34 @@
+namespace wishlist
+
+priv struct Page { meta: Vec<(str, str)> = [], title: Option<str> = .None }
+
+priv fn attribute(attributes: Vec<(str, str)>, name: str) -> Option<str> {
+    for entry in attributes { if entry.0 == name { return .Some(entry.1.clone()) } }
+    .None
+}
+
+priv fn meta(page: Page, names: [str]) -> Option<str> {
+    for name in names { if attribute(page.meta, name) is .Some(content) { return .Some(content) } }
+    .None
+}
+
+priv fn read_page(source: str, wanted: [str]) -> Page {
+    let page = Page {}
+    for token in html.tokens(source) {
+        match token {
+            .Open { name, attributes } if name == "meta" => page.note(attributes, wanted)
+            .Raw { name, text } if name == "title" && page.title is .None => { page.title = .Some(html.decode(text, false)) }
+            _ => ()
+        }
+    }
+    page
+}
+
+priv fn Page.note(mut page: Page, attributes: Vec<(str, str)>, wanted: [str]) {
+    let property = attribute(attributes, "property")
+    if property.is_none() { property = attribute(attributes, "name") }
+    let .Some(name) = property else { return }
+    let .Some(content) = attribute(attributes, "content") else { return }
+    let key = std.text.ascii_lower_str(name)
+    if wanted.any({ entry => entry == key }) && attribute(page.meta, key) is .None { page.meta.push((key, content)) }
+}

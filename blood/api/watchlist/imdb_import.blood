@@ -1,0 +1,113 @@
+namespace watchlist
+
+priv const EXPORT_LIMIT: u64 = 1024 * 1024
+priv const LOOKUP_SECONDS: i64 = 75
+priv const PARALLEL_LOOKUPS: u64 = 4
+
+pub bundle Importing = { http.Client, integrations.Traffic, sql.Db, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Import { csv: str, apply: bool }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+priv enum RowState { Ready, Duplicate, Unsupported, Unmatched, Added }
+
+@derive(std.Json)
+priv struct Row { title: str, imdb_id: str, kind: str, tmdb_id: Option<i64>, state: RowState }
+
+@derive(std.Json)
+priv struct Plan { row: u64, metadata: tmdb.Metadata }
+
+@derive(std.Json)
+priv struct Selection { rows: Vec<Row>, plans: Vec<Plan> }
+
+@derive(std.Json)
+priv struct Report { rows: Vec<Row>, added: u64 }
+
+@derive(Eq, Hash)
+priv struct Lookup { imdb_id: str, kind: Kind }
+
+priv fn find(catalog: tmdb.Catalog, lookup: Lookup) -> Result<Option<tmdb.Metadata>, web.Failure> needs { http.Client, integrations.Traffic, std.sys.Clock } {
+    integrations.paced(.Tmdb)
+    try catalog.by_imdb_id(lookup.imdb_id, lookup.kind)
+}
+
+priv fn find_all(catalog: tmdb.Catalog, titles: [ExportRow]) -> Map<Lookup, Option<tmdb.Metadata>> needs { http.Client, integrations.Traffic, std.sys.Clock, std.tasks.Tasks } fails { web.Failure } {
+    let distinct: Set<Lookup> = Set.new()
+    for title in titles {
+        if kind_of(title) is .Some(kind) { let _ = distinct.insert(Lookup { imdb_id: title.imdb_id.clone(), kind }) }
+    }
+    let lookups = distinct.items()
+    let answers = with_timeout(std.time.seconds(LOOKUP_SECONDS)) {
+        std.tasks.all_n(lookups.len(), PARALLEL_LOOKUPS, { index => find(catalog, lookups[index]) })
+    } catch { _ => fail tmdb.unavailable() }
+    let found = answers?
+    let matches: Map<Lookup, Option<tmdb.Metadata>> = Map.new()
+    for index in 0..lookups.len() { matches.insert(lookups[index].clone(), found[index].clone()) }
+    matches
+}
+
+priv fn select(owner: str, catalog: tmdb.Catalog, titles: [ExportRow]) -> Selection needs { Importing } fails { web.Failure } {
+    let matches = find_all(catalog, titles)?
+    let known: Set<Identity> = Set.new()
+    for identity in db.all<Identity>(sql"SELECT kind,tmdb_id FROM watchlist_entries WHERE owner_id=$owner AND tmdb_id IS NOT NULL")? { let _ = known.insert(identity) }
+    let selection = Selection { rows: [], plans: [] }
+    for title in titles {
+        let row = Row { title: title.title.clone(), imdb_id: title.imdb_id.clone(), kind: "unsupported", tmdb_id: .None, state: .Unsupported }
+        if kind_of(title) is .Some(kind) {
+            row.kind = match kind { .Movie => "movie", .Series => "series" }
+            row.state = .Unmatched
+            if (matches.lookup(Lookup { imdb_id: title.imdb_id.clone(), kind }) ?? .None) is .Some(metadata) {
+                row.title = metadata.title.clone()
+                row.tmdb_id = .Some(metadata.tmdb_id)
+                row.state = .Duplicate
+                if known.insert(Identity { kind, tmdb_id: metadata.tmdb_id }) {
+                    row.state = .Ready
+                    selection.plans.push(Plan { row: selection.rows.len(), metadata: metadata.clone() })
+                }
+            }
+        }
+        selection.rows.push(row)
+    }
+    selection
+}
+
+priv fn add_match(owner: str, metadata: tmdb.Metadata) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    db.run(sql"INSERT INTO watchlist_entries (id,owner_id,kind,title,date_added,tmdb_id,overview,poster_path,release_date)
+        VALUES (${web.new_id()?},$owner,${metadata.kind},${metadata.title},${calendar.today()},${metadata.tmdb_id},${metadata.overview},${metadata.poster_path},${metadata.release_date})
+        ON CONFLICT(owner_id,kind,tmdb_id) WHERE tmdb_id IS NOT NULL DO NOTHING")? == 1
+}
+
+priv fn apply_preview(owner: str, digest: Vec<u8>) -> Report needs { sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    let stored = db.scalar_opt<str>(sql"SELECT selection FROM imdb_previews WHERE owner_id=$owner AND digest=$digest AND expires_at>unixepoch()")?
+    let selection = std.json.decode<Selection>(stored ?? "") ?? fail .Conflict("Preview this CSV again before importing it")
+    if selection.plans.is_empty() {
+        for row in mut selection.rows { if row.state == .Added { row.state = .Duplicate } }
+        return Report { rows: selection.rows, added: 0 }
+    }
+    let added = 0u64
+    for plan in selection.plans {
+        let is_added = add_match(owner, plan.metadata)?
+        if is_added { added += 1 }
+        selection.rows[plan.row].state = if is_added { .Added } else { .Duplicate }
+    }
+    selection.plans = []
+    let _ = db.run(sql"UPDATE imdb_previews SET selection=${std.json.encode(selection)} WHERE owner_id=$owner")?
+    Report { rows: selection.rows, added }
+}
+
+priv fn import_export(owner: str, catalog: Option<tmdb.Catalog>, request: Import) -> Report needs { Importing } fails { web.Failure } {
+    if request.csv.len() > EXPORT_LIMIT { fail .Validation("IMDb CSV must be at most 1 MiB") }
+    if db.scalar_opt<str>(sql"SELECT id FROM household_users WHERE id=$owner")? is .None { fail .NotFound("Household User not found") }
+    let hash = std.crypto.sha256(request.csv)
+    let digest = Vec.from_fn(32, { index => hash[index] })
+    if request.apply { return db.write({ tx => provide { sql.InTx(tx) } { apply_preview(owner, digest)? } })? }
+    let titles = parse_export(request.csv)?
+    let selection = select(owner, configured(catalog)?, titles)?
+    let _ = db.run(sql"DELETE FROM imdb_previews WHERE expires_at<=unixepoch()")?
+    let _ = db.run(sql"INSERT INTO imdb_previews(owner_id,digest,expires_at,selection) VALUES ($owner,$digest,unixepoch()+900,${std.json.encode(selection)})
+        ON CONFLICT(owner_id) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at,selection=excluded.selection")?
+    Report { rows: selection.rows, added: 0 }
+}

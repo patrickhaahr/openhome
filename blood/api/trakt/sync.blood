@@ -1,0 +1,61 @@
+namespace trakt
+
+priv const POLL_SECONDS: u64 = 2
+
+pub bundle Syncing = { http.Client, integrations.Secrets, integrations.Traffic, sql.Db, std.sys.Clock, std.sys.Random }
+
+pub fn sync(providers: integrations.Providers) -> u64 needs { Syncing, std.Log } {
+    sync_next(providers) catch { _ => std.Log.warn("Trakt sync could not save its state", []) }
+    POLL_SECONDS * 1_000_000_000
+}
+
+priv fn sync_next(providers: integrations.Providers) needs { Syncing } fails { web.Failure } {
+    let job = db.opt<Job>(sql"SELECT owner_id,generation,account FROM trakt_connections
+        WHERE state NOT IN ('disconnected','reauthorize') AND next_at<=unixepoch()
+        AND NOT EXISTS(SELECT 1 FROM trakt_limit WHERE retry_at>unixepoch())
+        ORDER BY next_at,rowid LIMIT 1")? ?? return
+    let outcome = try exchange(job, providers)
+    if std.tasks.scope_cancelled() { return }
+    match outcome {
+        .Ok(settled) => settle(job, providers.interval(), settled)?
+        .Err(failure) => {
+            settle(job, providers.interval(), .Err(.Retry(0)))?
+            fail failure.clone()
+        }
+    }
+}
+
+priv fn exchange(job: Job, providers: integrations.Providers) -> Result<(), Failure> needs { Syncing } fails { web.Failure } {
+    let granted = integrations.gated(.TraktDelivery, { => access(job, providers)? })?
+    let client = Client.new(providers, granted? ?? return .Ok(()))
+    if (try client.account())? != job.account { return .Err(.Auth) }
+    let items = (try client.pull())?
+    deliver(job, client, merge(job, items)?)?
+}
+
+priv fn access(job: Job, providers: integrations.Providers) -> Result<Option<integrations.TraktAccess>, Failure> needs { Syncing } fails { web.Failure } {
+    if !is_active(job)? { return .Ok(.None) }
+    match try integrations.trakt_client(job.owner_id, providers) {
+        .Ok(granted) => .Ok(.Some(granted.clone()))
+        .Err(.Retry(_)) => .Err(.Retry(0))
+        .Err(_) => .Err(.Auth)
+    }
+}
+
+priv fn settle(job: Job, interval: i64, outcome: Result<(), Failure>) needs { sql.Db } fails { web.Failure } {
+    let _ = match outcome {
+        .Ok(_) => db.run(sql"UPDATE trakt_connections SET
+            state=CASE WHEN EXISTS(SELECT 1 FROM trakt_points p WHERE p.owner_id=trakt_connections.owner_id AND p.account=trakt_connections.account
+                AND p.conflict IS NOT NULL AND p.resolution IS NULL) THEN 'conflict' ELSE 'connected' END,
+            attempts=0,next_at=unixepoch()+$interval,last_success=strftime('%Y-%m-%dT%H:%M:%fZ','now'),error=NULL WHERE generation=${job.generation}")?
+        .Err(.Auth) => db.run(sql"UPDATE trakt_connections SET state='reauthorize',error='Reconnect Trakt' WHERE generation=${job.generation}")?
+        .Err(.Limit) => db.run(sql"UPDATE trakt_connections SET state='retrying',error='plan_limit',next_at=unixepoch()+$interval,attempts=0,
+            plan_retry_at=CASE WHEN plan_retry_at>unixepoch() THEN plan_retry_at ELSE unixepoch()+3600 END WHERE generation=${job.generation}")?
+        .Err(failure) => {
+            if failure is .Retry(delay) && delay > 0 { integrations.limit_trakt(delay)? }
+            let reason = if failure == .Invalid { "invalid_snapshot" } else { "unavailable" }
+            db.run(sql"UPDATE trakt_connections SET state='retrying',attempts=attempts+1,next_at=unixepoch()+min(3600,30 << min(attempts,7)),error=$reason
+                WHERE generation=${job.generation}")?
+        }
+    }
+}

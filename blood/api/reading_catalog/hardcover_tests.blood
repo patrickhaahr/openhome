@@ -1,0 +1,61 @@
+namespace reading_catalog
+
+priv const BOOKS: str = r#"{"books":[
+    {"id":22,"title":"Harbour","editions":[]},
+    {"id":55,"title":"The Glass Harbour","rating":"4.28","pages":320,
+     "description":"An island cartographer.", "release_date":"2024-06-11",
+     "image":{"url":"https://assets.hardcover.app/books/55/cover.jpg"},
+     "contributions":[{"author":{"name":"Mira Holt"}}],
+     "taggable_counts":[{"tag":{"tag":"Fantasy"}}],
+     "featured_book_series":{"position":1.5,"series":{"name":"The Tide Atlas"}},
+     "editions":[
+        {"id":551,"pages":320,"isbn_13":"9780000000552","isbn_10":"0000000558"},
+        {"id":552,"pages":352,"isbn_13":"9780000000569","isbn_10":"0000000566",
+         "edition_format":"Paperback","language":{"language":"English"},
+         "publisher":{"name":"Cairn Press"},"release_date":"2025-03-08"}
+     ]}
+]}"#
+
+test "title search keeps search rank and distinct editions with one batched lookup" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        app.Upstream.mount(answers("fixture", r#"{"q":"Harbour"}"#, r#"{"search":{"ids":[55,22]}}"#))
+        app.Upstream.mount(answers("fixture", r#"{"where":{"id":{"_in":[55,22]}}}"#, BOOKS))
+        let results = search_hardcover(LINK, "fixture", "Harbour")?
+        assert results.len() == 3
+        assert results[0].external_id == "55"
+        assert results[0].edition_id == .Some("551")
+        assert results[1].edition_id == .Some("552")
+        assert results[1].edition == .Some("Paperback · English")
+        assert results[1].isbn == .Some("9780000000569")
+        assert results[2].external_id == "22"
+        assert results[2].edition_id is .None
+    }
+}
+
+test "isbn matches only the exact edition without title search" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        let filter = r#"{"_or":[{"isbn_10":{"_eq":"0000000566"}},{"isbn_13":{"_eq":"0000000566"}}]}"#
+        app.Upstream.mount(answers("fixture", "{\"where\":{\"editions\":$filter},\"edition\":$filter}", BOOKS))
+        let results = search_hardcover(LINK, "fixture", "0-000-00056-6")?
+        assert results.len() == 1
+        assert results[0].edition_id == .Some("552")
+    }
+}
+
+test "detail binds edition to book and preserves edition page count" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        for edition in [552i64, 553] {
+            app.Upstream.mount(answers("fixture", "{\"where\":{\"id\":{\"_eq\":55}},\"edition\":{\"id\":{\"_eq\":$edition}}}", BOOKS))
+        }
+        let selected = detail_hardcover(LINK, "fixture", 55, .Some(552))?
+        assert selected.pages == .Some(352)
+        assert selected.release_date == .Some("2025-03-08")
+        assert selected.publisher == .Some("Cairn Press")
+        assert selected.score == .Some(4.28)
+        assert selected.authors == ["Mira Holt"]
+        assert selected.genres == ["Fantasy"]
+        assert selected.series == .Some("The Tide Atlas")
+        assert selected.series_order == .Some("1.5")
+        assert (try detail_hardcover(LINK, "fixture", 55, .Some(553))) is .Err(integrations.Failure.Invalid)
+    }
+}

@@ -1,0 +1,41 @@
+namespace reading_catalog
+
+priv const ISSUES: str = "http://upstream.test/issue/"
+
+test "search then load issue credits and attribution" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        let issue = r#""id":8,"series":{"name":"Orbit","year_began":2010},"number":"1A","image":"https://static.metron.cloud/media/issue/8.jpg""#
+        app.Upstream.mount(app.Mock {
+            method: .Some(.Get), path: .Some("/issue/"), query: [("series_name", "Orbit"), ("number", "1A")]
+            body: "{\"results\":[{\"id\":0},{$issue}]}", times: .Some(1)
+        })
+        let results = search_metron(ISSUES, "token", "Orbit #1A")?
+        assert results.len() == 1
+        assert results[0].external_id == "8"
+        assert results[0].issue == .Some("1A")
+        assert results[0].synopsis is .None
+        let more = r#""desc":"An adventure","attribution":[{"source":"Publisher","url":"https://example.org/8"}],"credits":[
+            {"creator":"Sam","role":[{"name":"Writer"},{"name":"Penciller"},{"name":"Inker"}]},
+            {"creator":"Alex","role":[{"name":"Editor"}]}
+        ],"characters":[{"name":"Morgan"}],"arcs":[{"name":"Liftoff"}],"publisher":{"name":"Star Press"},"store_date":"2010-03-01""#
+        app.Upstream.mount(app.Mock { path: .Some("/issue/8/"), headers: [("Authorization", "Bearer token")], body: "{$issue,$more}", times: .Some(1) })
+        let result = detail_metron(ISSUES, "token", 8, .None)?
+        assert result.authors == ["Sam"]
+        assert result.artists == ["Sam"]
+        assert result.characters == ["Morgan"]
+        assert result.arcs == ["Liftoff"]
+        assert result.publisher == .Some("Star Press")
+        assert result.release_date == .Some("2010-03-01")
+        assert result.cover_url == results[0].cover_url
+        assert result.synopsis.clone().get()?.contains("Publisher https://example.org/8")
+    }
+}
+
+test "rejects mismatched issue and honors retry after" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        app.Upstream.mount(app.Mock { path: .Some("/issue/8/"), body: r#"{"id":9,"series":{"name":"Orbit","year_began":2010},"number":"1A"}"#, times: .Some(1) })
+        app.Upstream.mount(app.Mock { path: .Some("/issue/9/"), status: 429, reply_headers: [("Retry-After", "300")], times: .Some(1) })
+        assert (try detail_metron(ISSUES, "token", 8, .None)) is .Err(integrations.Failure.Invalid)
+        assert (try detail_metron(ISSUES, "token", 9, .None)) is .Err(integrations.Failure.Retry(300))
+    }
+}

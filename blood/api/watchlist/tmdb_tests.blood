@@ -1,0 +1,117 @@
+namespace watchlist.routes_tests
+
+priv fn metadata(kind: str, poster_path: str = "/synthetic.jpg") -> str {
+    let named = if kind == "movie" { r#""title":"A Quiet Orbit","release_date":"2020-02-29""# } else { r#""name":"The Lighthouse Journey","first_air_date":"2021-01-01""# }
+    """
+    {"id":42,"overview":"An entirely fictional journey among the stars.","poster_path":"$poster_path",$named}
+    """
+}
+
+test "selected movie and series ids are distinct and retries work without the provider" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(catalog()), web.RequireKey(app.KEY) } {
+        let owner = app.owner("Member A")
+        for (kind, provider_kind, title) in [("movie", "movie", "A Quiet Orbit"), ("series", "tv", "The Lighthouse Journey")] {
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Get), path: .Some("/3/search/$provider_kind")
+                query: [("query", "Orbit & stars"), ("include_adult", "false")], headers: [("Authorization", "Bearer $TOKEN")]
+                body: "{\"results\":[${metadata(kind)}]}"
+            })
+            let results = app.get("/api/watchlist/search?kind=$kind&query=Orbit%20%26%20stars")
+            assert results.status == 200
+            assert results.text("0/kind") == kind
+            assert results.int("0/tmdb_id") == 42
+            assert results.text("0/poster_path") == "/synthetic.jpg"
+            assert results.text("0/overview") == "An entirely fictional journey among the stars."
+            let details = app.Mock { method: .Some(.Get), path: .Some("/3/$provider_kind/42"), body: metadata(kind), limit: 1 }
+            app.Upstream.mount(details)
+            let plan = Plan { owner: owner.clone(), kind: kind.clone(), title: "Client supplied title", request_id: kind.clone() }
+            let added = app.post(ENTRIES, selected_json(plan, 42))
+            assert added.status == 201
+            assert added.text("entry/title") == title
+            assert added.text("entry/status") == "planned"
+            assert added.int("entry/tmdb_id") == 42
+            let before = app.Upstream.received().len()
+            let replay = app.post(ENTRIES, selected_json(plan, 42))
+            assert replay.status == 200
+            assert replay.json("entry") == added.json("entry")
+            assert replay.flag("replayed")
+            assert app.post(ENTRIES, selected_json(plan, 43)).status == 409
+            assert app.Upstream.received().len() == before
+            app.Upstream.mount(details)
+            assert app.post(ENTRIES, selected_json(Plan { request_id: "other-$kind", ..plan }, 42)).status == 409
+        }
+        let entries = app.get(ENTRIES)
+        assert entries.status == 200
+        assert entries.len("") == 2
+        assert entries.int("0/tmdb_id") == entries.int("1/tmdb_id")
+        assert entries.text("0/kind") != entries.text("1/kind")
+    }
+}
+
+test "enrichment is owner targeted and preserves completed status and corrected dates" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(catalog()), web.RequireKey(app.KEY) } {
+        let owner = app.owner("Member A")
+        let entry = app.post(ENTRIES, plan_json(Plan { owner: owner.clone(), kind: "series", title: "Manual plan", request_id: "manual" })).text("entry/id")
+        let path = entry_path(owner, entry)
+        let before = app.patch(path, r#"{"status":"completed","date_added":"2024-02-28","completion_date":"2024-02-29"}"#)
+        assert before.status == 200
+        app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/3/tv/42"), body: metadata("series"), limit: 1 })
+        assert app.post("${entry_path("missing", entry)}/metadata", r#"{"tmdb_id":42}"#).status == 404
+        assert app.Upstream.received().is_empty()
+        let enriched = app.post("$path/metadata", r#"{"tmdb_id":42}"#)
+        assert enriched.status == 200
+        for field in ["id", "owner_id", "kind", "status", "date_added", "completion_date"] {
+            assert "$field ${enriched.json(field)}" == "$field ${before.json(field)}"
+        }
+        assert enriched.text("title") == "The Lighthouse Journey"
+        assert enriched.text("release_date") == "2021-01-01"
+        assert app.get(path).json("") == enriched.json("")
+        assert app.post("$path/metadata", r#"{"tmdb_id":42}"#).status == 503
+        assert app.get(path).json("") == enriched.json("")
+    }
+}
+
+test "provider failures are sanitized and do not consume addition intentions" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(catalog()), web.RequireKey(app.KEY) } {
+        let owner = app.owner("Member A")
+        for (index, response) in [
+            (0u64, app.Mock { status: 401, body: TOKEN })
+            (1, app.Mock { status: 429 })
+            (2, app.Mock { status: 500 })
+            (3, app.Mock { body: "invalid JSON" })
+            (4, app.Mock { status: 302, reply_headers: [("location", "${app.UPSTREAM}/leak")] })
+            (5, app.Mock { body: r#"{"id":43,"title":"Wrong identity"}"# })
+        ] {
+            app.Upstream.mount(app.Mock { method: .Some(.Get), limit: 1, ..response.clone() })
+            let received = app.Upstream.received().len()
+            let plan = Plan { owner: owner.clone(), kind: "movie", title: "Manual fallback", request_id: "fallback-$index" }
+            let failed = app.post(ENTRIES, selected_json(plan, 42))
+            assert failed.status == 503
+            assert failed.text("code") == "tmdb_unavailable"
+            assert !failed.json("").contains(TOKEN)
+            assert app.Upstream.received().len() == received + 1
+            let added = app.post(ENTRIES, plan_json(plan))
+            assert added.status == 201
+            assert added.json("entry/tmdb_id") == "null"
+            assert added.text("entry/title") == "Manual fallback"
+        }
+    }
+}
+
+test "search requires authentication valid input and safe image paths" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(catalog()), web.RequireKey(app.KEY) } {
+        assert app.send(http.TestReq.get("/api/watchlist/search?kind=movie&query=Orbit")).status == 401
+        assert app.send(http.TestReq.new(.Post, "/api/household-users/missing/watchlist/entries/missing/metadata").body_json(r#"{"tmdb_id":42}"#)).status == 401
+        for query in ["kind=person&query=Orbit", "kind=movie&query=%20", "kind=movie&query=%0A"] {
+            assert is_rejected(app.get("/api/watchlist/search?$query").status)
+        }
+        assert app.Upstream.received().is_empty()
+        for unsafe_path in ["/", "/..", "//private.invalid/poster.jpg", "/../secret", "/image.jpg?token=secret", "https://private.invalid/image"] {
+            app.Upstream.mount(app.Mock { method: .Some(.Get), body: "{\"results\":[${metadata("movie", unsafe_path)}]}", limit: 1 })
+            let results = app.get("/api/watchlist/search?kind=movie&query=Orbit")
+            assert results.status == 200
+            assert results.len("") == 1
+            assert results.json("0/poster_path") == "null"
+        }
+    }
+}

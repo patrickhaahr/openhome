@@ -1,0 +1,35 @@
+namespace reading_catalog
+
+priv const FIXTURE: str = "http://127.0.0.1:1234"
+priv const LINK: str = "http://upstream.test/graphql"
+
+priv fn fixture() -> integrations.Providers { integrations.Providers.fixture(FIXTURE) }
+
+priv fn files() -> integrations.SecretFiles {
+    integrations.SecretFiles { members: .Some("/members.json"), keys: .Some("/keys.json"), applications: .None }
+}
+
+priv fn provision(owner: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let members: Map<str, str> = Map.new()
+    members.insert(owner.clone(), std.enc.hex_str(std.crypto.sha256("fixture-$owner")))
+    std.sys.write_text("/members.json", std.json.encode(members))?
+    let keys: Vec<str> = [std.enc.base64_str(Vec.filled(32, 1u8), .Standard)]
+    std.sys.write_text("/keys.json", std.json.encode(keys))?
+}
+
+priv fn add_members() needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"INSERT INTO household_users (id,name) VALUES ('a','Alex'),('b','Robin')")?
+}
+
+priv fn only_entry(owner: str) -> reading.Entry needs { sql.Db } fails { web.Failure, NotFound } {
+    let entries = reading.library(owner)?.entries
+    assert entries.len() == 1
+    entries.get(0)?
+}
+
+priv fn answers(token: str, variables: str, data: str) -> app.Mock {
+    app.Mock {
+        method: .Some(.Post), path: .Some("/graphql"), headers: [("authorization", "Bearer $token")]
+        json_part: .Some("{\"variables\":$variables}"), body: "{\"data\":$data}", times: .Some(1)
+    }
+}

@@ -1,0 +1,62 @@
+namespace route_loop
+
+priv const WALKING_STEP_CM: f64 = 75.0
+priv const UNSUPPORTED_ACTIVITY: str = "Unsupported activity; choose walking or running"
+priv const INVALID_STEP_LENGTH: str = "Step length must be a whole number of centimetres between 40 and 150"
+priv const INVALID_DISTANCE: str = "Target distance must be between 1 km and 25 km, in whole metres"
+priv const INVALID_STEPS: str = "Step target must be a whole number of steps covering between 1 km and 25 km"
+
+priv fn walking_steps(steps: f64, step_length_cm: f64) -> Result<LoopRequest, web.Failure> {
+    try loop_request(RequestBody { activity: "walking", target: .Steps { steps }, step_length_cm })
+}
+
+priv fn distance(activity: str, meters: f64, step_length_cm: f64) -> Result<LoopRequest, web.Failure> {
+    try loop_request(RequestBody { activity: activity.clone(), target: .Distance { meters }, step_length_cm })
+}
+
+test "parses activities and whole metre distances within range" {
+    assert distance("running", 10_000.0, 100.0) == .Ok(LoopRequest { activity: .Running, target: .Distance { meters: 10_000 }, step_length_cm: 100 })
+    assert distance("cycling", 5000.0, 75.0) == .Err(.Validation(UNSUPPORTED_ACTIVITY))
+    for meters in [999.0f64, 25_001.0, 5000.5, std.f64.NAN, std.f64.INFINITY, -5000.0] {
+        assert distance("walking", meters, 75.0) == .Err(.Validation(INVALID_DISTANCE))
+    }
+}
+
+test "converts ten thousand steps of the requested step length to meters" {
+    assert walking_steps(10_000.0, WALKING_STEP_CM) == .Ok(LoopRequest { activity: .Walking, target: .Steps { steps: 10_000, meters: 7500 }, step_length_cm: 75 })
+}
+
+test "rounds converted step distances to whole meters" {
+    assert walking_steps(3332.0, 77.0) == .Ok(LoopRequest { activity: .Walking, target: .Steps { steps: 3332, meters: 2566 }, step_length_cm: 77 })
+}
+
+test "rejects steps that convert outside the target distance" {
+    for steps in [1000.0f64, 40_000.0] { assert walking_steps(steps, WALKING_STEP_CM) == .Err(.Validation(INVALID_STEPS)) }
+}
+
+test "rejects fractional empty and non finite step counts" {
+    for steps in [10_000.5f64, 0.0, std.f64.NAN] { assert walking_steps(steps, WALKING_STEP_CM) == .Err(.Validation(INVALID_STEPS)) }
+}
+
+test "rejects step lengths outside the range and fractional ones" {
+    for length in [39.0f64, 151.0, 75.5, std.f64.NAN] { assert walking_steps(10_000.0, length) == .Err(.Validation(INVALID_STEP_LENGTH)) }
+}
+
+test "derives the directions endpoint from a plain instance url" {
+    for base in ["http://openrouteservice:8082/ors", "http://openrouteservice:8082/ors/"] {
+        assert Endpoint.parse(.Some(base.clone()))?.get()?.url == "http://openrouteservice:8082/ors/v2/directions/foot-walking/geojson"
+    }
+    assert Endpoint.parse(.Some("  "))?.is_none()
+    assert Endpoint.parse(.None)?.is_none()
+    for base in [
+        "synthetic-secret"
+        "ftp://synthetic-secret/ors"
+        "http://user:synthetic-secret@host/ors"
+        "http://host/ors?key=synthetic-secret"
+        "http://host/ors#synthetic-secret"
+    ] {
+        let refused = (try Endpoint.parse(.Some(base.clone()))).err()
+        assert refused.is_some()
+        assert !"$refused".contains("synthetic-secret")
+    }
+}

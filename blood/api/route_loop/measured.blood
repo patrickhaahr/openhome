@@ -1,0 +1,116 @@
+namespace route_loop
+
+priv const EARTH_RADIUS_METERS: f64 = 6_371_008.8
+priv const TOLERANCE_PERCENT: f64 = 10.0
+priv const UNSUITABLE_PERCENT: f64 = 50.0
+priv const MAX_START_OFFSET_METERS: f64 = 400.0
+priv const MAX_CLOSURE_METERS: f64 = 50.0
+priv const SHARED_WAY_METERS: f64 = 60.0
+priv const MAX_SHARED_SHARE: f64 = 0.7
+priv const SAMPLE_SPACING_METERS: f64 = 100.0
+
+@derive(Copy, Eq, Show)
+pub struct Point { pub longitude: f64, pub latitude: f64 }
+
+impl std.Json for Point {
+    fn to_json(point: Point, mut out: [u8], mut at: u64) {
+        let position: Vec<f64> = [point.longitude, point.latitude]
+        std.Json.to_json(position, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Point fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Point fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let position: Vec<f64> = std.Json.from_json_at(bytes, mut at, depth)?
+        if position.len() < 2 { fail std.json.Bad { at: start, field: .None, expected: "a longitude and a latitude", found: .OpenList } }
+        Point { longitude: position[0], latitude: position[1] }
+    }
+
+    fn absent() -> Point fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a longitude and a latitude", found: .Missing }
+    }
+}
+
+priv struct MeasuredLoop { distance: f64, deviation_percent: f64, coordinates: Vec<Point> }
+
+@derive(Copy)
+priv struct Flat { x: f64, y: f64 }
+
+priv fn radians(degrees: f64) -> f64 { degrees * (std.f64.PI / 180.0) }
+
+priv fn haversine(from: Point, to: Point) -> f64 {
+    let half_latitude = std.f64.sin((radians(to.latitude) - radians(from.latitude)) / 2.0)
+    let half_longitude = std.f64.sin((radians(to.longitude) - radians(from.longitude)) / 2.0)
+    let half_chord = half_latitude * half_latitude
+        + std.f64.cos(radians(from.latitude)) * std.f64.cos(radians(to.latitude)) * (half_longitude * half_longitude)
+    2.0 * EARTH_RADIUS_METERS * std.f64.asin(std.f64.sqrt(half_chord))
+}
+
+priv fn length_of(coordinates: [Point]) -> f64 {
+    let length = 0.0f64
+    for index in 1..coordinates.len() { length += haversine(coordinates[index - 1], coordinates[index]) }
+    length
+}
+
+priv fn rounded_percent(percent: f64) -> f64 { std.f64.round(percent * 10.0) / 10.0 }
+
+priv fn is_match(measured: MeasuredLoop) -> bool { std.f64.abs(rounded_percent(measured.deviation_percent)) <= TOLERANCE_PERCENT }
+
+priv fn suitable(origin: Point, target: f64, trip: Trip) -> Option<MeasuredLoop> {
+    let start = trip.coordinates[0]
+    let end = trip.coordinates[trip.coordinates.len() - 1]
+    let deviation_percent = (trip.distance - target) / target * 100.0
+    let is_suitable = haversine(origin, start) <= MAX_START_OFFSET_METERS
+        && haversine(start, end) <= MAX_CLOSURE_METERS
+        && std.f64.abs(deviation_percent) <= UNSUITABLE_PERCENT
+    if !is_suitable { return .None }
+    .Some(MeasuredLoop { distance: trip.distance, deviation_percent, coordinates: trip.coordinates.clone() })
+}
+
+priv fn flattened(coordinates: Vec<Point>, reference: f64) -> Vec<Flat> {
+    coordinates.map({ point => Flat { x: radians(point.longitude) * reference * EARTH_RADIUS_METERS, y: radians(point.latitude) * EARTH_RADIUS_METERS } })
+}
+
+priv fn between(from: Flat, to: Flat, share: f64) -> Flat { Flat { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share } }
+
+priv fn span(from: Flat, to: Flat) -> f64 { std.f64.hypot(to.x - from.x, to.y - from.y) }
+
+priv fn evenly_spaced(line: [Flat]) -> Vec<Flat> {
+    let samples: Vec<Flat> = [line[0]]
+    let carried = 0.0f64
+    for index in 1..line.len() {
+        let length = span(line[index - 1], line[index])
+        let along = SAMPLE_SPACING_METERS - carried
+        while along <= length {
+            samples.push(between(line[index - 1], line[index], along / length))
+            along += SAMPLE_SPACING_METERS
+        }
+        carried = length - (along - SAMPLE_SPACING_METERS)
+    }
+    samples
+}
+
+priv fn distance_to_segment(point: Flat, from: Flat, to: Flat) -> f64 {
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    let length_squared = std.f64.fma(dx, dx, dy * dy)
+    let share = if length_squared == 0.0 { 0.0 } else { std.f64.clamp(((point.x - from.x) * dx + (point.y - from.y) * dy) / length_squared, 0.0, 1.0) }
+    span(point, between(from, to, share))
+}
+
+priv fn follows(point: Flat, line: [Flat]) -> bool {
+    for index in 1..line.len() {
+        if distance_to_segment(point, line[index - 1], line[index]) <= SHARED_WAY_METERS { return true }
+    }
+    false
+}
+
+priv fn is_distinct(candidate: MeasuredLoop, kept: MeasuredLoop) -> bool {
+    let reference = std.f64.cos(radians(candidate.coordinates[0].latitude))
+    let samples = evenly_spaced(flattened(candidate.coordinates, reference))
+    let ways = flattened(kept.coordinates, reference)
+    let shared = 0u64
+    for sample in samples { if follows(sample, ways) { shared += 1 } }
+    shared.to_f64() <= samples.len().to_f64() * MAX_SHARED_SHARE
+}

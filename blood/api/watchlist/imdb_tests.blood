@@ -1,0 +1,101 @@
+namespace watchlist
+
+priv const EXPORT: str = "\u{feff}Position,Const,Title,Title Type,Description\r\n1,tt1234567,\"Orbit, Home\",Movie,Private note\r\n2,tt1234567,Duplicate,Movie,\r\n3,tt7654321,Atlas,TV Series,\r\n4,tt0000001,Pilot,TV Episode,\r\n5,tt0000002,Ambiguous,TV Mini Series,\r\n"
+
+priv bundle ImportMachine = { app.Machine, std.tasks.PoolTasks, integrations.Traffic.Live }
+
+priv fn fixture() -> Option<tmdb.Catalog> { tmdb.Catalog.new("fixture", app.UPSTREAM) }
+
+priv fn add_members() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("INSERT INTO household_users (id,name) VALUES ('a','Alex'),('b','Robin')")?
+}
+
+priv fn preview(owner: str, csv: str) -> Report needs { Importing } fails { web.Failure } {
+    import_export(owner, fixture(), Import { csv: csv.clone(), apply: false })?
+}
+
+priv fn applied(owner: str, csv: str) -> Report needs { Importing } fails { web.Failure } {
+    import_export(owner, .None, Import { csv: csv.clone(), apply: true })?
+}
+
+@derive(Eq, Show, sql.Row)
+priv struct Stored { title: str, status: str, poster_path: Option<str> }
+
+test "preview matches exact ids and apply skips concurrent and repeated additions" {
+    provide { ImportMachine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        add_members()?
+        for (id, body) in [
+            ("tt1234567", r#"{"movie_results":[{"id":7,"title":"Orbit","poster_path":"//bad"}],"tv_results":[]}"#)
+            ("tt7654321", r#"{"movie_results":[],"tv_results":[{"id":7,"name":"Atlas"}]}"#)
+            ("tt0000002", r#"{"movie_results":[],"tv_results":[{"id":1,"name":"A"},{"id":2,"name":"B"}]}"#)
+        ] {
+            app.Upstream.mount(app.Mock {
+                path: .Some("/find/$id"), query: [("external_source", "imdb_id")], headers: [("Authorization", "Bearer fixture")]
+                body: body.clone(), times: .Some(1)
+            })
+        }
+        let report = preview("a", EXPORT)?
+        assert report.added == 0
+        assert report.rows[0].title == "Orbit"
+        assert report.rows[0].tmdb_id == .Some(7)
+        assert report.rows[0].state == .Ready
+        assert report.rows[1].state == .Duplicate
+        assert report.rows[2].state == .Ready
+        assert report.rows[3].state == .Unsupported
+        assert report.rows[4].state == .Unmatched
+        assert sql"SELECT count(*) FROM watchlist_entries".scalar<i64>()? == 0
+        assert !sql"SELECT selection FROM imdb_previews".scalar<str>()?.contains("Private note")
+        assert (try applied("b", EXPORT)) is .Err(web.Failure.Conflict(_))
+        assert (try applied("a", "changed")) is .Err(web.Failure.Conflict(_))
+        sql.exec_script("INSERT INTO watchlist_entries(id,owner_id,kind,title,tmdb_id,date_added,status)
+            VALUES ('1','a','series','Custom name',7,'2025-01-01','watching'),('2','b','movie','Other',7,'2025-01-01','planned')")?
+        let imported = applied("a", EXPORT)?
+        assert imported.added == 1
+        assert imported.rows[0].state == .Added
+        assert imported.rows[2].state == .Duplicate
+        assert applied("a", EXPORT)?.added == 0
+        let entries = db.all<Stored>(sql"SELECT title,status,poster_path FROM watchlist_entries WHERE owner_id='a' ORDER BY title")?
+        assert entries == [
+            Stored { title: "Custom name", status: "watching", poster_path: .None }
+            Stored { title: "Orbit", status: "planned", poster_path: .None }
+        ]
+        sql.exec_script("DELETE FROM watchlist_entries WHERE owner_id='a' AND kind='movie'")?
+        let replay = applied("a", EXPORT)?
+        assert replay.added == 0
+        assert replay.rows[0].state == .Duplicate
+        sql.exec_script("UPDATE imdb_previews SET expires_at=0")?
+        assert (try applied("a", EXPORT)) is .Err(web.Failure.Conflict(_))
+    }
+}
+
+test "provider failure does not authorize an import" {
+    provide { ImportMachine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        add_members()?
+        let export = "Const,Title,Title Type\ntt1234567,Orbit,Movie"
+        app.Upstream.mount(app.Mock { path: .Some("/find/tt1234567"), status: 429, body: "private", times: .Some(1) })
+        assert (try preview("a", export)).err() == .Some(tmdb.unavailable())
+        assert (try applied("a", export)) is .Err(web.Failure.Conflict(_))
+    }
+}
+
+test "rejects bad identifiers headers and excess rows" {
+    for input in ["Const,Title,Title Type\n../bad,Orbit,Movie", "Name\nOrbit", "Const,Title,Title Type"] {
+        assert (try parse_export(input)) is .Err(_)
+    }
+    assert (try parse_export("Const,Title,Title Type\n${std.text.repeat("tt1234567,Orbit,Movie\n", 501)}")) is .Err(_)
+    assert parse_export("Const,Title,Title Type\n${std.text.repeat("tt1234567,Orbit,Movie\n", 500)}")?.len() == 500
+}
+
+test "previews pace the lookups of an export" {
+    provide { ImportMachine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        add_members()?
+        app.Upstream.mount(app.Mock { body: r#"{"movie_results":[],"tv_results":[]}"# })
+        let export = "Const,Title,Title Type\n"
+        for number in 1000000..1000012 { export.push("tt$number,Film $number,Movie\n") }
+        let report = preview("a", export)?
+        assert report.rows.len() == 12
+        assert report.rows.all({ row => row.state == .Unmatched && row.kind == "movie" })
+        assert app.Upstream.received().len() == 12
+        assert std.sys.Clock.now() >= 11 * 40_000_000
+    }
+}

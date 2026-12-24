@@ -1,0 +1,27 @@
+namespace watchlist
+
+@derive(Copy, Eq, Hash, Show, std.Json, http.ParamValue)
+@std.Json(rename_all: "lowercase")
+pub enum Kind {
+    @http.ParamValue(rename: "movie") Movie
+    @http.ParamValue(rename: "series") Series
+}
+
+impl sql.Param for Kind { fn write_sql(kind: Kind, mut b: sql.QueryBuilder) { b.push_to_val(kind) } }
+impl sql.ToVal for Kind { fn to_val(kind: Kind) -> sql.Val fails { sql.Error } { db.word(kind) } }
+impl sql.FromVal for Kind { fn from_val(value: sql.Val) -> Kind fails { sql.Error } { db.from_word<Kind>(value)? } }
+
+@derive(Copy, Eq, Show, std.Json, http.ParamValue)
+@std.Json(rename_all: "lowercase")
+pub enum Status {
+    @http.ParamValue(rename: "planned") Planned
+    @http.ParamValue(rename: "watching") Watching
+    @http.ParamValue(rename: "completed") Completed
+}
+
+impl sql.Param for Status { fn write_sql(status: Status, mut b: sql.QueryBuilder) { b.push_to_val(status) } }
+impl sql.ToVal for Status { fn to_val(status: Status) -> sql.Val fails { sql.Error } { db.word(status) } }
+impl sql.FromVal for Status { fn from_val(value: sql.Val) -> Status fails { sql.Error } { db.from_word<Status>(value)? } }
+
+@derive(Copy, Eq, Hash, sql.Row)
+pub struct Identity { pub kind: Kind, pub tmdb_id: i64 }

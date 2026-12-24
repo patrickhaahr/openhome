@@ -1,0 +1,39 @@
+namespace route_loop
+
+priv fn body<T: std.Json>(req: http.Request, problem: str) -> T fails { web.Failure } {
+    web.body<T>(req) catch { _ => fail .Validation(problem.clone()) }
+}
+
+priv fn generate(request: LoopRequest) -> LoopRead needs { Planner, sql.Db } fails { web.Failure } {
+    let read = Planner.generate(request)
+    if read is .Generated { plan } { remember(plan)? }
+    read
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { Planner, sql.Db } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Post, "/api/routes/loops") => .Some(http.Response.json(200, generate(loop_request(body(req, "Invalid loop request")?)?)?))
+        (.Get, "/api/routes/active") => .Some(http.Response.json(200, active()?))
+        (.Put, "/api/routes/active") => {
+            let selection: Selection = body(req, "Invalid route selection")?
+            let id = std.Uuid.parse(selection.route_id) ?? fail .Validation("Invalid route selection")
+            .Some(http.Response.json(200, select(id.text())?))
+        }
+        _ => .None
+    }
+}
+
+pub layer Planner.Routes: http.App needs { http.App, Planner, sql.Db, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Post, "/api/routes/loops"), (.Get, "/api/routes/active"), (.Put, "/api/routes/active")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.response()) }
+        match move answer {
+            .Some(response) => response.with_header("cache-control", "no-store")
+            .None => http.App.handle(mut req)
+        }
+    }
+}

@@ -1,0 +1,156 @@
+namespace bluez
+
+priv const ADAPTER: str = "org.bluez.Adapter1"
+priv const DEVICE: str = "org.bluez.Device1"
+priv const GATT_SERVICE: str = "org.bluez.GattService1"
+priv const CHARACTERISTIC: str = "org.bluez.GattCharacteristic1"
+
+struct Object { path: str, interfaces: Value }
+
+pub struct Peripheral { priv adapter: str, priv path: str }
+
+pub struct Channel { priv path: str }
+
+@derive(Copy, Eq)
+pub enum WriteKind { Command, Request }
+
+pub enum Sighting { Seen, Stopped }
+
+priv fn Bus.objects(mut bus: Bus, until: u64) -> Vec<Object> needs { Wire } fails { Fault } {
+    let answer = bus.call("/", MANAGER, "GetManagedObjects", [], until)?
+    let .List { items, .. } = answer.get(0) ?? fail .Garbled else { fail .Garbled }
+    let found: Vec<Object> = []
+    for item in items {
+        let .Record { fields, .. } = item else { fail .Garbled }
+        found.push(Object { path: fields[0].as_text() ?? fail .Garbled, interfaces: fields[1].clone() })
+    }
+    found
+}
+
+pub fn Bus.peripheral(mut bus: Bus, address: Address, until: u64) -> Peripheral needs { Wire } fails { Fault } {
+    let adapters: Vec<str> = []
+    for object in bus.objects(until)? {
+        if object.interfaces.get(ADAPTER) is .Some(_) { adapters.push(object.path.clone()) }
+    }
+    adapters.sort()
+    let hci0 = "/org/bluez/hci0"
+    let adapter = if adapters.contains(hci0) { hci0 } else { adapters.get(0) ?? fail .Absent("adapter") }
+    Peripheral { adapter: adapter.clone(), path: "$adapter/${address.node()}" }
+}
+
+pub fn Peripheral.start_discovery(peripheral: Peripheral, mut bus: Bus, until: u64) needs { Wire } fails { Fault } {
+    let filter = options([("UUIDs", .List { element: "s", items: [] }), ("Transport", text("auto"))])
+    let _ = bus.call(peripheral.adapter, ADAPTER, "SetDiscoveryFilter", [filter], until)?
+    let _ = bus.call(peripheral.adapter, ADAPTER, "StartDiscovery", [], until)?
+}
+
+pub fn Peripheral.stop_discovery(peripheral: Peripheral, mut bus: Bus, until: u64) needs { Wire } fails { Fault } {
+    let _ = bus.call(peripheral.adapter, ADAPTER, "StopDiscovery", [], until)?
+}
+
+pub fn Peripheral.is_known(peripheral: Peripheral, mut bus: Bus, until: u64) -> bool needs { Wire } fails { Fault } {
+    bus.objects(until)?.any({ object => object.path == peripheral.path && object.interfaces.get(DEVICE) is .Some(_) })
+}
+
+pub fn Peripheral.next_sighting(peripheral: Peripheral, mut bus: Bus, until: u64) -> Sighting needs { Wire } fails { Fault } {
+    loop {
+        let signal = bus.signal(until)?
+        if signal.text(.Member) == "InterfacesAdded" {
+            if signal.adds(peripheral.path, DEVICE) { return .Seen }
+        } else if signal.text(.Path) == peripheral.path {
+            return .Seen
+        } else if signal.text(.Path) == peripheral.adapter && signal.changed("Discovering") is .Some(value) && value.as_flag() == .Some(false) {
+            return .Stopped
+        }
+    }
+}
+
+priv fn Message.adds(signal: Message, object: str, interface: str) -> bool {
+    signal.body.len() == 2 && signal.body[0].as_text() == .Some(object.clone()) && signal.body[1].get(interface) is .Some(_)
+}
+
+priv fn Message.changed(signal: Message, name: str) -> Option<Value> {
+    if signal.text(.Member) != "PropertiesChanged" || signal.body.len() < 2 { return .None }
+    signal.body[1].get(name)
+}
+
+priv fn Peripheral.flag(peripheral: Peripheral, mut bus: Bus, name: str, until: u64) -> bool needs { Wire } fails { Fault } {
+    let value = bus.property(peripheral.path, DEVICE, name, until)? ?? fail .Absent(name.clone())
+    value.as_flag() ?? fail .Garbled
+}
+
+pub fn Peripheral.is_paired(peripheral: Peripheral, mut bus: Bus, until: u64) -> bool needs { Wire } fails { Fault } {
+    peripheral.flag(mut bus, "Paired", until)?
+}
+
+pub fn Peripheral.is_connected(peripheral: Peripheral, mut bus: Bus, until: u64) -> bool needs { Wire } fails { Fault } {
+    peripheral.flag(mut bus, "Connected", until)?
+}
+
+pub fn Peripheral.is_in_range(peripheral: Peripheral, mut bus: Bus, until: u64) -> bool needs { Wire } fails { Fault } {
+    bus.property(peripheral.path, DEVICE, "RSSI", until)? is .Some(_)
+}
+
+pub fn Peripheral.connect(peripheral: Peripheral, mut bus: Bus, until: u64) needs { Wire } fails { Fault } {
+    let _ = bus.call(peripheral.path, DEVICE, "Connect", [], until)?
+}
+
+pub fn Peripheral.disconnect(peripheral: Peripheral, mut bus: Bus, until: u64) needs { Wire } fails { Fault } {
+    let _ = bus.call(peripheral.path, DEVICE, "Disconnect", [], until)?
+}
+
+priv fn Peripheral.resolve(peripheral: Peripheral, mut bus: Bus, until: u64) needs { Wire } fails { Fault } {
+    if peripheral.flag(mut bus, "ServicesResolved", until)? { return () }
+    if !peripheral.is_connected(mut bus, until)? { fail .Absent("services") }
+    loop {
+        let signal = bus.signal(until)?
+        if signal.text(.Path) != peripheral.path { continue }
+        if signal.changed("ServicesResolved") is .Some(value) && value.as_flag() == .Some(true) { return () }
+        if signal.changed("Connected") is .Some(value) && value.as_flag() == .Some(false) { fail .Absent("services") }
+    }
+}
+
+pub fn Peripheral.channels(peripheral: Peripheral, mut bus: Bus, service: Option<str>, uuids: [str], until: u64) -> Vec<Channel> needs { Wire } fails { Fault } {
+    peripheral.resolve(mut bus, until)?
+    let objects = bus.objects(until)?
+    let channels: Vec<Channel> = []
+    for uuid in uuids { channels.push(peripheral.channel(objects, service, uuid)?) }
+    channels
+}
+
+priv fn Peripheral.channel(peripheral: Peripheral, objects: [Object], service: Option<str>, uuid: str) -> Channel fails { Fault } {
+    for object in objects {
+        if !std.text.starts_with(object.path, "${peripheral.path}/service") || object.uuid(CHARACTERISTIC) != uuid { continue }
+        let parent = std.text.rsplit_once(object.path, "/") ?? continue
+        let is_wanted = service is .None || objects.any({ other => other.path == parent.before && other.uuid(GATT_SERVICE) == (service ?? "") })
+        if is_wanted { return Channel { path: object.path.clone() } }
+    }
+    fail .Absent(uuid.clone())
+}
+
+priv fn Object.uuid(object: Object, interface: str) -> str {
+    let properties = object.interfaces.get(interface) ?? return ""
+    let uuid = properties.get("UUID") ?? return ""
+    uuid.as_text() ?? ""
+}
+
+pub fn Channel.subscribe(channel: Channel, mut bus: Bus, until: u64) needs { Wire } fails { Fault } {
+    let _ = bus.call(channel.path, CHARACTERISTIC, "StartNotify", [], until)?
+}
+
+pub fn Channel.write(channel: Channel, mut bus: Bus, packet: [u8], kind: WriteKind, until: u64) needs { Wire } fails { Fault } {
+    let how = options([
+        ("offset", .Fixed { kind: 'q', bits: 0 })
+        ("type", text(match kind { .Command => "command", .Request => "request" }))
+        ("prepare-authorize", flag(false))
+    ])
+    let _ = bus.call(channel.path, CHARACTERISTIC, "WriteValue", [bytes(packet), how], until)?
+}
+
+pub fn Channel.next(channel: Channel, mut bus: Bus, until: u64) -> Vec<u8> needs { Wire } fails { Fault } {
+    loop {
+        let signal = bus.signal(until)?
+        if signal.text(.Path) != channel.path { continue }
+        if signal.changed("Value") is .Some(value) && value.as_bytes() is .Some(raw) { return raw }
+    }
+}

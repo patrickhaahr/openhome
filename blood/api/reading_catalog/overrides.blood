@@ -1,0 +1,45 @@
+namespace reading_catalog
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Correction { revision: i64, overrides: Map<str, std.json.Value> }
+
+priv fn json_value<T: std.Json>(value: T) -> std.json.Value { std.json.Value.parse(std.json.encode(value)) ?? .Null }
+
+priv fn author_names(value: std.json.Value) -> Option<Vec<str>> {
+    if !value.is_array() || value.len() > 40 { return .None }
+    let names: Vec<str> = []
+    for index in 0..value.len() {
+        let name = (value.at_view(index) ?? return .None).as_str() ?? return .None
+        names.push(web.text(name, "author", 300) ?? return .None)
+    }
+    .Some(names)
+}
+
+priv fn is_synopsis(text: str) -> bool {
+    if text.char_count() > MAX_SYNOPSIS { return false }
+    for char in std.text.chars(text) {
+        let is_control = char < 32 || (char >= 127 && char < 160)
+        if is_control && !std.text.is_whitespace(std.text.Char(char)) { return false }
+    }
+    true
+}
+
+priv fn override_value(field: str, value: std.json.Value) -> std.json.Value fails { web.Failure } {
+    if field == "authors" && author_names(value) is .Some(names) { return json_value(names) }
+    if value.as_str() is .Some(text) {
+        if field == "title" || field == "publisher" { return json_value(web.text(text, field, 500)?) }
+        if field == "synopsis" && is_synopsis(text) { return value.clone() }
+        if field == "cover_url" && is_allowed_image(text, false) { return value.clone() }
+    }
+    fail .Validation("Invalid metadata field $field")
+}
+
+pub fn correct(owner: str, id: str, input: Correction) -> reading.Entry needs { sql.Db } fails { web.Failure } {
+    let fields = input.overrides.keys()
+    fields.sort()
+    let overrides: Map<str, std.json.Value> = Map.new()
+    for field in fields { overrides.insert(field.clone(), override_value(field, input.overrides.lookup(field) ?? .Null)?) }
+    db.returning<reading.Entry>(sql"UPDATE reading_entries SET overrides=${std.json.encode(overrides)}, revision=revision+1
+        WHERE owner_id=$owner AND id=$id AND revision=${input.revision} RETURNING ${reading.entry_columns()}")? ?? fail .Conflict("Entry changed or unavailable. Reload before editing.")
+}

@@ -1,0 +1,145 @@
+namespace trakt
+
+priv fn has_conflict() -> bool needs { sql.Db } fails { web.Failure } {
+    db.scalar<bool>(sql"SELECT conflict_id IS NOT NULL FROM trakt_points")?
+}
+
+test "disjoint episode watches union and series completion never invents episodes" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let job = connected_job()?
+        let first = Episode { season: 1, episode: 1 }
+        let second = Episode { season: 1, episode: 2 }
+        let show = planned(.Series)
+        assert merge(job, [show.clone()])?.is_empty()
+        sql.exec_script("INSERT INTO watchlist_episodes(entry_id,season,episode) SELECT id,1,2 FROM watchlist_entries;
+            UPDATE watchlist_entries SET status='completed',completion_date=date_added;")?
+        show.planned = false
+        show.episodes.push(first)
+        let changes = merge(job, [show.clone()])?
+        assert changes.len() == 1
+        assert changes[0].action == .Episode { season: 1, episode: 2 }
+        show.episodes.push(second)
+        assert merge(job, [show.clone()])?.is_empty()
+        assert db.all<Episode>(sql"SELECT season,episode FROM watchlist_episodes ORDER BY episode")? == [first, second]
+        let _ = show.episodes.pop()?
+        assert merge(job, [show])?.is_empty()
+        assert has_conflict()?
+    }
+}
+
+test "removed plan is paused until owner accepts or resends and local deletion does not resurrect" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let job = connected_job()?
+        let movie = planned(.Movie)
+        let _ = merge(job, [movie.clone()])?
+        assert merge(job, [])?.is_empty()
+        assert has_conflict()?
+        sql.exec_script("UPDATE trakt_points SET resolution='remote'")?
+        for _ in 0..2 {
+            assert merge(job, [])?.is_empty()
+            assert !has_conflict()?
+        }
+        let _ = merge(job, [movie.clone()])?
+        let _ = merge(job, [])?
+        sql.exec_script("UPDATE trakt_points SET resolution='local'")?
+        assert merge(job, [])?[0].action == .Plan
+        sql.exec_script("DELETE FROM watchlist_entries")?
+        assert merge(job, [movie])?[0].action == .Unplan
+        assert sql"SELECT count(*) FROM watchlist_entries".scalar<i64>()? == 0
+    }
+}
+
+test "uncertain history delivery is never blindly replayed" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let job = connected_job()?
+        serve_unwatched_movie(13)
+        app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/trakt/sync/history"), status: 502, times: .Some(1) })
+        let movie = planned(.Movie)
+        let _ = merge(job, [movie.clone()])?
+        sql.exec_script("UPDATE watchlist_entries SET status='completed',completion_date=date_added")?
+        let changes = merge(job, [movie.clone()])?
+        assert changes[0].action == .Movie
+        assert deliver(job, client(), changes)? is .Ok(_)
+        assert merge(job, [movie.clone()])?.is_empty()
+        assert has_conflict()?
+        movie.planned = false
+        movie.completed = true
+        assert merge(job, [movie])?.is_empty()
+    }
+}
+
+@derive(Eq, Show, sql.Row)
+priv struct Fenced { state: str, limited: bool, status: str }
+
+test "disconnect fences in flight work without resetting provider limits or history" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let job = connected_job()?
+        let _ = merge(job, [Remote { completed: true, planned: false, ..planned(.Movie) }])?
+        settle(job, 1, .Err(.Retry(600)))?
+        integrations.disconnect_trakt("a")?
+        assert merge(job, [planned(.Series)])?.is_empty()
+        settle(job, 1, .Ok(()))?
+        let fenced = db.one<Fenced>(sql"SELECT state,retry_at>unixepoch()+500 AS limited,status FROM trakt_connections,trakt_limit,watchlist_entries")?
+        assert fenced == Fenced { state: "disconnected", limited: true, status: "completed" }
+        integrations.activate_trakt("a", "other")?
+        let replacement = db.one<Job>(sql"SELECT owner_id,account,generation FROM trakt_connections")?
+        assert merge(replacement, [])?.is_empty()
+        assert db.scalar<bool>(sql"SELECT conflict_id IS NOT NULL FROM trakt_points WHERE account='other'")?
+    }
+}
+
+test "plan cap defers only plans and never opens per title conflicts" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let job = connected_job()?
+        serve_unwatched_movie(2)
+        serve_unwatched_movie(3)
+        app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/trakt/sync/watchlist"), status: 420, times: .Some(1) })
+        app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/trakt/sync/history"), status: 201, body: r#"{"added":{"movies":1}}"#, times: .Some(2) })
+        sql.exec_script("INSERT INTO watchlist_entries(id,owner_id,kind,title,date_added,tmdb_id,status,completion_date) VALUES
+            ('a','a','movie','Plan','2026-01-01',1,'planned',NULL),
+            ('b','a','movie','Film','2026-01-01',2,'completed','2026-01-02'),
+            ('c','a','movie','Other','2026-01-01',3,'planned',NULL);")?
+        let outcome = deliver(job, client(), merge(job, [])?)?
+        assert outcome is .Err(Failure.Limit)
+        settle(job, 900, outcome)?
+        sql.exec_script("UPDATE watchlist_entries SET status='completed',completion_date=date_added WHERE id='c'")?
+        let changes = merge(job, [Remote { tmdb: 2, planned: false, completed: true, ..planned(.Movie) }])?
+        assert deliver(job, client(), changes)? is .Err(Failure.Limit)
+        assert !db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM trakt_points WHERE conflict IS NOT NULL OR pending IS NOT NULL)")?
+        assert db.scalar<str>(sql"SELECT error FROM trakt_connections WHERE plan_retry_at>unixepoch()")? == "plan_limit"
+        settle(job, 900, .Err(.Invalid))?
+        assert db.scalar<str>(sql"SELECT error FROM trakt_connections")? == "invalid_snapshot"
+    }
+}
+
+test "specials stay local without a remote read baseline" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let job = connected_job()?
+        sql.exec_script("INSERT INTO watchlist_entries(id,owner_id,kind,title,date_added,tmdb_id,status)
+            VALUES('specials','a','series','Series','2026-01-01',1,'watching');
+            INSERT INTO watchlist_episodes(entry_id,season,episode) VALUES('specials',0,1);")?
+        assert merge(job, [])?.is_empty()
+    }
+}
+
+@derive(Eq, Show, sql.Row)
+priv struct Settled { state: str, attempts: i64, conflicted: bool }
+
+test "unknown tmdb history does not block another movie" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let job = connected_job()?
+        serve("search/tmdb/1", "[]")
+        serve_unwatched_movie(2)
+        app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/trakt/sync/history"), status: 201, body: r#"{"added":{"movies":1}}"#, times: .Some(1) })
+        sql.exec_script("INSERT INTO watchlist_entries(id,owner_id,kind,title,date_added,tmdb_id,status,completion_date) VALUES
+            ('a','a','movie','Unknown','2026-01-01',1,'completed','2026-01-02'),
+            ('b','a','movie','Film','2026-01-01',2,'completed','2026-01-02');")?
+        let outcome = deliver(job, client(), merge(job, [])?)?
+        assert outcome is .Ok(_)
+        settle(job, 900, outcome)?
+        let settled = db.one<Settled>(sql"SELECT c.state, c.attempts, p.conflict_id IS NOT NULL AS conflicted
+            FROM trakt_connections c JOIN trakt_points p ON p.owner_id=c.owner_id AND p.account=c.account WHERE p.entry_id='a'")?
+        assert settled == Settled { state: "conflict", attempts: 0, conflicted: true }
+        assert merge(job, [Remote { tmdb: 2, planned: false, completed: true, ..planned(.Movie) }])?.is_empty()
+    }
+}

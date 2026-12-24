@@ -1,0 +1,58 @@
+namespace reading
+
+@derive(std.Json)
+pub struct Library { pub entries: Vec<Entry>, pub lists: Vec<List> }
+
+@derive(http.Query)
+priv struct Filter { q: Option<str>, entry_id: Option<str>, status: Option<str>, next_up: bool = false }
+
+pub fn require_owner(owner: str) needs { sql.Db } fails { web.Failure } {
+    if db.scalar_opt<str>(sql"SELECT id FROM household_users WHERE id = $owner")? is .None { fail .NotFound("Household User not found") }
+}
+
+pub fn library(owner: str) -> Library needs { sql.Db } fails { web.Failure } {
+    require_owner(owner)?
+    let tx = sql.Db.begin(.Deferred) catch { error => fail .Database(error) }
+    errdefer { sql.Db.rollback(tx) ?? () }
+    let found = provide { sql.InTx(tx) } {
+        Library {
+            entries: db.all<Entry>(sql"SELECT ${entry_columns()} FROM reading_entries WHERE owner_id = $owner ORDER BY rowid DESC")?
+            lists: load_lists(owner, .None)?
+        }
+    }
+    sql.Db.commit(tx) catch { error => fail .Database(error) }
+    found
+}
+
+priv fn contains(text: Option<str>, query: str) -> bool { text is .Some(value) && value.lower().contains(query) }
+
+priv fn Entry.matches(entry: Entry, query: str) -> bool {
+    if entry.title.lower().contains(query) { return true }
+    let metadata = std.json.Value.parse(entry.metadata) ?? return false
+    for key in ["title", "series", "isbn"] {
+        if contains(text_at(metadata, key), query) { return true }
+    }
+    for author in rows_at(metadata, "authors") {
+        if contains(author.as_str(), query) { return true }
+    }
+    false
+}
+
+priv fn filtered(move library: Library, filter: Filter) -> Library fails { web.Failure } {
+    let query: Option<str> = if filter.q is .Some(text) { .Some(web.text(text, "q", 500)?.lower()) } else { .None }
+    let status: Option<Status> = match filter.status {
+        .None => .None
+        .Some(word) => .Some(db.from_word<Status>(sql.text(word)) ?? fail .Validation("Invalid reading status"))
+    }
+    let next: Set<str> = Set.new()
+    for list in library.lists {
+        if list.next_id is .Some(id) { let _ = next.insert(id.clone()) }
+    }
+    library.entries.retain({ entry =>
+        (filter.entry_id is .None || filter.entry_id == .Some(entry.id.clone()))
+            && (status is .None || status == .Some(entry.status))
+            && (!filter.next_up || next.contains(entry.id))
+            && (query is .None || entry.matches(query ?? ""))
+    })
+    library
+}

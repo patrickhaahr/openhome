@@ -1,12 +1,19 @@
 namespace openhome
 
-pub struct Jobs { priv steps: Option<training.Estimator>, priv missing_foods: Option<str> }
+pub struct Jobs {
+    priv steps: Option<training.Estimator>
+    priv missing_foods: Option<str>
+    priv scale: Option<scale.Scale>
+    priv providers: integrations.Providers
+}
 
 pub fn Jobs.prepare(settings: Settings) -> Jobs needs { db.Noop, db.Food, foods.Catalog } fails { web.Failure } {
     let food_cache = foods.cache_dir(settings.food_database)?
     Jobs {
         steps: training.Estimator.configured(settings.steps_per_motion)?
         missing_foods: if foods.open(foods.DatasetPin.pinned())? { .Some(food_cache) } else { .None }
+        scale: settings.scale.clone()
+        providers: settings.providers.clone()
     }
 }
 
@@ -18,7 +25,19 @@ pub fn Jobs.run(jobs: Jobs) needs { Backend } {
         let missing_foods = fork { jobs.import_foods() }
         let machines = fork { repeat({ => hosts.observe() }) }
         let card_prices = fork { repeat({ => prices.price_pass(cards.CATALOGUE) }) }
+        let light = fork { keep_light() }
+        let readings = fork { jobs.import_readings() }
+        let movies = fork { jobs.sync_movies() }
+        let releases = fork { jobs.refresh_releases() }
+        let anilist = fork { jobs.sync_reading(.Anilist) }
+        let hardcover = fork { jobs.sync_reading(.Hardcover) }
         repeat({ => prices.rates_pass(prices.Ecb {}) })
+        hardcover.join_ok()
+        anilist.join_ok()
+        releases.join_ok()
+        movies.join_ok()
+        readings.join_ok()
+        light.join_ok()
         card_prices.join_ok()
         machines.join_ok()
         missing_foods.join_ok()
@@ -35,6 +54,23 @@ priv fn Jobs.estimate_steps(jobs: Jobs) needs { Backend } {
 
 priv fn Jobs.import_foods(jobs: Jobs) needs { Backend } {
     if jobs.missing_foods is .Some(cache) { foods.import(foods.DatasetPin.pinned(), cache) }
+}
+
+priv fn Jobs.import_readings(jobs: Jobs) needs { Backend } {
+    if jobs.scale is .Some(owned) { repeat({ => scale.pass(owned) }) }
+}
+
+priv fn Jobs.sync_movies(jobs: Jobs) needs { Backend } { repeat({ => trakt.sync(jobs.providers) }) }
+
+priv fn Jobs.refresh_releases(jobs: Jobs) needs { Backend } { repeat({ => reading_catalog.refresh_pass(jobs.providers) }) }
+
+priv fn Jobs.sync_reading(jobs: Jobs, provider: integrations.Provider) needs { Backend } {
+    repeat({ => reading_sync.sync_pass(jobs.providers, provider) })
+}
+
+priv fn keep_light() needs { Backend } {
+    let rounds = backlight.Rounds.new()
+    while !std.tasks.scope_cancelled() { backlight.Backlight.rest(backlight.pass(mut rounds)) }
 }
 
 @inline

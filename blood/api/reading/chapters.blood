@@ -1,0 +1,70 @@
+namespace reading
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Mark { revision: i64, chapter: i32, completed: bool }
+
+@derive(sql.Row)
+priv struct Checklist { owner_id: str, entry_id: str, revision: i64, total: Option<i64>, completed: str }
+
+@derive(std.Json)
+priv struct Snapshot {
+    owner_id: str
+    entry_id: str
+    revision: i64
+    total: Option<i64>
+    completed: Vec<i32>
+    completed_count: u64
+    next_chapter: Option<i32>
+}
+
+pub fn parse_chapters(text: str) -> Vec<i32> fails { web.Failure } {
+    let chapters = std.json.decode<Vec<i32>>(text) catch { bad => fail .Internal("a chapter checklist is unreadable: ${bad.format()}") }
+    chapters.sort()
+    chapters.dedup()
+    chapters
+}
+
+pub fn save_chapters(owner: str, id: str, chapters: Vec<i32>) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"UPDATE reading_entries SET chapters=${std.json.encode(chapters)}, chapter_revision=chapter_revision+1 WHERE owner_id=$owner AND id=$id")?
+}
+
+priv fn snapshot(owner: str, id: str) -> Snapshot needs { sql.Db } fails { web.Failure } {
+    let row = db.opt<Checklist>(sql"SELECT owner_id, id AS entry_id, chapter_revision AS revision,
+        CASE WHEN unit='chapter' THEN total END AS total, chapters AS completed
+        FROM reading_entries WHERE owner_id=$owner AND id=$id AND (format<>'comic' OR unit='chapter')")? ?? fail .NotFound("No chapter checklist for this reading entry")
+    let completed = parse_chapters(row.completed)?
+    let next = 1i32
+    for chapter in completed {
+        if chapter == next { next += 1 }
+    }
+    let is_past_total = if row.total is .Some(total) { next.to_i64() > total } else { false }
+    Snapshot {
+        owner_id: row.owner_id
+        entry_id: row.entry_id
+        revision: row.revision
+        total: row.total
+        completed_count: completed.len()
+        next_chapter: if is_past_total { .None } else { .Some(next) }
+        completed
+    }
+}
+
+priv fn set_chapter(owner: str, id: str, mark: Mark) -> Snapshot needs { sql.Db } fails { web.Failure } {
+    db.write({ tx => provide { sql.InTx(tx) } { apply_mark(owner, id, mark)? } })?
+}
+
+priv fn apply_mark(owner: str, id: str, mark: Mark) -> Snapshot needs { sql.Db } fails { web.Failure } {
+    let before = snapshot(owner, id)?
+    if mark.chapter < 1 || mark.revision < 0 { fail .Validation("Invalid chapter or revision") }
+    if before.completed.contains(mark.chapter) == mark.completed { return before }
+    if before.revision != mark.revision { fail .Conflict("Chapters changed. Reload before editing.") }
+    let chapters = before.completed.filter({ chapter => chapter != mark.chapter })
+    if mark.completed {
+        if before.total is .Some(total) && mark.chapter.to_i64() > total { fail .Validation("Chapter exceeds the total") }
+        chapters.push(mark.chapter)
+        chapters.sort()
+    }
+    save_chapters(owner, id, chapters)?
+    snapshot(owner, id)?
+}

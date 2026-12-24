@@ -1,0 +1,163 @@
+namespace reading_sync
+
+@derive(std.Json)
+@std.Json(rename_all: "lowercase")
+priv enum Choice { Remote, Local }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Consent {}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Resolution { entry_id: str, conflict_id: str, choice: Choice }
+
+@derive(sql.Row)
+priv struct Dispute {
+    entry_id: str
+    conflict_id: str
+    status: reading.Status
+    progress: i64
+    total: Option<i64>
+    edition_mismatch: Option<bool>
+    remote_edition_id: Option<str>
+}
+
+@derive(std.Json)
+priv struct Conflict {
+    entry_id: str
+    conflict_id: str
+    status: reading.Status
+    progress: i64
+    @std.Json(omit_empty: true) edition_mismatch: Option<bool>
+    @std.Json(omit_empty: true) remote_edition_id: Option<str>
+}
+
+@derive(std.Json)
+priv struct Connection { provider: integrations.Provider, state: str, conflicts: Vec<Conflict>, last_synced_at: Option<str> }
+
+@derive(sql.Row)
+priv struct Activity { state: str, last_synced_at: Option<str> }
+
+priv fn disputes(owner: str, provider: str, wanted: Option<Resolution>) -> Vec<Dispute> needs { sql.Db } fails { web.Failure } {
+    let entry_id = wanted.clone().map({ move choice => choice.entry_id.clone() })
+    let conflict_id = wanted.clone().map({ move choice => choice.conflict_id.clone() })
+    db.all(sql"SELECT c.entry_id, c.conflict_id, c.status, c.progress, c.total, p.conflict_edition_id AS remote_edition_id,
+            CASE WHEN e.catalog_edition_id IS NOT NULL AND e.catalog_edition_id IS NOT p.conflict_edition_id THEN 1 END AS edition_mismatch
+        FROM reading_conflicts c JOIN reading_entries e ON e.id = c.entry_id
+        JOIN reading_sync_points p ON p.entry_id = c.entry_id
+        WHERE c.owner_id = $owner AND c.provider = $provider
+        AND ($entry_id IS NULL OR c.entry_id = $entry_id) AND ($conflict_id IS NULL OR c.conflict_id = $conflict_id)
+        ORDER BY c.entry_id")?
+}
+
+priv fn shown(dispute: Dispute) -> Conflict {
+    Conflict {
+        entry_id: dispute.entry_id.clone()
+        conflict_id: dispute.conflict_id.clone()
+        status: dispute.status
+        progress: dispute.progress
+        edition_mismatch: dispute.edition_mismatch
+        remote_edition_id: dispute.remote_edition_id.clone()
+    }
+}
+
+priv fn phase(activity: Option<Activity>, access: Result<(), integrations.Failure>, is_disputed: bool) -> str {
+    match (activity, access) {
+        (.None, .Err(integrations.Failure.Permission)) => "permission_required"
+        (.None, .Err(_)) => "unconfigured"
+        (.None, .Ok(_)) => "available"
+        (.Some(_), .Err(_)) => "reauthorize"
+        (.Some(known), .Ok(_)) => if known.state == "connected" && is_disputed { "conflict" } else { known.state.clone() }
+    }
+}
+
+priv fn overview(owner: str, configured: integrations.Providers) -> Vec<Connection> needs { Syncing } fails { web.Failure } {
+    reading.require_owner(owner)?
+    let providers = configured.resolved(owner)
+    let listed: Vec<Connection> = []
+    for provider in [integrations.Provider.Anilist, integrations.Provider.Hardcover] {
+        let activity = db.opt<Activity>(sql"SELECT state, last_synced_at FROM reading_connections WHERE owner_id = $owner AND provider = $provider")?
+        let conflicts = disputes(owner, provider.name(), .None)?.map({ dispute => shown(dispute) })
+        let last_synced_at = activity.clone().and_then({ move known => known.last_synced_at.clone() })
+        listed.push(Connection { provider, state: phase(activity, try providers.configured(owner, provider), !conflicts.is_empty()), conflicts, last_synced_at })
+    }
+    let has_metron = (try providers.configured(owner, .Metron)).is_ok()
+    listed.push(Connection { provider: .Metron, state: if has_metron { "available" } else { "unconfigured" }, conflicts: [], last_synced_at: .None })
+    listed
+}
+
+priv fn syncable(name: str) -> integrations.Provider fails { web.Failure } {
+    match integrations.Provider.parse(name) {
+        .Some(provider) if provider == .Anilist || provider == .Hardcover => provider
+        _ => fail .Validation("This service cannot sync")
+    }
+}
+
+priv fn enable(owner: str, name: str, configured: integrations.Providers) needs { Syncing } fails { web.Failure } {
+    let provider = syncable(name)?
+    reading.require_owner(owner)?
+    integrations.require_reading_account(owner, provider, configured.resolved(owner))?
+    integrations.enroll_reading(owner, provider, .None)?
+    integrations.cancel_sign_in(owner, provider)?
+}
+
+priv fn disconnect_service(owner: str, name: str) needs { Syncing } fails { web.Failure } {
+    let provider = syncable(name)?
+    reading.require_owner(owner)?
+    integrations.clear_connection(owner, provider)?
+}
+
+priv fn resolve(owner: str, provider: str, resolution: Resolution) needs { sql.Db } fails { web.Failure } {
+    let found = disputes(owner, provider, .Some(resolution.clone()))?
+    let dispute = found.get_cloned(0) ?? fail .Conflict("This conflict changed. Refresh and try again")
+    if dispute.edition_mismatch is .Some(_) { fail .Conflict("Choose the matching Hardcover edition before resolving progress") }
+    if resolution.choice is .Remote { apply(dispute.entry_id, dispute.status, dispute.progress, dispute.total)? }
+    acknowledge(dispute.entry_id, dispute.status, dispute.progress)?
+    let _ = db.run(sql"UPDATE reading_connections SET next_at = 0 WHERE owner_id = $owner AND provider = $provider AND state = 'connected'")?
+}
+
+priv fn respond_to(providers: integrations.Providers, req: http.Request) -> Option<http.Response> needs { Syncing } fails { web.Failure } {
+    let route = (req.method(), req.route_pattern() ?? return .None)
+    let session = req.header("x-member-session")
+    match route {
+        (.Get, "/api/household-users/{owner_id}/reading/connections") => return .Some(http.Response.json(200, overview(web.param(req, 0)?, providers)?))
+        (.Put, "/api/household-users/{owner_id}/reading/connections/{provider}") => {
+            let (owner, provider) = (web.param(req, 0)?, web.param(req, 1)?)
+            let _ = web.body<Consent>(req)?
+            integrations.managed(owner, session, { => enable(owner, provider, providers)? })?
+        }
+        (.Delete, "/api/household-users/{owner_id}/reading/connections/{provider}") => {
+            let (owner, provider) = (web.param(req, 0)?, web.param(req, 1)?)
+            integrations.managed(owner, session, { => disconnect_service(owner, provider)? })?
+        }
+        (.Post, "/api/household-users/{owner_id}/reading/connections/{provider}/resolve") => {
+            let (owner, provider) = (web.param(req, 0)?, web.param(req, 1)?)
+            let resolution = web.body<Resolution>(req)?
+            integrations.managed(owner, session, { =>
+                db.write({ tx => provide { sql.InTx(tx) } { resolve(owner, provider, resolution)? } })?
+            })?
+        }
+        _ => return .None
+    }
+    .Some(http.Response.no_content())
+}
+
+pub service Connections {}
+
+pub layer Connections.Routes(providers: integrations.Providers): http.App needs { http.App, Syncing, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/household-users/{owner_id}/reading/connections")
+            (.Put, "/api/household-users/{owner_id}/reading/connections/{provider}")
+            (.Delete, "/api/household-users/{owner_id}/reading/connections/{provider}")
+            (.Post, "/api/household-users/{owner_id}/reading/connections/{provider}/resolve")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond_to(providers, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

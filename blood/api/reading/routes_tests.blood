@@ -1,0 +1,273 @@
+namespace reading.routes_tests
+
+priv bundle Home = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log, http.Client }
+
+priv fn library_path(name: str) -> str needs { http.App } { "/api/household-users/${app.owner(name)}/reading" }
+
+priv fn create(path: str, body: str) -> app.Reply needs { http.App } {
+    let added = app.post(path, body)
+    assert added.status == 201
+    assert !added.flag("replayed")
+    added
+}
+
+priv fn library(path: str) -> app.Reply needs { http.App } {
+    let reply = app.get(path)
+    assert reply.status == 200
+    reply
+}
+
+priv fn comic(key: str, series: str, year: i64, issue: str, extra: str = "") -> str {
+    "{\"request_id\":\"$key\",\"title\":\"$series\",\"format\":\"comic\",\"year\":$year,\"issue\":\"$issue\",\"unit\":\"issue\"$extra}"
+}
+
+priv fn mark(revision: i64, chapter: i64, completed: bool) -> str {
+    "{\"revision\":$revision,\"chapter\":$chapter,\"completed\":$completed}"
+}
+
+priv fn mark_on_a_lane(path: str, chapter: i64) -> app.Reply needs { Home } fails { sql.Error } {
+    provide {
+        sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(no_secrets())
+        integrations.Traffic.Live, web.Unrouted, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY)
+    } {
+        app.put(path, mark(0, chapter, true))
+    }
+}
+
+priv fn no_secrets() -> integrations.SecretFiles { integrations.SecretFiles { members: .None, keys: .None, applications: .None } }
+
+priv fn no_providers() -> integrations.Providers { integrations.Providers.new(Map.new(), .None, false) }
+
+test "mixed series resume in planned order and corrections do not touch another owner" {
+    provide { app.Machine, integrations.Secrets.Files(no_secrets()), integrations.Traffic.Live } {
+        let alex = ""
+        let robin = ""
+        let first = ""
+        let progress = ""
+        let path = ""
+        let issue = ""
+        let next = ""
+        let updated = ""
+        let other = ""
+        let revision = 0i64
+        let input = r#"{"name":"Road to Secret Wars","request_id":"event"}"#
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY) } {
+            alex = library_path("Alex")
+            robin = library_path("Robin")
+            let list = create("$alex/lists", input).text("list/id")
+            first = comic("first", "Avengers", 2012, "40", ",\"list_id\":\"$list\"")
+            let one = create("$alex/entries", first)
+            let two = create("$alex/entries", comic("second", "New Avengers", 2013, "29", ",\"list_id\":\"$list\""))
+            issue = one.text("entry/id")
+            next = two.text("entry/id")
+            other = create("$robin/entries", comic("other", "Avengers", 2012, "40")).json("entry")
+            path = "$alex/entries/$issue"
+            progress = "{\"revision\":${one.int("entry/revision")},\"status\":\"complete\",\"progress\":1,\"total\":1}"
+            assert app.patch("$robin/entries/$issue", progress).status == 404
+            let edited = app.patch(path, progress)
+            assert edited.status == 200
+            updated = edited.json("")
+            revision = edited.int("revision")
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), web.Unrouted, household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY) } {
+            let kept = library(alex)
+            assert kept.json("lists/0/entry_ids") == "[\"$issue\",\"$next\"]"
+            assert kept.text("lists/0/next_id") == next
+            assert library(robin).json("") == app.json("{\"entries\":[$other],\"lists\":[]}")
+            let entry_again = app.post("$alex/entries", first)
+            assert entry_again.status == 200
+            assert entry_again.json("") == app.json("{\"entry\":$updated,\"replayed\":true}")
+            let list_again = app.post("$alex/lists", input)
+            assert list_again.status == 200
+            assert list_again.json("") == app.json("{\"list\":${kept.json("lists/0")},\"replayed\":true}")
+            assert app.patch(path, "{\"revision\":$revision,\"status\":\"planning\",\"progress\":0,\"total\":null}").status == 200
+            assert app.patch(path, progress).status == 409
+            assert library(alex).text("lists/0/next_id") == issue
+        }
+    }
+}
+
+test "order replacement is atomic and rejects foreign or repeated entries" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(no_secrets()), integrations.Traffic.Live
+        household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY)
+    } {
+        let alex = library_path("Alex")
+        let robin = library_path("Robin")
+        let id = create("$alex/lists", r#"{"name":"Events","request_id":"l"}"#).text("list/id")
+        let path = "$alex/lists/$id"
+        let a = create("$alex/entries", comic("a", "Satellite", 2010, "Annual 1")).text("entry/id")
+        let decimal = create("$alex/entries", comic("b", "Satellite", 2010, "1.50"))
+        assert decimal.text("entry/issue") == "1.50"
+        let b = decimal.text("entry/id")
+        let foreign = create("$robin/entries", comic("c", "Satellite", 2011, "1.50")).text("entry/id")
+        let previous = "[]"
+        for (order, next) in [("[\"$a\",\"$b\"]", a.clone()), ("[\"$b\",\"$a\"]", b.clone())] {
+            let list = app.put(path, "{\"expected_entry_ids\":$previous,\"entry_ids\":$order}")
+            assert list.status == 200
+            assert list.text("next_id") == next
+            previous = order.clone()
+        }
+        assert app.put(path, "{\"expected_entry_ids\":[\"$a\"],\"entry_ids\":[]}").status == 409
+        for (bad, status) in [("[\"$a\",\"$a\"]", 400u16), ("[\"$a\",\"$foreign\"]", 404)] {
+            assert app.put(path, "{\"expected_entry_ids\":$previous,\"entry_ids\":$bad}").status == status
+            assert library(alex).json("lists/0/entry_ids") == previous
+        }
+        assert app.post("$robin/entries", comic("foreign-add", "Satellite", 2021, "2", ",\"list_id\":\"$id\"")).status == 404
+        assert library(robin).len("entries") == 1
+    }
+}
+
+test "progress can reach a total without implicitly completing a work" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(no_secrets()), integrations.Traffic.Live
+        household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY)
+    } {
+        let path = "${library_path("Alex")}/entries"
+        for (format, unit) in [("book", "page"), ("novel", "chapter"), ("manga", "chapter"), ("light_novel", "volume")] {
+            let input = "\"format\":\"$format\",\"unit\":\"$unit\",\"request_id\":\"$format\",\"status\":\"reading\",\"progress\":3}"
+            let added = create(path, "{\"title\":\"Orbit\",$input")
+            assert added.json("entry/total") == "null"
+            let result = app.patch("$path/${added.text("entry/id")}", "{\"revision\":${added.int("entry/revision")},\"status\":\"reading\",\"progress\":4,\"total\":4}")
+            assert result.status == 200
+            assert result.text("status") == "reading"
+            assert result.int("progress") == 4
+            assert app.post(path, "{\"title\":\"Another title\",$input").status == 409
+        }
+    }
+}
+
+test "invalid progress and incomplete comic identity do not create entries" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(no_secrets()), integrations.Traffic.Live
+        household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY)
+    } {
+        let alex = library_path("Alex")
+        assert app.send(http.TestReq.get(alex)).status == 401
+        for (field, value, status) in [
+            ("title", "\" \"", 400u16)
+            ("issue", "null", 400)
+            ("year", "null", 400)
+            ("progress", "-1", 400)
+            ("progress", "1", 400)
+            ("total", "0", 400)
+            ("unit", "\"film\"", 400)
+            ("source", "\"anilist\"", 422)
+        ] {
+            let input: Map<str, std.json.Value> = std.json.decode(comic("retry", "Orbit", 2024, "0.5"))?
+            input.insert(field.clone(), std.json.Value.parse(value)?)
+            let reply = app.post("$alex/entries", std.json.encode(input))
+            assert "$field $value ${reply.status}" == "$field $value $status"
+        }
+        assert library(alex).json("entries") == "[]"
+    }
+}
+
+test "chapters reopen with gaps and undo without moving the bookmark" {
+    provide { app.Machine, integrations.Secrets.Files(no_secrets()), integrations.Traffic.Live } {
+        let base = ""
+        let path = ""
+        let entry = ""
+        let second = ""
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY) } {
+            base = library_path("Alex")
+            let textbook = create("$base/entries", r#"{"title":"Networks","format":"book","unit":"page","status":"reading","progress":40,"total":300,"request_id":"book"}"#)
+            entry = textbook.json("entry")
+            let id = textbook.text("entry/id")
+            path = "$base/entries/$id/chapters"
+            assert library(path).json("") == app.json("""
+                {"entry_id":"$id","owner_id":"${textbook.text("entry/owner_id")}","revision":0,"total":null,"completed":[],"completed_count":0,"next_chapter":1}
+                """)
+            let first = app.put(path, mark(0, 3, true))
+            assert first.status == 200
+            assert first.json("completed") == "[3]"
+            assert first.int("next_chapter") == 1
+            let response = app.put(path, mark(1, 1, true))
+            assert response.status == 200
+            assert response.json("completed") == "[1,3]"
+            assert response.int("completed_count") == 2
+            assert response.int("next_chapter") == 2
+            let again = app.put(path, mark(1, 1, true))
+            assert again.status == 200
+            second = response.json("")
+            assert again.json("") == second
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), web.Unrouted, household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY) } {
+            assert library(path).json("") == second
+            let undo = app.put(path, mark(2, 1, false))
+            assert undo.status == 200
+            assert undo.int("revision") == 3
+            assert undo.json("completed") == "[3]"
+            assert undo.int("next_chapter") == 1
+            let undo_again = app.put(path, mark(2, 1, false))
+            assert undo_again.status == 200
+            assert undo_again.json("") == undo.json("")
+            assert app.put(path, mark(1, 1, true)).status == 409
+            assert library(base).json("entries/0") == entry
+        }
+    }
+}
+
+test "concurrent marks do not overwrite each other or finish a series" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(no_secrets()), integrations.Traffic.Live
+        household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY), std.tasks.PoolTasks
+    } {
+        let base = library_path("Alex")
+        let added = create("$base/entries", r#"{"title":"Orbit","format":"manga","unit":"chapter","request_id":"series","total":2}"#)
+        let entry = added.json("entry")
+        let url = "$base/entries/${added.text("entry/id")}"
+        let path = "$url/chapters"
+        let (a, b) = all { mark_on_a_lane(path, 1)?, mark_on_a_lane(path, 2)? }
+        assert (a.status, b.status) == (200, 409) || (a.status, b.status) == (409, 200)
+        let (winner, retry) = if a.status == 200 { (a.json(""), 2i64) } else { (b.json(""), 1i64) }
+        assert library(path).json("") == winner
+        let done = app.put(path, mark(1, retry, true))
+        assert done.status == 200
+        assert done.json("completed") == "[1,2]"
+        assert done.int("total") == 2
+        assert done.json("next_chapter") == "null"
+        assert library(base).json("entries/0") == entry
+        assert app.put(path, mark(2, 3, true)).status == 400
+        assert app.patch(url, "{\"revision\":${added.int("entry/revision")},\"progress\":0,\"total\":1,\"status\":\"planning\"}").status == 200
+        let updated = app.put(path, mark(2, 2, false))
+        assert updated.status == 200
+        assert updated.int("total") == 1
+        assert updated.json("completed") == "[1]"
+    }
+}
+
+test "chapter routes validate owner entry and positive integer marks" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(no_secrets()), integrations.Traffic.Live
+        household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY)
+    } {
+        let entries = "${library_path("Alex")}/entries"
+        let robin = library_path("Robin")
+        let id = create(entries, r#"{"title":"Light","format":"light_novel","unit":"volume","request_id":"novel","total":1}"#).text("entry/id")
+        let comic_id = create(entries, comic("issue", "Green", 2020, "1")).text("entry/id")
+        for path in ["$robin/entries/$id/chapters", "$entries/missing/chapters", "$entries/$comic_id/chapters"] {
+            assert app.get(path).status == 404
+            assert app.put(path, mark(0, 1, true)).status == 404
+        }
+        let path = "$entries/$id/chapters"
+        assert app.send(http.TestReq.get(path)).status == 401
+        for (invalid, status) in [
+            (mark(0, 0, true), 400u16)
+            (mark(0, -1, true), 400)
+            (mark(-1, 1, true), 400)
+            (mark(0, 2147483648, true), 422)
+            (r#"{"chapter":1,"completed":true}"#, 422)
+            (r#"{"revision":0,"chapter":1.5,"completed":true}"#, 422)
+            (r#"{"revision":0,"chapter":1,"completed":true,"progress":7}"#, 422)
+        ] {
+            assert "$invalid ${app.put(path, invalid).status}" == "$invalid $status"
+        }
+        let snapshot = app.put(path, mark(0, 7, true))
+        assert snapshot.status == 200
+        assert snapshot.json("completed") == "[7]"
+        assert snapshot.int("next_chapter") == 1
+        assert snapshot.int("revision") == 1
+        assert snapshot.json("total") == "null"
+    }
+}

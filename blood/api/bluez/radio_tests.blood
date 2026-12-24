@@ -1,0 +1,161 @@
+namespace bluez
+
+pub struct Response { pub to: str, pub frames: Vec<str> }
+
+pub struct Radio {
+    pub address: str = "01:02:03:04:05:06"
+    pub adapters: Vec<str> = ["hci0"]
+    pub paired: bool = true
+    pub connected: bool = false
+    pub known: bool = true
+    pub appears: bool = false
+    pub in_range: bool = true
+    pub resolved: bool = true
+    pub discovery_ends: bool = false
+    pub service: str = ""
+    pub uuids: Vec<str> = []
+    pub responses: Vec<Response> = []
+    pub refuses: str = ""
+}
+
+struct Air { radio: Radio, greeted: bool, received: std.bytes.Bytes, sent: std.bytes.Bytes, serial: u32, log: Vec<str> }
+
+pub shareable service Tape { fn log() -> Vec<str> }
+
+priv fn tune(radio: Radio) -> std.sync.Shared<std.sync.Mutex<Air>> {
+    std.sync.Shared.new_mutex(Air { radio: radio.clone(), greeted: false, received: std.bytes.Bytes.new(), sent: std.bytes.Bytes.new(), serial: 0, log: [] })
+}
+
+pub layer Radio.Fake(radio: Radio): Wire, Tape needs { std.sys.Clock } {
+    let air: std.sync.Shared<std.sync.Mutex<Air>> = tune(radio)
+
+    fn send(bytes: [u8]) fails { Fault } { std.sync.Shared.with_mutex(air, { mut air => air.hear(bytes) }) }
+    fn receive(until: u64) -> Vec<u8> fails { Fault } {
+        let part = std.sync.Shared.with_mutex(air, { mut air => air.speak() })
+        if part.is_empty() {
+            let now = std.sys.Clock.now()
+            if until > now { std.sys.Clock.sleep(std.time.Duration { ns: (until - now).to_i64() }) }
+            fail .Late
+        }
+        part
+    }
+    fn log() -> Vec<str> { std.sync.Shared.with_mutex(air, { mut air => air.log.clone() }) }
+}
+
+pub fn Air.speak(mut air: Air) -> Vec<u8> {
+    let count = std.num.min(air.sent.len(), 50)
+    let part = std.slice.to_vec(air.sent.view_range(0, count))
+    air.sent.consume(count)
+    part
+}
+
+pub fn Air.hear(mut air: Air, bytes: [u8]) {
+    air.received.push_bytes(bytes)
+    if !air.greeted {
+        let line = std.text.from_utf8_lossy(air.received.view_of())
+        air.log.push(std.text.trim(line))
+        air.received.clear()
+        if line == "BEGIN\r\n" { air.greeted = true } else { air.sent.push_str("DATA\r\nOK 0123456789abcdef\r\n") }
+        return ()
+    }
+    let call = decode(air.received.view_of()) ?? Message { kind: .Error, serial: 0, headers: [], body: [] }
+    air.received.clear()
+    air.answer(call)
+}
+
+pub fn Air.device(air: Air) -> str {
+    let adapter = air.radio.adapters.get(0) ?? "none"
+    "/org/bluez/$adapter/dev_${std.text.replace(air.radio.address, ":", "_")}"
+}
+
+pub fn Air.transmit(mut air: Air, kind: Kind, headers: Vec<Header>, body: Vec<Value>) {
+    air.serial += 1
+    air.sent.push_bytes(Message { kind, serial: air.serial, headers: headers.clone(), body: body.clone() }.encode())
+}
+
+pub fn Air.change(mut air: Air, object: str, interface: str, name: str, value: Value) {
+    air.transmit(.Signal, [
+        Header { field: .Path, value: path(object) }
+        Header { field: .Interface, value: text(PROPERTIES) }
+        Header { field: .Member, value: text("PropertiesChanged") }
+    ], [text(interface), options([(name.clone(), value.clone())]), .List { element: "s", items: [] }])
+}
+
+pub fn entry(object: str, interface: str, properties: [(str, Value)]) -> Value {
+    let held = Value.Record { kind: '{', fields: [text(interface), options(properties)] }
+    .Record { kind: '{', fields: [path(object), .List { element: "{sa{sv}}", items: [held] }] }
+}
+
+pub fn Air.managed(air: Air) -> Value {
+    let items: Vec<Value> = []
+    for name in air.radio.adapters { items.push(entry("/org/bluez/$name", "org.bluez.Adapter1", [("Powered", flag(true))])) }
+    if air.radio.known {
+        items.push(entry(air.device(), "org.bluez.Device1", [("TxPower", .Fixed { kind: 'n', bits: 4 })]))
+        items.push(entry("${air.device()}/service0010", "org.bluez.GattService1", [("UUID", text(air.radio.service))]))
+        for index in 0..air.radio.uuids.len() {
+            items.push(entry("${air.device()}/service0010/char001$index", "org.bluez.GattCharacteristic1", [("UUID", text(air.radio.uuids[index]))]))
+        }
+    }
+    .List { element: "{oa{sa{sv}}}", items }
+}
+
+pub fn Air.answer(mut air: Air, call: Message) {
+    let member = call.text(.Member)
+    let reply_to = Header { field: .ReplyTo, value: number(call.serial) }
+    let device = air.device()
+    if member == air.radio.refuses {
+        air.log.push("$member refused")
+        air.transmit(.Error, [Header { field: .ErrorName, value: text("org.bluez.Error.Failed") }, reply_to], [text("no")])
+        return ()
+    }
+    match member {
+        "Get" => {
+            let name = call.body[1].as_text() ?? ""
+            air.log.push("Get $name")
+            let value: Option<Value> = match name {
+                "Paired" => .Some(flag(air.radio.paired))
+                "Connected" => .Some(flag(air.radio.connected))
+                "ServicesResolved" => .Some(flag(air.radio.resolved))
+                "RSSI" => if air.radio.in_range { .Some(Value.Fixed { kind: 'n', bits: 0xffc4 }) } else { .None }
+                _ => .None
+            }
+            if value is .Some(held) { air.transmit(.Return, [reply_to], [variant(held)]) } else {
+                air.transmit(.Error, [Header { field: .ErrorName, value: text("org.freedesktop.DBus.Error.InvalidArgs") }, reply_to], [])
+            }
+            if name == "Connected" && !air.radio.resolved && air.radio.connected { air.change(device, "org.bluez.Device1", "ServicesResolved", flag(true)) }
+            return ()
+        }
+        "WriteValue" => air.log.push("WriteValue ${std.text.to_hex(call.body[0].as_bytes() ?? [])} ${(call.body[1].get("type") ?? text("")).as_text() ?? ""}")
+        _ => air.log.push(member.clone())
+    }
+    let body: Vec<Value> = match member { "GetManagedObjects" => [air.managed()], "Hello" => [text(":1.7")], _ => [] }
+    air.transmit(.Return, [reply_to], body)
+    air.react(call, member, device)
+}
+
+pub fn Air.react(mut air: Air, call: Message, member: str, device: str) {
+    if member == "Connect" { air.radio.connected = true }
+    if member == "Disconnect" { air.radio.connected = false }
+    if member == "StartDiscovery" && air.radio.discovery_ends { air.change("/org/bluez/${air.radio.adapters[0]}", "org.bluez.Adapter1", "Discovering", flag(false)) }
+    if member == "StartDiscovery" && air.radio.appears {
+        air.radio.known = true
+        air.radio.in_range = true
+        let added = entry(device, "org.bluez.Device1", [])
+        let fields: Vec<Value> = if added is .Record { fields, .. } { fields.clone() } else { [] }
+        air.transmit(.Signal, [
+            Header { field: .Path, value: path("/") }
+            Header { field: .Interface, value: text(MANAGER) }
+            Header { field: .Member, value: text("InterfacesAdded") }
+        ], fields)
+    }
+    if member == "WriteValue" {
+        let packet = std.text.to_hex(call.body[0].as_bytes() ?? [])
+        let notifier = "$device/service0010/char001${air.radio.uuids.len() - 1}"
+        let responses = air.radio.responses.clone()
+        for response in responses {
+            if !std.text.starts_with(packet, response.to) { continue }
+            for frame in response.frames { air.change(notifier, "org.bluez.GattCharacteristic1", "Value", bytes(std.text.from_hex(frame) ?? [])) }
+            break
+        }
+    }
+}

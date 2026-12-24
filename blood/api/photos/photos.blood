@@ -1,0 +1,133 @@
+namespace photos
+
+pub const PAGE_SIZE: u64 = 60
+
+@derive(Copy, Eq, Show)
+pub enum Failure { MissingConfiguration, NotFound, ProviderUnavailable, InvalidPage, InvalidDate }
+
+@derive(std.Json)
+priv struct AlbumPage {
+    album: AlbumSummary
+    assets: Vec<Id>
+    @std.Json(omit_empty: true) metadata: Map<str, Details>
+    page: u64
+    next_page: Option<u64>
+}
+
+@derive(std.Json)
+pub struct Page<T> {
+    pub photo_count: u64
+    pub items: Vec<T>
+    pub page: u64
+    pub next_page: Option<u64>
+}
+
+@derive(std.Json)
+priv struct MergedPhoto {
+    album: Id
+    asset: Id
+    @std.Json(flatten: true) details: Details
+}
+
+@derive(std.Json)
+pub struct OnThisDayPhoto {
+    pub album: Id
+    pub asset: Id
+    @std.Json(flatten: true) details: Details
+    pub year: i32
+    pub years_ago: i32
+}
+
+@derive(std.Json)
+pub struct OnThisDayPage {
+    pub date: str
+    @std.Json(flatten: true) pub photos: Page<OnThisDayPhoto>
+}
+
+priv struct AlbumPhoto { album: Id, photo: Photo }
+
+priv fn first_of(page: u64) -> u64 fails { Failure } { page.checked_mul(PAGE_SIZE) ?? fail .InvalidPage }
+
+priv fn paged<T: std.Clone>(photos: Vec<T>, first: u64) -> Page<T> fails { Failure } {
+    let count = photos.len()
+    if first >= count && first != 0 { fail .InvalidPage }
+    let page = first / PAGE_SIZE
+    let has_next = count - first > PAGE_SIZE
+    Page {
+        photo_count: count
+        items: photos.slice(first, if has_next { first + PAGE_SIZE } else { count })
+        page
+        next_page: if has_next { .Some(page + 1) } else { .None }
+    }
+}
+
+priv fn albums() -> Vec<AlbumSummary> needs { Library } fails { Failure } {
+    let summaries: Vec<AlbumSummary> = []
+    for id in Library.selected()? {
+        let summary = Library.summary(id) catch {
+            Failure.NotFound => AlbumSummary { id, name: "Unavailable album", photo_count: 0, cover_id: .None, first_month: .None, last_month: .None, missing: true }
+            failure => fail failure
+        }
+        summaries.push(summary)
+    }
+    summaries
+}
+
+priv fn album_page(id: Id, page: u64, slideshow: bool) -> AlbumPage needs { Library } fails { Failure } {
+    let first = first_of(page)?
+    let photos = paged(Library.photos(id)?, first)?
+    let metadata: Map<str, Details> = Map.new()
+    if slideshow {
+        for photo in photos.items { metadata.insert(photo.asset.text(), details(photo.capture)) }
+    }
+    AlbumPage {
+        album: Library.summary(id)?
+        assets: photos.items.map({ photo => photo.asset })
+        metadata
+        page
+        next_page: photos.next_page
+    }
+}
+
+priv fn newest_first() -> Vec<AlbumPhoto> needs { Library } fails { Failure } {
+    let seen: Set<Id> = Set.new()
+    let newest: Vec<AlbumPhoto> = []
+    for album in Library.selected()? {
+        let photos = Library.photos(album) catch {
+            Failure.NotFound => continue
+            failure => fail failure
+        }
+        for photo in photos {
+            if seen.insert(photo.asset) { newest.push(AlbumPhoto { album, photo: photo.clone() }) }
+        }
+    }
+    newest.sort_by({ a, b => b.photo.capture.taken_at.cmp(a.photo.capture.taken_at) })
+    newest
+}
+
+priv fn merged(page: u64, slideshow: bool) -> Page<MergedPhoto> needs { Library } fails { Failure } {
+    let first = first_of(page)?
+    let photos = newest_first()?.map({ found =>
+        MergedPhoto { album: found.album, asset: found.photo.asset, details: if slideshow { details(found.photo.capture) } else { Details {} } }
+    })
+    paged(photos, first)?
+}
+
+pub fn on_this_day(day: MonthDay, today: calendar.Day, page: u64, slideshow: bool = false) -> OnThisDayPage needs { Library } fails { Failure } {
+    let first = first_of(page)?
+    let this_year = today.year()
+    let photos: Vec<OnThisDayPhoto> = []
+    for found in newest_first()? {
+        let .Some(taken_at) = found.photo.capture.taken_at else { continue }
+        let date = local_day(taken_at)
+        if date.year() >= this_year || !matches(day, date, this_year) { continue }
+        photos.push(OnThisDayPhoto {
+            album: found.album
+            asset: found.photo.asset
+            details: if slideshow { details(found.photo.capture) } else { Details {} }
+            year: date.year()
+            years_ago: this_year - date.year()
+        })
+    }
+    OnThisDayPage { date: day.text(), photos: paged(photos, first)? }
+}

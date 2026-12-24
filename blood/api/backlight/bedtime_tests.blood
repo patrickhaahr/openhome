@@ -1,0 +1,88 @@
+namespace backlight
+
+priv fn moment(text: str) -> calendar.Moment { calendar.Moment.parse(text) ?? { assert false; calendar.Day.of(std.time.civil_from_days(0)).start() } }
+
+priv fn bedtime(enabled: bool, start: str, end: str) -> Bedtime fails { std.json.Bad } {
+    std.json.decode<Bedtime>("""
+        {"enabled":$enabled,"start":"$start","end":"$end","brightness":20}
+        """)?
+}
+
+priv fn mode(selection: Selection) -> str {
+    match selection { .Off => "off", .TvSync { .. } => "tv-sync", .Color { .. } => "color", .Effect { .. } => "effect" }
+}
+
+priv fn off_until(expires_at: str) -> Control { .Manual(Override { selection: .Off, expires_at: .Some(moment(expires_at)) }) }
+
+test "automatic source discards supplied override data" {
+    let policy = Policy { bedtime: bedtime(true, "23:00", "00:00")?, control: .Automatic }
+    let target = policy.resolve(moment("2026-10-23T21:30:00Z"))
+    assert target.selection is .Color { .. }
+    assert target.control == .Automatic
+    assert std.json.encode(target.control.source()) == "\"automatic\""
+    assert target.control.expires_at() == .None
+}
+
+test "resolve keeps unexpired override and drops it exactly at expiry" {
+    let policy = Policy { bedtime: bedtime(true, "23:00", "00:00")?, control: off_until("2026-10-23T21:00:00Z") }
+    let before = policy.resolve(moment("2026-10-23T20:59:59Z"))
+    assert before.selection == .Off
+    assert before.control.expires_at() == .Some(moment("2026-10-23T21:00:00Z"))
+    assert std.json.encode(before.control.source()) == "\"manual\""
+    let at_expiry = policy.resolve(moment("2026-10-23T21:00:00Z"))
+    assert at_expiry.selection is .Color { .. }
+    assert at_expiry.control == .Automatic
+    assert std.json.encode(at_expiry.control.source()) == "\"automatic\""
+}
+
+test "edit on an already expired override resolves automatically" {
+    let expired = Policy { bedtime: bedtime(true, "23:00", "00:00")?, control: off_until("2026-10-23T21:00:00Z") }
+    let update = std.json.decode<BedtimeUpdate>(r#"{"start":"01:00"}"#)?
+    let target = expired.edit(update, moment("2026-10-23T22:30:00Z"))?
+    assert target.selection is .TvSync { .. }
+    assert target.control == .Automatic
+    assert target.bedtime.start == ClockTime.parse("01:00").get()?
+}
+
+test "select while routine is disabled has no expiry" {
+    let policy = Policy { bedtime: bedtime(false, "23:00", "00:00")?, control: .Automatic }
+    let target = policy.select(.Off, moment("2026-10-23T21:30:00Z"))
+    assert target.selection == .Off
+    assert target.control == .Manual(Override { selection: .Off, expires_at: .None })
+    assert target.next_transition == .None
+}
+
+test "bedtime default calendar includes start excludes end and tracks copenhagen dates" {
+    let settings = bedtime(true, "23:00", "00:00")?
+    for (instant, expected, next) in [
+        ("2026-10-23T20:59:59Z", "tv-sync", "2026-10-23T21:00:00Z")
+        ("2026-10-23T21:00:00Z", "color", "2026-10-23T22:00:00Z")
+        ("2026-10-23T21:59:59Z", "color", "2026-10-23T22:00:00Z")
+        ("2026-10-23T22:00:00Z", "tv-sync", "2026-10-24T21:00:00Z")
+        ("2026-10-25T22:00:00Z", "color", "2026-10-25T23:00:00Z")
+    ] {
+        let result = evaluate(settings, moment(instant))
+        assert "$instant ${mode(result.selection)} ${result.next_transition.get()?}" == "$instant $expected $next"
+    }
+}
+
+test "edited windows follow actual copenhagen minutes through midnight skip and repeat" {
+    for (start, end, instant, expected, next) in [
+        ("22:00", "02:00", "2026-01-15T23:00:00Z", "color", "2026-01-16T01:00:00Z")
+        ("22:00", "02:00", "2026-01-16T01:00:00Z", "tv-sync", "2026-01-16T21:00:00Z")
+        ("02:30", "03:30", "2026-03-29T00:59:59Z", "tv-sync", "2026-03-29T01:00:00Z")
+        ("02:30", "03:30", "2026-03-29T01:00:00Z", "color", "2026-03-29T01:30:00Z")
+        ("01:30", "02:30", "2026-03-29T00:45:00Z", "color", "2026-03-29T01:00:00Z")
+        ("02:10", "02:20", "2026-03-29T00:59:00Z", "tv-sync", "2026-03-30T00:10:00Z")
+        ("02:15", "02:45", "2026-10-25T00:14:59Z", "tv-sync", "2026-10-25T00:15:00Z")
+        ("02:15", "02:45", "2026-10-25T00:15:00Z", "color", "2026-10-25T00:45:00Z")
+        ("02:15", "02:45", "2026-10-25T00:45:00Z", "tv-sync", "2026-10-25T01:15:00Z")
+        ("02:15", "02:45", "2026-10-25T01:15:00Z", "color", "2026-10-25T01:45:00Z")
+        ("02:30", "03:30", "2026-10-25T00:45:00Z", "color", "2026-10-25T01:00:00Z")
+        ("02:30", "03:30", "2026-10-25T01:00:00Z", "tv-sync", "2026-10-25T01:30:00Z")
+        ("01:30", "03:30", "2026-10-25T00:30:00Z", "color", "2026-10-25T02:30:00Z")
+    ] {
+        let result = evaluate(bedtime(true, start, end)?, moment(instant))
+        assert "$start–$end at $instant ${mode(result.selection)} ${result.next_transition.get()?}" == "$start–$end at $instant $expected $next"
+    }
+}

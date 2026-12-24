@@ -1,0 +1,59 @@
+namespace scale
+
+@derive(Eq, std.Json)
+pub struct Composition {
+    pub measured_at: calendar.Moment
+    pub impedance_ohm: Option<u16>
+    pub body_fat_pct: Option<f64>
+    pub body_water_pct: Option<f64>
+    pub muscle_pct: Option<f64>
+    pub bone_mass_kg: Option<f64>
+    pub bmr_kcal_per_day: Option<u16>
+    pub amr_kcal_per_day: Option<u16>
+    pub bmi: Option<f64>
+    pub body_fat_kg: Option<f64>
+    pub body_water_kg: Option<f64>
+    pub muscle_kg: Option<f64>
+}
+
+pub fn word(sample: [u8; 22], at: u64) -> u16 { (sample[at].to_u16() << 8) | sample[at + 1].to_u16() }
+
+priv fn measured(sample: [u8; 22], at: u64) -> Option<u16> {
+    let raw = word(sample, at)
+    if raw == 0 || raw == std.u16.MAX { .None } else { .Some(raw) }
+}
+
+priv fn per_mille(sample: [u8; 22], at: u64) -> Option<u16> { measured(sample, at).filter({ raw => raw <= 1000 }) }
+
+priv fn over(raw: Option<u16>, divisor: f64) -> Option<f64> { raw.map({ move raw => raw.to_f64() / divisor }) }
+
+priv fn mass(weight: Option<u16>, share: Option<u16>) -> Option<f64> {
+    let grams = (weight ?? return .None).to_u32() * 50
+    let centi_kg = (grams * (share ?? return .None).to_u32() + 5000) / 10_000
+    .Some(centi_kg.to_f64() / 100.0)
+}
+
+pub fn stamp(sample: [u8; 22]) -> i64 { ((word(sample, 0).to_i64() & 0x7fff) << 16) | word(sample, 2).to_i64() }
+
+priv fn moment_of(sample: [u8; 22]) -> calendar.Moment { calendar.Moment.from_unix(stamp(sample)) ?? calendar.Day.of(std.time.civil_from_days(0)).start() }
+
+pub fn decode(sample: [u8; 22]) -> Composition {
+    let weight = measured(sample, 4)
+    let fat = per_mille(sample, 8)
+    let water = per_mille(sample, 10)
+    let muscle = per_mille(sample, 12)
+    Composition {
+        measured_at: moment_of(sample)
+        impedance_ohm: measured(sample, 6)
+        body_fat_pct: over(fat, 10.0)
+        body_water_pct: over(water, 10.0)
+        muscle_pct: over(muscle, 10.0)
+        bone_mass_kg: over(measured(sample, 14), 20.0)
+        bmr_kcal_per_day: measured(sample, 16)
+        amr_kcal_per_day: measured(sample, 18)
+        bmi: over(measured(sample, 20), 10.0)
+        body_fat_kg: mass(weight, fat)
+        body_water_kg: mass(weight, water)
+        muscle_kg: mass(weight, muscle)
+    }
+}

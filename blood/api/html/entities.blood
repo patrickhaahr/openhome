@@ -1,0 +1,75 @@
+namespace html
+
+priv const LONGEST_ENTITY: u64 = 32
+priv const LONGEST_UNTERMINATED_ENTITY: u64 = 6
+priv const UNTERMINATED_ENTITIES: [str; 106] = [
+    "AElig", "AMP", "Aacute", "Acirc", "Agrave", "Aring", "Atilde", "Auml", "COPY", "Ccedil", "ETH", "Eacute", "Ecirc", "Egrave", "Euml", "GT",
+    "Iacute", "Icirc", "Igrave", "Iuml", "LT", "Ntilde", "Oacute", "Ocirc", "Ograve", "Oslash", "Otilde", "Ouml", "QUOT", "REG", "THORN", "Uacute",
+    "Ucirc", "Ugrave", "Uuml", "Yacute", "aacute", "acirc", "acute", "aelig", "agrave", "amp", "aring", "atilde", "auml", "brvbar", "ccedil", "cedil",
+    "cent", "copy", "curren", "deg", "divide", "eacute", "ecirc", "egrave", "eth", "euml", "frac12", "frac14", "frac34", "gt", "iacute", "icirc",
+    "iexcl", "igrave", "iquest", "iuml", "laquo", "lt", "macr", "micro", "middot", "nbsp", "not", "ntilde", "oacute", "ocirc", "ograve", "ordf",
+    "ordm", "oslash", "otilde", "ouml", "para", "plusmn", "pound", "quot", "raquo", "reg", "sect", "shy", "sup1", "sup2", "sup3", "szlig", "thorn",
+    "times", "uacute", "ucirc", "ugrave", "uml", "uuml", "yacute", "yen", "yuml"
+]
+
+pub fn decode(text: str, in_attribute: bool) -> str {
+    let decoded = ""
+    let at = 0u64
+    while (try std.text.find_from(text, "&", at)).ok() is .Some(mark) {
+        decoded.push(text[at..mark])
+        if reference(text, mark + 1, in_attribute) is .Some(found) {
+            decoded.push(found.0)
+            at = found.1
+        } else {
+            decoded.push("&")
+            at = mark + 1
+        }
+    }
+    decoded.push(text[at..text.len()])
+    decoded
+}
+
+priv fn reference(text: str, start: u64, in_attribute: bool) -> Option<(str, u64)> {
+    if byte_at(text, start) == '#' { return numbered(text, start + 1) }
+    let end = start
+    while end - start < LONGEST_ENTITY && std.text.is_ascii_alnum(byte_at(text, end)) { end += 1 }
+    if byte_at(text, end) == ';' && entity(text[start..end]) is .Some(value) { return .Some((value, end + 1)) }
+    if end - start > LONGEST_UNTERMINATED_ENTITY { end = start + LONGEST_UNTERMINATED_ENTITY }
+    while end > start {
+        if UNTERMINATED_ENTITIES.any({ name => name == text[start..end] }) && entity(text[start..end]) is .Some(value) {
+            let next = byte_at(text, end)
+            if in_attribute && (next == '=' || std.text.is_ascii_alnum(next)) { return .None }
+            return .Some((value, end))
+        }
+        end -= 1
+    }
+    .None
+}
+
+priv fn entity(name: str) -> Option<str> {
+    let source = "&$name;"
+    let decoded = ""
+    md.parse_events(source, .CommonMark, { batch, inlines =>
+        inlines.parse(batch.text, { inline => if inline is .Text { text } { decoded.push(std.text.from_utf8_lossy(text)) } })
+    })
+    if decoded == source { .None } else { .Some(decoded) }
+}
+
+priv fn numbered(text: str, start: u64) -> Option<(str, u64)> {
+    let hexadecimal = byte_at(text, start) == 'x' || byte_at(text, start) == 'X'
+    let base: u32 = if hexadecimal { 16 } else { 10 }
+    let digits = if hexadecimal { start + 1 } else { start }
+    let end = std.text.skip_bytes(text, digits, { byte => std.text.is_ascii_digit(byte) || (hexadecimal && std.text.is_ascii_hexdigit(byte)) })
+    if end == digits { return .None }
+    let scalar: u32 = 0
+    for index in digits..end {
+        if scalar <= 0x10ffff { scalar = scalar * base + std.enc.HEX_VALUES[text.byte(index).to_u64()].to_u32() }
+    }
+    let char: u32 = match scalar {
+        0 => 0xfffd
+        code if code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) => 0xfffd
+        code if code >= 0x80 && code <= 0x9f => std.text.windows_1252_char(code.to_u8())
+        code => code
+    }
+    .Some((std.text.from_scalar(char), if byte_at(text, end) == ';' { end + 1 } else { end }))
+}

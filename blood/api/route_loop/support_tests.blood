@@ -1,0 +1,108 @@
+namespace route_loop.routes_tests
+
+priv const ORIGIN: route_loop.Point = route_loop.Point { longitude: 12.5692, latitude: 55.6869 }
+priv const FAR_START: route_loop.Point = route_loop.Point { longitude: 12.5792, latitude: 55.6869 }
+priv const ATTEMPTS: u64 = 6
+priv const NO_ROUTE: str = r#"{"error":{"code":2009}}"#
+
+@derive(Copy)
+priv struct Direction { east: f64, north: f64 }
+
+priv const NORTH_EAST: Direction = Direction { east: 1.0, north: 1.0 }
+priv const NORTH_WEST: Direction = Direction { east: -1.0, north: 1.0 }
+priv const SOUTH_WEST: Direction = Direction { east: -1.0, north: -1.0 }
+priv const SOUTH_EAST: Direction = Direction { east: 1.0, north: -1.0 }
+
+priv fn demo() -> Option<map.Origin> fails { map.InvalidOrigin } { map.Origin.parse(.None, .None, .Some("true"))? }
+
+priv fn provider(base: str) -> Option<route_loop.Endpoint> fails { route_loop.InvalidEndpoint } { route_loop.Endpoint.parse(.Some(base.clone()))? }
+
+priv fn generate(body: str) -> app.Reply needs { http.App } { app.post("/api/routes/loops", body) }
+
+priv fn target(activity: str, kind: str, count: u32, step_length_cm: u32) -> str {
+    let field = if kind == "steps" { "steps" } else { "meters" }
+    "{\"activity\":\"$activity\",\"target\":{\"kind\":\"$kind\",\"$field\":$count},\"step_length_cm\":$step_length_cm}"
+}
+
+priv fn walk(meters: u32) -> str { target("walking", "distance", meters, 75) }
+
+priv fn rectangle(start: route_loop.Point, side_meters: u32, direction: Direction) -> Vec<route_loop.Point> {
+    let steps = (side_meters + 49) / 50
+    let side = side_meters.to_f64()
+    let north = direction.north * side / 111_195.0
+    let east = direction.east * side / (111_195.0 * std.f64.cos(start.latitude * std.f64.PI / 180.0))
+    let corners = [
+        start
+        route_loop.Point { longitude: start.longitude, latitude: start.latitude + north }
+        route_loop.Point { longitude: start.longitude + east, latitude: start.latitude + north }
+        route_loop.Point { longitude: start.longitude + east, latitude: start.latitude }
+        start
+    ]
+    let points: Vec<route_loop.Point> = [start]
+    for corner in 1u64..5 {
+        let from = corners[corner - 1]
+        let to = corners[corner]
+        for step in 1..=steps {
+            let t = step.to_f64() / steps.to_f64()
+            points.push(route_loop.Point {
+                longitude: from.longitude + (to.longitude - from.longitude) * t
+                latitude: from.latitude + (to.latitude - from.latitude) * t
+            })
+        }
+    }
+    points
+}
+
+priv fn feature(coordinates: Vec<route_loop.Point>, summary_meters: f64) -> str {
+    let positions = coordinates.map({ point => "[${std.json.encode(point.longitude)},${std.json.encode(point.latitude)},12.0]" })
+    "{\"type\":\"Feature\",\"geometry\":{\"type\":\"LineString\",\"coordinates\":[${std.text.join(positions, ",")}]},\"properties\":{\"summary\":{\"distance\":${std.json.encode(summary_meters)},\"duration\":3600.0}}}"
+}
+
+priv fn collection(features: Vec<str>) -> str { "{\"type\":\"FeatureCollection\",\"features\":[${std.text.join(features, ",")}]}" }
+
+priv fn trip(coordinates: Vec<route_loop.Point>, summary_meters: f64) -> str { collection([feature(coordinates, summary_meters)]) }
+
+priv fn square_feature(perimeter: u32, direction: Direction) -> str {
+    feature(rectangle(ORIGIN, perimeter / 4, direction), perimeter.to_f64())
+}
+
+priv fn square(perimeter: u32, direction: Direction) -> str { collection([square_feature(perimeter, direction)]) }
+
+priv fn answer_seed(seed: u32, response: app.Mock, times: u64) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock {
+        method: .Some(.Post)
+        json_part: .Some("{\"options\":{\"round_trip\":{\"seed\":$seed}}}")
+        times: .Some(times)
+        ..response.clone()
+    })
+}
+
+priv fn answer_all(response: app.Mock, times: u64) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Post), times: .Some(times), ..response.clone() })
+}
+
+priv fn ok(body: str) -> app.Mock { app.Mock { body: body.clone() } }
+
+priv fn distances(reply: app.Reply) -> Vec<f64> {
+    Vec.from_fn(reply.len("plan/loops"), { index => reply.num("plan/loops/$index/distance_meters") })
+}
+
+priv fn is_near(value: f64, expected: f64, tolerance: f64) -> bool { std.f64.abs(value - expected) < tolerance }
+
+priv fn requested_length(index: u64) -> f64 needs { app.Upstream } {
+    let sent = std.json.Value.parse(app.sent_text(app.Upstream.received()[index])) ?? .Null
+    let round_trip = (sent.get("options") ?? .Null).get("round_trip") ?? .Null
+    (round_trip.get("length") ?? .Null).as_f64() ?? 0.0
+}
+
+priv layer Hurried: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() * 20 }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(std.time.Duration { ns: d.ns / 20 }) }
+    ..
+}
+
+priv bundle Together = { app.Dice, std.sys.MemFs, app.Disk, app.Upstream.Mock, app.Logs.Kept, web.Unrouted, std.tasks.PoolTasks }
+
+priv fn generate_on_a_lane(body: str) -> app.Reply needs { route_loop.Planner, sql.Db, std.Log } {
+    provide { web.Unrouted, route_loop.Planner.Routes, web.RequireKey(app.KEY) } { generate(body) }
+}

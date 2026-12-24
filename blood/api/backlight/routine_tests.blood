@@ -1,0 +1,23 @@
+namespace backlight
+
+priv fn sleep_ms(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+
+test "retry gaps double up to the cap and reset without recovery" {
+    provide { std.sys.Clock.Test } {
+        let backoff = Backoff.new()
+        assert backoff.is_ready()
+        for gap in [1i64, 2, 4, 8, 16, 30, 30] {
+            backoff.attempted(true)
+            assert !backoff.is_ready()
+            sleep_ms(gap * 1000 - 1)
+            assert !backoff.is_ready()
+            sleep_ms(1)
+            assert backoff.is_ready()
+        }
+        backoff.attempted(false)
+        assert backoff.is_ready()
+        backoff.attempted(true)
+        sleep_ms(1000)
+        assert backoff.is_ready()
+    }
+}

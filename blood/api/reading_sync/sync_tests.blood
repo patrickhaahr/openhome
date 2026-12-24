@@ -1,0 +1,270 @@
+namespace reading_sync
+
+test "explicit completion syncs both ways and disconnect preserves local history" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        tick()?
+        assert app.Upstream.received().is_empty()
+        connect("a")?
+        tick()?
+        edit("complete", 12)?
+        tick()?
+        assert Tracker.shelf().is_complete
+        tick()?
+        assert Tracker.shelf().saves == 1
+        Tracker.put(Shelf { progress: 7, is_complete: false, ..Tracker.shelf() })
+        tick()?
+        assert library("a")?.text("entries/0/status") == "reading"
+        assert library("a")?.int("entries/0/progress") == 7
+        Tracker.put(Shelf { is_complete: true, ..Tracker.shelf() })
+        tick()?
+        assert library("a")?.text("entries/0/status") == "complete"
+        assert Tracker.shelf().saves == 1
+        disconnect("a")?
+        edit("reading", 3)?
+        tick()?
+        assert Tracker.shelf().saves == 1
+        connect("a")?
+        tick()?
+        assert Tracker.shelf().progress == 3
+        assert library("a")?.len("entries") == 1
+        assert library("b")?.json("entries") == "[]"
+    }
+}
+
+test "conflicts are owner and revision scoped and resolve without echoes" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        connect("a")?
+        tick()?
+        edit("reading", 2)?
+        turn_to(5)
+        tick()?
+        let found = connections("a")?
+        assert found.int("0/conflicts/0/progress") == 5
+        assert library("a")?.int("entries/0/progress") == 2
+        let stale = """
+            {"entry_id":"${found.text("0/conflicts/0/entry_id")}","conflict_id":"${found.text("0/conflicts/0/conflict_id")}","choice":"remote"}
+            """
+        let _ = call(.Post, "b", "/connections/anilist/resolve", stale, 409)?
+        edit("reading", 4)?
+        let _ = call(.Post, "a", "/connections/anilist/resolve", stale, 409)?
+        tick()?
+        resolve_with(0, "remote", 204)?
+        tick()?
+        assert library("a")?.int("entries/0/progress") == 5
+        assert Tracker.shelf().saves == 0
+        edit("reading", 3)?
+        turn_to(8)
+        tick()?
+        resolve_with(0, "local", 204)?
+        tick()?
+        assert Tracker.shelf().progress == 3
+        assert Tracker.shelf().saves == 1
+    }
+}
+
+test "lost response followed by local rewind preserves the newest intent" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        connect("a")?
+        tick()?
+        edit("reading", 5)?
+        play(.LostResponse)
+        tick()?
+        assert connections("a")?.text("0/state") == "retrying"
+        edit("reading", 0)?
+        play(.Normal)
+        lift_limits()?
+        tick()?
+        assert Tracker.shelf().progress == 0
+        assert library("a")?.int("entries/0/progress") == 0
+    }
+}
+
+test "throttle survives reconnect and a second owner cannot share the account" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        connect("a")?
+        play(.Throttle)
+        tick()?
+        disconnect("a")?
+        connect("a")?
+        play(.Normal)
+        tick()?
+        assert app.Upstream.received().len() == 1
+        assert db.scalar<i64>(sql"SELECT retry_at - unixepoch() FROM reading_provider_limits")? > 600
+        lift_limits()?
+        tick()?
+        connect("b")?
+        poll(fixture(), .Anilist)?
+        assert connections("b")?.text("0/state") == "reauthorize"
+        assert library("b")?.json("entries") == "[]"
+    }
+}
+
+test "connecting requires server credentials and tracker permission" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        Connections.Routes(integrations.Providers.new(Map.new(), .None, false))
+    } {
+        move_in()?
+        let services = connections("a")?
+        assert services.text("0/state") == "permission_required"
+        assert services.text("1/state") == "unconfigured"
+        let _ = call(.Put, "a", "/connections/anilist", "{}", 503)?
+        let _ = call(.Put, "a", "/connections/hardcover", "{}", 503)?
+        let _ = call(.Put, "a", "/connections/metron", "{}", 400)?
+        tick()?
+        assert app.Upstream.received().is_empty()
+    }
+}
+
+test "finishing a custom subset does not finish the linked series" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        connect("a")?
+        tick()?
+        let list = call(.Post, "a", "/lists", r#"{"name":"Moonlight favourites","request_id":"subset"}"#, 201)?
+        let addition = call(.Post, "a", "/entries", """
+            {"title":"Moonlight","format":"manga","unit":"chapter","request_id":"subset-chapters","list_id":"${list.text("list/id")}","total":3}
+            """, 201)?
+        let id = addition.text("entry/id")
+        let _ = call(.Patch, "a", "/entries/$id", r#"{"revision":1,"status":"complete","progress":3}"#, 200)?
+        tick()?
+        let after = library("a")?
+        assert after.json("lists/0/entry_ids") == "[\"$id\"]"
+        assert after.at("lists/0/next_id").is_null()
+        assert Tracker.shelf().saves == 0
+        assert !Tracker.shelf().is_complete
+    }
+}
+
+test "rejected update isolated from later writes" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        play(.RejectFirst)
+        connect("a")?
+        tick()?
+        let entries = library("a")?
+        for index in 0..entries.len("entries") {
+            let _ = call(.Patch, "a", "/entries/${entries.text("entries/$index/id")}", r#"{"revision":1,"status":"reading","progress":4}"#, 200)?
+        }
+        tick()?
+        assert Tracker.shelf().saves == 1
+        assert connections("a")?.len("0/conflicts") == 1
+    }
+}
+
+test "a remote edit after listing is not overwritten" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        connect("a")?
+        tick()?
+        edit("reading", 5)?
+        play(.ConcurrentEdit)
+        tick()?
+        assert Tracker.shelf().saves == 0
+        assert connections("a")?.int("0/conflicts/0/progress") == 9
+    }
+}
+
+test "shared access cannot manage another members connections" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        Connections.Routes(fixture())
+    } {
+        move_in()?
+        let other = integrations.verify_member("b", code_of("b"))?
+        for session in ["", other] {
+            for (method, path, body) in [
+                (http.Method.Put, "anilist", "{}")
+                (http.Method.Delete, "anilist", "null")
+                (http.Method.Post, "anilist/resolve", r#"{"entry_id":"1","conflict_id":"2","choice":"local"}"#)
+            ] {
+                let request = http.TestReq.new(method, "/api/household-users/a/reading/connections/$path").body_json(body)
+                assert app.send(if session == "" { request } else { request.header("x-member-session", session) }).status == 401
+            }
+        }
+        assert connections("a")?.text("0/state") == "available"
+    }
+}
+
+test "rotation changes the next poll and legacy disconnect forgets credentials" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        connect("a")?
+        for token in ["first", "second"] {
+            integrations.save_credential("a", .Anilist, integrations.Credential {
+                token: token.clone(), refresh: .None, username: .None, expires_at: .None
+            })?
+            tick()?
+            let received = app.Upstream.received()
+            assert received[received.len() - 1].headers.get("authorization") == .Some("Bearer $token")
+        }
+        let _ = db.run(sql"UPDATE integration_credentials SET ciphertext=randomblob(32)")?
+        let before = app.Upstream.received().len()
+        tick()?
+        assert connections("a")?.text("0/state") == "reauthorize"
+        assert app.Upstream.received().len() == before
+        disconnect("a")?
+        assert integrations.load_credential("a", .Anilist)? is .None
+        assert library("a")?.len("entries") == 1
+    }
+}
+
+test "stale observation cannot create conflicts after reconnect" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+        reading.Library.Routes(fixture()), Connections.Routes(fixture())
+    } {
+        move_in()?
+        connect("a")?
+        tick()?
+        let generation = db.scalar<str>(sql"SELECT generation FROM reading_connections")?
+        let local = library("a")?
+        let remote = pull(account_of(fixture(), "a", .Anilist)?)?.entries[0].clone()
+        disconnect("a")?
+        connect("a")?
+        tick()?
+        record_conflict(local.text("entries/0/id"), local.int("entries/0/revision"), remote, generation)?
+        assert connections("a")?.json("0/conflicts") == "[]"
+    }
+}
+
+test "testing credentials respects durable provider limits" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true)
+    } {
+        move_in()?
+        play(.Throttle)
+        for owner in ["a", "b"] {
+            assert (try integrations.check_reading_candidate(owner, .Anilist, fixture())) is .Err(_)
+        }
+        assert app.Upstream.received().len() == 1
+    }
+}

@@ -1,0 +1,81 @@
+namespace reading
+
+@derive(std.Json)
+pub struct List {
+    pub id: str
+    pub owner_id: str
+    pub name: str
+    pub entry_ids: Vec<str>
+    pub next_id: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AddList { request_id: str, name: str }
+
+@derive(std.Json)
+priv struct ListAddition { list: List, replayed: bool }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Order { expected_entry_ids: Vec<str>, entry_ids: Vec<str> }
+
+@derive(sql.Row)
+priv struct Named { id: str, owner_id: str, name: str }
+
+@derive(sql.Row)
+priv struct Member { list_id: str, entry_id: str, is_open: bool }
+
+priv fn load_lists(owner: str, id: Option<str>) -> Vec<List> needs { sql.Db } fails { web.Failure } {
+    let entry_ids: Map<str, Vec<str>> = Map.new()
+    let next_ids: Map<str, str> = Map.new()
+    for member in db.all<Member>(sql"SELECT m.list_id, m.entry_id, e.status != 'complete' AS is_open
+        FROM reading_list_entries m JOIN reading_entries e ON e.id = m.entry_id
+        WHERE m.owner_id = $owner AND ($id IS NULL OR m.list_id = $id) ORDER BY m.list_id, m.position")? {
+        entry_ids.push_entry(member.list_id.clone(), member.entry_id.clone())
+        if member.is_open && !next_ids.contains(member.list_id) { next_ids.insert(member.list_id.clone(), member.entry_id.clone()) }
+    }
+    let named = db.all<Named>(sql"SELECT id, owner_id, name FROM reading_lists WHERE owner_id = $owner AND ($id IS NULL OR id = $id) ORDER BY rowid DESC")?
+    named.map({ list => List {
+        id: list.id.clone()
+        owner_id: list.owner_id.clone()
+        name: list.name.clone()
+        entry_ids: entry_ids.lookup(list.id) ?? []
+        next_id: next_ids.lookup(list.id)
+    } })
+}
+
+priv fn find_list(owner: str, id: str) -> List needs { sql.Db } fails { web.Failure } {
+    load_lists(owner, .Some(id.clone()))?.get_cloned(0) ?? fail .NotFound("Reading list not found")
+}
+
+priv fn add_list(owner: str, input: AddList) -> ListAddition needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let name = web.text(input.name, "name", 500)?
+    let key = web.request_id(input.request_id)?
+    require_owner(owner)?
+    let id = web.new_id()?
+    db.write({ tx => provide { sql.InTx(tx) } { insert_list(owner, id, name, key)? } })?
+}
+
+priv fn insert_list(owner: str, id: str, name: str, key: str) -> ListAddition needs { sql.Db } fails { web.Failure } {
+    let inserted = db.run(sql"INSERT INTO reading_lists (id, owner_id, name, request_id)
+        VALUES ($id, $owner, $name, $key) ON CONFLICT(request_id) DO NOTHING")?
+    let saved = db.scalar_opt<str>(sql"SELECT id FROM reading_lists WHERE request_id = $key AND owner_id = $owner AND name = $name")?
+    ListAddition { list: find_list(owner, saved ?? fail reused_request())?, replayed: inserted == 0 }
+}
+
+priv fn replace_order(owner: str, id: str, order: Order) -> List needs { sql.Db } fails { web.Failure } {
+    db.write({ tx => provide { sql.InTx(tx) } { reorder(owner, id, order)? } })?
+}
+
+priv fn reorder(owner: str, id: str, order: Order) -> List needs { sql.Db } fails { web.Failure } {
+    if find_list(owner, id)?.entry_ids != order.expected_entry_ids { fail .Conflict("Reading order changed. Refresh before editing.") }
+    let _ = db.run(sql"DELETE FROM reading_list_entries WHERE owner_id = $owner AND list_id = $id")?
+    let _ = db.run(sql"INSERT INTO reading_list_entries (owner_id, list_id, entry_id, position)
+        SELECT $owner, $id, value, key FROM json_each(${std.json.encode(order.entry_ids)})") catch {
+        web.Failure.Database(sql.Error.UniqueViolation) => fail .Validation("A reading list cannot repeat an entry")
+        web.Failure.Database(sql.Error.ForeignKeyViolation) => fail .NotFound("Reading list or entry not found for this household member")
+        failure => fail failure
+    }
+    find_list(owner, id)?
+}

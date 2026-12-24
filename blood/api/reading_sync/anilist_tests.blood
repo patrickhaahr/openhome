@@ -1,0 +1,134 @@
+namespace reading_sync
+
+priv fn anilist() -> Account { Account { provider: .Anilist, url: app.UPSTREAM, token: "synthetic" } }
+
+priv fn exchange(variables: str, data: str) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock {
+        method: .Some(.Post), headers: [("authorization", "Bearer synthetic")]
+        json_part: .Some("{\"variables\":$variables}"), body: "{\"data\":$data}", limit: 1, times: .Some(1)
+    })
+}
+
+priv fn viewer() needs { app.Upstream } {
+    app.Upstream.mount(app.Mock {
+        method: .Some(.Post), headers: [("authorization", "Bearer synthetic")]
+        json_part: .Some(r#"{"query":"query { Viewer { id } }"}"#), body: r#"{"data":{"Viewer":{"id":7}}}"#, times: .Some(1)
+    })
+}
+
+priv struct Listed { owner: i64 = 7, format: str, media: i64, status: str = "CURRENT", progress: str = "\"progress\":10," }
+
+priv fn listed(entry: Listed) -> str {
+    """
+    {"userId":${entry.owner},"id":${entry.media + 500},"mediaId":${entry.media},"status":"${entry.status}",${entry.progress}
+     "progressVolumes":2,"media":{"title":{"userPreferred":"Open Sky"},"format":"${entry.format}","chapters":10,"volumes":null}}
+    """
+}
+
+priv fn page(entries: Vec<str>, more: bool) -> str {
+    """
+    {"Page":{"pageInfo":{"hasNextPage":$more},"mediaList":[${std.text.join(entries, ",")}]}}
+    """
+}
+
+priv fn saved_variables() -> Vec<str> needs { app.Upstream } {
+    let found: Vec<str> = []
+    for request in app.Upstream.received() {
+        let sent = std.json.Value.parse(app.sent_text(request)) ?? .Null
+        let query = (sent.get("query") ?? .Null).as_str() ?? ""
+        if query.contains("SaveMediaListEntry") { found.push(app.json_of(sent.get("variables") ?? .Null)) }
+    }
+    found
+}
+
+test "pulls pages and saves explicit completion and corrections by list entry" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        viewer()
+        exchange(r#"{"userId":7,"page":1}"#, page([listed(Listed { format: "MANGA", media: 12 })], true))
+        exchange(r#"{"userId":7,"page":2}"#, page([listed(Listed { format: "NOVEL", media: 17 })], false))
+        let library = pull(anilist())?
+        assert library.member == 7
+        assert library.entries.len() == 2
+        let manga = library.entries[0].clone()
+        assert manga.media_id == 12
+        assert manga.status == .Reading
+        assert manga.total == .Some(10)
+        assert manga.progress == 10
+        let novel = library.entries[1].clone()
+        assert novel.format == "light_novel"
+        assert novel.progress == 2
+        assert novel.total is .None
+        let completed = r#"{"id":512,"status":"COMPLETED","progress":10}"#
+        exchange(completed, "{\"SaveMediaListEntry\":$completed}")
+        push(anilist(), .Update(manga), .Complete, 10)?
+        let corrected = r#"{"id":517,"status":"CURRENT","progressVolumes":1}"#
+        exchange(corrected, "{\"SaveMediaListEntry\":$corrected}")
+        push(anilist(), .Update(novel), .Reading, 1)?
+        assert saved_variables() == [app.json(completed), app.json(corrected)]
+    }
+}
+
+test "rejects another accounts page" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        viewer()
+        exchange(r#"{"page":1}"#, page([listed(Listed { owner: 8, format: "MANGA", media: 12 })], false))
+        assert (try pull(anilist())) is .Err(integrations.Failure.Invalid)
+    }
+}
+
+test "mismatched acknowledgment does not confirm a write" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        viewer()
+        exchange(r#"{"page":1}"#, page([listed(Listed { format: "MANGA", media: 12 })], false))
+        exchange(r#"{"id":512,"progress":4}"#, r#"{"SaveMediaListEntry":{"id":512,"status":"CURRENT","progress":3}}"#)
+        let library = pull(anilist())?
+        assert (try push(anilist(), .Update(library.entries[0].clone()), .Reading, 4)) is .Err(integrations.Failure.Invalid)
+    }
+}
+
+test "pulls explicit remote completion without a known total" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        viewer()
+        exchange(r#"{"page":1}"#, page([listed(Listed { format: "NOVEL", media: 17, status: "COMPLETED" })], false))
+        let library = pull(anilist())?
+        let novel = library.entries[0].clone()
+        assert novel.status == .Complete
+        assert novel.total is .None
+        assert novel.progress == 2
+    }
+}
+
+test "incomplete responses cannot reset local progress" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        viewer()
+        exchange(r#"{"page":1}"#, page([listed(Listed { format: "MANGA", media: 12, progress: "" })], false))
+        assert (try pull(anilist())) is .Err(integrations.Failure.Invalid)
+    }
+}
+
+test "an unsupported format does not hide other entries" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        viewer()
+        exchange(r#"{"page":1}"#, page([
+            listed(Listed { format: "UNSUPPORTED", media: 12 })
+            listed(Listed { format: "MANGA", media: 13 })
+        ], false))
+        let library = pull(anilist())?
+        assert library.entries.len() == 1
+        assert library.entries[0].media_id == 13
+    }
+}
+
+test "validates identity and excluded statuses before adding a novel" {
+    provide { app.Machine, integrations.Traffic.Live } {
+        for (media, member, entries) in [(50i64, 7i64, "[]"), (51, 7, r#"[{"id":1}]"#), (52, 8, "[]")] {
+            exchange("{\"userId\":7,\"mediaId\":$media}", "{\"Viewer\":{\"id\":$member},\"Page\":{\"mediaList\":$entries}}")
+        }
+        assert absent(anilist(), 7, 50)?
+        assert !absent(anilist(), 7, 51)?
+        assert (try absent(anilist(), 7, 52)) is .Err(integrations.Failure.Auth)
+        let entry = r#"{"mediaId":50,"status":"CURRENT","progressVolumes":4}"#
+        exchange(entry, "{\"SaveMediaListEntry\":$entry}")
+        push(anilist(), .Create { media_id: 50, edition: .None, unit: "volume" }, .Reading, 4)?
+    }
+}

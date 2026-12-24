@@ -1,0 +1,50 @@
+namespace reading_catalog
+
+@derive(http.Query)
+priv struct Search { provider: str, q: str }
+
+@derive(http.Query)
+priv struct Edition { edition_id: Option<str> }
+
+@derive(std.Json)
+priv struct Results { results: Vec<reading.Record> }
+
+priv fn respond(providers: integrations.Providers, req: http.Request) -> Option<http.Response> needs { Sources } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/household-users/{owner_id}/reading/catalog") => {
+            let wanted: Search = web.query(req)?
+            .Some(http.Response.json(200, Results { results: search(providers, web.param(req, 0)?, wanted.provider, wanted.q)? }))
+        }
+        (.Get, "/api/household-users/{owner_id}/reading/catalog/{provider}/{id}") => {
+            let edition: Edition = web.query(req)?
+            .Some(http.Response.json(200, detail(providers, web.param(req, 0)?, web.param(req, 1)?, web.param(req, 2)?, edition.edition_id)?))
+        }
+        (.Post, "/api/household-users/{owner_id}/reading/catalog/apply") => {
+            let addition = apply(providers, web.param(req, 0)?, web.body(req)?)?
+            .Some(web.created(addition.replayed, addition))
+        }
+        (.Patch, "/api/household-users/{owner_id}/reading/entries/{id}/metadata") => {
+            .Some(http.Response.json(200, correct(web.param(req, 0)?, web.param(req, 1)?, web.body(req)?)?))
+        }
+        _ => .None
+    }
+}
+
+pub service Catalog {}
+
+pub layer Catalog.Routes(providers: integrations.Providers): http.App needs { http.App, Sources, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/household-users/{owner_id}/reading/catalog")
+            (.Get, "/api/household-users/{owner_id}/reading/catalog/{provider}/{id}")
+            (.Post, "/api/household-users/{owner_id}/reading/catalog/apply")
+            (.Patch, "/api/household-users/{owner_id}/reading/entries/{id}/metadata")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(providers, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

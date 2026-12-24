@@ -1,0 +1,72 @@
+namespace scale
+
+priv const OWNER: [u8; 8] = [3; 8]
+priv const PROFILE: [u8; 16] = [0xe7, 0x34, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0]
+
+priv fn part(count: u8, seq: u8) -> [u8; 15] {
+    let frame: [u8; 15] = [seq; 15]
+    frame[0] = 0xe7
+    frame[1] = 0x42
+    frame[2] = count
+    frame[3] = seq
+    frame
+}
+
+test "only the confirmed profile can start history" {
+    let transfer = Transfer.Hello
+    assert transfer.receive([0xe6, 0, 1], OWNER)? == .ListProfiles
+    assert (try transfer.receive(PROFILE, [4; 8])).is_err()
+    assert (try transfer.receive(PROFILE[..12], OWNER)).is_err()
+    let ambiguous = PROFILE
+    ambiguous[2] = 2
+    assert (try transfer.receive(ambiguous, OWNER)).is_err()
+    assert transfer.receive(PROFILE, OWNER)? == .RequestHistory
+    assert transfer.receive(PROFILE, OWNER)? == .Wait
+    assert transfer.receive([0xe7, 0xf0, 0x41, 0, 0], OWNER)? == .Complete([])
+}
+
+test "a full history ignores duplicates and preserves every byte" {
+    let transfer = Transfer.History
+    let _ = transfer.receive([0xe7, 0xf0, 0x41, 60, 0], OWNER)?
+    let expected: Vec<[u8; 22]> = []
+    for seq in 1u8..=60 {
+        let frame = part(60, seq)
+        if seq % 2 == 0 {
+            let record: [u8; 22] = [seq; 22]
+            for index in 0u64..11 { record[index] = seq - 1 }
+            expected.push(record)
+        }
+        let action = transfer.receive(frame, OWNER)?
+        if seq == 60 {
+            assert action == .Complete(expected.clone())
+        } else {
+            assert action == .Acknowledge([0xe7, 0xf1, 0x42, 60, seq])
+            assert transfer.receive(frame, OWNER)? == .Wait
+        }
+    }
+}
+
+test "rejects inconsistent or incomplete pages" {
+    for count in [0u8, 1, 3, 62] {
+        let history = Transfer.History
+        assert (try history.receive(part(count, 1), OWNER)).is_err()
+    }
+    let transfer = Transfer.History
+    let _ = transfer.receive([0xe7, 0xf0, 0x41, 4, 0], OWNER)?
+    let _ = transfer.receive(part(4, 1), OWNER)?
+    assert (try transfer.receive(part(4, 2)[..14], OWNER)).is_err()
+    assert (try transfer.receive(part(4, 3), OWNER)).is_err()
+    assert (try transfer.receive(part(2, 2), OWNER)).is_err()
+}
+
+test "shorter than advertised or conflicting packets fail closed" {
+    let transfer = Transfer.History
+    let _ = transfer.receive([0xe7, 0xf0, 0x41, 60, 0], OWNER)?
+    assert (try transfer.receive(part(2, 1), OWNER)).is_err()
+    let short = Transfer.History
+    let _ = short.receive([0xe7, 0xf0, 0x41, 2, 0], OWNER)?
+    let _ = short.receive(part(2, 1), OWNER)?
+    let other = part(2, 1)
+    other[5] ^= 1
+    assert (try short.receive(other, OWNER)).is_err()
+}

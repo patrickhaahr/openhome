@@ -1,0 +1,142 @@
+namespace bluez
+
+priv fn size(kind: u8) -> u64 {
+    match kind { 'y' => 1, 'n' | 'q' => 2, 'x' | 't' | 'd' => 8, _ => 4 }
+}
+
+priv fn alignment(kind: u8) -> u64 {
+    match kind { 'g' | 'v' => 1, 's' | 'o' | 'a' => 4, '(' | '{' => 8, _ => size(kind) }
+}
+
+priv fn padded(at: u64, boundary: u64) -> u64 { (at + boundary - 1) / boundary * boundary }
+
+pub fn pad(mut out: std.bytes.Bytes, boundary: u64) {
+    while out.len() % boundary != 0 { out.push_byte(0) }
+}
+
+pub fn Value.write(value: Value, mut out: std.bytes.Bytes) {
+    match value {
+        .Fixed { kind, bits } => {
+            let width = size(kind)
+            pad(mut out, width)
+            for index in 0..width { out.push_byte((bits >> (index * 8).to_u32()).to_u8()) }
+        }
+        .Text { kind, text } => {
+            if kind == 'g' { out.push_byte(text.len().to_u8()) } else {
+                pad(mut out, 4)
+                out.push_u32_le(text.len().to_u32())
+            }
+            out.push_str(text)
+            out.push_byte(0)
+        }
+        .List { element, items } => {
+            pad(mut out, 4)
+            let length_at = out.len()
+            out.push_u32_le(0)
+            pad(mut out, alignment(element.byte(0)))
+            let start = out.len()
+            for item in items { item.write(mut out) }
+            let length = (out.len() - start).to_u32()
+            out.put_u32_le(length_at, length)
+        }
+        .Record { fields, .. } => {
+            pad(mut out, 8)
+            for field in fields { field.write(mut out) }
+        }
+        .Variant(inner) => {
+            Value.Text { kind: 'g', text: signature(inner) }.write(mut out)
+            inner[0].write(mut out)
+        }
+    }
+}
+
+struct Reader { bytes: Vec<u8>, at: u64 }
+
+pub fn read(bytes: [u8], from: u64, types: str) -> (Vec<Value>, u64) fails { Malformed } {
+    let reader = Reader { bytes: std.slice.to_vec(bytes), at: from }
+    let values = reader.values(types)?
+    (values, reader.at)
+}
+
+priv fn Reader.align(mut reader: Reader, boundary: u64) fails { Malformed } {
+    reader.at = padded(reader.at, boundary)
+    if reader.at > reader.bytes.len() { fail Malformed {} }
+}
+
+priv fn Reader.skip(mut reader: Reader, count: u64) -> u64 fails { Malformed } {
+    let start = reader.at
+    if count > reader.bytes.len() - start { fail Malformed {} }
+    reader.at = start + count
+    start
+}
+
+priv fn Reader.fixed(mut reader: Reader, width: u64) -> u64 fails { Malformed } {
+    reader.align(width)?
+    let start = reader.skip(width)?
+    let bits = 0u64
+    for index in 0..width { bits |= reader.bytes[start + index].to_u64() << (index * 8).to_u32() }
+    bits
+}
+
+priv fn Reader.text(mut reader: Reader, kind: u8) -> str fails { Malformed } {
+    let length = reader.fixed(if kind == 'g' { 1 } else { 4 })?
+    let start = reader.skip(length)?
+    let _ = reader.skip(1)?
+    std.text.from_utf8_slice(reader.bytes[start..start + length]) ?? fail Malformed {}
+}
+
+priv fn Reader.values(mut reader: Reader, types: str) -> Vec<Value> fails { Malformed } {
+    let values: Vec<Value> = []
+    let at = 0u64
+    while at < types.len() {
+        let end = type_end(types, at)?
+        values.push(reader.value(types[at..end])?)
+        at = end
+    }
+    values
+}
+
+priv fn Reader.value(mut reader: Reader, kind_of: str) -> Value fails { Malformed } {
+    let kind = kind_of.byte(0)
+    match kind {
+        's' | 'o' | 'g' => .Text { kind, text: reader.text(kind)? }
+        'v' => {
+            let inner = reader.values(reader.text('g')?)?
+            if inner.len() != 1 { fail Malformed {} }
+            .Variant(inner)
+        }
+        'a' => {
+            let element = kind_of[1..].clone()
+            let length = reader.fixed(4)?
+            reader.align(alignment(element.byte(0)))?
+            let end = reader.at + length
+            if end > reader.bytes.len() { fail Malformed {} }
+            let items: Vec<Value> = []
+            while reader.at < end { items.push(reader.value(element)?) }
+            .List { element, items }
+        }
+        '(' | '{' => {
+            reader.align(8)?
+            .Record { kind, fields: reader.values(kind_of[1..kind_of.len() - 1].clone())? }
+        }
+        _ => .Fixed { kind, bits: reader.fixed(size(kind))? }
+    }
+}
+
+priv fn type_end(types: str, from: u64) -> u64 fails { Malformed } {
+    if from >= types.len() { fail Malformed {} }
+    match types.byte(from) {
+        'a' => type_end(types, from + 1)?
+        '(' => record_end(types, from, ')')?
+        '{' => record_end(types, from, '}')?
+        'y' | 'b' | 'n' | 'q' | 'i' | 'u' | 'x' | 't' | 'd' | 'h' | 's' | 'o' | 'g' | 'v' => from + 1
+        _ => fail Malformed {}
+    }
+}
+
+priv fn record_end(types: str, from: u64, close: u8) -> u64 fails { Malformed } {
+    let at = type_end(types, from + 1)?
+    while at < types.len() && types.byte(at) != close { at = type_end(types, at)? }
+    if at >= types.len() { fail Malformed {} }
+    at + 1
+}

@@ -1,0 +1,121 @@
+namespace trakt
+
+priv const EPISODES: str = "entries/show/episodes"
+priv const SEEDED: str = "INSERT INTO household_users VALUES ('a','Alex'),('b','Robin');
+    INSERT INTO watchlist_entries(id,owner_id,kind,title,date_added) VALUES
+    ('film','a','movie','Film','2026-01-01'),('show','a','series','Show','2026-01-01');
+    INSERT INTO trakt_connections(owner_id,account,generation,state,next_at) VALUES ('a','current','gen','connected',500);"
+
+priv fn secrets() -> integrations.SecretFiles {
+    integrations.SecretFiles { members: .Some("/members.json"), keys: .None, applications: .None }
+}
+
+priv fn call(owner: str, path: str, body: str, expected: u16) -> app.Reply needs { http.App } {
+    let target = "/api/household-users/$owner/watchlist/$path"
+    let reply = if body == "" { app.get(target) } else { app.post(target, body) }
+    assert "$path $body ${reply.status}" == "$path $body $expected"
+    reply
+}
+
+priv fn add_episode(owner: str, path: str, season: i64, episode: i64, expected: u16) -> app.Reply needs { http.App } {
+    call(owner, path, "{\"season\":$season,\"episode\":$episode}", expected)
+}
+
+@derive(Eq, Show, sql.Row)
+priv struct Progress { status: str, next_at: i64 }
+
+priv fn progress() -> Progress needs { sql.Db } fails { web.Failure } {
+    db.one(sql"SELECT status,next_at FROM watchlist_entries e JOIN trakt_connections c ON c.owner_id=e.owner_id WHERE id='show'")?
+}
+
+test "explicit episodes are ordered idempotent and owner scoped" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(secrets()), Tracking.Routes(.None), web.RequireKey(app.KEY) } {
+        sql.exec_script(SEEDED)?
+        for (owner, route, season, episode, expected) in [
+            ("b", EPISODES, 1i64, 1i64, 404u16)
+            ("a", "entries/film/episodes", 1, 1, 400)
+            ("a", EPISODES, -1, 1, 400)
+            ("a", EPISODES, 1, 0, 400)
+            ("a", EPISODES, 1, 65536, 400)
+            ("a", EPISODES, 2, 4, 200)
+            ("a", EPISODES, 2, 4, 200)
+            ("a", EPISODES, 0, 3, 200)
+        ] {
+            let _ = add_episode(owner, route, season, episode, expected)
+        }
+        let entries = call("a", "tracking", "", 200)
+        assert entries.json("0/episodes") == "[]"
+        assert entries.json("1/episodes") == app.json(r#"[{"season":0,"episode":3},{"season":2,"episode":4}]"#)
+        assert call("b", "tracking", "", 200).json("") == "[]"
+        assert progress()? == Progress { status: "watching", next_at: 0 }
+        sql.exec_script("UPDATE watchlist_entries SET status='completed', completion_date='2026-01-02' WHERE id='show';
+            UPDATE trakt_connections SET state='retrying', attempts=2, next_at=700;")?
+        assert add_episode("a", EPISODES, 2, 9, 200).len("episodes") == 3
+        assert progress()? == Progress { status: "completed", next_at: 700 }
+    }
+}
+
+priv fn sign_in(owner: str) -> str needs { integrations.Secrets, sql.Db, std.sys.Fs, std.sys.Random } fails { web.Failure } {
+    let code = "fixture-$owner-member-verification-code-only"
+    let members: Map<str, str> = Map.new()
+    for member in ["a", "b"] {
+        members.insert(member.clone(), std.enc.hex_str(std.crypto.sha256("fixture-$member-member-verification-code-only")))
+    }
+    std.sys.write_text("/members.json", std.json.encode(members)) ?? ()
+    integrations.verify_member(owner, code)?
+}
+
+test "only the current account and conflict can be resolved once" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(secrets()), Tracking.Routes(.None), web.RequireKey(app.KEY) } {
+        sql.exec_script(SEEDED)?
+        sql.exec_script("INSERT INTO trakt_points(owner_id,account,entry_id,status,episode_count,remote,ignored,conflict,conflict_id)
+            VALUES ('a','old','show','planned',0,'{}','{}','Old','obsolete'),
+                   ('a','current','show','planned',0,'{}','{}','Latest','active');")?
+        assert call("a", "sync", "", 200).json("") == app.json(r#"{"state":"connected","last_success":null}"#)
+        let entries = call("a", "tracking", "", 200)
+        assert entries.text("1/conflict") == "Latest"
+        assert entries.text("1/conflict_id") == "active"
+        let member = sign_in("a")?
+        let other = sign_in("b")?
+        for (session, id, expected) in [
+            ("", "active", 401u16)
+            (other, "active", 401)
+            (member.clone(), "obsolete", 409)
+            (member.clone(), "active", 204)
+            (member, "active", 409)
+        ] {
+            let reply = app.send(http.TestReq.post("/api/household-users/a/watchlist/entries/show/resolve").bearer(app.KEY)
+                .header("x-member-session", session).body_json("{\"choice\":\"local\",\"conflict_id\":\"$id\"}"))
+            assert reply.status == expected
+        }
+        assert call("a", "tracking", "", 200).json("1/conflict") == "null"
+    }
+}
+
+test "linked series validate new watches against the exact tmdb episode" {
+    provide {
+        Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(secrets())
+        Tracking.Routes(tmdb.Catalog.new("fixture", app.UPSTREAM)), web.RequireKey(app.KEY)
+    } {
+        sql.exec_script(SEEDED)?
+        sql.exec_script("UPDATE watchlist_entries SET tmdb_id=42 WHERE id='show'")?
+        for (number, status, body) in [
+            (1u64, 200u16, r#"{"show_id":42,"season_number":1,"episode_number":1,"id":99}"#)
+            (2, 404, "")
+            (3, 200, r#"{"show_id":42,"season_number":1,"episode_number":2,"id":100}"#)
+            (4, 503, "")
+        ] {
+            app.Upstream.mount(app.Mock { path: .Some("/tv/42/season/1/episode/$number"), status, body: body.clone(), times: .Some(1) })
+        }
+        for (episode, expected) in [(2i64, 400u16), (3, 503), (4, 503), (1, 200), (1, 200)] {
+            let _ = add_episode("a", EPISODES, 1, episode, expected)
+        }
+        let entries = call("a", "tracking", "", 200)
+        assert entries.json("1/episodes") == app.json(r#"[{"season":1,"episode":1}]"#)
+    }
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(secrets()), Tracking.Routes(.None), web.RequireKey(app.KEY) } {
+        sql.exec_script(SEEDED)?
+        sql.exec_script("UPDATE watchlist_entries SET tmdb_id=42 WHERE id='show'")?
+        let _ = add_episode("a", EPISODES, 0, 1, 200)
+    }
+}

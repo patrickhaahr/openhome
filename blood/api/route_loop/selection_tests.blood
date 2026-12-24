@@ -1,0 +1,104 @@
+namespace route_loop.routes_tests
+
+priv fn select(id: str) -> app.Reply needs { http.App } { app.put("/api/routes/active", "{\"route_id\":\"$id\"}") }
+
+priv fn active() -> app.Reply needs { http.App } { app.get("/api/routes/active") }
+
+priv fn select_on_a_lane(id: str) -> app.Reply needs { route_loop.Planner, sql.Db, std.Log } {
+    provide { web.Unrouted, route_loop.Planner.Routes, web.RequireKey(app.KEY) } { select(id) }
+}
+
+test "selected route survives restart without a provider and versions replacements" {
+    provide { app.Machine, std.tasks.PoolTasks } {
+        let (selected, by_distance, by_stride) = provide { sql.sqlite.Open(app.MAIN, trusted: true), route_loop.Planner.Live(demo()?, provider(app.UPSTREAM)?), route_loop.Planner.Routes, web.RequireKey(app.KEY) } {
+            answer_all(ok(square(5000, NORTH_EAST)), ATTEMPTS)
+            assert active().json("") == r#"{"state":"none"}"#
+            let generated = generate(target("running", "steps", 5000, 100))
+            let distance_plan = generate(target("running", "distance", 5000, 100))
+            let stride_plan = generate(target("running", "distance", 5000, 75))
+            let chosen = generated.text("plan/loops/0/id")
+            let selected = select(chosen)
+            assert selected.status == 200
+            assert selected.text("state") == "selected"
+            assert selected.text("route/id") == chosen
+            assert selected.int("route/version") == 1
+            assert selected.json("route/geometry") == generated.json("plan/loops/0/geometry")
+            assert selected.json("route/distance_meters") == generated.json("plan/loops/0/distance_meters")
+            assert selected.text("route/activity") == "running"
+            assert selected.json("route/target") == app.json(r#"{"kind":"steps","steps":5000,"meters":5000}"#)
+            assert select(chosen).json("") == selected.json("")
+            (selected.json(""), distance_plan.text("plan/loops/0/id"), stride_plan.text("plan/loops/0/id"))
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), route_loop.Planner.Live(.None, .None), route_loop.Planner.Routes, web.RequireKey(app.KEY) } {
+            assert active().json("") == selected
+            assert generate(walk(6000)).text("state") == "unavailable"
+            assert active().json("") == selected
+            let (a, b) = all { select_on_a_lane(by_distance), select_on_a_lane(by_stride) }
+            assert a.status == 200
+            assert b.status == 200
+            let versions = (a.int("route/version"), b.int("route/version"))
+            assert versions == (2, 3) || versions == (3, 2)
+            let latest = if versions.0 == 3 { a.json("") } else { b.json("") }
+            assert active().json("") == latest
+        }
+    }
+}
+
+test "selection authenticates rejects forged routes and preserves previous on failed write" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), route_loop.Planner.Live(demo()?, provider(app.UPSTREAM)?), route_loop.Planner.Routes, web.RequireKey(app.KEY) } {
+        answer_all(ok(square(5000, NORTH_EAST)), ATTEMPTS)
+        let chosen = generate(walk(5000)).text("plan/loops/0/id")
+        for method in [http.Method.Get, http.Method.Put] {
+            assert app.send(http.TestReq.new(method, "/api/routes/active").body_json("{\"route_id\":\"$chosen\"}")).status == 401
+        }
+        let selected = select(chosen).json("")
+        assert select("invalid").status == 400
+        assert app.put("/api/routes/active", "{\"route_id\":\"$chosen\",\"geometry\":{\"type\":\"LineString\",\"coordinates\":[]}}").status == 400
+        assert select(std.Uuid.v4()?.text()).status == 409
+        let other = generate(target("walking", "steps", 5000, 100)).text("plan/loops/0/id")
+        let _ = sql"CREATE TRIGGER refuse_selection BEFORE UPDATE ON active_route BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END".exec()?
+        assert select(other).status == 500
+        assert active().json("") == selected
+        let _ = sql"DROP TRIGGER refuse_selection".exec()?
+        assert select(other).int("route/version") == 2
+    }
+}
+
+test "a replaced selection loses its protection and may be pruned" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), route_loop.Planner.Live(demo()?, provider(app.UPSTREAM)?), route_loop.Planner.Routes, web.RequireKey(app.KEY) } {
+        answer_all(ok(square(5000, NORTH_EAST)), ATTEMPTS)
+        let first = generate(target("walking", "distance", 5000, 75)).text("plan/loops/0/id")
+        assert select(first).status == 200
+        let second = generate(target("walking", "distance", 5000, 74)).text("plan/loops/0/id")
+        let replacement = select(second)
+        assert replacement.int("route/version") == 2
+        for stride in 40u32..=137 {
+            if stride == 74 || stride == 75 { continue }
+            assert generate(target("walking", "distance", 5000, stride)).status == 200
+        }
+        assert select(first).status == 409
+        assert active().json("") == replacement.json("")
+        let repeat = select(second)
+        assert repeat.status == 200
+        assert repeat.json("") == replacement.json("")
+    }
+}
+
+test "candidate retention keeps reoffered and selected routes and prunes old choices" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), route_loop.Planner.Live(demo()?, provider(app.UPSTREAM)?), route_loop.Planner.Routes, web.RequireKey(app.KEY) } {
+        answer_all(ok(square(5000, NORTH_EAST)), ATTEMPTS)
+        let selected = select(generate(walk(5000)).text("plan/loops/0/id"))
+        let oldest = generate(target("walking", "distance", 5000, 40))
+        let reoffered = generate(target("walking", "distance", 5000, 41))
+        for stride in 42u32..=135 {
+            if stride == 75 { continue }
+            assert generate(target("walking", "distance", 5000, stride)).status == 200
+        }
+        assert generate(target("walking", "distance", 5000, 41)).json("") == reoffered.json("")
+        for stride in 136u32..=150 { let _ = generate(target("walking", "distance", 5000, stride)) }
+        assert sql"SELECT COUNT(*) FROM route_candidates".scalar<i64>()? == 97
+        assert select(oldest.text("plan/loops/0/id")).status == 409
+        assert active().json("") == selected.json("")
+        assert select(reoffered.text("plan/loops/0/id")).status == 200
+    }
+}

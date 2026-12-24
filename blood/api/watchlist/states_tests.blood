@@ -1,0 +1,136 @@
+namespace watchlist.routes_tests
+
+priv const REVERSIBLE_MIGRATIONS: u64 = 47
+
+test "every watch state transition preserves added date and clears completion when leaving" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        let member = app.owner("Member A")
+        for kind in ["movie", "series"] {
+            let added = add_plan(member, kind)
+            let path = entry_path(member, added.text("entry/id"))
+            for from in ["planned", "watching", "completed"] {
+                for to in ["planned", "watching", "completed"] {
+                    assert app.patch(path, "{\"status\":\"$from\"}").status == 200
+                    let updated = app.patch(path, "{\"status\":\"$to\"}")
+                    assert updated.status == 200
+                    assert updated.text("status") == to
+                    assert updated.text("kind") == kind
+                    assert updated.json("date_added") == added.json("entry/date_added")
+                    assert updated.json("completion_date") == (if to == "completed" { added.json("entry/date_added") } else { "null" })
+                    assert app.get(path).json("") == updated.json("")
+                }
+            }
+        }
+    }
+}
+
+test "explicit date corrections persist and filters combine without cross owner edits" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        let first = app.owner("Member A")
+        let second = app.owner("Member B")
+        let entry = add_plan(first, "series").text("entry/id")
+        let other = add_plan(second, "movie")
+        let path = entry_path(first, entry)
+        let dated = app.patch(path, r#"{"status":"completed","date_added":"2024-02-28","completion_date":"2024-02-29"}"#)
+        assert dated.status == 200
+        assert dated.text("date_added") == "2024-02-28"
+        assert dated.text("completion_date") == "2024-02-29"
+        for patch in ["{}", r#"{"status":"completed"}"#, r#"{"date_added":"2024-02-27"}"#] {
+            assert app.patch(path, patch).text("completion_date") == "2024-02-29"
+        }
+        let corrected = app.get(path)
+        assert app.patch(entry_path(second, entry), r#"{"status":"watching"}"#).status == 404
+        for (query, expected) in [
+            ("status=completed", "[${corrected.json("")}]")
+            ("owner_id=$second", "[${other.json("entry")}]")
+            ("owner_id=$first&status=planned", "[]")
+        ] {
+            let filtered = app.get("$ENTRIES?$query")
+            assert filtered.status == 200
+            assert filtered.json("") == expected
+        }
+        assert app.patch(path, r#"{"status":"watching","completion_date":null}"#).json("completion_date") == "null"
+    }
+}
+
+test "invalid dates and contradictory states are rejected atomically and patch requires auth" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        let member = app.owner("Member A")
+        let entry = add_plan(member, "movie")
+        let path = entry_path(member, entry.text("entry/id"))
+        let watching = http.TestReq.new(.Patch, path).body_json(r#"{"status":"watching"}"#)
+        assert app.send(watching).status == 401
+        assert app.send(watching.bearer("wrong-key")).status == 401
+        for patch in [
+            r#"{"status":null}"#
+            r#"{"status":"episode"}"#
+            r#"{"date_added":null}"#
+            r#"{"date_added":"2026-02-30"}"#
+            r#"{"date_added":"2026-1-01"}"#
+            r#"{"date_added":"0000-01-01"}"#
+            r#"{"completion_date":"2026-01-01"}"#
+            r#"{"status":"completed","completion_date":null}"#
+            r#"{"status":"completed","date_added":"2024-03-01","completion_date":"2024-02-29"}"#
+            r#"{"status":"completed","completion_date":"2026-02-29"}"#
+            r#"{"title":"Not a status/date correction"}"#
+            r#"{"owner_id":"other"}"#
+        ] {
+            assert "$patch ${is_rejected(app.patch(path, patch).status)}" == "$patch true"
+            assert "$patch ${app.get(path).json("")}" == "$patch ${entry.json("entry")}"
+        }
+        assert is_rejected(app.get("$ENTRIES?status=episode").status)
+    }
+}
+
+test "upgrading manual plans preserves entries and accepted retry identity" {
+    provide { Machine, sql.sqlite.Memory, household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        db.migrate(db.MAIN[..9])?
+        let owner = app.owner("Member A")
+        let _ = sql"INSERT INTO watchlist_entries (id, owner_id, kind, title, date_added) VALUES ('legacy-entry', $owner, 'series', 'A Quiet Orbit', '2024-02-28')".exec()?
+        let _ = sql"INSERT INTO watchlist_addition_receipts (request_id, entry_id, owner_id, kind, title) VALUES ('legacy-request', 'legacy-entry', $owner, 'series', 'A Quiet Orbit')".exec()?
+        db.migrate(db.MAIN)?
+        let replayed = app.post(ENTRIES, plan_json(Plan { owner: owner.clone(), kind: "series", title: "A Quiet Orbit", request_id: "legacy-request" }))
+        assert replayed.status == 200
+        assert replayed.json("") == app.json("""
+            {"entry":{"id":"legacy-entry","owner_id":"$owner","kind":"series","title":"A Quiet Orbit","status":"planned","date_added":"2024-02-28","completion_date":null,"tmdb_id":null,"overview":null,"poster_path":null,"release_date":null},"replayed":true}
+            """)
+    }
+}
+
+test "migration backfills legacy completed rows and rollback is readable by the planned only client" {
+    provide { Machine, sql.sqlite.Memory, household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        db.migrate(db.MAIN[..9])?
+        let owner = app.owner("Member A")
+        for status in ["planned", "watching", "completed"] {
+            let _ = sql"INSERT INTO watchlist_entries (id, owner_id, kind, title, status, date_added) VALUES ($status, $owner, 'series', 'A Quiet Orbit', $status, '2024-02-28')".exec()?
+        }
+        db.migrate(db.MAIN[..REVERSIBLE_MIGRATIONS])?
+        let upgraded = app.get(ENTRIES)
+        assert upgraded.len("") == 3
+        for index in 0..upgraded.len("") {
+            let status = upgraded.text("$index/status")
+            assert status == upgraded.text("$index/id")
+            assert upgraded.json("$index/completion_date") == (if status == "completed" { "\"2024-02-28\"" } else { "null" })
+        }
+        db.undo(db.MAIN[..REVERSIBLE_MIGRATIONS], 9)?
+        assert db.column<str>(sql"SELECT status FROM watchlist_entries ORDER BY id")? == ["planned", "planned", "planned"]
+        db.migrate(db.MAIN)?
+        let restored = app.get(ENTRIES)
+        assert restored.len("") == 3
+        for index in 0..restored.len("") {
+            assert restored.text("$index/date_added") == "2024-02-28"
+            assert restored.text("$index/status") == "planned"
+            assert restored.json("$index/completion_date") == "null"
+        }
+    }
+}
+
+test "missing tmdb configuration keeps manual planning available" {
+    provide { Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY) } {
+        let member = app.owner("Member A")
+        let search = app.get("/api/watchlist/search?kind=movie&query=Orbit")
+        assert search.status == 503
+        assert search.text("code") == "tmdb_unavailable"
+        assert app.post(ENTRIES, plan_json(Plan { owner: member, kind: "movie", title: "A Quiet Orbit", request_id: "manual-fallback" })).status == 201
+    }
+}

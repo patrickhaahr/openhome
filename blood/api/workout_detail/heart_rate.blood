@@ -1,0 +1,107 @@
+namespace workout_detail
+
+priv const BASE_BUCKET_S: i64 = 15
+priv const MAX_SERIES_POINTS: i64 = 300
+priv const MAX_MEDIAN_GAP_S: i64 = 300
+priv const ZONE_LOWER_EDGES: [f64; 5] = [0.5, 0.6, 0.7, 0.8, 0.9]
+
+@derive(Copy, sql.Row)
+priv struct HrSample { ts: i64, bpm: i64 }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum UnavailableReason { HrMaxNotConfigured, NoStrapSamples, NotSustained, NoEndSamples }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum HrBasis { StrapSamples, WorkoutRow }
+
+@derive(Copy, std.Json)
+priv struct HeartRate { basis: Option<HrBasis>, avg_bpm: Option<f64>, min_bpm: Option<f64>, max_bpm: Option<f64> }
+
+@derive(std.Json)
+priv struct HeartRateSeries { bucket_s: i64, points: Vec<HeartRatePoint> }
+
+@derive(Copy, std.Json)
+priv struct HeartRatePoint { t_s: i64, bpm: f64 }
+
+@derive(std.Json)
+priv struct HeartRateZones { hrmax_used: i64, below_zone_min: f64, zones: Vec<HeartRateZone> }
+
+@derive(Copy, std.Json)
+priv struct HeartRateZone { zone: u64, lower_bpm: i64, upper_bpm: i64, minutes: f64, percent: f64 }
+
+priv fn mean_bpm(samples: [HrSample]) -> f64 {
+    let sum = 0i64
+    for sample in samples { sum += sample.bpm }
+    sum.to_f64() / samples.len().to_f64()
+}
+
+priv fn heart_rate(workout: training.WorkoutRow, samples: [HrSample]) -> HeartRate {
+    if samples.is_empty() {
+        let recorded = workout.avg_hr.is_some() || workout.max_hr.is_some()
+        return HeartRate { basis: if recorded { .Some(.WorkoutRow) } else { .None }, avg_bpm: workout.avg_hr, min_bpm: .None, max_bpm: workout.max_hr }
+    }
+    let lowest = samples[0].bpm
+    let highest = samples[0].bpm
+    for sample in samples {
+        lowest = std.num.min(lowest, sample.bpm)
+        highest = std.num.max(highest, sample.bpm)
+    }
+    HeartRate { basis: .Some(.StrapSamples), avg_bpm: .Some(mean_bpm(samples)), min_bpm: .Some(lowest.to_f64()), max_bpm: .Some(highest.to_f64()) }
+}
+
+priv fn heart_rate_series(workout: training.WorkoutRow, samples: [HrSample]) -> HeartRateSeries fails { UnavailableReason } {
+    if samples.is_empty() { fail .NoStrapSamples }
+    let base_span_s = BASE_BUCKET_S * MAX_SERIES_POINTS
+    let bucket_s = BASE_BUCKET_S * std.num.max((workout.end_ts - workout.start_ts + base_span_s - 1) / base_span_s, 1)
+    let points: Vec<HeartRatePoint> = []
+    let first = 0u64
+    for next in 1..=samples.len() {
+        let bucket = (samples[first].ts - workout.start_ts) / bucket_s
+        if next < samples.len() && (samples[next].ts - workout.start_ts) / bucket_s == bucket { continue }
+        points.push(HeartRatePoint { t_s: bucket * bucket_s, bpm: mean_bpm(samples[first..next]) })
+        first = next
+    }
+    HeartRateSeries { bucket_s, points }
+}
+
+priv fn heart_rate_zones(hr_max: Option<i64>, samples: [HrSample]) -> HeartRateZones fails { UnavailableReason } {
+    let hrmax_used = hr_max ?? fail .HrMaxNotConfigured
+    if samples.is_empty() { fail .NoStrapSamples }
+    let thresholds: Vec<f64> = Vec.from_fn(5, { zone => ZONE_LOWER_EDGES[zone] * hrmax_used.to_f64() })
+    let median_s = median_interval_s(samples)
+    let seconds_in: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let below_s = 0.0f64
+    for index in 0..samples.len() {
+        let credit_s = if index + 1 < samples.len() { (samples[index + 1].ts - samples[index].ts).to_f64().min(median_s) } else { median_s }
+        match thresholds.count({ threshold => samples[index].bpm.to_f64() >= threshold }) {
+            0 => below_s += credit_s
+            reached => seconds_in[reached - 1] += credit_s
+        }
+    }
+    let zoned_s = seconds_in.fold(0.0f64, { total, seconds => total + seconds })
+    let lower_bpm = thresholds.map({ threshold => threshold.ceil().to_i64() })
+    HeartRateZones {
+        hrmax_used
+        below_zone_min: below_s / 60.0
+        zones: Vec.from_fn(5, { index => HeartRateZone {
+            zone: index + 1
+            lower_bpm: lower_bpm[index]
+            upper_bpm: if index < 4 { lower_bpm[index + 1] - 1 } else { hrmax_used }
+            minutes: seconds_in[index] / 60.0
+            percent: if zoned_s > 0.0 { seconds_in[index] / zoned_s * 100.0 } else { 0.0 }
+        } })
+    }
+}
+
+priv fn median_interval_s(samples: [HrSample]) -> f64 {
+    let gaps: Vec<i64> = []
+    for index in 1..samples.len() {
+        let gap = samples[index].ts - samples[index - 1].ts
+        if gap > 0 && gap < MAX_MEDIAN_GAP_S { gaps.push(gap) }
+    }
+    if gaps.is_empty() { return 1.0 }
+    gaps.sort()
+    gaps[gaps.len() / 2].to_f64()
+}

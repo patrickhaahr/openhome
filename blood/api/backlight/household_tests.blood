@@ -1,0 +1,86 @@
+namespace backlight.routes_tests
+
+priv const RED: str = r#"{"brightness":20,"mode":"color","rgb":{"blue":0,"green":0,"red":255}}"#
+
+priv fn read() -> app.Reply needs { http.App } {
+    let reply = app.get("/api/backlight")
+    assert reply.status == 200
+    reply
+}
+
+priv fn select(selection: str) -> app.Reply needs { http.App } { app.put("/api/backlight/selection", selection) }
+
+priv fn chosen(selection: str) -> app.Reply needs { http.App } {
+    let reply = select(selection)
+    assert reply.status == 200
+    reply
+}
+
+priv fn edited(update: str) -> app.Reply needs { http.App } {
+    let reply = app.patch("/api/backlight/bedtime", update)
+    assert reply.status == 200
+    reply
+}
+
+priv fn refreshed() -> app.Reply needs { http.App } {
+    let reply = app.post("/api/backlight/refresh", "")
+    assert reply.status == 200
+    reply
+}
+
+priv fn color(red: u8, green: u8, blue: u8, brightness: u8) -> str {
+    app.json("{\"mode\":\"color\",\"rgb\":{\"red\":$red,\"green\":$green,\"blue\":$blue},\"brightness\":$brightness}")
+}
+
+priv fn elsewhere(method: http.Method, path: str, body: str) -> Option<app.Reply> needs { backlight.Backlight, backlight.Device, std.sys.Clock, std.sys.Fs, std.Log } {
+    provide { sql.sqlite.Open(app.MAIN, trusted: true), web.Unrouted, backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+        .Some(app.request(method, path, body))
+    } catch { _ => .None }
+}
+
+priv fn intended_after_restart() -> Option<str> needs { sql.Db, std.sys.Clock, std.sys.Fs, std.Log } {
+    provide { backlight.Device.Absent } {
+        let state = backlight.restore() ?? return .None
+        provide { backlight.Backlight.Live(move state), web.Unrouted, backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
+            .Some(read().json("intended"))
+        }
+    }
+}
+
+priv fn pause() { let _ = std.sync.Semaphore.new(0).acquire_timeout(1, std.time.Duration { ns: 1_000_000 }) }
+
+priv fn pending(target: str) -> app.Reply needs { http.App } {
+    for _ in 0..5000 {
+        let reply = read()
+        if reply.json("intended") == target {
+            assert reply.text("command") == "pending"
+            return reply
+        }
+        pause()
+    }
+    assert false
+    read()
+}
+
+priv fn run(mut rounds: backlight.Rounds, ms: u64) needs { backlight.Backlight, backlight.Device, sql.Db, std.sys.Clock, std.Log } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while true {
+        let wait = backlight.pass(mut rounds)
+        let now = std.sys.Clock.now()
+        if now + wait >= end {
+            if end > now { std.sys.Clock.sleep(std.time.Duration { ns: (end - now).to_i64() }) }
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: wait.to_i64() })
+    }
+}
+
+priv fn recovers(mut rounds: backlight.Rounds, mode: str) -> app.Reply needs { http.App, backlight.Backlight, backlight.Device, sql.Db, std.sys.Clock, std.Log } {
+    for _ in 0..400 {
+        run(mut rounds, 10)
+        let reply = read()
+        if reply.text("intended/mode") == mode && reply.text("command") == "acknowledged" && reply.text("recovery") == "recovered" { return reply }
+    }
+    assert false
+    read()
+}

@@ -1,0 +1,118 @@
+namespace scale
+
+priv const SERVICE: str = "0000ffe0-0000-1000-8000-00805f9b34fb"
+priv const CHANNEL: str = "0000ffe1-0000-1000-8000-00805f9b34fb"
+
+priv const SECOND: u64 = 1_000_000_000
+priv const SYNC_LIMIT: u64 = 120 * SECOND
+priv const CONNECT_LIMIT: u64 = 15 * SECOND
+priv const FRAME_LIMIT: u64 = 5 * SECOND
+priv const DISCONNECT_LIMIT: u64 = 3 * SECOND
+priv const AFTER_SYNC: u64 = 300 * SECOND
+priv const AFTER_FAILURE: u64 = 30 * SECOND
+priv const PROFILE_PAUSE_NS: i64 = 400_000_000
+priv const FULL_HISTORY: u64 = 30
+
+@derive(Eq, Show)
+priv enum Outcome { Synced(i64), NotSaved, Unread }
+
+pub fn pass(scale: Scale) -> u64 needs { sockets.Local, sql.Db, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let fd = bluez.dial() catch { _ => return next(.Unread) }
+    provide { bluez.Wire.Socket(move fd) } { next(sync(scale)) }
+}
+
+priv fn next(outcome: Outcome) -> u64 needs { std.Log } {
+    match outcome {
+        .Synced(changed) => {
+            std.Log.info("BF700 sync complete", [.Int("changed", changed)])
+            AFTER_SYNC
+        }
+        .NotSaved => {
+            std.Log.error("BF700 database write failed", [])
+            AFTER_FAILURE
+        }
+        .Unread => {
+            std.Log.debug("BF700 unavailable or transfer incomplete", [])
+            AFTER_FAILURE
+        }
+    }
+}
+
+priv fn sync(scale: Scale) -> Outcome needs { bluez.Wire, sql.Db, std.sys.Clock } {
+    let until = std.sys.Clock.now() + SYNC_LIMIT
+    let changed = transfer(scale, until) catch {
+        web.Failure.Database(_) => return .NotSaved
+        _ => return .Unread
+    }
+    .Synced(changed)
+}
+
+priv fn transfer(scale: Scale, until: u64) -> i64 needs { bluez.Wire, sql.Db, std.sys.Clock } fails { bluez.Fault, Unexpected, web.Failure } {
+    let bus = bluez.Bus.open(until)?
+    let device = bus.peripheral(scale.address, until)?
+    require(device.is_paired(mut bus, until)?, "Scale is not paired")?
+    if device.is_connected(mut bus, until)? { return history(device, mut bus, scale, until)? }
+    find(device, mut bus, bluez.within(CONNECT_LIMIT, until))?
+    defer { device.disconnect(mut bus, std.sys.Clock.now() + DISCONNECT_LIMIT) ?? () }
+    device.connect(mut bus, bluez.within(CONNECT_LIMIT, until))?
+    device.stop_discovery(mut bus, until) ?? ()
+    history(device, mut bus, scale, until)?
+}
+
+priv fn find(device: bluez.Peripheral, mut bus: bluez.Bus, until: u64) needs { bluez.Wire } fails { bluez.Fault, Unexpected } {
+    device.start_discovery(mut bus, until)?
+    let is_seen = device.is_known(mut bus, until)?
+    loop {
+        if is_seen && device.is_in_range(mut bus, until)? { return () }
+        is_seen = device.next_sighting(mut bus, until)? is .Seen
+        require(is_seen, "Scale discovery stopped")?
+    }
+}
+
+priv fn addressed(opcode: u8, owner: [u8; 8]) -> [u8; 10] {
+    let packet: [u8; 10] = [0; 10]
+    packet[0] = 0xe7
+    packet[1] = opcode
+    for index in 0u64..8 { packet[2 + index] = owner[index] }
+    packet
+}
+
+priv fn history(device: bluez.Peripheral, mut bus: bluez.Bus, scale: Scale, until: u64) -> i64 needs { bluez.Wire, sql.Db, std.sys.Clock } fails { bluez.Fault, Unexpected, web.Failure } {
+    let channels = device.channels(mut bus, .Some(SERVICE), [CHANNEL], until)?
+    let channel = channels[0]
+    channel.subscribe(mut bus, until)?
+    let transfer = Transfer.Hello
+    channel.write(mut bus, [0xe6, 1], .Request, until)?
+    loop {
+        let frame = channel.next(mut bus, bluez.within(FRAME_LIMIT, until))?
+        match transfer.receive(frame, scale.owner)? {
+            .Wait => ()
+            .ListProfiles => channel.write(mut bus, [0xe7, 0x33], .Request, until)?
+            .RequestHistory => {
+                channel.write(mut bus, [0xe7, 0xf1, 0x34, 1, 1], .Request, until)?
+                std.sys.Clock.sleep(std.time.Duration { ns: PROFILE_PAUSE_NS })
+                channel.write(mut bus, addressed(0x41, scale.owner), .Request, until)?
+            }
+            .Acknowledge(packet) => channel.write(mut bus, packet, .Request, until)?
+            .Complete(records) => {
+                let changed = import(records, scale.range, calendar.Moment.now())?
+                if scale.clear_after_import && records.len() == FULL_HISTORY { clear(channel, mut bus, scale.owner, until)? }
+                return changed
+            }
+        }
+    }
+}
+
+priv fn clear(channel: bluez.Channel, mut bus: bluez.Bus, owner: [u8; 8], until: u64) needs { bluez.Wire, std.sys.Clock } fails { bluez.Fault, Unexpected } {
+    let total = (FULL_HISTORY * 2).to_u8()
+    channel.write(mut bus, [0xe7, 0xf1, 0x42, total, total], .Request, until)?
+    channel.write(mut bus, addressed(0x43, owner), .Request, until)?
+    let limit = bluez.within(FRAME_LIMIT, until)
+    loop {
+        let reply = channel.next(mut bus, limit)?
+        if reply.len() >= 4 && reply[0] == 0xe7 && reply[1] == 0xf0 && reply[2] == 0x43 {
+            require(reply[3] == 0, "Scale refused to clear saved readings")?
+            return ()
+        }
+    }
+}

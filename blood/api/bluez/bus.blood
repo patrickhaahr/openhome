@@ -1,0 +1,106 @@
+namespace bluez
+
+priv const SERVICE: str = "org.bluez"
+pub const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+pub const MANAGER: str = "org.freedesktop.DBus.ObjectManager"
+
+priv const HANDSHAKE_LIMIT: u64 = 16_384
+
+pub struct Bus {
+    priv serial: u32
+    priv inbox: std.bytes.Bytes
+    priv signals: std.VecDeque<Message>
+}
+
+pub fn Bus.open(until: u64) -> Bus needs { Wire } fails { Fault } {
+    let bus = Bus { serial: 0, inbox: std.bytes.Bytes.new(), signals: std.VecDeque.new<Message>() }
+    bus.authenticate(until)?
+    let _ = bus.ask("Hello", [], until)?
+    for rule in [
+        "type='signal',sender='$SERVICE',interface='$MANAGER',member='InterfacesAdded'"
+        "type='signal',sender='$SERVICE',interface='$PROPERTIES',member='PropertiesChanged'"
+    ] { let _ = bus.ask("AddMatch", [text(rule)], until)? }
+    bus
+}
+
+priv fn octets(line: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(line)
+    out.into_vec()
+}
+
+priv fn Bus.authenticate(mut bus: Bus, until: u64) needs { Wire } fails { Fault } {
+    Wire.send(octets("\0AUTH EXTERNAL\r\nDATA\r\n"))?
+    if !std.text.starts_with(bus.line(until)?, "DATA") || !std.text.starts_with(bus.line(until)?, "OK ") { fail .Refused("AUTH EXTERNAL") }
+    Wire.send(octets("BEGIN\r\n"))?
+}
+
+priv fn Bus.line(mut bus: Bus, until: u64) -> str needs { Wire } fails { Fault } {
+    loop {
+        let ending = bus.inbox.view_of().find_index({ byte => byte == '\n' })
+        if ending is .Some(at) {
+            let line = std.text.from_utf8_lossy(bus.inbox.view_range(0, at))
+            bus.inbox.consume(at + 1)
+            return line
+        }
+        if bus.inbox.len() > HANDSHAKE_LIMIT { fail .Garbled }
+        bus.inbox.push_bytes(Wire.receive(until)?)
+    }
+}
+
+priv fn Bus.ask(mut bus: Bus, member: str, body: [Value], until: u64) -> Vec<Value> needs { Wire } fails { Fault } {
+    bus.request("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", member, body, until)?
+}
+
+pub fn Bus.call(mut bus: Bus, object: str, interface: str, member: str, body: [Value], until: u64) -> Vec<Value> needs { Wire } fails { Fault } {
+    bus.request(SERVICE, object, interface, member, body, until)?
+}
+
+priv fn Bus.request(mut bus: Bus, peer: str, object: str, interface: str, member: str, body: [Value], until: u64) -> Vec<Value> needs { Wire } fails { Fault } {
+    bus.serial += 1
+    let serial = bus.serial
+    let call = Message { kind: .Call, serial, headers: [
+        Header { field: .Path, value: path(object) }
+        Header { field: .Destination, value: text(peer) }
+        Header { field: .Interface, value: text(interface) }
+        Header { field: .Member, value: text(member) }
+    ], body: std.slice.to_vec(body) }
+    Wire.send(call.encode())?
+    loop {
+        let message = bus.next(until)?
+        if message.kind == .Signal {
+            bus.signals.push_back(message)
+        } else if message.reply_to() == .Some(serial) {
+            if message.kind == .Error { fail .Refused(message.text(.ErrorName)) }
+            return message.body.clone()
+        }
+    }
+}
+
+priv fn Bus.next(mut bus: Bus, until: u64) -> Message needs { Wire } fails { Fault } {
+    loop {
+        let size = frame_size(bus.inbox.view_of()) ?? fail .Garbled
+        if size is .Some(whole) && bus.inbox.len() >= whole {
+            let message = decode(bus.inbox.view_range(0, whole)) ?? fail .Garbled
+            bus.inbox.consume(whole)
+            return message
+        }
+        bus.inbox.push_bytes(Wire.receive(until)?)
+    }
+}
+
+pub fn Bus.signal(mut bus: Bus, until: u64) -> Message needs { Wire } fails { Fault } {
+    if bus.signals.pop_front() is .Some(message) { return message }
+    loop {
+        let message = bus.next(until)?
+        if message.kind == .Signal { return message }
+    }
+}
+
+pub fn Bus.property(mut bus: Bus, object: str, interface: str, name: str, until: u64) -> Option<Value> needs { Wire } fails { Fault } {
+    let answer: Vec<Value> = bus.call(object, PROPERTIES, "Get", [text(interface), text(name)], until) catch {
+        Fault.Refused("org.freedesktop.DBus.Error.InvalidArgs") => return .None
+        other => fail other
+    }
+    .Some((answer.get(0) ?? fail .Garbled).unwrapped())
+}

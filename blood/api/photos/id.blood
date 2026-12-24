@@ -1,0 +1,32 @@
+namespace photos
+
+@derive(Copy, Eq, Show, Hash)
+pub struct Id { priv uuid: std.Uuid }
+
+pub fn Id.text(id: Id) -> str { id.uuid.text() }
+
+priv fn canonical(text: str) -> str {
+    match text.len() {
+        32 if text.is_ascii() => "${text[0..8]}-${text[8..12]}-${text[12..16]}-${text[16..20]}-${text[20..32]}"
+        38 if text.starts_with("{") && text.ends_with("}") => text[1..37].clone()
+        45 if text.starts_with("urn:uuid:") => text[9..45].clone()
+        _ => text.clone()
+    }
+}
+
+pub fn Id.parse(text: str) -> Id fails { std.Malformed } { Id { uuid: std.Uuid.parse(canonical(text))? } }
+
+impl std.Json for Id {
+    fn to_json(id: Id, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, id.text()) }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Id fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Id fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        Id.parse(std.json.get_str(bytes, mut at)?) ?? fail std.json.Bad { at: start, field: .None, expected: "a UUID", found: .Str }
+    }
+
+    fn absent() -> Id fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a UUID", found: .Missing }
+    }
+}

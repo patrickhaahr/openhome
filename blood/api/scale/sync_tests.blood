@@ -1,0 +1,110 @@
+namespace scale
+
+priv const BINDING: str = r#"["01:02:03:04:05:06","0303030303030303",80000,90000]"#
+
+priv fn bf700(records: [[u8; 22]], cleared: str) -> bluez.Radio {
+    let count = (records.len() * 2).to_u8()
+    let responses: Vec<bluez.Response> = [
+        bluez.Response { to: "e601", frames: ["e60001"] }
+        bluez.Response { to: "e733", frames: ["e7340101030303030303030300000000"] }
+        bluez.Response { to: "e743", frames: [cleared.clone()] }
+    ]
+    let pages: Vec<str> = []
+    for seq in 0..count.to_u64() {
+        let half = seq % 2 * 11
+        let head = std.text.to_hex([0xe7, 0x42, count, seq.to_u8() + 1])
+        pages.push("$head${std.text.to_hex(std.slice.to_vec(records[seq / 2][half..half + 11]))}")
+    }
+    responses.push(bluez.Response { to: "e741", frames: ["e7f041${std.text.to_hex([count])}00", pages[0].clone()] })
+    for seq in 1..count.to_u64() {
+        responses.push(bluez.Response { to: "e7f142${std.text.to_hex([count, seq.to_u8()])}", frames: [pages[seq].clone()] })
+    }
+    bluez.Radio { service: SERVICE, uuids: [CHANNEL], responses }
+}
+
+priv fn july(days: u64) -> Vec<[u8; 22]> fails { NotFound } {
+    let records: Vec<[u8; 22]> = []
+    for day in 1..days + 1 { records.push(sample("2026-05-${if day < 10 { "0" } else { "" }}${day}T12:00:00Z", 85_000)?) }
+    records
+}
+
+test "a sync finds the scale, imports its history and disconnects" {
+    let radio = bf700(july(2)?, "")
+    radio.known = false
+    radio.appears = true
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), bluez.Radio.Fake(radio) } {
+        assert sync(Scale.parse(BINDING, true).get()?) == .Synced(2)
+        assert weighed()?.len() == 2
+        assert bluez.Tape.log()[5..] == [
+            "GetManagedObjects", "Get Paired", "Get Connected", "SetDiscoveryFilter", "StartDiscovery", "GetManagedObjects", "Get RSSI"
+            "Connect", "StopDiscovery", "Get ServicesResolved", "GetManagedObjects", "StartNotify"
+            "WriteValue e601 request", "WriteValue e733 request", "WriteValue e7f1340101 request", "WriteValue e7410303030303030303 request"
+            "WriteValue e7f1420401 request", "WriteValue e7f1420402 request", "WriteValue e7f1420403 request", "Disconnect"
+        ][..]
+    }
+}
+
+test "only a full saved history is cleared and only when asked" {
+    for (days, clears, wanted) in [(30u64, true, true), (30u64, false, false), (29u64, true, false)] {
+        let radio = bf700(july(days)?, "e7f04300")
+        radio.connected = true
+        provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), bluez.Radio.Fake(radio) } {
+            assert sync(Scale.parse(BINDING, clears).get()?) == .Synced(days.to_i64())
+            let calls = bluez.Tape.log()
+            assert calls.contains("WriteValue e7430303030303030303 request") == wanted
+            assert calls.contains("WriteValue e7f1423c3c request") == wanted
+            assert !calls.contains("Disconnect")
+        }
+    }
+}
+
+test "a refused clearance keeps the import but counts as a failed sync" {
+    let radio = bf700(july(30)?, "e7f04301")
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), bluez.Radio.Fake(radio) } {
+        assert sync(Scale.parse(BINDING, true).get()?) == .Unread
+        assert weighed()?.len() == 30
+    }
+}
+
+test "an unpaired or sleeping scale is left alone" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), bluez.Radio.Fake(bluez.Radio { paired: false }) } {
+        assert sync(Scale.parse(BINDING, false).get()?) == .Unread
+        assert !bluez.Tape.log().contains("StartDiscovery")
+    }
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), bluez.Radio.Fake(bluez.Radio { in_range: false }) } {
+        let before = std.sys.Clock.now()
+        assert sync(Scale.parse(BINDING, false).get()?) == .Unread
+        assert std.sys.Clock.now() - before == CONNECT_LIMIT
+        assert !bluez.Tape.log().contains("Connect")
+    }
+}
+
+test "a failed write is reported apart from an absent scale" {
+    let radio = bf700(july(1)?, "")
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), bluez.Radio.Fake(radio) } {
+        let _ = db.run(sql"DROP TABLE bf700_transfers")?
+        assert sync(Scale.parse(BINDING, false).get()?) == .NotSaved
+    }
+}
+
+test "malformed bindings are refused" {
+    for binding in [
+        "", "{}", "[]"
+        r#"["01:02:03:04:05","0303030303030303",1,2]"#
+        r#"["01:02:03:04:05:06","03030303030303",1,2]"#
+        r#"["01:02:03:04:05:06","030303030303030g",1,2]"#
+        r#"["01:02:03:04:05:06","0303030303030303",0,2]"#
+        r#"["01:02:03:04:05:06","0303030303030303",3,2]"#
+        r#"["01:02:03:04:05:06","0303030303030303",1,180001]"#
+    ] { assert Scale.parse(binding, false) is .None }
+}
+
+test "backfill decodes stored samples without a composition" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        assert imported([sample("2026-07-10T12:00:00Z", 85_000)?])? == 1
+        let stored = db.scalar<str>(sql"SELECT bf700_composition FROM body_weight")?
+        let _ = db.run(sql"UPDATE body_weight SET bf700_composition = NULL")?
+        backfill()?
+        assert db.scalar<str>(sql"SELECT bf700_composition FROM body_weight")? == stored
+    }
+}

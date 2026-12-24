@@ -1,0 +1,155 @@
+namespace workout_detail
+
+priv const MAX_DURATION_S: i64 = 24 * 60 * 60
+priv const SAMPLES_AFTER_END_S: i64 = 315
+
+@derive(std.Json)
+priv struct NoopWorkoutDetail {
+    start: str
+    end: str
+    sport: str
+    origin: training.WorkoutOrigin
+    source: str
+    duration_min: Option<f64>
+    distance_m: Option<f64>
+    energy_kcal: Option<f64>
+    steps: Option<i64>
+    strain_score: Option<f64>
+    has_route: bool
+    @std.Json(omit_empty: true) route: Option<Vec<Vec<f64>>>
+    avg_pace_s_per_km: Option<f64>
+    hr: HeartRate
+    hr_series: Option<HeartRateSeries>
+    hr_zones: Option<HeartRateZones>
+    hr_recovery: Option<HeartRateRecovery>
+    unavailable: Unavailable
+    noop: training.NoopSync<training.WorkoutCoverage>
+}
+
+@derive(Copy, std.Json)
+priv struct Unavailable {
+    @std.Json(omit_empty: true) hr_series: Option<UnavailableReason>
+    @std.Json(omit_empty: true) hr_zones: Option<UnavailableReason>
+    @std.Json(omit_empty: true) hr_recovery: Option<UnavailableReason>
+}
+
+@derive(std.Json)
+priv struct NoopLogEntry {
+    @std.Json(flatten: true) summary: training.NoopWorkoutSummary
+    detail: Option<NoopWorkoutDetail>
+}
+
+priv struct Request { source: str, start: calendar.Moment, sport: Option<str>, include_route: bool }
+
+priv fn noop_workout_log(from: calendar.Day, to: calendar.Day) -> Vec<NoopLogEntry> needs { sql.Db, db.Noop } fails { web.Failure } {
+    let entries: Vec<NoopLogEntry> = []
+    let .Some(installation) = training.active_installation()? else { return entries }
+    let recorded = training.noop_workout_rows(.Some(installation.clone()), from, to)?
+    let sync = training.SyncRange.load(.Some(installation.clone()), training.WORKOUT_STREAMS, from, to)?
+    let hr_max = fitness.profile()?.hr_max_bpm
+    for day in training.days(from, to) {
+        for workout in training.merge_workouts(recorded.lookup(day) ?? []) {
+            let detail: Option<NoopWorkoutDetail> = if lasts_over_a_day(workout) { .None } else {
+                .Some(read_detail(installation, workout, hr_max, sync, day, false)?)
+            }
+            entries.push(NoopLogEntry { summary: training.noop_workout_summary(workout)?, detail })
+        }
+    }
+    entries
+}
+
+priv fn noop_workout_detail(request: Request) -> NoopWorkoutDetail needs { sql.Db, db.Noop } fails { web.Failure } {
+    let installation = training.active_installation()? ?? fail not_found(request)
+    let day = request.start.day()
+    let recorded = training.noop_workout_rows(.Some(installation.clone()), day, day)?
+    let workout = chosen(request, training.merge_workouts(recorded.lookup(day) ?? []))?
+    let at = request.start.local_text()
+    if lasts_over_a_day(workout) {
+        fail .Unprocessable("The NOOP Workout from '${request.source}' starting at $at lasts more than 24 hours; refusing to read its heart rate")
+    }
+    let sync = training.SyncRange.load(.Some(installation.clone()), training.WORKOUT_STREAMS, day, day)?
+    read_detail(installation, workout, fitness.profile()?.hr_max_bpm, sync, day, request.include_route)?
+}
+
+priv fn lasts_over_a_day(workout: training.WorkoutRow) -> bool { workout.end_ts - workout.start_ts > MAX_DURATION_S }
+
+priv fn not_found(request: Request) -> web.Failure {
+    let sport = if request.sport is .Some(name) { "$name " } else { "" }
+    .NotFound("No ${sport}NOOP Workout from '${request.source}' starts at ${request.start.local_text()}")
+}
+
+priv fn chosen(request: Request, workouts: Vec<training.WorkoutRow>) -> training.WorkoutRow fails { web.Failure } {
+    let matches = workouts.filter { row => row.device_id == request.source && row.start_ts == request.start.unix() }
+    if request.sport is .Some(sport) {
+        let key = sport.lower()
+        matches.retain({ row => row.sport.lower() == key })
+        if matches.any({ row => row.sport == sport }) { matches.retain({ row => row.sport == sport }) }
+    }
+    if matches.is_empty() { fail not_found(request) }
+    if matches.len() > 1 {
+        let sports = matches.map({ row => row.sport.clone() })
+        sports.sort()
+        fail .Conflict("${matches.len()} NOOP Workouts from '${request.source}' start at ${request.start.local_text()} (${std.text.join(sports, ", ")}); pass the listed sport to choose one")
+    }
+    matches[0].clone()
+}
+
+priv fn strap_samples(installation: training.Installation, workout: training.WorkoutRow) -> Vec<HrSample> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT ts, bpm FROM hr_sample
+        WHERE source_id = ${installation.source_id} AND device_id = ${training.IMPORTED_DEVICE_ID}
+            AND ts BETWEEN ${workout.start_ts} AND ${workout.end_ts + SAMPLES_AFTER_END_S} ORDER BY ts")?
+}
+
+priv fn route_fixes(installation: training.Installation, workout: training.WorkoutRow) -> Vec<(f64, f64)> needs { sql.Db } fails { web.Failure } {
+    let polyline = db.scalar_opt<str>(sql"SELECT coalesce(route_polyline, '') FROM workout
+        WHERE source_id = ${installation.source_id} AND device_id = ${workout.device_id}
+            AND start_ts = ${workout.start_ts} AND sport = ${workout.sport}")?
+    training.decode_route(polyline ?? "")
+}
+
+priv fn reason_of<T>(reading: Result<T, UnavailableReason>) -> Option<UnavailableReason> {
+    match reading { .Ok(_) => .None, .Err(reason) => .Some(reason) }
+}
+
+priv fn avg_pace(workout: training.WorkoutRow) -> Option<f64> {
+    let distance_m = workout.distance_m ?? return .None
+    if !(distance_m > 0.0) { return .None }
+    let duration_s = workout.duration_s ?? return .None
+    .Some(duration_s / (distance_m / 1000.0))
+}
+
+priv fn read_detail(
+    installation: training.Installation,
+    workout: training.WorkoutRow,
+    hr_max: Option<i64>,
+    sync: training.SyncRange,
+    day: calendar.Day,
+    include_route: bool,
+) -> NoopWorkoutDetail needs { db.Noop } fails { web.Failure } {
+    let (samples, fixes) = provide { db.OnNoop } { (strap_samples(installation, workout)?, route_fixes(installation, workout)?) }
+    let in_workout = samples[0..std.slice.partition_point(samples, { sample => sample.ts < workout.end_ts })]
+    let series = try heart_rate_series(workout, in_workout)
+    let zones = try heart_rate_zones(hr_max, in_workout)
+    let recovery = try heart_rate_recovery(workout, samples, hr_max)
+    NoopWorkoutDetail {
+        start: training.noop_moment(workout.start_ts)?.local_text()
+        end: training.noop_moment(workout.end_ts)?.local_text()
+        sport: workout.sport.clone()
+        origin: workout.origin
+        source: workout.device_id.clone()
+        duration_min: workout.duration_s.map({ move seconds => seconds / 60.0 })
+        distance_m: workout.distance_m
+        energy_kcal: workout.energy_kcal
+        steps: workout.steps
+        strain_score: workout.strain
+        has_route: !fixes.is_empty()
+        route: if include_route && !fixes.is_empty() { .Some(training.downsample(fixes, training.MAX_ROUTE_POINTS).map({ fix => [fix.0, fix.1] })) } else { .None }
+        avg_pace_s_per_km: avg_pace(workout)
+        hr: heart_rate(workout, in_workout)
+        unavailable: Unavailable { hr_series: reason_of(series), hr_zones: reason_of(zones), hr_recovery: reason_of(recovery) }
+        hr_series: series.ok()
+        hr_zones: zones.ok()
+        hr_recovery: recovery.ok()
+        noop: training.NoopSync.new(.Some(installation.clone()), sync.last_push_at, training.workout_day_sync(sync, day))
+    }
+}

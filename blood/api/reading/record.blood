@@ -1,0 +1,43 @@
+namespace reading
+
+@derive(std.Json)
+pub struct Record {
+    pub provider: str
+    pub external_id: str
+    pub title: str
+    pub format: str
+    pub unit: str
+    @std.Json(omit_empty: true) pub edition_id: Option<str> = .None
+    @std.Json(omit_empty: true) pub year: Option<i64> = .None
+    @std.Json(omit_empty: true) pub issue: Option<str> = .None
+    @std.Json(omit_empty: true) pub cover_url: Option<str> = .None
+    @std.Json(omit_empty: true) pub banner_url: Option<str> = .None
+    @std.Json(omit_empty: true) pub synopsis: Option<str> = .None
+    @std.Json(omit_empty: true) pub publisher: Option<str> = .None
+    @std.Json(omit_empty: true) pub release_date: Option<str> = .None
+    @std.Json(omit_empty: true) pub score: Option<f64> = .None
+    @std.Json(omit_empty: true) pub isbn: Option<str> = .None
+    @std.Json(omit_empty: true) pub pages: Option<i64> = .None
+    @std.Json(omit_empty: true) pub series: Option<str> = .None
+    @std.Json(omit_empty: true) pub series_order: Option<str> = .None
+    @std.Json(omit_empty: true) pub chapters: Option<i64> = .None
+    @std.Json(omit_empty: true) pub volumes: Option<i64> = .None
+    @std.Json(omit_empty: true) pub publishing_status: Option<str> = .None
+    @std.Json(omit_empty: true) pub edition: Option<str> = .None
+    @std.Json(omit_empty: true) pub authors: Vec<str> = []
+    @std.Json(omit_empty: true) pub artists: Vec<str> = []
+    @std.Json(omit_empty: true) pub characters: Vec<str> = []
+    @std.Json(omit_empty: true) pub arcs: Vec<str> = []
+    @std.Json(omit_empty: true) pub genres: Vec<str> = []
+    @std.Json(omit_empty: true) pub tags: Vec<str> = []
+    @std.Json(omit_empty: true) pub relations: Vec<str> = []
+}
+
+pub fn Record.total(record: Record) -> Option<i64> {
+    match record.unit {
+        unit if unit == "issue" => .Some(1)
+        unit if unit == "chapter" => record.chapters
+        unit if unit == "volume" => record.volumes
+        _ => record.pages
+    }
+}

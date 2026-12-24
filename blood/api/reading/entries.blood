@@ -1,0 +1,91 @@
+namespace reading
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct AddEntry {
+    request_id: str
+    title: str
+    format: str
+    unit: str
+    year: Option<i64>
+    issue: Option<str>
+    status: Status = .Planning
+    progress: i64 = 0
+    total: Option<i64>
+    list_id: Option<str>
+}
+
+@derive(std.Json)
+pub struct EntryAddition { pub entry: Entry, pub replayed: bool }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EditEntry {
+    revision: i64
+    status: Status
+    progress: i64
+    total: std.FieldPatch<i64> = .Unchanged
+}
+
+priv fn is_one_of(word: str, words: [str]) -> bool { words.any({ known => known == word }) }
+
+priv fn normalized(input: AddEntry) -> AddEntry fails { web.Failure } {
+    let entry = input.clone()
+    entry.title = web.text(input.title, "title", 500)?
+    entry.request_id = web.request_id(input.request_id)?
+    if input.format == "comic" {
+        let year = input.year ?? 0
+        if year < 1 || year > 9999 { fail .Validation("Enter the comic series year") }
+        entry.issue = .Some(web.text(input.issue ?? "", "issue", 80)?)
+    } else if is_one_of(input.format, ["book", "novel", "light_novel", "manga"]) {
+        if input.issue.is_some() || input.year.is_some() || input.unit == "issue" { fail .Validation("Only comics have issues and series years") }
+    } else {
+        fail .Validation("Unknown reading format")
+    }
+    if !is_one_of(input.unit, ["volume", "chapter", "page", "issue"]) { fail .Validation("Unknown unit of progress") }
+    entry
+}
+
+pub fn add_entry(owner: str, input: AddEntry) -> EntryAddition needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let wanted = normalized(input)?
+    wanted.status.check(wanted.progress, wanted.total)?
+    require_owner(owner)?
+    let id = web.new_id()?
+    db.write({ tx => provide { sql.InTx(tx) } { insert_entry(owner, id, wanted)? } })?
+}
+
+priv fn insert_entry(owner: str, id: str, input: AddEntry) -> EntryAddition needs { sql.Db } fails { web.Failure } {
+    let details = std.json.encode(input)
+    let earlier = db.opt<Entry>(sql"SELECT ${entry_columns()} FROM reading_entries
+        WHERE request_id = ${input.request_id} AND owner_id = $owner AND request_details = $details")?
+    if earlier is .Some(entry) { return EntryAddition { entry: entry.clone(), replayed: true } }
+    let added = db.returning<Entry>(sql"INSERT INTO reading_entries
+        (id, owner_id, title, format, unit, year, issue, status, progress, total, request_id, request_details)
+        VALUES ($id, $owner, ${input.title}, ${input.format}, ${input.unit}, ${input.year}, ${input.issue}, ${input.status}, ${input.progress}, ${input.total}, ${input.request_id}, $details)
+        RETURNING ${entry_columns()}") catch { failure => fail failure.or_taken("This comic issue or request_id is already in use") }
+    let entry = added ?? fail .Internal("an inserted reading entry was not returned")
+    if input.list_id is .Some(list) { append_to_list(owner, list, id)? }
+    EntryAddition { entry, replayed: false }
+}
+
+priv fn edit_entry(owner: str, id: str, edit: EditEntry) -> Entry needs { sql.Db } fails { web.Failure } {
+    db.write({ tx => provide { sql.InTx(tx) } { update_entry(owner, id, edit)? } })?
+}
+
+priv fn update_entry(owner: str, id: str, edit: EditEntry) -> Entry needs { sql.Db } fails { web.Failure } {
+    let before = find_entry(owner, id)?
+    if before.revision != edit.revision { fail .Conflict("Progress changed. Reload before editing.") }
+    let total: Option<i64> = match edit.total {
+        .Unchanged => before.total
+        .Clear => .None
+        .Set(count) => .Some(count)
+    }
+    edit.status.check(edit.progress, total)?
+    let source = if before.catalog_applied { before.detail("provider") } else { before.source.clone() }
+    if (source == .Some("anilist") || source == .Some("hardcover")) && total != before.total {
+        fail .Validation("The connected service provides the total")
+    }
+    let progress = edit.status.recorded(source, edit.progress, total)?
+    db.returning<Entry>(sql"UPDATE reading_entries SET status = ${edit.status}, progress = $progress, total = $total, revision = revision + 1
+        WHERE owner_id = $owner AND id = $id RETURNING ${entry_columns()}")? ?? fail .Internal("an edited reading entry was not returned")
+}

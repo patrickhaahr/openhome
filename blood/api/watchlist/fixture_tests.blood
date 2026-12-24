@@ -1,0 +1,32 @@
+namespace watchlist.routes_tests
+
+priv const ENTRIES: str = "/api/watchlist/entries"
+priv const TOKEN: str = "synthetic-private-provider-token"
+
+priv bundle Machine = { app.Machine, std.tasks.PoolTasks, integrations.Traffic.Live }
+
+priv fn catalog() -> Option<tmdb.Catalog> { tmdb.Catalog.new(TOKEN, "${app.UPSTREAM}/3/") }
+
+priv fn entry_path(owner: str, entry: str) -> str { "/api/household-users/$owner/watchlist/entries/$entry" }
+
+priv struct Plan { owner: str, kind: str, title: str, request_id: str }
+
+priv fn plan_json(plan: Plan) -> str {
+    """
+    {"owner_id":"${plan.owner}","kind":"${plan.kind}","title":"${plan.title}","request_id":"${plan.request_id}"}
+    """
+}
+
+priv fn selected_json(plan: Plan, tmdb_id: i64) -> str {
+    """
+    {"owner_id":"${plan.owner}","kind":"${plan.kind}","title":"${plan.title}","request_id":"${plan.request_id}","tmdb_id":$tmdb_id}
+    """
+}
+
+priv fn add_plan(owner: str, kind: str) -> app.Reply needs { http.App } {
+    let added = app.post(ENTRIES, plan_json(Plan { owner: owner.clone(), kind: kind.clone(), title: "A Quiet Orbit", request_id: "$owner-$kind" }))
+    assert added.status == 201
+    added
+}
+
+priv fn is_rejected(status: u16) -> bool { status >= 400 && status < 500 }

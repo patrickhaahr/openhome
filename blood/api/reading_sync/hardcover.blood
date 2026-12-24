@@ -1,0 +1,201 @@
+namespace reading_sync
+
+priv const BOOK_PAGE: u64 = 100
+
+priv const SHELVES: str = r#"
+    query HardcoverLibrary($after: Int!, $limit: Int!) {
+      me {
+        id
+        user_books(where: {id: {_gt: $after}, status_id: {_in: [1, 2, 3]}},
+                   order_by: {id: asc}, limit: $limit) {
+          id book_id status_id
+          book { title pages }
+          edition { id pages isbn_10 isbn_13 }
+          user_book_reads(order_by: {id: desc}, limit: 1) {
+            id finished_at progress_pages edition { id pages isbn_10 isbn_13 }
+          }
+        }
+      }
+    }
+"#
+
+priv const CHANGE_STATUS: str = r#"
+    mutation HardcoverStatus($id: Int!, $status: Int!) {
+      update_user_book(id: $id, object: {status_id: $status}) {
+        error
+        user_book {
+          id status_id
+          user_book_reads(order_by: {id: desc}, limit: 1) {
+            id finished_at progress_pages edition { id pages }
+          }
+        }
+      }
+    }
+"#
+
+priv const CHANGE_PROGRESS: str = r#"
+    mutation HardcoverProgress($id: Int!, $pages: Int!) {
+      update_user_book_read(id: $id, object: {progress_pages: $pages}) {
+        error
+        user_book_read { id progress_pages }
+      }
+    }
+"#
+
+priv const BOOK_MEMBERSHIP: str = r#"
+    query Membership($book: Int!) {
+        me { id user_books(where: {book_id: {_eq: $book}}, limit:1) { id } }
+    }
+"#
+
+priv const ADD_BOOK: str = r#"
+    mutation AddReading($book:Int!, $status:Int!, $edition:Int) {
+        insert_user_book(object:{book_id:$book, status_id:$status, edition_id:$edition}) {
+          error user_book {book_id status_id edition_id}
+        }
+    }
+"#
+
+@derive(std.Json)
+priv struct Reader { id: i64, user_books: Vec<UserBook> }
+
+@derive(std.Json)
+priv struct UserBook {
+    id: i64
+    book_id: i64
+    status_id: i64
+    book: Book
+    edition: Option<Edition>
+    user_book_reads: Vec<ReadThrough>
+}
+
+@derive(std.Json)
+priv struct Book { title: str, pages: Option<i64> }
+
+@derive(std.Json)
+priv struct Edition { id: Option<i64>, pages: Option<i64>, isbn_10: Option<str>, isbn_13: Option<str> }
+
+@derive(std.Json)
+priv struct ReadThrough { id: i64, finished_at: Option<str>, progress_pages: Option<i64>, edition: Option<Edition> }
+
+priv fn pages_of(edition: Option<Edition>) -> Option<i64> { edition.clone().and_then({ move found => found.pages }) }
+
+priv fn first_known(counts: [Option<i64>]) -> Option<i64> {
+    for count in counts {
+        if count.is_some() { return count }
+    }
+    .None
+}
+
+priv fn shelved(book: UserBook) -> Remote fails { integrations.Failure } {
+    let read = book.user_book_reads.get_cloned(0)
+    let active = read.clone().filter({ read => read.finished_at.is_none() })
+    let reading_edition = read.clone().and_then({ move read => read.edition.clone() })
+    let edition = if reading_edition.is_some() { reading_edition.clone() } else { book.edition.clone() }
+    let total = first_known([pages_of(reading_edition), pages_of(book.edition), book.book.pages]).filter({ count => count > 0 })
+    let (status, progress): (reading.Status, i64) = match book.status_id {
+        1 => (.Planning, 0)
+        2 => (.Reading, active.clone().and_then({ move read => read.progress_pages }) ?? 0)
+        3 => (.Complete, first_known([total, read.clone().and_then({ move read => read.progress_pages })]) ?? 0)
+        _ => fail .Invalid
+    }
+    if book.book_id <= 0 || web.trim(book.book.title) == "" || progress < 0 { fail .Invalid }
+    Remote {
+        media_id: book.book_id
+        title: book.book.title.clone()
+        format: "book"
+        unit: "page"
+        total: total.filter({ count => count >= progress })
+        status
+        progress
+        handle: .UserBook(Shelving {
+            id: book.id
+            read_id: active.map({ move read => read.id })
+            edition_id: edition.clone().and_then({ move found => found.id })
+            isbn_10: edition.clone().and_then({ move found => found.isbn_10.clone() })
+            isbn_13: edition.and_then({ move found => found.isbn_13.clone() })
+        })
+    }
+}
+
+priv fn reader(account: Account, after: i64, limit: u64) -> Reader needs { Internet } fails { integrations.Failure } {
+    let data = ask(account, SHELVES, "{\"after\":$after,\"limit\":$limit}")?
+    let readers = std.json.decode<Vec<Reader>>(member_of(data, "me").encode()) ?? fail .Invalid
+    if readers.len() != 1 { fail .Invalid }
+    readers[0].clone()
+}
+
+priv fn pull_books(account: Account) -> Library needs { Internet } fails { integrations.Failure } {
+    let entries: Vec<Remote> = []
+    let known: Option<i64> = .None
+    let after: i64 = 0
+    loop {
+        let reader = reader(account, after, BOOK_PAGE)?
+        if reader.id <= 0 || (known ?? reader.id) != reader.id { fail .Invalid }
+        known = .Some(reader.id)
+        for book in reader.user_books {
+            if book.id <= after { fail .Invalid }
+            after = book.id
+            entries.push(shelved(book) catch { _ => continue })
+        }
+        if reader.user_books.len() < BOOK_PAGE { return Library { member: reader.id, entries } }
+    }
+}
+
+priv fn current_book(account: Account, member: i64, id: i64) -> Option<Remote> needs { Internet } fails { integrations.Failure } {
+    let reader = reader(account, id - 1, 1)?
+    if reader.id != member { fail .Auth }
+    for book in reader.user_books {
+        if book.id == id { return .Some(shelved(book)?) }
+    }
+    .None
+}
+
+priv fn is_unshelved(account: Account, member: i64, book_id: i64) -> bool needs { Internet } fails { integrations.Failure } {
+    let data = ask(account, BOOK_MEMBERSHIP, "{\"book\":$book_id}")?
+    let reader = member_of(data, "me").at(0) ?? .Null
+    if integer(reader, "id") != .Some(member) { fail .Auth }
+    let books = member_of(reader, "user_books")
+    if !books.is_array() { fail .Invalid }
+    books.len() == 0
+}
+
+priv fn status_id(status: reading.Status) -> i64 { match status { .Planning => 1, .Reading => 2, .Complete => 3 } }
+
+priv fn update_book(account: Account, remote: Remote, shelving: Shelving, status: reading.Status, progress: i64) needs { Internet } fails { integrations.Failure } {
+    if status == .Reading && (progress < 0 || (remote.total is .Some(total) && progress >= total)) { fail .Invalid }
+    if status == remote.status {
+        if status != .Reading || progress == remote.progress { return }
+        return record_pages(account, shelving.read_id ?? fail .Invalid, progress)?
+    }
+    let read = change_status(account, shelving.id, status)?
+    if status != .Reading || progress == 0 { return }
+    let edition = member_of(read, "edition")
+    let is_other_edition = shelving.edition_id.is_some() && integer(edition, "id") != shelving.edition_id
+    let is_past_end = integer(edition, "pages") is .Some(pages) && pages > 0 && progress >= pages
+    if !member_of(read, "finished_at").is_null() || is_other_edition || is_past_end { fail .Invalid }
+    record_pages(account, integer(read, "id") ?? fail .Invalid, progress)?
+}
+
+priv fn change_status(account: Account, id: i64, status: reading.Status) -> std.json.Value needs { Internet } fails { integrations.Failure } {
+    let wanted = status_id(status)
+    let result = member_of(ask(account, CHANGE_STATUS, "{\"id\":$id,\"status\":$wanted}")?, "update_user_book")
+    let book = member_of(result, "user_book")
+    if !member_of(result, "error").is_null() || integer(book, "id") != .Some(id) || integer(book, "status_id") != .Some(wanted) { fail .Invalid }
+    member_of(book, "user_book_reads").at(0) ?? .Null
+}
+
+priv fn record_pages(account: Account, read_id: i64, pages: i64) needs { Internet } fails { integrations.Failure } {
+    let result = member_of(ask(account, CHANGE_PROGRESS, "{\"id\":$read_id,\"pages\":$pages}")?, "update_user_book_read")
+    let read = member_of(result, "user_book_read")
+    if !member_of(result, "error").is_null() || integer(read, "id") != .Some(read_id) || integer(read, "progress_pages") != .Some(pages) { fail .Invalid }
+}
+
+priv fn add_book(account: Account, book_id: i64, edition: Option<i64>, status: reading.Status) needs { Internet } fails { integrations.Failure } {
+    let wanted = status_id(status)
+    let variables = "{\"book\":$book_id,\"status\":$wanted,\"edition\":${std.json.encode(edition)}}"
+    let result = member_of(ask(account, ADD_BOOK, variables)?, "insert_user_book")
+    let saved = member_of(result, "user_book")
+    let is_other_edition = edition.is_some() && integer(saved, "edition_id") != edition
+    if !member_of(result, "error").is_null() || integer(saved, "book_id") != .Some(book_id) || integer(saved, "status_id") != .Some(wanted) || is_other_edition { fail .Invalid }
+}

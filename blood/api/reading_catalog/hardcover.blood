@@ -1,0 +1,152 @@
+namespace reading_catalog
+
+priv const HARDCOVER_SEARCH: str = r"
+query CatalogSearch($q: String!) {
+  search(query: $q, per_page: 8) { ids error }
+}"
+
+priv const HARDCOVER_DETAIL: str = r#"
+query CatalogDetail($where: books_bool_exp!, $edition: editions_bool_exp!, $limit: Int!) {
+  books(where: $where, limit: 8) {
+    id title pages description release_date rating image { url }
+    contributions(where: {contributor_role: {slug: {_eq: "author"}}}, limit: 12) {
+      author { name }
+    }
+    taggable_counts(where: {tag: {tag_category: {slug: {_in: ["genre", "genres"]}}}},
+                    order_by: {count: desc}, limit: 12) { tag { tag } }
+    featured_book_series { position series { name } }
+    editions(where: $edition, order_by: [{users_count: desc}, {id: asc}], limit: $limit) {
+      id title edition_format language { language } publisher { name }
+      pages release_date isbn_13 isbn_10 image { url }
+    }
+  }
+}"#
+
+priv fn filled_at(value: std.json.Value, path: str) -> Option<str> {
+    reading.text_at(value, path).map({ move text => web.trim(text) }).filter({ text => text != "" })
+}
+
+priv fn either(first: Option<str>, second: Option<str>) -> Option<str> { if first.is_some() { first.clone() } else { second.clone() } }
+
+priv fn number_at(value: std.json.Value, path: str) -> Option<f64> {
+    let found = reading.at(value, path) ?? return .None
+    let number = found.as_f64() ?? std.num.parse_f64(found.as_str() ?? return .None) ?? return .None
+    if number.is_nan() || number.is_infinite() { .None } else { .Some(number) }
+}
+
+priv fn shown(position: f64) -> str {
+    let text = "$position"
+    std.text.strip_suffix(text, ".0") ?? text
+}
+
+priv fn hardcover_record(book: std.json.Value, edition: std.json.Value) -> Option<reading.Record> {
+    let label: Vec<str> = []
+    for path in ["edition_format", "language/language"] {
+        if filled_at(edition, path) is .Some(part) { label.push(part.clone()) }
+    }
+    let edition_id: Option<str> = if edition.is_null() { .None } else { .Some("${positive_at(edition, "id") ?? return .None}") }
+    let work = reading.Record {
+        provider: "hardcover"
+        external_id: "${positive_at(book, "id") ?? return .None}"
+        title: either(filled_at(edition, "title"), filled_at(book, "title")) ?? return .None
+        format: "book"
+        unit: "page"
+        edition_id
+        edition: if label.is_empty() { .None } else { .Some(std.text.join(label, " · ")) }
+        isbn: either(filled_at(edition, "isbn_13"), filled_at(edition, "isbn_10"))
+        publisher: filled_at(edition, "publisher/name")
+        pages: positive_at(if edition.is_null() { book } else { edition }, "pages")
+        release_date: either(filled_at(edition, "release_date"), filled_at(book, "release_date"))
+        cover_url: either(filled_at(edition, "image/url"), filled_at(book, "image/url"))
+        synopsis: filled_at(book, "description")
+        score: number_at(book, "rating").filter({ rating => rating >= 0.0 && rating <= 5.0 })
+        series: filled_at(book, "featured_book_series/series/name")
+        series_order: number_at(book, "featured_book_series/position").map({ move position => shown(position) })
+    }
+    for row in reading.rows_at(book, "contributions") {
+        if filled_at(row, "author/name") is .Some(name) { work.authors.push(name.clone()) }
+    }
+    for row in reading.rows_at(book, "taggable_counts") {
+        if filled_at(row, "tag/tag") is .Some(name) { work.genres.push(name.clone()) }
+    }
+    .Some(work)
+}
+
+priv fn isbn_query(query: str) -> Option<str> {
+    let code = std.text.ascii_upper_str(query.replace("-", "").replace(" ", ""))
+    if code.len() != 10 && code.len() != 13 { return .None }
+    for index in 0..code.len() {
+        let is_check_letter = code.byte(index) == 'X' && index == 9 && code.len() == 10
+        if !is_check_letter && !std.text.is_ascii_digit(code.byte(index)) { return .None }
+    }
+    .Some(code)
+}
+
+priv fn ranked_ids(url: str, token: str, query: str) -> Vec<i64> needs { Wire } fails { integrations.Failure } {
+    let data = integrations.graphql(.Hardcover, url, token, HARDCOVER_SEARCH, "{\"q\":${std.json.encode(query)}}")?
+    if reading.at(data, "search/error") is .Some(error) && !error.is_null() { fail .Invalid }
+    if !(reading.at(data, "search/ids") ?? fail .Invalid).is_array() { fail .Invalid }
+    let ids: Vec<i64> = []
+    for row in reading.rows_at(data, "search/ids") {
+        let id = row.as_i64() ?? continue
+        if id > 0 && ids.len() < 8 && !ids.contains(id) { ids.push(id) }
+    }
+    ids
+}
+
+priv fn hardcover_books(url: str, token: str, variables: str) -> std.json.Value needs { Wire } fails { integrations.Failure } {
+    let data = integrations.graphql(.Hardcover, url, token, HARDCOVER_DETAIL, variables)?
+    if !(data.get_view("books") ?? fail .Invalid).is_array() { fail .Invalid }
+    data
+}
+
+priv fn search_isbn(url: str, token: str, code: str) -> Vec<reading.Record> needs { Wire } fails { integrations.Failure } {
+    let filter = "{\"_or\":[{\"isbn_10\":{\"_eq\":\"$code\"}},{\"isbn_13\":{\"_eq\":\"$code\"}}]}"
+    let data = hardcover_books(url, token, "{\"where\":{\"editions\":$filter},\"edition\":$filter,\"limit\":4}")?
+    let results: Vec<reading.Record> = []
+    for book in reading.rows_at(data, "books") {
+        if !(book.get_view("editions") ?? fail .Invalid).is_array() { fail .Invalid }
+        for edition in reading.rows_at(book, "editions") {
+            let is_match = reading.text_at(edition, "isbn_10") == .Some(code.clone()) || reading.text_at(edition, "isbn_13") == .Some(code.clone())
+            if is_match && hardcover_record(book, edition) is .Some(work) { results.push(work.clone()) }
+        }
+    }
+    results
+}
+
+priv fn search_hardcover(url: str, token: str, query: str) -> Vec<reading.Record> needs { Wire } fails { integrations.Failure } {
+    if isbn_query(query) is .Some(code) { return search_isbn(url, token, code)? }
+    let ids = ranked_ids(url, token, query)?
+    let results: Vec<reading.Record> = []
+    if ids.is_empty() { return results }
+    let data = hardcover_books(url, token, "{\"where\":{\"id\":{\"_in\":${std.json.encode(ids)}}},\"edition\":{},\"limit\":4}")?
+    for id in ids {
+        for book in reading.rows_at(data, "books") {
+            if reading.int_at(book, "id") != .Some(id) { continue }
+            let editions = book.get_view("editions") ?? fail .Invalid
+            if !editions.is_array() { fail .Invalid }
+            if editions.len() == 0 && hardcover_record(book, .Null) is .Some(work) { results.push(work.clone()) }
+            for edition in reading.rows_at(book, "editions") {
+                if !edition.is_null() && hardcover_record(book, edition) is .Some(work) { results.push(work.clone()) }
+            }
+        }
+    }
+    results
+}
+
+priv fn find_row(value: std.json.Value, path: str, id: i64) -> Option<std.json.Value> {
+    for row in reading.rows_at(value, path) {
+        if reading.int_at(row, "id") == .Some(id) { return .Some(row.to_owned()) }
+    }
+    .None
+}
+
+priv fn detail_hardcover(url: str, token: str, id: i64, edition: Option<i64>) -> reading.Record needs { Wire } fails { integrations.Failure } {
+    let wanted = edition ?? 1
+    if id < 1 || id > MAX_ID || wanted < 1 || wanted > MAX_ID { fail .Invalid }
+    let filter = if edition is .Some(number) { "{\"id\":{\"_eq\":$number}}" } else { "{}" }
+    let data = integrations.graphql(.Hardcover, url, token, HARDCOVER_DETAIL, "{\"where\":{\"id\":{\"_eq\":$id}},\"edition\":$filter,\"limit\":1}")?
+    let book = find_row(data, "books", id) ?? fail .Invalid
+    let selected: std.json.Value = if edition is .Some(number) { find_row(book, "editions", number) ?? fail .Invalid } else { .Null }
+    hardcover_record(book, selected) ?? fail .Invalid
+}

@@ -1,0 +1,167 @@
+namespace reading_sync
+
+@derive(Copy, Eq)
+priv struct Mark { status: reading.Status, progress: i64 }
+
+@derive(sql.Row)
+priv struct Local {
+    id: str
+    external_id: str
+    revision: i64
+    status: reading.Status
+    progress: i64
+    total: Option<i64>
+    unit: str
+    edition: Option<str>
+    is_unconfirmed: bool
+    agreed_status: Option<reading.Status>
+    agreed_progress: i64
+    sending_status: Option<reading.Status>
+    sending_progress: Option<i64>
+    conflict_id: Option<str>
+}
+
+priv struct Push { id: str, revision: i64, status: reading.Status, progress: i64, target: Target }
+
+priv enum Action { Keep, Apply, Send, Conflict }
+
+priv fn mark(status: Option<reading.Status>, progress: Option<i64>) -> Option<Mark> {
+    .Some(Mark { status: status ?? return .None, progress: progress ?? return .None })
+}
+
+priv fn compare(local: Local, remote: Remote) -> Action {
+    let ours = Mark { status: local.status, progress: local.progress }
+    let theirs = Mark { status: remote.status, progress: remote.progress }
+    let agreed = mark(local.agreed_status, .Some(local.agreed_progress))
+    let sending = mark(local.sending_status, local.sending_progress)
+    let is_other_edition = local.edition.is_some() && edition_of(remote) != local.edition
+    if local.unit != remote.unit || is_other_edition { return .Conflict }
+    if ours == theirs {
+        let is_settled = agreed == .Some(theirs) && local.total == remote.total && sending.is_none() && local.conflict_id.is_none()
+        return if is_settled { .Keep } else { .Apply }
+    }
+    if local.conflict_id.is_some() { return .Conflict }
+    if agreed == .Some(theirs) || sending == .Some(theirs) {
+        let .Some(total) = remote.total else { return .Send }
+        let is_unfinished_last_page = remote.unit == "page" && ours == Mark { status: .Reading, progress: total }
+        return if ours.progress > total || is_unfinished_last_page { .Conflict } else { .Send }
+    }
+    if agreed == .Some(ours) && sending.is_none() { .Apply } else { .Conflict }
+}
+
+priv fn apply(id: str, status: reading.Status, progress: i64, total: Option<i64>) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"UPDATE reading_entries SET status = $status, progress = $progress, total = $total, revision = revision + 1
+        WHERE id = $id AND (status <> $status OR progress <> $progress OR total IS NOT $total)")?
+}
+
+priv fn acknowledge(id: str, status: reading.Status, progress: i64) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"INSERT OR REPLACE INTO reading_sync_points(entry_id, status, progress) VALUES ($id, $status, $progress)")?
+}
+
+priv fn await_membership(id: str) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"INSERT OR REPLACE INTO reading_sync_points(entry_id, status, progress) VALUES ($id, 'pending', 0)")?
+}
+
+priv fn record_conflict(id: str, revision: i64, remote: Remote, generation: str) needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let edition = edition_of(remote)
+    let _ = db.run(sql"UPDATE reading_sync_points SET conflict_revision = $revision, conflict_status = ${remote.status},
+            conflict_progress = ${remote.progress}, conflict_total = ${remote.total}, conflict_id = ${web.new_id()?}, conflict_edition_id = $edition
+        WHERE entry_id = $id
+        AND EXISTS (SELECT 1 FROM reading_connections WHERE generation = $generation)
+        AND (conflict_revision IS NOT $revision OR conflict_status IS NOT ${remote.status}
+            OR conflict_progress IS NOT ${remote.progress} OR conflict_total IS NOT ${remote.total} OR conflict_edition_id IS NOT $edition)")?
+}
+
+priv fn bind_account(job: Job, member: i64) -> bool needs { sql.Db } fails { web.Failure } {
+    let account = "$member"
+    db.run(sql"UPDATE OR IGNORE reading_connections SET account = $account
+        WHERE generation = ${job.generation} AND (account IS NULL OR account = $account)")? > 0
+}
+
+priv fn bind_selections(job: Job, member: i64) needs { sql.Db } fails { web.Failure } {
+    let account = "$member"
+    let selected = db.column<str>(sql"UPDATE OR IGNORE reading_entries
+        SET source = catalog_source, external_id = $account || ':' || catalog_work_id
+        WHERE owner_id = ${job.owner_id} AND catalog_source = ${job.provider} AND catalog_applied = 1
+            AND (source IS NULL OR source = 'goodreads') AND catalog_work_id IS NOT NULL
+        RETURNING id")?
+    for id in selected { await_membership(id)? }
+}
+
+priv fn linked_entries(job: Job, member: i64) -> Map<str, Local> needs { sql.Db } fails { web.Failure } {
+    let account = "$member"
+    let rows = db.all<Local>(sql"SELECT e.id, e.external_id, e.status, e.progress, e.total, e.unit, e.revision, e.catalog_edition_id AS edition,
+            p.status = 'pending' AS is_unconfirmed, CASE WHEN p.status NOT IN ('pending','excluded') THEN p.status END AS agreed_status,
+            p.progress AS agreed_progress, p.sending_status, p.sending_progress, p.conflict_id
+        FROM reading_entries e JOIN reading_sync_points p ON p.entry_id = e.id
+        WHERE e.owner_id = ${job.owner_id} AND e.source = ${job.provider} AND e.external_id LIKE $account || ':%'")?
+    let entries: Map<str, Local> = Map.new()
+    for row in move rows { entries.insert(row.external_id.clone(), row) }
+    entries
+}
+
+priv fn add_entry(job: Job, external_id: str, remote: Remote) needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let id = web.new_id()?
+    let _ = db.run(sql"INSERT INTO reading_entries
+        (id, owner_id, title, format, unit, status, progress, total, source, external_id, catalog_source, catalog_work_id, catalog_edition_id)
+        VALUES ($id, ${job.owner_id}, ${remote.title}, ${remote.format}, ${remote.unit}, ${remote.status}, ${remote.progress}, ${remote.total},
+            ${job.provider}, $external_id, ${job.provider}, ${"${remote.media_id}"}, ${edition_of(remote)})")?
+    acknowledge(id, remote.status, remote.progress)?
+}
+
+priv fn learn_edition(local: Local, remote: Remote) needs { sql.Db } fails { web.Failure } {
+    if local.edition.is_some() { return }
+    let edition = edition_of(remote) ?? return
+    let _ = db.run(sql"UPDATE reading_entries SET catalog_edition_id = $edition, refresh_at = 0 WHERE id = ${local.id}")?
+}
+
+priv fn positive_id(text: str) -> Option<i64> {
+    let id = std.num.parse_i64(text) ?? return .None
+    if id > 0 && id <= std.i32.MAX.to_i64() { .Some(id) } else { .None }
+}
+
+priv fn membership(local: Local, provider: integrations.Provider) -> Option<Push> {
+    if !local.is_unconfirmed || local.conflict_id.is_some() { return .None }
+    let cut = local.external_id.find(":") ?? return .None
+    let media_id = positive_id(local.external_id[cut + 1..local.external_id.len()]) ?? return .None
+    let edition: Option<i64> = if local.edition is .Some(id) { .Some(positive_id(id) ?? return .None) } else { .None }
+    let has_no_read = provider == .Hardcover && local.status == .Reading
+    .Some(Push {
+        id: local.id.clone()
+        revision: local.revision
+        status: local.status
+        progress: if has_no_read { 0 } else { local.progress }
+        target: .Create { media_id, edition, unit: local.unit.clone() }
+    })
+}
+
+priv fn merge_library(job: Job, library: Library) -> Option<Vec<Push>> needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    if !bind_account(job, library.member)? { return .None }
+    bind_selections(job, library.member)?
+    if job.provider == .Hardcover { bind_goodreads(job.owner_id, library)? }
+    let entries = linked_entries(job, library.member)?
+    let pushes: Vec<Push> = []
+    for remote in library.entries {
+        let external_id = "${library.member}:${remote.media_id}"
+        let .Some(local) = entries.remove(external_id) else {
+            add_entry(job, external_id, remote)?
+            continue
+        }
+        learn_edition(local, remote)?
+        match compare(local, remote) {
+            .Keep => ()
+            .Apply => {
+                apply(local.id, remote.status, remote.progress, remote.total)?
+                acknowledge(local.id, remote.status, remote.progress)?
+            }
+            .Send => pushes.push(Push {
+                id: local.id.clone(), revision: local.revision, status: local.status, progress: local.progress, target: .Update(remote.clone())
+            })
+            .Conflict => record_conflict(local.id, local.revision, remote, job.generation)?
+        }
+    }
+    for local in entries.values_view() {
+        if membership(local, job.provider) is .Some(push) { pushes.push(push.clone()) }
+    }
+    .Some(pushes)
+}

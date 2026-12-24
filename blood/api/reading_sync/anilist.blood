@@ -1,0 +1,138 @@
+namespace reading_sync
+
+priv const READING_LIST: str = r#"
+    query ReadingList($userId: Int!, $page: Int!, $mediaId: Int) {
+        Page(page: $page, perPage: 50) {
+            pageInfo { hasNextPage }
+            mediaList(userId: $userId, mediaId: $mediaId, type: MANGA, sort: [MEDIA_ID],
+                      status_in: [PLANNING, CURRENT, COMPLETED]) {
+                id mediaId userId status progress progressVolumes
+                media { format chapters volumes title { userPreferred } }
+            }
+        }
+    }
+"#
+
+priv const MEMBERSHIP: str = r#"
+    query Membership($userId: Int!, $mediaId: Int!) {
+        Viewer { id }
+        Page(page:1,perPage:1) { mediaList(userId:$userId, mediaId:$mediaId) { id } }
+    }
+"#
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Page { page_info: PageInfo, media_list: Vec<Listing> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PageInfo { has_next_page: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Listing {
+    id: i32
+    user_id: i64
+    media_id: i32
+    status: str
+    progress: std.FieldPatch<u32>
+    progress_volumes: std.FieldPatch<u32>
+    media: Media
+}
+
+@derive(std.Json)
+priv struct Media { format: str, chapters: Option<u32>, volumes: Option<u32>, title: Title }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Title { user_preferred: str }
+
+priv fn listing_remote(listing: Listing) -> Remote fails { integrations.Failure } {
+    let status: reading.Status = match listing.status {
+        "PLANNING" => .Planning
+        "CURRENT" => .Reading
+        "COMPLETED" => .Complete
+        _ => fail .Invalid
+    }
+    let (format, unit, count, total) = match listing.media.format {
+        "NOVEL" => ("light_novel", "volume", listing.progress_volumes, listing.media.volumes)
+        "MANGA" | "ONE_SHOT" => ("manga", "chapter", listing.progress, listing.media.chapters)
+        _ => fail .Invalid
+    }
+    let progress = count.unwrap_or(0).to_i64()
+    let title = web.trim(listing.media.title.user_preferred)
+    if listing.id <= 0 || listing.media_id <= 0 || title == "" { fail .Invalid }
+    Remote {
+        media_id: listing.media_id.to_i64()
+        title
+        format
+        unit
+        total: total.map({ move count => count.to_i64() }).filter({ count => count > 0 && count >= progress })
+        status
+        progress
+        handle: .ListEntry(listing.id.to_i64())
+    }
+}
+
+priv fn list_page(account: Account, variables: str) -> Page needs { Internet } fails { integrations.Failure } {
+    std.json.decode<Page>(member_of(ask(account, READING_LIST, variables)?, "Page").encode()) ?? fail .Invalid
+}
+
+priv fn pull_list(account: Account) -> Library needs { Internet } fails { integrations.Failure } {
+    let viewer = ask(account, "query { Viewer { id } }", "{}")?
+    let member = integer(member_of(viewer, "Viewer"), "id") ?? fail .Auth
+    if member <= 0 { fail .Auth }
+    let entries: Vec<Remote> = []
+    let last_id: i32 = 0
+    for number in 1..=1000 {
+        let page = list_page(account, "{\"userId\":$member,\"page\":$number}")?
+        if page.media_list.is_empty() && page.page_info.has_next_page { fail .Invalid }
+        for listing in page.media_list {
+            if listing.user_id != member || listing.media_id <= last_id { fail .Invalid }
+            last_id = listing.media_id
+            entries.push(listing_remote(listing) catch { _ => continue })
+        }
+        if !page.page_info.has_next_page { return Library { member, entries } }
+    }
+    fail .Invalid
+}
+
+priv fn current_listing(account: Account, member: i64, media_id: i64) -> Option<Remote> needs { Internet } fails { integrations.Failure } {
+    let page = list_page(account, "{\"userId\":$member,\"mediaId\":$media_id,\"page\":1}")?
+    for listing in page.media_list {
+        if listing.user_id == member && listing.media_id.to_i64() == media_id { return .Some(listing_remote(listing)?) }
+    }
+    .None
+}
+
+priv fn is_unlisted(account: Account, member: i64, media_id: i64) -> bool needs { Internet } fails { integrations.Failure } {
+    let data = ask(account, MEMBERSHIP, "{\"userId\":$member,\"mediaId\":$media_id}")?
+    if integer(member_of(data, "Viewer"), "id") != .Some(member) { fail .Auth }
+    let listed = member_of(member_of(data, "Page"), "mediaList")
+    if !listed.is_array() { fail .Invalid }
+    listed.len() == 0
+}
+
+priv fn save_listing(account: Account, key: str, id: i64, unit: str, status: reading.Status, progress: i64) needs { Internet } fails { integrations.Failure } {
+    let word = match status {
+        .Planning => "PLANNING"
+        .Reading => "CURRENT"
+        .Complete => "COMPLETED"
+    }
+    let field = match unit {
+        "chapter" => "progress"
+        "volume" => "progressVolumes"
+        _ => fail .Invalid
+    }
+    let longest = std.i32.MAX.to_i64()
+    if id < 1 || id > longest || progress < 0 || progress > longest { fail .Invalid }
+    let mutation = """
+        mutation UpdateReading($$$key: Int!, $$status: MediaListStatus!, $$$field: Int!) {
+            SaveMediaListEntry($key: $$$key, status: $$status, $field: $$$field) { $key status $field }
+        }
+        """
+    let answer = ask(account, mutation, "{\"$key\":$id,\"status\":\"$word\",\"$field\":$progress}")?
+    let saved = member_of(answer, "SaveMediaListEntry")
+    let is_confirmed = integer(saved, key) == .Some(id) && member_of(saved, "status").as_str() == .Some(word) && integer(saved, field) == .Some(progress)
+    if !is_confirmed { fail .Invalid }
+}
