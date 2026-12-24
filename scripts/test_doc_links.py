@@ -1,8 +1,11 @@
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from doc_links import broken, targets
+from doc_links import broken, env_outside_git_hooks, targets
 
 
 class Targets(unittest.TestCase):
@@ -19,6 +22,13 @@ class Broken(unittest.TestCase):
             (root / "here.md").write_text("")
             source = root / "sub" / "doc.md"
             self.assertEqual(broken(source, "[ok](../here.md) [gone](missing.md)"), ["missing.md"])
+
+    def test_git_ignored_targets_live_on_one_host_only_even_inside_a_commit_hook(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], env=env_outside_git_hooks(), check=True)
+            (Path(d) / ".gitignore").write_text("*.local\n")
+            with mock.patch.dict(os.environ, {"GIT_DIR": "/set-by-a-hook"}):
+                self.assertEqual(broken(Path(d) / "doc.md", "[key](keys/host.local) [gone](gone.md)"), ["gone.md"])
 
 
 if __name__ == "__main__":

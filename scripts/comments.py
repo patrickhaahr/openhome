@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "scripts" / "comment-baseline.json"
 
 EXCLUDED = ("/vendor/", "dashboard/.intent/", "routeTree.gen.ts")
-C_LIKE = {".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".kt", ".kts", ".css", ".qml", ".cpp", ".c", ".h", ".java"}
+C_LIKE = {".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".kt", ".kts", ".css", ".qml", ".cpp", ".c", ".h", ".java", ".blood"}
 HASH = {".py", ".sh"}
 SQL = {".sql"}
 
@@ -41,9 +41,9 @@ class Comment:
 
 def _scan_c_like(src: str, ext: str):
     i, n, line = 0, len(src), 1
-    rust = ext == ".rs"
+    rust = ext in {".rs", ".blood"}
     templ = ext in {".ts", ".tsx", ".js", ".mjs", ".cjs"}
-    kotlin = ext in {".kt", ".kts"}
+    kotlin = ext in {".kt", ".kts", ".blood"}
     brace_stack: list[str] = []
     while i < n:
         c = src[i]

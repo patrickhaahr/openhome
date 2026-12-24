@@ -15,6 +15,7 @@ class Scanning(unittest.TestCase):
         self.assertEqual(texts("const a = `x ${b ? '//' : `//`} y`; // c\n", ".ts"), ["// c"])
         self.assertEqual(texts("const r = /\\/\\//g; /* c */\n", ".ts"), ["/* c */"])
         self.assertEqual(texts('val s = """\n// not\n"""\n', ".kt"), [])
+        self.assertEqual(texts('let r = r#"// a"#\nlet q = \'"\' // real\nlet t = """\n// not\n"""\n', ".blood"), ["// real"])
         self.assertEqual(texts('x = "# no"  # yes\n', ".py"), ["# yes"])
         self.assertEqual(texts("echo $# ${#a}  # yes\n", ".sh"), ["# yes"])
         self.assertEqual(texts("SELECT '--' -- yes\n", ".sql"), ["-- yes"])

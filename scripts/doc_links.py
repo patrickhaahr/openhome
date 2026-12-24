@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 import sys
@@ -17,8 +18,17 @@ def targets(markdown: str) -> list[str]:
     ]
 
 
+def env_outside_git_hooks() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def git_ignored(source: Path, target: str) -> bool:
+    check = ["git", "check-ignore", "-q", target]
+    return subprocess.run(check, cwd=source.parent, env=env_outside_git_hooks(), capture_output=True).returncode == 0
+
+
 def broken(source: Path, markdown: str) -> list[str]:
-    return [t for t in targets(markdown) if t and not (source.parent / t).exists()]
+    return [t for t in targets(markdown) if t and not (source.parent / t).exists() and not git_ignored(source, t)]
 
 
 def main() -> int:
