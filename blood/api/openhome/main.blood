@@ -1,0 +1,101 @@
+namespace openhome
+
+priv const DRAIN_MS: u64 = 10_000
+priv const TICK_MS: u64 = 250
+
+@derive(Eq, Show)
+pub enum StartFailure {
+    Missing(str)
+    Invalid(str)
+    Migration { path: str, failure: db.MigrationFailure }
+    Socket(std.sys.IoKind)
+    Lane(LaneFailure)
+}
+
+@derive(Copy, Eq, Show)
+pub enum LaneFailure { Routes, Socket { kind: std.sys.IoKind } }
+
+priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { sql.Db, db.Noop, db.Food, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } fails { LaneFailure } {
+    defer stop.notify_all()
+    let options = http.ServeOptions { tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
+    provide {
+        web.Unrouted
+        web.Health.Routes
+        adguard.Resolver.Routes(settings.adguard.clone())
+        household.Household.Routes
+        dates.Dates.Routes
+        web.RequireKey(settings.api_key)
+    } {
+        http.serve_on(listener, options, { _ => if stop.is_set() { .Stop } else { .Continue } }) catch {
+            std.sys.IoError { kind, .. } => fail .Socket { kind }
+            _ => fail .Routes
+        }
+    }
+}
+
+priv fn two_lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { sql.Db, db.Noop, db.Food, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { LaneFailure } {
+    let _ = all { lane(settings, listener, stop)?, lane(settings, listener, stop)? }
+}
+
+priv fn four_lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { sql.Db, db.Noop, db.Food, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { LaneFailure } {
+    let _ = all { two_lanes(settings, listener, stop)?, two_lanes(settings, listener, stop)? }
+}
+
+priv fn stop_on_signal(signals: std.sys.SignalWatcher, stop: std.sync.WaitFlag) needs { std.sys.Signals } {
+    while !stop.is_set() {
+        if (std.sys.Signals.wait(signals, .Some(TICK_MS * 1_000_000)) ?? .None) is .Some(_) { stop.notify_all() }
+    }
+}
+
+priv fn serve(settings: Settings) needs { sql.Db, db.Noop, db.Food, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.Log } fails { StartFailure } {
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { error => fail .Socket(error.kind) }
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let listener = std.sys.Net.listen(settings.address, std.sys.ListenOptions { reuse_addr: true }) catch { error => fail .Socket(error.kind) }
+    defer { std.sys.Net.close(move listener) ?? () }
+    let stop = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move stop)
+    let bound = "${settings.address}"
+    std.Log.info("Listening", [.Str("address", bound)])
+    scope {
+        let lanes = fork { four_lanes(settings, listener, stop)? }
+        stop_on_signal(signals, stop)
+        lanes.join() catch { failure => fail .Lane(failure) }
+    }
+    std.Log.info("Stopped")
+}
+
+priv fn migrate(path: str, migrations: [db.Migration]) needs { sql.Db } fails { StartFailure } {
+    db.migrate(migrations) catch { failure => fail .Migration { path: path.clone(), failure } }
+}
+
+priv fn with_databases(settings: Settings) needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.Log } fails { StartFailure, sql.Error } {
+    provide { sql.sqlite.Open(settings.noop_database, readers: 4) } {
+        migrate(settings.noop_database, db.NOOP)?
+        provide { db.Noop.Current } {
+            provide { sql.sqlite.Open(settings.food_database, readers: 4) } {
+                migrate(settings.food_database, db.FOOD)?
+                provide { db.Food.Current } {
+                    provide { sql.sqlite.Open(settings.database, readers: 4) } {
+                        migrate(settings.database, db.MAIN)?
+                        serve(settings)?
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn main() fails { StartFailure, sql.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide {
+            std.Log.Null
+            log.Stderr(log.Stderr.Config { min_level: .Trace })
+            log.Filter.By(log.Filter.Spec.from_env("RUST_LOG"))
+            http.DnsLookup
+            http.Client.Live
+        } {
+            let settings = Settings.read()?
+            with_databases(settings)?
+        }
+    }
+}

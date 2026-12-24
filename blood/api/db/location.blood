@@ -1,0 +1,23 @@
+namespace db
+
+priv const SCHEME: str = "sqlite:"
+
+priv fn location(url: str) -> Option<str> {
+    let whole = std.text.strip_prefix(url, SCHEME) ?? return .None
+    .Some(whole[0..std.text.find(whole, "?") ?? whole.len()].clone())
+}
+
+pub fn path(url: str) -> Option<str> {
+    let location = location(url) ?? return .None
+    .Some(std.text.strip_prefix(location, "//") ?? location)
+}
+
+pub fn beside(database_url: str, override_url: Option<str>, file_name: str) -> Option<str> {
+    if override_url is .Some(url) && web.trim(url) != "" { return .Some(web.trim(url)) }
+    let location = location(database_url) ?? return .None
+    let folder = if (try std.text.rfind(location, "/")).ok() is .Some(slash) { slash + 1 } else { 0 }
+    let current = location[folder..location.len()]
+    if current == "" || current == ":memory:" || current == file_name { return .None }
+    let query = database_url[SCHEME.len() + location.len()..database_url.len()]
+    .Some("$SCHEME${location[0..folder]}$file_name$query")
+}

@@ -1,0 +1,12 @@
+namespace db
+
+test "sibling databases keep the folder and the query" {
+    assert beside("sqlite:/data/app.db?mode=rwc", .None, "noop.db") == .Some("sqlite:/data/noop.db?mode=rwc")
+    assert beside("sqlite:app.db", .None, "noop.db") == .Some("sqlite:noop.db")
+    assert beside("sqlite:/data/app.db", .Some(" sqlite:/other.db "), "noop.db") == .Some("sqlite:/other.db")
+    for url in ["sqlite::memory:", "sqlite:/data/", "sqlite:/data/noop.db", "postgres://x/app"] {
+        assert beside(url, .Some(" "), "noop.db") == .None
+    }
+    assert path("sqlite:///data/app.db?mode=rwc") == .Some("/data/app.db")
+    assert path("sqlite:data/app.db") == .Some("data/app.db")
+}

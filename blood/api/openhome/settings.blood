@@ -1,0 +1,37 @@
+namespace openhome
+
+pub struct Settings {
+    pub database: str
+    pub noop_database: str
+    pub food_database: str
+    pub api_key: str
+    pub address: std.sys.SocketAddr
+    pub adguard: Option<adguard.Resolver>
+}
+
+priv fn set(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var(name).filter({ value => web.trim(value) != "" })
+}
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { StartFailure } {
+    set(name) ?? fail .Missing(name.clone())
+}
+
+priv fn database(url: Option<str>, name: str) -> str fails { StartFailure } {
+    let url = url.clone() ?? fail .Invalid(name.clone())
+    db.path(url) ?? fail .Invalid(name.clone())
+}
+
+pub fn Settings.read() -> Settings needs { std.sys.Env } fails { StartFailure } {
+    let database_url = required("DATABASE_URL")?
+    Settings {
+        database: database(.Some(database_url.clone()), "DATABASE_URL")?
+        noop_database: database(db.beside(database_url, set("NOOP_DB_URL"), "noop.db"), "NOOP_DB_URL")?
+        food_database: database(db.beside(database_url, set("FOOD_DB_URL"), "food.db"), "FOOD_DB_URL")?
+        api_key: required("API_KEY")?
+        address: std.sys.SocketAddr.parse(set("API_BIND_ADDR") ?? "0.0.0.0:8000") ?? fail .Invalid("API_BIND_ADDR")
+        adguard: set("ADGUARD_HOST").map({ move host =>
+            adguard.Resolver.new(host, set("ADGUARD_USERNAME") ?? "", set("ADGUARD_PASSWORD") ?? "")
+        })
+    }
+}

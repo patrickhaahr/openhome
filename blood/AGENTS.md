@@ -45,7 +45,7 @@ test "removed dates are gone" {
 - An area is plain functions with `needs`, plus one `X.Routes(config)` layer over `http.App`: `routes` forwards then calls `web.add_routes`; `handle` calls `respond`, which matches `(req.method(), req.route_pattern())` and returns `.None` for other areas.
 - Configuration for an optional integration is `Option<Config>`; a missing one answers 503 with the source's message.
 - Expected failures are `web.Failure` values. `failure.or_taken("..")` turns a unique violation into a 409; `web.coded(status, code, message)` adds a machine-readable code; anything unexpected is `.Internal(detail)`, logged and hidden.
-- State that outlives a request (caches, schedules) is a service with a `.Live` layer holding `std.sync.Shared<std.sync.Mutex<State>>`. Never keep the lock across an upstream request.
+- Every serving lane builds its own `X.Routes(config)`, so state that outlives a request (caches, schedules) lives in a `pub shareable service` whose `.Live` layer holds `std.sync.Shared<std.sync.Mutex<State>>`. Never keep the lock across an upstream request.
 - A background job is one function that makes a single pass, logs its own failures and returns the nanoseconds until the next pass. `openhome.main` owns the loop and the stop flag, so tests call the pass directly.
 - Several upstream requests at once: `http.Client.execute_all(requests, 0)`. Read-write database work: `db.write({ tx => provide { sql.InTx(tx) } { .. } })?`.
 - An enum stored as text gets `sql.Param`, `sql.ToVal` and `sql.FromVal` in one line each through `db.word` and `db.from_word`.
@@ -58,6 +58,7 @@ test "removed dates are gone" {
 - `catch` takes a bare binder only when one error type is left, and its arms name the type (`web.Failure.NotFound(_)`).
 - Closures cannot be stored, cannot name a failure type and use the services visible where they are written, so `provide` goes inside `db.write`'s closure.
 - A layer operation cannot return a view of layer state; clone it. A `bundle` cannot pass arguments to its members.
+- `all { .. }` with three or more arms can fail to compile (`UseUninit`); nest pairs.
 - A slice (`[T]`) has `any`, `all` and `find_index` but no `map`; take `Vec<T>` when you need `map`.
 - Tuples compare with `==` but have no `.cmp`; chain `a.x.cmp(b.x).then(a.y.cmp(b.y))`.
 - bsqlite has no `WITH RECURSIVE`, `json_group_array`, `json_group_object` or `ORDER BY` inside an aggregate; build those lists in code.
