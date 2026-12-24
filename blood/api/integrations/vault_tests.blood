@@ -1,0 +1,137 @@
+namespace integrations
+
+priv const SEALED_BY_RUST: str = "wYoIQ9anYcySjXILdgRltl6aJh5k7lEwLBauf51YkysljT33dRILYxqs5tlaSvLNgw/yt++yJv25fB4kc/q21T8zJTivZdRvaBCv+YzEQ/xIwrCW/7fAD3O6Gfp79Xwe9+7mL5RUiBDynNvNNVCmyACUtuEuKdRouzPwg24aCyRlTzt7U/yHxAs="
+priv const SEALED_BY_RUST_FOR_ESCAPED_OWNER: str = "Bki6wCkquNHp2KK0Yezs9vV1OupKWFhqAxpACKNcJIwojtqcjZx4F/xRpU/O1KggpMkFtg9MsImK7QFIXh15Gn8+gEAOGIcYyM2tU0Bq1BaxL/umIy/FiMuQqA1sDhLxipZKIbZhpSerxvNcPcIEpzt+AM39Uobj/TJUmy3MJNtD61bAuBIsLhU="
+
+priv fn credential() -> Credential {
+    Credential { token: "secret-access-token", username: .Some("example"), refresh: .Some("secret-refresh-token"), expires_at: .Some(1_800_000_000) }
+}
+
+priv fn add_owners() needs { sql.Db } fails { web.Failure } {
+    add_members([("owner", "Alex"), ("other", "Robin"), ("locked", "Sam"), ("rotation", "Rae"), ("short", "Kim")])?
+}
+
+priv fn stored() -> Vec<u8> needs { sql.Db } fails { web.Failure } {
+    db.scalar(sql"SELECT ciphertext FROM integration_credentials WHERE owner_id='owner'")?
+}
+
+test "credentials are authenticated per member and provider" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()) } {
+        add_owners()?
+        let _ = sign_in("owner")?
+        let data = credential()
+        save_credential("owner", .Trakt, data)?
+        let first = stored()?
+        assert !std.text.from_utf8_lossy(first).contains("secret-")
+        save_credential("owner", .Trakt, data)?
+        let second = stored()?
+        assert first != second
+        assert load_credential("owner", .Trakt)? == .Some(data)
+        let keys = read_keys()?
+        assert (try decrypt(keys, "other", .Trakt, second)) is .Err(_)
+        assert (try decrypt(keys, "owner", .Anilist, second)) is .Err(_)
+        second[15] = second[15] ^ 1
+        assert (try decrypt(keys, "owner", .Trakt, second)) is .Err(_)
+        assert (try decrypt(keys, "owner", .Trakt, [1])) is .Err(_)
+        remove_credential("owner", .Trakt)?
+        assert load_credential("owner", .Trakt)? is .None
+    }
+}
+
+test "a vault written by the rust api opens" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let keys = parse_keys([encoded_key(7)])?
+        let owner = std.enc.base64_decode_vec(SEALED_BY_RUST, .Standard)?
+        assert decrypt(keys, "owner", .Trakt, owner)? == credential()
+        let escaped = std.enc.base64_decode_vec(SEALED_BY_RUST_FOR_ESCAPED_OWNER, .Standard)?
+        let name = std.json.decode<str>(r#""Jørgen \"\\/\u0001\u007f\n""#)?
+        assert decrypt(keys, name, .Hardcover, escaped)? == credential()
+    }
+}
+
+test "retiring keys rewrap credentials without resurrecting a disconnected account" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()) } {
+        add_owners()?
+        let previous_keys = parse_keys([encoded_key(4)])?
+        let rotating_keys = parse_keys([encoded_key(5), encoded_key(4)])?
+        let next_keys = parse_keys([encoded_key(5)])?
+        let data = credential()
+        let original = seal(previous_keys, "owner", .Trakt, data)?
+        let _ = db.run(sql"INSERT INTO integration_credentials VALUES('owner','trakt',$original)")?
+        assert (try decrypt(next_keys, "owner", .Trakt, original)) is .Err(_)
+        let _ = decrypt(rotating_keys, "owner", .Trakt, original)?
+        let rotated = stored()?
+        assert (try decrypt(previous_keys, "owner", .Trakt, rotated)) is .Err(_)
+        assert decrypt(next_keys, "owner", .Trakt, rotated)?.token == data.token
+        remove_credential("owner", .Trakt)?
+        let _ = decrypt(rotating_keys, "owner", .Trakt, original)?
+        assert load_credential("owner", .Trakt)? is .None
+        assert (try parse_keys([])) is .Err(_)
+        assert (try parse_keys([std.enc.base64_str(Vec.filled(12, 4u8), .Standard)])) is .Err(_)
+    }
+}
+
+test "member sessions require the verified owner and expire on rotation or timeout" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()) } {
+        add_owners()?
+        let session = sign_in("rotation")?
+        let _ = sign_in("other")?
+        assert (try require_member("rotation", .None)) is .Err(_)
+        require_member("rotation", .Some(session.clone()))?
+        assert (try require_member("other", .Some(session.clone()))) is .Err(_)
+        let second = sign_in("rotation")?
+        lock_member("rotation", .Some(session.clone()))?
+        assert (try require_member("rotation", .Some(session.clone()))) is .Err(_)
+        require_member("rotation", .Some(second.clone()))?
+        let code = "replacement-credential-for-testing-only"
+        provision("rotation", code)
+        assert (try require_member("rotation", .Some(second.clone()))) is .Err(_)
+        let replacement = verify_member("rotation", code)?
+        require_member("rotation", .Some(replacement.clone()))?
+        let _ = db.run(sql"UPDATE integration_sessions SET expires_at=unixepoch()")?
+        assert (try require_member("rotation", .Some(replacement.clone()))) is .Err(_)
+    }
+}
+
+test "repeated bad codes throttle only incorrect attempts" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()) } {
+        add_owners()?
+        let _ = sign_in("locked")?
+        for _ in 0..5 { assert (try verify_member("locked", "wrong")) is .Err(web.Failure.Unauthorized(_)) }
+        assert (try verify_member("locked", "wrong-again")) is .Err(web.Failure.TooManyRequests(_))
+        let _ = sign_in("other")?
+        let _ = sign_in("locked")?
+        for _ in 0..5 { assert (try verify_member("locked", "wrong")) is .Err(_) }
+        let _ = db.run(sql"UPDATE integration_attempts SET reset_at=unixepoch()")?
+        assert (try verify_member("locked", "wrong")) is .Err(web.Failure.Unauthorized(_))
+    }
+}
+
+test "a short provisioned code cannot unlock settings" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()) } {
+        add_owners()?
+        provision("short", "1234")
+        assert (try verify_member("short", "1234")) is .Err(web.Failure.Unauthorized(_))
+    }
+}
+
+test "withdrawing a member blocks saved credentials without falling back to the server" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()) } {
+        let owner = "withdrawn"
+        add_members([(owner.clone(), "Lee")])?
+        let _ = sign_in(owner)?
+        let value = credential()
+        for provider in [Provider.Hardcover, Provider.Trakt] { save_credential(owner, provider, value)? }
+        withdraw(owner)
+        for provider in [Provider.Hardcover, Provider.Trakt] {
+            assert (try load_credential(owner, provider)) is .Err(_)
+            assert (try save_credential(owner, provider, value)) is .Err(_)
+        }
+        let providers = Providers.fixture(FIXTURE).resolved(owner)
+        assert (try providers.configured(owner, .Hardcover)) is .Err(_)
+        assert (try providers.configured(owner, .Anilist)) is .Ok(_)
+        let _ = sign_in(owner)?
+        let restored = load_credential(owner, .Hardcover)?
+        assert restored.get()?.token == value.token
+    }
+}

@@ -1,0 +1,57 @@
+namespace integrations
+
+priv const TAKEN: str = "Another member is already using this account"
+
+pub fn catalog_ready(owner: str, provider: Provider) needs { sql.Db } fails { web.Failure } {
+    if !db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM household_users WHERE id=$owner)")? { fail .NotFound("Household User not found") }
+    if db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM reading_provider_limits WHERE provider=$provider AND retry_at>unixepoch())")? {
+        fail .ServiceUnavailable("Catalog rate limit reached. Try later.")
+    }
+}
+
+pub fn catalog_failure(provider: Provider, failure: Failure) -> web.Failure needs { sql.Db } fails { web.Failure } {
+    if failure is .Retry(delay) {
+        let seconds = std.num.min(delay, std.i64.MAX.to_u64()).to_i64()
+        let _ = db.run(sql"INSERT INTO reading_provider_limits(provider,retry_at) VALUES ($provider,unixepoch()+$seconds)
+            ON CONFLICT(provider) DO UPDATE SET retry_at=max(retry_at,excluded.retry_at)")?
+    }
+    .ServiceUnavailable(match failure {
+        .Permission => "AniList tracker approval is required"
+        .Auth => "Configure an authorized token for this catalog"
+        _ => "The catalog is unavailable or the result has changed. Search again later."
+    })
+}
+
+pub fn check_reading_candidate(owner: str, provider: Provider, providers: Providers) -> Option<i64> needs { http.Client, sql.Db, std.sys.Clock, Traffic } fails { web.Failure } {
+    catalog_ready(owner, provider)?
+    let account = providers.probe(owner, provider) catch { failure => fail catalog_failure(provider, failure)? }
+    let id = account ?? return .None
+    if db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM reading_connections WHERE provider=$provider AND account=${"$id"} AND owner_id<>$owner)")? { fail .Conflict(TAKEN) }
+    .Some(id)
+}
+
+pub fn enroll_reading(owner: str, provider: Provider, account: Option<i64>) needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let name: Option<str> = if account is .Some(id) { .Some("$id") } else { .None }
+    let _ = db.run(sql"INSERT INTO reading_connections (owner_id, provider, generation, account) VALUES ($owner, $provider, ${web.new_id()?}, $name)
+        ON CONFLICT(owner_id, provider) DO UPDATE SET
+        generation = excluded.generation, state = 'connected', next_at = 0, failures = 0,
+        account=coalesce(excluded.account, reading_connections.account)
+        WHERE state = 'reauthorize'") catch { failure => fail failure.or_taken(TAKEN) }
+}
+
+pub fn disconnect_reading(owner: str, provider: Provider) needs { sql.Db, Traffic } fails { web.Failure } {
+    let _ = gated(.ReadingDelivery, { => db.run(sql"DELETE FROM reading_connections WHERE owner_id = $owner AND provider = $provider")? })?
+}
+
+pub fn require_reading_account(owner: str, provider: Provider, providers: Providers) fails { web.Failure } {
+    providers.configured(owner, provider) catch {
+        Failure.Permission => fail .ServiceUnavailable("AniList tracker permission is required")
+        _ => fail .ServiceUnavailable("Configure an authorized account for this Household User first")
+    }
+}
+
+pub fn sync_reading(owner: str, provider: Provider, providers: Providers) needs { sql.Db } fails { web.Failure } {
+    require_reading_account(owner, provider, providers)?
+    let due = db.run(sql"UPDATE reading_connections SET next_at=0 WHERE owner_id=$owner AND provider=$provider AND state <> 'reauthorize'")?
+    if due == 0 { fail .Conflict("Reconnect this account before syncing") }
+}

@@ -1,0 +1,168 @@
+namespace integrations
+
+priv fn send(session: str, owner: str, path: str, input: str, expected: u16) -> app.Reply needs { http.App } {
+    let target = "/api/household-users/$owner/integrations$path"
+    let request = (if path == "" { http.TestReq.get(target) } else { http.TestReq.post(target).body_json(input) }).bearer(app.KEY)
+    let reply = app.send(if session == "" { request } else { request.header("x-member-session", session) })
+    assert reply.raw.headers_all("cache-control") == ["no-store"]
+    let text = reply.raw.body_text() ?? ""
+    assert !text.contains("private-token")
+    assert !text.contains("fixture-a")
+    assert reply.status == expected
+    reply
+}
+
+test "bearer and picker do not authorize management and lock ends the session" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()), Traffic.Live
+        Providers.Routes(Providers.new(Map.new(), .None, false)), web.RequireKey(app.KEY)
+    } {
+        add_members([("a", "Alex"), ("b", "Robin")])?
+        let _ = sign_in("a")?
+        let _ = sign_in("b")?
+        let _ = send("", "a", "", "{}", 401)
+        let _ = send("", "a", "/hardcover/connect", r#"{"token":"private-token"}"#, 401)
+        let issued = send("", "a", "/verify", std.json.encode(Verification { code: code_of("a") }), 200)
+        let session = issued.text("session")
+        for path in ["", "/trakt/start", "/anilist/callback", "/hardcover/disconnect", "/metron/test", "/hardcover/sync", "/lock"] {
+            let _ = send(session, "b", path, "{}", 401)
+        }
+        assert send(session, "a", "", "{}", 200).text("0/state") == "permission_required"
+        let _ = send(session, "a", "/anilist/start", "{}", 503)
+        let _ = send(session, "a", "/metron/connect", r#"{"private-token":true}"#, 400)
+        let _ = send(session, "a", "/lock", "{}", 200)
+        let _ = send(session, "a", "", "{}", 401)
+    }
+}
+
+test "token replacement is tested before switching and disconnect preserves progress" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()), Traffic.Live
+        Providers.Routes(Providers.fixture(FIXTURE)), web.RequireKey(app.KEY)
+    } {
+        app.Upstream.mount(app.Mock {
+            path: .Some("/hardcover"), headers: [("authorization", "Bearer private-token")], body: r#"{"data":{"me":[{"id":42}]}}"#
+        })
+        add_members([("a", "Alex"), ("b", "Robin")])?
+        let alex = sign_in("a")?
+        let robin = sign_in("b")?
+        let _ = send(alex, "a", "/hardcover/connect", r#"{"token":"Bearer private-token"}"#, 200)
+        let connected = send(alex, "a", "", "{}", 200)
+        assert connected.text("1/state") == "connected"
+        assert connected.at("1/last_success").is_str()
+        assert db.scalar<str>(sql"SELECT account FROM reading_connections WHERE owner_id='a' AND provider='hardcover'")? == "42"
+        let _ = send(robin, "b", "/hardcover/connect", r#"{"token":"private-token"}"#, 409)
+        assert load_credential("b", .Hardcover)? is .None
+        let _ = send(alex, "a", "/hardcover/connect", r#"{"token":"invalid"}"#, 503)
+        let kept = send(alex, "a", "", "{}", 200)
+        assert kept.text("1/state") == "connected"
+        assert kept.at("1/error").is_str()
+        let _ = send(alex, "a", "/hardcover/test", "{}", 200)
+        let _ = send(alex, "a", "/hardcover/sync", "{}", 200)
+        let _ = db.run(sql"INSERT INTO reading_entries(id, owner_id, title, format, unit, status, progress) VALUES ('book','a','Moon','book','page','reading',9)")?
+        for _ in 0..2 { let _ = send(alex, "a", "/hardcover/disconnect", "{}", 200) }
+        assert load_credential("a", .Hardcover)? is .None
+        assert db.scalar<i64>(sql"SELECT progress FROM reading_entries WHERE id='book'")? == 9
+        assert send(alex, "a", "", "{}", 200).text("1/state") == "disconnected"
+    }
+}
+
+test "disconnect cancels pending sign in even after tracker permission is revoked" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()), Traffic.Live
+        Providers.Routes(Providers.new(Map.new(), .None, false)), web.RequireKey(app.KEY)
+    } {
+        add_members([("a", "Alex"), ("b", "Robin")])?
+        let session = sign_in("a")?
+        let _ = db.run(sql"INSERT INTO integration_oauth_states VALUES ('a','anilist',x'00',unixepoch()+60), ('b','anilist',x'01',unixepoch()+60)")?
+        let _ = send(session, "a", "/anilist/disconnect", "{}", 200)
+        assert db.column<str>(sql"SELECT owner_id FROM integration_oauth_states")? == ["b"]
+    }
+}
+
+test "unauthenticated requests never wait behind another members provider" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()), Traffic.Live
+        Providers.Routes(Providers.new(Map.new(), .None, false)), web.RequireKey(app.KEY)
+    } {
+        add_members([("a", "Alex"), ("b", "Robin")])?
+        let _ = sign_in("a")?
+        Traffic.enter(.Management)
+        for path in ["/lock", "/anilist/start", "/trakt/disconnect"] { let _ = send("", "a", path, "{}", 401) }
+        Traffic.leave(.Management)
+    }
+}
+
+test "trakt sign in connects the verified account and stores rotated tokens" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()), Traffic.Live
+        Providers.Routes(Providers.fixture(FIXTURE)), web.RequireKey(app.KEY)
+    } {
+        add_members([("a", "Alex")])?
+        let session = sign_in("a")?
+        std.sys.write_text("/applications.json", r#"{"origin":"http://localhost:3000","trakt":{"client_id":"public","client_secret":"private"}}"#)?
+        app.Upstream.mount(app.Mock {
+            path: .Some("/trakt/oauth/token"), body: r#"{"access_token":"new","refresh_token":"next","expires_in":86400}"#, times: .Some(1)
+        })
+        app.Upstream.mount(app.Mock {
+            path: .Some("/trakt/users/settings"), headers: [("Authorization", "Bearer new"), ("trakt-api-key", "public")]
+            body: r#"{"user":{"ids":{"uuid":"account"}}}"#, times: .Some(2)
+        })
+        let url = send(session, "a", "/trakt/start", "{}", 200).text("url")
+        assert url.starts_with("$FIXTURE/trakt/oauth/authorize?response_type=code&client_id=public&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fsettings%2Fintegrations%2Fcallback%2Ftrakt&state=")
+        let state = url[url.len() - 32..url.len()].clone()
+        let _ = send(session, "a", "/trakt/callback", """
+            {"code":"auth","state":"$state"}
+            """, 200)
+        let _ = send(session, "a", "/trakt/test", "{}", 200)
+        let status = send(session, "a", "", "{}", 200)
+        assert status.text("3/state") == "syncing"
+        assert status.flag("3/linked")
+        assert db.scalar<str>(sql"SELECT account FROM trakt_connections WHERE owner_id='a'")? == "account"
+    }
+}
+
+test "oversized or malformed input is rejected as an invalid request" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()), Traffic.Live
+        Providers.Routes(Providers.new(Map.new(), .None, false)), web.RequireKey(app.KEY)
+    } {
+        add_members([("a", "Alex")])?
+        let session = sign_in("a")?
+        let huge = std.text.repeat("x", 32 * 1024)
+        for (path, input) in [
+            ("/verify", std.json.encode(Verification { code: huge.clone() }))
+            ("/verify", "{}")
+            ("/hardcover/connect", std.json.encode(Verification { code: huge }))
+            ("/hardcover/connect", r#"{"token":"a b"}"#)
+            ("/hardcover/connect", r#"{"token":"a","state":"b"}"#)
+            ("/unknown/test", "{}")
+            ("/metron/enable", "{}")
+        ] {
+            assert send(session, "a", path, input, 400).text("error") == "Invalid integration request"
+        }
+    }
+}
+
+test "metron and anilist accounts are probed and a throttled catalog stays paused" {
+    provide {
+        app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()), Traffic.Live
+        Providers.Routes(Providers.fixture(FIXTURE)), web.RequireKey(app.KEY)
+    } {
+        add_members([("a", "Alex")])?
+        let session = sign_in("a")?
+        app.Upstream.mount(app.Mock {
+            path: .Some("/metron/"), query: [("series_name", "OpenHome")], headers: [("Authorization", "Bearer private-token")]
+            body: r#"{"results":[]}"#, limit: 1, times: .Some(1)
+        })
+        app.Upstream.mount(app.Mock { path: .Some("/metron/"), status: 429, reply_headers: [("Retry-After", "300")], times: .Some(1) })
+        app.Upstream.mount(app.Mock { path: .Some("/anilist"), headers: [("Authorization", "Bearer a")], body: r#"{"data":{"Viewer":{"id":7}}}"# })
+        let _ = send(session, "a", "/metron/connect", r#"{"token":"private-token"}"#, 200)
+        assert send(session, "a", "", "{}", 200).text("2/state") == "connected"
+        for _ in 0..2 { let _ = send(session, "a", "/metron/test", "{}", 503) }
+        assert db.scalar<i64>(sql"SELECT retry_at-unixepoch() FROM reading_provider_limits WHERE provider='metron'")? == 300
+        let _ = send(session, "a", "/anilist/enable", "{}", 200)
+        assert db.scalar<str>(sql"SELECT account FROM reading_connections WHERE provider='anilist'")? == "7"
+        assert send(session, "a", "", "{}", 200).text("0/state") == "connected"
+    }
+}

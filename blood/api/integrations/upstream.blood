@@ -1,0 +1,103 @@
+namespace integrations
+
+priv const GRAPHQL_LIMIT: u64 = 2 * 1024 * 1024
+priv const METRON_LIMIT: u64 = 1024 * 1024
+
+@derive(std.Json)
+priv struct GraphqlQuery {
+    query: str
+    @std.Json(raw: true) variables: str
+}
+
+priv fn upstream_request(method: http.Method, url: str, limit: u64) -> http.ClientRequest fails { http.InvalidHeader } {
+    http.ClientRequest.new(method, url)
+        .with_header("User-Agent", web.USER_AGENT)?
+        .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 15_000, total_ms: 15_000, idle_ms: 15_000 })
+        .with_max_response_bytes(limit)
+}
+
+priv fn bearer_request(method: http.Method, url: str, token: str, limit: u64) -> http.ClientRequest fails { http.InvalidHeader } {
+    upstream_request(method, url, limit)?.with_bearer(token)?
+}
+
+priv fn received(request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { Failure } {
+    http.Client.execute(request) catch {
+        http.ClientError.Request { kind, .. } if !(kind is .BodyRead(_)) => fail .Retry(60)
+        _ => fail .Invalid
+    }
+}
+
+priv fn retry_delay(response: http.ClientResponse) -> u64 { std.num.parse_u64(response.header("retry-after") ?? "") ?? 60 }
+
+priv fn accepted_json(response: http.ClientResponse) -> std.json.Value fails { Failure } {
+    match response.status {
+        200 => std.json.Value.parse_bytes(response.body) ?? fail .Invalid
+        401 | 403 => fail .Auth
+        status if status == 429 || (status >= 500 && status <= 599) => fail .Retry(retry_delay(response))
+        _ => fail .Invalid
+    }
+}
+
+pub fn graphql(provider: Provider, url: str, token: str, query: str, variables: str) -> std.json.Value needs { http.Client, std.sys.Clock, Traffic } fails { Failure } {
+    if url.starts_with("https://") { paced(if provider == .Anilist { .Anilist } else { .Hardcover }) }
+    let request = bearer_request(.Post, url, token, GRAPHQL_LIMIT) ?? fail .Retry(60)
+    let response = received((move request).with_json(GraphqlQuery { query: query.clone(), variables: variables.clone() }))?
+    let answer = accepted_json(response)?
+    if answer.get_view("errors") is .Some(errors) && errors.at_view(0) is .Some(error) {
+        let status: Option<u64> = if error.get_view("status") is .Some(value) { value.as_u64() } else { .None }
+        match status ?? 0 {
+            401 | 403 => fail .Auth
+            429 => fail .Retry(retry_delay(response))
+            _ => fail .Invalid
+        }
+    }
+    let data = answer.get("data") ?? fail .Invalid
+    if !data.is_object() { fail .Invalid }
+    data
+}
+
+priv fn metron_limit(response: http.ClientResponse) -> i64 {
+    let reset = 0i64
+    for scope in ["burst", "sustained"] {
+        if response.header("x-ratelimit-$scope-remaining") != .Some("0") { continue }
+        reset = std.num.max(reset, std.num.parse_i64(response.header("x-ratelimit-$scope-reset") ?? "") ?? 0)
+    }
+    reset
+}
+
+pub fn metron(url: str, token: str) -> std.json.Value needs { http.Client, std.sys.Clock, Traffic } fails { Failure } {
+    let request = bearer_request(.Get, url, token, METRON_LIMIT) ?? fail .Retry(60)
+    if !url.starts_with("https://metron.cloud/") { return accepted_json(received(request)?)? }
+    let response = gated(.Metron, { =>
+        let left = Traffic.metron_reset() - seconds()
+        if left > 0 { fail Failure.Retry(left.to_u64()) }
+        let answered = received(request)?
+        let reset = metron_limit(answered)
+        if answered.status == 429 { reset = std.num.max(reset, later(seconds(), retry_delay(answered))) }
+        Traffic.set_metron_reset(reset)
+        answered
+    })?
+    accepted_json(response)?
+}
+
+priv fn later(now: i64, delay: u64) -> i64 {
+    let limit: u64 = 1 << 40
+    now + std.num.min(delay, limit).to_i64()
+}
+
+pub fn Providers.probe(providers: Providers, owner: str, provider: Provider) -> Option<i64> needs { http.Client, std.sys.Clock, Traffic } fails { Failure } {
+    let (url, token) = providers.credentials(owner, provider)?
+    if provider == .Metron {
+        let page = metron("$url?series_name=OpenHome", token)?
+        if !(page.get("results") ?? fail .Invalid).is_array() { fail .Invalid }
+        return .None
+    }
+    let account = if provider == .Anilist {
+        (graphql(provider, url, token, "query { Viewer { id } }", "{}")?.get("Viewer") ?? fail .Auth).get("id") ?? fail .Auth
+    } else {
+        ((graphql(provider, url, token, "query { me { id } }", "{}")?.get("me") ?? fail .Auth).at(0) ?? fail .Auth).get("id") ?? fail .Auth
+    }
+    let id = account.as_i64() ?? fail .Auth
+    if id <= 0 { fail .Auth }
+    .Some(id)
+}

@@ -1,0 +1,97 @@
+namespace integrations
+
+@derive(std.Json)
+priv struct Status {
+    provider: Provider
+    state: str
+    last_success: Option<str>
+    linked: bool
+    configured: bool
+    server_credentials: bool
+    oauth: bool
+    expires_at: Option<i64>
+    error: Option<str>
+}
+
+@derive(sql.Row)
+priv struct Activity {
+    state: Option<str>
+    synced: Option<str>
+    tested: Option<str>
+    trakt_error: Option<str>
+    failed: Option<str>
+}
+
+priv fn activity(owner: str, provider: Provider) -> Activity needs { sql.Db } fails { web.Failure } {
+    db.one(sql"SELECT CASE WHEN r.state = 'connected' AND EXISTS (
+                    SELECT 1 FROM reading_conflicts WHERE owner_id=$owner AND provider=$provider)
+                THEN 'conflict' ELSE coalesce(r.state,t.state) END AS state,
+            coalesce(r.last_synced_at,t.last_success) AS synced,
+            c.last_success AS tested, c.failed_at AS failed, t.error AS trakt_error
+        FROM (SELECT $owner AS owner_id, $provider AS provider) s
+        LEFT JOIN integration_checks c ON c.owner_id=s.owner_id AND c.provider=s.provider
+        LEFT JOIN reading_connections r ON r.owner_id=s.owner_id AND r.provider=s.provider
+        LEFT JOIN trakt_connections t ON s.provider='trakt' AND t.owner_id=s.owner_id AND t.state <> 'disconnected'")?
+}
+
+priv fn retry_message(trakt_error: Option<str>) -> str {
+    match trakt_error ?? "" {
+        "plan_limit" => "Trakt watchlist full. Watched history still syncs. Plan additions retry hourly."
+        "invalid_snapshot" => "Trakt returned incomplete or invalid data. OpenHome will retry automatically."
+        _ => "Sync failed. OpenHome will retry automatically."
+    }
+}
+
+priv fn problem(state: str, activity: Activity, last_success: Option<str>) -> Option<str> {
+    match state {
+        "permission_required" => .Some("AniList tracker approval is required.")
+        "reauthorize" => .Some("Reconnect this account to resume.")
+        "retrying" => .Some(retry_message(activity.trakt_error))
+        "conflict" => .Some("Resolve the conflicting changes in your list.")
+        _ => {
+            let failed = activity.failed.clone() ?? return .None
+            if failed >= (last_success ?? "") { .Some("Connection test failed. Check your credentials and retry.") } else { .None }
+        }
+    }
+}
+
+priv fn status(owner: str, provider: Provider, providers: Providers, ready: bool) -> Status needs { Secrets, sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    let activity = activity(owner, provider)?
+    let denied = provider == .Anilist && !providers.is_approved()
+    let server_credentials = !denied && providers.has_server_token(owner, provider)
+    let takes_token = provider == .Hardcover || provider == .Metron
+    let oauth = ready && !takes_token && can_sign_in(provider, providers)
+    let configured = server_credentials || oauth || (ready && takes_token)
+    let saved = try load_credential(owner, provider)
+    let unavailable = saved.is_err()
+    let credential: Option<Credential> = if saved is .Ok(found) { found.clone() } else { .None }
+    let expired = provider != .Trakt && credential is .Some(value) && value.is_expired()
+    let orphaned = activity.state.is_some() && credential.is_none() && !server_credentials
+    let is_metron_connected = provider == .Metron && (credential.is_some() || (server_credentials && activity.tested.is_some()))
+    let state = if denied { "permission_required" }
+        else if unavailable || expired || orphaned { "reauthorize" }
+        else if activity.state is .Some(value) { value.clone() }
+        else if is_metron_connected { "connected" }
+        else if configured { "disconnected" }
+        else { "unconfigured" }
+    let last_success = if (activity.synced ?? "") > (activity.tested ?? "") { activity.synced.clone() } else { activity.tested.clone() }
+    let error = problem(state, activity, last_success)
+    Status {
+        provider
+        linked: unavailable || credential.is_some() || activity.state.is_some() || state == "connected"
+        state
+        last_success
+        configured
+        server_credentials
+        oauth
+        expires_at: if credential is .Some(value) { value.expires_at } else { .None }
+        error
+    }
+}
+
+priv fn statuses(owner: str, providers: Providers) -> Vec<Status> needs { Secrets, sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    let ready = vault_ready(owner)
+    let listed: Vec<Status> = []
+    for provider in PROVIDERS { listed.push(status(owner, provider, providers, ready)?) }
+    listed
+}

@@ -1,0 +1,87 @@
+namespace integrations
+
+priv const NONCE_LEN: u64 = 12
+
+@derive(Eq, std.Json)
+pub struct Credential {
+    pub token: str
+    pub username: Option<str>
+    pub refresh: Option<str>
+    pub expires_at: Option<i64>
+}
+
+priv struct Keys { ring: Vec<std.crypto.AesGcmKey> }
+
+priv fn unavailable() -> web.Failure { .ServiceUnavailable("Integration credentials are unavailable") }
+
+priv fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+pub fn Credential.is_expired(credential: Credential) -> bool needs { std.sys.Clock } {
+    credential.expires_at is .Some(end) && end <= seconds()
+}
+
+priv fn random(count: u64) -> Vec<u8> needs { std.sys.Random } fails { web.Failure } {
+    std.sys.Random.bytes(count) ?? fail unavailable()
+}
+
+priv fn vault_ready(owner: str) -> bool needs { Secrets } {
+    member(owner).is_some() && (try read_keys()).is_ok()
+}
+
+priv fn read_keys() -> Keys needs { Secrets } fails { web.Failure } { parse_keys(Secrets.keys() ?? fail unavailable())? }
+
+priv fn parse_keys(encoded: Vec<str>) -> Keys fails { web.Failure } {
+    let ring: Vec<std.crypto.AesGcmKey> = []
+    for text in encoded {
+        let bytes = std.enc.base64_decode_vec(text, .Standard) ?? fail unavailable()
+        if bytes.len() != std.crypto.AES256_KEY_LEN { fail unavailable() }
+        ring.push(std.crypto.AesGcmKey.new(bytes) ?? fail unavailable())
+    }
+    if ring.is_empty() { fail unavailable() }
+    Keys { ring }
+}
+
+priv fn context(owner: str, provider: Provider) -> str {
+    let parts: Vec<str> = ["integration-v1", owner.clone(), provider.name()]
+    std.json.encode(parts)
+}
+
+priv fn seal(keys: Keys, owner: str, provider: Provider, credential: Credential) -> Vec<u8> needs { std.sys.Random } fails { web.Failure } {
+    let nonce = random(NONCE_LEN)?
+    let sealed = std.bytes.Bytes.from_vec(nonce.clone())
+    keys.ring[0].seal(nonce, context(owner, provider), std.json.encode(credential), mut sealed) ?? fail unavailable()
+    sealed.into_vec()
+}
+
+priv fn decrypt(keys: Keys, owner: str, provider: Provider, ciphertext: Vec<u8>) -> Credential needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    if ciphertext.len() < NONCE_LEN { fail unavailable() }
+    for index in 0..keys.ring.len() {
+        let plain = std.bytes.Bytes.new()
+        keys.ring[index].open(ciphertext[..NONCE_LEN], context(owner, provider), ciphertext[NONCE_LEN..], mut plain) catch { _ => continue }
+        let credential = std.json.decode_bytes<Credential>(plain) ?? fail unavailable()
+        if index > 0 {
+            let _ = db.run(sql"UPDATE integration_credentials SET ciphertext=${seal(keys, owner, provider, credential)?}
+                WHERE owner_id=$owner AND provider=$provider AND ciphertext=$ciphertext")?
+        }
+        return credential
+    }
+    fail unavailable()
+}
+
+pub fn load_credential(owner: str, provider: Provider) -> Option<Credential> needs { Secrets, sql.Db, std.sys.Random } fails { web.Failure } {
+    let stored = db.scalar_opt<Vec<u8>>(sql"SELECT ciphertext FROM integration_credentials WHERE owner_id=$owner AND provider=$provider")?
+    let ciphertext = stored ?? return .None
+    if member(owner) is .None { fail unavailable() }
+    .Some(decrypt(read_keys()?, owner, provider, ciphertext)?)
+}
+
+pub fn save_credential(owner: str, provider: Provider, credential: Credential) needs { Secrets, sql.Db, std.sys.Random } fails { web.Failure } {
+    if member(owner) is .None { fail unavailable() }
+    let _ = db.run(sql"INSERT INTO integration_credentials(owner_id, provider, ciphertext)
+        VALUES($owner,$provider,${seal(read_keys()?, owner, provider, credential)?})
+        ON CONFLICT(owner_id, provider) DO UPDATE SET ciphertext=excluded.ciphertext")?
+}
+
+pub fn remove_credential(owner: str, provider: Provider) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"DELETE FROM integration_credentials WHERE owner_id=$owner AND provider=$provider")?
+}

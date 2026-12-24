@@ -15,7 +15,11 @@ pub enum StartFailure {
 @derive(Copy, Eq, Show)
 pub enum LaneFailure { Routes, Socket { kind: std.sys.IoKind } }
 
-priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { sql.Db, db.Noop, db.Food, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log } fails { LaneFailure } {
+pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks, http.Client }
+
+pub bundle Backend = { Machine, sql.Db, db.Noop, db.Food, integrations.Secrets, integrations.Traffic }
+
+priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
     defer stop.notify_all()
     let options = http.ServeOptions { tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
     provide {
@@ -24,6 +28,7 @@ priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) n
         adguard.Resolver.Routes(settings.adguard.clone())
         household.Household.Routes
         dates.Dates.Routes
+        integrations.Providers.Routes(settings.providers.clone())
         web.RequireKey(settings.api_key)
     } {
         http.serve_on(listener, options, { _ => if stop.is_set() { .Stop } else { .Continue } }) catch {
@@ -33,11 +38,11 @@ priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) n
     }
 }
 
-priv fn two_lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { sql.Db, db.Noop, db.Food, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { LaneFailure } {
+priv fn two_lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
     let _ = all { lane(settings, listener, stop)?, lane(settings, listener, stop)? }
 }
 
-priv fn four_lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { sql.Db, db.Noop, db.Food, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { LaneFailure } {
+priv fn four_lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
     let _ = all { two_lanes(settings, listener, stop)?, two_lanes(settings, listener, stop)? }
 }
 
@@ -47,7 +52,7 @@ priv fn stop_on_signal(signals: std.sys.SignalWatcher, stop: std.sync.WaitFlag) 
     }
 }
 
-priv fn serve(settings: Settings) needs { sql.Db, db.Noop, db.Food, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.Log } fails { StartFailure } {
+priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { StartFailure } {
     let signals = std.sys.Signals.open([.Int, .Term]) catch { error => fail .Socket(error.kind) }
     defer { std.sys.Signals.close(move signals) ?? () }
     let listener = std.sys.Net.listen(settings.address, std.sys.ListenOptions { reuse_addr: true }) catch { error => fail .Socket(error.kind) }
@@ -68,7 +73,7 @@ priv fn migrate(path: str, migrations: [db.Migration]) needs { sql.Db } fails { 
     db.migrate(migrations) catch { failure => fail .Migration { path: path.clone(), failure } }
 }
 
-priv fn with_databases(settings: Settings) needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.tasks.Tasks, std.Log } fails { StartFailure, sql.Error } {
+priv fn with_databases(settings: Settings) needs { Machine, integrations.Secrets, integrations.Traffic, std.sys.Signals } fails { StartFailure, sql.Error } {
     provide { sql.sqlite.Open(settings.noop_database, readers: 4) } {
         migrate(settings.noop_database, db.NOOP)?
         provide { db.Noop.Current } {
@@ -95,7 +100,9 @@ pub fn main() fails { StartFailure, sql.Error } {
             http.Client.Live
         } {
             let settings = Settings.read()?
-            with_databases(settings)?
+            provide { integrations.Secrets.Files(settings.secrets.clone()), integrations.Traffic.Live } {
+                with_databases(settings)?
+            }
         }
     }
 }

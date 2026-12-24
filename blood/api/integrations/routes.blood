@@ -1,0 +1,119 @@
+namespace integrations
+
+priv const BODY_LIMIT: u64 = 32 * 1024
+priv const TOKEN_BYTES: u64 = 16384
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Verification { code: str }
+
+@derive(std.Json)
+priv struct Session { session: str }
+
+@derive(std.Json)
+priv struct SignIn { url: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Done {}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Pasted { token: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Returned { code: str, state: str }
+
+priv enum Input { Token(str), Callback(Returned), Empty }
+
+priv fn body<T: std.Json>(req: http.Request) -> T fails { web.Failure } {
+    if req.body_bytes().len() > BODY_LIMIT { fail invalid() }
+    web.body<T>(req) catch { _ => fail invalid() }
+}
+
+priv fn input(req: http.Request) -> Input fails { web.Failure } {
+    if (try body<Pasted>(req)) is .Ok(pasted) { return .Token(pasted.token.clone()) }
+    if (try body<Returned>(req)) is .Ok(returned) { return .Callback(returned.clone()) }
+    let _ = body<Done>(req)?
+    .Empty
+}
+
+priv fn pasted_token(text: str) -> str fails { web.Failure } {
+    let token = bare_token(text)
+    if token == "" || token.len() > TOKEN_BYTES || !is_graphic(token) { fail invalid() }
+    token
+}
+
+priv fn manage(req: http.Request, owner: str, providers: Providers) -> http.Response needs { http.Client, Secrets, sql.Db, std.sys.Clock, std.sys.Random, Traffic } fails { web.Failure } {
+    let input = input(req)?
+    let provider = Provider.parse(web.param(req, 1)?) ?? fail invalid()
+    let action = web.param(req, 2)?
+    if action == "disconnect" && input is .Empty {
+        clear_connection(owner, provider)?
+        return http.Response.json(200, Done {})
+    }
+    if provider == .Anilist && !providers.is_approved() { fail .ServiceUnavailable("AniList tracker permission is required") }
+    let session = req.header("x-member-session") ?? ""
+    match (provider, action, input) {
+        (.Anilist | .Trakt, "start", .Empty) => return http.Response.json(200, SignIn { url: start_sign_in(owner, provider, session, providers)? })
+        (.Anilist | .Trakt, "callback", .Callback(returned)) => {
+            let credential = finish_sign_in(owner, provider, session, providers, returned.code, returned.state)?
+            replace_connection(owner, provider, providers, .Some(credential))?
+        }
+        (.Hardcover | .Metron, "connect", .Token(text)) => {
+            let credential = Credential { token: pasted_token(text)?, username: .None, refresh: .None, expires_at: .None }
+            replace_connection(owner, provider, providers, .Some(credential))?
+        }
+        (_, "enable", .Empty) => {
+            if !providers.has_server_token(owner, provider) { fail invalid() }
+            replace_connection(owner, provider, providers, .None)?
+        }
+        (_, "test", .Empty) => test_connection(owner, provider, providers.resolved(owner))?
+        (.Trakt, "sync", .Empty) => sync_trakt(owner)?
+        (.Hardcover | .Anilist, "sync", .Empty) => sync_reading(owner, provider, providers.resolved(owner))?
+        _ => fail invalid()
+    }
+    http.Response.json(200, Done {})
+}
+
+priv fn respond(providers: Providers, req: http.Request) -> Option<http.Response> needs { http.Client, Secrets, sql.Db, std.sys.Clock, std.sys.Random, Traffic } fails { web.Failure } {
+    let pattern = req.route_pattern() ?? return .None
+    if !pattern.starts_with("/api/household-users/{owner_id}/integrations") { return .None }
+    let owner = web.param(req, 0)?
+    let session = req.header("x-member-session")
+    let response = match (req.method(), pattern) {
+        (.Get, "/api/household-users/{owner_id}/integrations") => {
+            require_member(owner, session)?
+            http.Response.json(200, statuses(owner, providers)?)
+        }
+        (.Post, "/api/household-users/{owner_id}/integrations/verify") => {
+            http.Response.json(200, Session { session: verify_member(owner, body<Verification>(req)?.code)? })
+        }
+        (.Post, "/api/household-users/{owner_id}/integrations/lock") => {
+            managed(owner, session, { => lock_member(owner, session)? })?
+            http.Response.json(200, Done {})
+        }
+        (.Post, "/api/household-users/{owner_id}/integrations/{provider}/{action}") => managed(owner, session, { => manage(req, owner, providers)? })?
+        _ => return .None
+    }
+    .Some(response)
+}
+
+pub layer Providers.Routes(providers: Providers): http.App needs { http.App, http.Client, Secrets, sql.Db, std.Log, std.sys.Clock, std.sys.Random, Traffic } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/household-users/{owner_id}/integrations")
+            (.Post, "/api/household-users/{owner_id}/integrations/verify")
+            (.Post, "/api/household-users/{owner_id}/integrations/lock")
+            (.Post, "/api/household-users/{owner_id}/integrations/{provider}/{action}")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(providers, req) catch { failure => .Some(failure.response()) }
+        if move answer is .Some(response) { return response.with_header("cache-control", "no-store") }
+        http.App.handle(mut req)
+    }
+}

@@ -1,0 +1,30 @@
+namespace integrations
+
+test "anilist requires permission even with a token" {
+    provide { app.Machine } {
+        let tokens = std.json.decode<Map<str, Map<str, str>>>(r#"{"alex":{"anilist":"fixture"}}"#)?
+        let providers = Providers.new(tokens, .None, false)
+        assert (try providers.configured("alex", .Anilist)) is .Err(Failure.Permission)
+        let approved = Providers.new(tokens, .None, true)
+        assert (try approved.configured("sam", .Anilist)) is .Err(Failure.Auth)
+        assert (try approved.configured("alex", .Anilist)) is .Ok(_)
+    }
+}
+
+test "a candidate only overrides one member and expiry blocks server fallback" {
+    provide { app.Machine, Traffic.Live } {
+        app.Upstream.mount(app.Mock {
+            path: .Some("/hardcover"), headers: [("Authorization", "Bearer candidate")]
+            body: r#"{"data":{"me":[{"id":12}]}}"#, times: .Some(1)
+        })
+        let base = Providers.fixture(FIXTURE)
+        let candidate = Credential { token: "candidate", username: .None, refresh: .None, expires_at: .None }
+        let providers = base.with_credential("a", .Hardcover, candidate)
+        assert providers.probe("a", .Hardcover)? == .Some(12)
+        assert providers.token("b", .Hardcover) == .Some("b")
+        assert providers.token("a", .Anilist) == .Some("a")
+        assert base.token("a", .Hardcover) == .Some("a")
+        let expired = providers.with_credential("a", .Hardcover, Credential { expires_at: .Some(0), ..candidate })
+        assert (try expired.probe("a", .Hardcover)) is .Err(_)
+    }
+}

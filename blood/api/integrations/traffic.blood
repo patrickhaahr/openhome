@@ -1,0 +1,75 @@
+namespace integrations
+
+@derive(Copy, Eq)
+pub enum Gate { Management, Refresh, ReadingDelivery, TraktDelivery, Metron }
+
+@derive(Copy, Eq, Hash)
+pub enum Pace { Anilist, Hardcover, TraktRead, TraktWrite }
+
+pub shareable service Traffic {
+    fn enter(gate: Gate)
+    fn leave(gate: Gate)
+    fn reserve(pace: Pace) -> std.time.Duration
+    fn metron_reset() -> i64
+    fn set_metron_reset(at: i64)
+}
+
+priv struct Schedule { next: Map<Pace, u64>, metron_reset: i64 }
+
+priv fn slot(gate: Gate) -> u64 {
+    match gate {
+        .Management => 0
+        .Refresh => 1
+        .ReadingDelivery => 2
+        .TraktDelivery => 3
+        .Metron => 4
+    }
+}
+
+priv fn gap_ms(pace: Pace) -> u64 {
+    match pace {
+        .Anilist => 2100
+        .Hardcover => 1100
+        .TraktRead => 320
+        .TraktWrite => 1050
+    }
+}
+
+priv fn single() -> std.sync.Semaphore { std.sync.Semaphore.new(1) }
+
+pub layer Traffic.Live: Traffic needs { std.sys.Clock } {
+    let gates: [std.sync.Semaphore; 5] = [single(), single(), single(), single(), single()]
+    let schedule: Shared<Mutex<Schedule>> = Shared.new_mutex(Schedule { next: Map.new(), metron_reset: 0 })
+
+    fn enter(gate: Gate) { gates[slot(gate)].acquire(1) }
+    fn leave(gate: Gate) { gates[slot(gate)].release(1) }
+
+    fn reserve(pace: Pace) -> std.time.Duration {
+        let now = std.sys.Clock.now()
+        let start = Shared.with_mutex(schedule, { mut schedule =>
+            let start = std.num.max(schedule.next.lookup(pace) ?? 0, now)
+            schedule.next.insert(pace, start + gap_ms(pace) * 1_000_000)
+            start
+        })
+        std.time.nanos(start - now)
+    }
+
+    fn metron_reset() -> i64 { Shared.with_mutex(schedule, { mut schedule => schedule.metron_reset }) }
+    fn set_metron_reset(at: i64) { Shared.with_mutex(schedule, { mut schedule => schedule.metron_reset = at }) }
+}
+
+pub fn gated<T>(gate: Gate, body: () -> T from { body } fails E) -> T needs { Traffic } fails E {
+    Traffic.enter(gate)
+    defer Traffic.leave(gate)
+    body()?
+}
+
+pub fn paced(pace: Pace) needs { std.sys.Clock, Traffic } { std.sys.Clock.sleep(Traffic.reserve(pace)) }
+
+pub fn managed<T>(owner: str, session: Option<str>, body: () -> T from { body } fails E) -> T needs { Secrets, sql.Db, Traffic } fails { web.Failure, E } {
+    require_member(owner, session)?
+    Traffic.enter(.Management)
+    defer Traffic.leave(.Management)
+    require_member(owner, session)?
+    body()?
+}

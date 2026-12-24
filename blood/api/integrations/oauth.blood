@@ -1,0 +1,164 @@
+namespace integrations
+
+priv const TOKEN_LIMIT: u64 = 64 * 1024
+
+priv struct Flow { provider: Provider, client: Application, authorize: str, token: str, redirect_uri: str }
+
+priv enum Grant { AuthorizationCode(str), RefreshToken(str) }
+
+@derive(std.Json)
+priv struct Exchange {
+    @std.Json(flatten: true) client: Application
+    redirect_uri: str
+    grant_type: str
+    @std.Json(omit_empty: true) code: Option<str>
+    @std.Json(omit_empty: true) refresh_token: Option<str>
+}
+
+@derive(std.Json)
+priv struct Token { access_token: str, refresh_token: Option<str>, expires_in: i64, created_at: Option<i64> }
+
+pub struct TraktAccess { pub token: str, pub client_id: str }
+
+priv fn sign_in_unavailable() -> web.Failure { .ServiceUnavailable("Provider sign-in is unavailable") }
+
+priv fn reauthorize() -> web.Failure { .Unauthorized("Sign in to the provider again") }
+
+priv fn flow(provider: Provider, providers: Providers) -> Flow needs { Secrets } fails { web.Failure } {
+    flow_for(Secrets.applications() ?? fail sign_in_unavailable(), provider, providers) ?? fail sign_in_unavailable()
+}
+
+priv fn trusted_origin(text: str, preview: bool) -> Option<str> {
+    let origin = std.url.parse(text) ?? return .None
+    let is_loopback = preview && origin.scheme == "http" && (origin.host == "localhost" || origin.host == "127.0.0.1" || origin.host == "[::1]")
+    let is_bare = origin.path == "/" && origin.query is .None && origin.fragment is .None && origin.userinfo == ""
+    if is_bare && (origin.scheme == "https" || is_loopback) { .Some(origin.href()) } else { .None }
+}
+
+priv fn flow_for(applications: Applications, provider: Provider, providers: Providers) -> Option<Flow> {
+    let fixture = providers.fixture_base()
+    let origin = trusted_origin(applications.origin, fixture.is_some()) ?? return .None
+    let (registered, web_base, api_base) = match provider {
+        .Anilist if providers.is_approved() => (applications.anilist.clone(), "https://anilist.co/api/v2", "https://anilist.co/api/v2")
+        .Trakt => (applications.trakt.clone(), "https://trakt.tv", "https://api.trakt.tv")
+        _ => return .None
+    }
+    let client = registered ?? return .None
+    if web.trim(client.client_id) == "" || web.trim(client.client_secret) == "" { return .None }
+    let name = provider.name()
+    if fixture is .Some(base) {
+        web_base = "$base/$name"
+        api_base = "$base/$name"
+    }
+    .Some(Flow {
+        provider
+        client
+        authorize: "$web_base/oauth/authorize"
+        token: "$api_base/oauth/token"
+        redirect_uri: "${origin}settings/integrations/callback/$name"
+    })
+}
+
+priv fn can_sign_in(provider: Provider, providers: Providers) -> bool needs { Secrets } { (try flow(provider, providers)).is_ok() }
+
+priv fn start_sign_in(owner: str, provider: Provider, session: str, providers: Providers) -> str needs { Secrets, sql.Db, std.sys.Random } fails { web.Failure } {
+    begin(flow(provider, providers)?, owner, session)?
+}
+
+pub fn cancel_sign_in(owner: str, provider: Provider) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"DELETE FROM integration_oauth_states WHERE owner_id=$owner AND provider=$provider")?
+}
+
+priv fn finish_sign_in(owner: str, provider: Provider, session: str, providers: Providers, code: str, state: str) -> Credential needs { http.Client, Secrets, sql.Db, std.sys.Clock } fails { web.Failure } {
+    let flow = flow(provider, providers)?
+    consume(flow, owner, session, state)?
+    if code == "" || code.len() > 8192 { fail reauthorize() }
+    exchange(flow, .AuthorizationCode(code.clone()))?
+}
+
+priv fn trakt_client_id(providers: Providers) -> str needs { Secrets } fails { web.Failure } { flow(.Trakt, providers)?.client.client_id.clone() }
+
+pub fn trakt_access(owner: str, providers: Providers) -> TraktAccess needs { http.Client, Secrets, sql.Db, std.sys.Clock, std.sys.Random, Traffic } fails { web.Failure } {
+    let flow = flow(.Trakt, providers)?
+    TraktAccess { token: access_token(flow, owner)?, client_id: flow.client.client_id.clone() }
+}
+
+priv fn access_token(flow: Flow, owner: str) -> str needs { http.Client, Secrets, sql.Db, std.sys.Clock, std.sys.Random, Traffic } fails { web.Failure } {
+    gated(.Refresh, { => fresh_token(flow, owner)? })?
+}
+
+priv fn fresh_token(flow: Flow, owner: str) -> str needs { http.Client, Secrets, sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    let saved = load_credential(owner, flow.provider)? ?? fail reauthorize()
+    if saved.expires_at is .Some(end) && end > seconds() + 120 { return saved.token.clone() }
+    let refresh_token = saved.refresh.clone() ?? fail reauthorize()
+    let renewed = exchange(flow, .RefreshToken(refresh_token))?
+    save_credential(owner, flow.provider, renewed)?
+    renewed.token.clone()
+}
+
+priv fn proof(flow: Flow, session: str, state: str) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    for field in [session.clone(), state.clone(), flow.redirect_uri.clone(), flow.client.client_id.clone()] {
+        data.push_u64_be(field.len())
+        data.push_str(field)
+    }
+    digest_of(data)
+}
+
+priv fn begin(flow: Flow, owner: str, session: str) -> str needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let state = std.text.replace(web.new_id()?, "-", "")
+    let _ = db.run(sql"INSERT INTO integration_oauth_states(owner_id,provider,proof,expires_at)
+        VALUES($owner,${flow.provider},${proof(flow, session, state)},unixepoch()+600)
+        ON CONFLICT(owner_id,provider) DO UPDATE SET proof=excluded.proof,expires_at=excluded.expires_at")?
+    let url = "${flow.authorize}?response_type=code&client_id="
+    std.url.encode_form(mut url, flow.client.client_id)
+    url.push("&redirect_uri=")
+    std.url.encode_form(mut url, flow.redirect_uri)
+    url.push("&state=$state")
+    url
+}
+
+priv fn consume(flow: Flow, owner: str, session: str, state: str) needs { sql.Db } fails { web.Failure } {
+    let consumed = db.run(sql"DELETE FROM integration_oauth_states
+        WHERE owner_id=$owner AND provider=${flow.provider} AND proof=${proof(flow, session, state)} AND expires_at>unixepoch()")?
+    if consumed != 1 { fail .Validation("Sign-in request is invalid or expired") }
+}
+
+priv fn token_request(flow: Flow, grant: Grant) -> http.ClientRequest fails { http.InvalidHeader } {
+    let request = upstream_request(.Post, flow.token, TOKEN_LIMIT)?.with_header("Accept", "application/json")?
+    if flow.provider == .Trakt {
+        request = request.with_header("trakt-api-version", "2")?.with_header("trakt-api-key", flow.client.client_id)?
+    }
+    let client = flow.client.clone()
+    let redirect_uri = flow.redirect_uri.clone()
+    request.with_json(match grant {
+        .AuthorizationCode(code) => Exchange { client, redirect_uri, grant_type: "authorization_code", code: .Some(code.clone()), refresh_token: .None }
+        .RefreshToken(token) => Exchange { client, redirect_uri, grant_type: "refresh_token", code: .None, refresh_token: .Some(token.clone()) }
+    })
+}
+
+priv fn exchange(flow: Flow, grant: Grant) -> Credential needs { http.Client, sql.Db, std.sys.Clock } fails { web.Failure } {
+    let provider = flow.provider
+    if db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM integration_oauth_limits WHERE provider=$provider AND retry_at>unixepoch())")? { fail sign_in_unavailable() }
+    let request = token_request(flow, grant) ?? fail sign_in_unavailable()
+    let response = http.Client.execute(request) ?? fail sign_in_unavailable()
+    match response.status {
+        200 => ()
+        400 | 401 | 403 => fail reauthorize()
+        429 => {
+            let delay = std.num.max(std.num.parse_u32(response.header("retry-after") ?? "") ?? 60, 1)
+            let _ = db.run(sql"INSERT INTO integration_oauth_limits VALUES($provider,unixepoch()+$delay)
+                ON CONFLICT(provider) DO UPDATE SET retry_at=max(retry_at,excluded.retry_at)")?
+            fail sign_in_unavailable()
+        }
+        _ => fail sign_in_unavailable()
+    }
+    accepted_token(provider, response.json<Token>() ?? fail sign_in_unavailable(), seconds()) ?? fail reauthorize()
+}
+
+priv fn accepted_token(provider: Provider, token: Token, now: i64) -> Option<Credential> {
+    let end = std.num.min(token.created_at ?? now, now).checked_add(token.expires_in) ?? return .None
+    let lacks_refresh = provider == .Trakt && (token.refresh_token ?? "") == ""
+    if end <= now || token.access_token == "" || !is_graphic(token.access_token) || lacks_refresh { return .None }
+    .Some(Credential { token: token.access_token.clone(), username: .None, refresh: token.refresh_token.clone(), expires_at: .Some(end) })
+}

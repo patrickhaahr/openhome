@@ -7,6 +7,8 @@ pub struct Settings {
     pub api_key: str
     pub address: std.sys.SocketAddr
     pub adguard: Option<adguard.Resolver>
+    pub secrets: integrations.SecretFiles
+    pub providers: integrations.Providers
 }
 
 priv fn set(name: str) -> Option<str> needs { std.sys.Env } {
@@ -22,7 +24,7 @@ priv fn database(url: Option<str>, name: str) -> str fails { StartFailure } {
     db.path(url) ?? fail .Invalid(name.clone())
 }
 
-pub fn Settings.read() -> Settings needs { std.sys.Env } fails { StartFailure } {
+pub fn Settings.read() -> Settings needs { std.Log, std.sys.Env, std.sys.Fs } fails { StartFailure } {
     let database_url = required("DATABASE_URL")?
     Settings {
         database: database(.Some(database_url.clone()), "DATABASE_URL")?
@@ -33,5 +35,15 @@ pub fn Settings.read() -> Settings needs { std.sys.Env } fails { StartFailure } 
         adguard: set("ADGUARD_HOST").map({ move host =>
             adguard.Resolver.new(host, set("ADGUARD_USERNAME") ?? "", set("ADGUARD_PASSWORD") ?? "")
         })
+        secrets: integrations.SecretFiles {
+            members: set("INTEGRATIONS_MEMBERS_FILE")
+            keys: set("INTEGRATIONS_KEY_FILE")
+            applications: set("INTEGRATIONS_OAUTH_FILE")
+        }
+        providers: integrations.Providers.open(
+            set("READING_TOKENS_FILE")
+            set("METRON_API_TOKEN")
+            set("ANILIST_TRACKER_APPROVED") == .Some("true")
+        )
     }
 }

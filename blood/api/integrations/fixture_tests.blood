@@ -1,0 +1,41 @@
+namespace integrations
+
+priv const FIXTURE: str = "http://127.0.0.1:1234"
+
+priv fn files() -> SecretFiles {
+    SecretFiles { members: .Some("/members.json"), keys: .Some("/keys.json"), applications: .Some("/applications.json") }
+}
+
+priv fn encoded_key(byte: u8) -> str { std.enc.base64_str(Vec.filled(32, byte), .Standard) }
+
+priv fn members() -> Map<str, str> needs { std.sys.Fs } {
+    std.json.decode<Map<str, str>>(std.sys.Fs.read_text("/members.json") ?? "{}") ?? Map.new()
+}
+
+priv fn provision(owner: str, code: str) needs { std.sys.Fs } {
+    let known = members()
+    known.insert(owner.clone(), std.enc.hex_str_in(std.crypto.sha256(code), .Upper))
+    std.sys.write_text("/members.json", std.json.encode(known)) ?? ()
+    let keys: Vec<str> = [encoded_key(1)]
+    std.sys.write_text("/keys.json", std.json.encode(keys)) ?? ()
+}
+
+priv fn withdraw(owner: str) needs { std.sys.Fs } {
+    let known = members()
+    let _ = known.remove(owner)
+    std.sys.write_text("/members.json", std.json.encode(known)) ?? ()
+}
+
+priv fn code_of(owner: str) -> str { "fixture-$owner-member-verification-code-only" }
+
+priv fn sign_in(owner: str) -> str needs { sql.Db, Secrets, std.sys.Fs, std.sys.Random } fails { web.Failure } {
+    let code = code_of(owner)
+    provision(owner, code)
+    verify_member(owner, code)?
+}
+
+priv fn add_members(members: [(str, str)]) needs { sql.Db } fails { web.Failure } {
+    for member in members {
+        let _ = db.run(sql"INSERT INTO household_users VALUES (${member.0}, ${member.1})")?
+    }
+}

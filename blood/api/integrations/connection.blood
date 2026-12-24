@@ -1,0 +1,75 @@
+namespace integrations
+
+priv enum Account { Trakt(str), Reading(i64), Metron }
+
+priv fn invalid() -> web.Failure { .Validation("Invalid integration request") }
+
+priv fn record_check(owner: str, provider: Provider, succeeded: bool) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"INSERT INTO integration_checks(owner_id, provider, last_success, failed_at)
+        VALUES ($owner, $provider, iif($succeeded,strftime('%Y-%m-%dT%H:%M:%fZ','now'),NULL),
+            iif($succeeded,NULL,strftime('%Y-%m-%dT%H:%M:%fZ','now')))
+        ON CONFLICT(owner_id, provider) DO UPDATE SET
+        last_success=coalesce(excluded.last_success,last_success), failed_at=excluded.failed_at")?
+}
+
+priv fn disconnect(owner: str, provider: Provider) needs { sql.Db, std.sys.Random, Traffic } fails { web.Failure } {
+    match provider {
+        .Trakt => disconnect_trakt(owner)?
+        .Metron => ()
+        .Anilist | .Hardcover => disconnect_reading(owner, provider)?
+    }
+}
+
+pub fn clear_connection(owner: str, provider: Provider) needs { sql.Db, std.sys.Random, Traffic } fails { web.Failure } {
+    cancel_sign_in(owner, provider)?
+    disconnect(owner, provider)?
+    gated(.Refresh, { => remove_credential(owner, provider)? })?
+    let _ = db.run(sql"DELETE FROM integration_checks WHERE owner_id=$owner AND provider=$provider")?
+}
+
+priv fn test_connection(owner: str, provider: Provider, providers: Providers) needs { http.Client, Secrets, sql.Db, std.sys.Clock, std.sys.Random, Traffic } fails { web.Failure } {
+    let outcome: Result<(), web.Failure> = try {
+        if provider == .Trakt { test_trakt(owner, providers)? } else { let _ = check_reading_candidate(owner, provider, providers)? }
+    }
+    record_check(owner, provider, outcome.is_ok())?
+    if outcome is .Err(_) { fail .ServiceUnavailable("Connection test failed. Check your credentials and retry.") }
+}
+
+priv fn inspect(owner: str, provider: Provider, providers: Providers, credential: Option<Credential>) -> Account needs { http.Client, Secrets, sql.Db, std.sys.Clock, Traffic } fails { web.Failure } {
+    if credential.is_some() && !vault_ready(owner) { fail unavailable() }
+    if provider == .Trakt {
+        let granted = credential.clone() ?? fail invalid()
+        let access = TraktAccess { token: granted.token.clone(), client_id: trakt_client_id(providers)? }
+        return .Trakt(check_trakt_candidate(owner, providers, access)?)
+    }
+    let candidate = if credential is .Some(value) { providers.with_credential(owner, provider, value) } else { providers.clone() }
+    match check_reading_candidate(owner, provider, candidate)? {
+        .Some(id) => .Reading(id)
+        .None => .Metron
+    }
+}
+
+priv fn activate(owner: str, provider: Provider, account: Account) needs { sql.Db, std.sys.Random, Traffic } fails { web.Failure } {
+    match account {
+        .Trakt(id) => activate_trakt(owner, id)?
+        .Reading(id) => enroll_reading(owner, provider, .Some(id))?
+        .Metron => ()
+    }
+}
+
+priv fn replace_connection(owner: str, provider: Provider, providers: Providers, credential: Option<Credential>) needs { http.Client, Secrets, sql.Db, std.sys.Clock, std.sys.Random, Traffic } fails { web.Failure } {
+    let account = inspect(owner, provider, providers, credential) catch {
+        failure => {
+            record_check(owner, provider, false)?
+            fail failure
+        }
+    }
+    cancel_sign_in(owner, provider)?
+    disconnect(owner, provider)?
+    gated(.Refresh, { =>
+        if credential is .Some(value) { save_credential(owner, provider, value)? } else { remove_credential(owner, provider)? }
+    })?
+    let outcome = try activate(owner, provider, account)
+    record_check(owner, provider, outcome.is_ok())?
+    if outcome is .Err(failure) { fail failure.clone() }
+}

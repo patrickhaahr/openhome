@@ -1,0 +1,60 @@
+namespace integrations
+
+priv enum Attempt { Verified(str), Denied, Throttled }
+
+priv fn denied() -> web.Failure { .Unauthorized("Verify this household member to manage integrations") }
+
+priv fn is_graphic(text: str) -> bool { std.bytes.of_str(text).all({ byte => byte > ' ' && byte <= '~' }) }
+
+priv fn member(owner: str) -> Option<str> needs { Secrets } {
+    let digest = (Secrets.members() ?? return .None).lookup(owner) ?? return .None
+    let bytes = std.enc.hex_decode_vec(digest) ?? return .None
+    if bytes.len() == 32 { .Some(std.enc.hex_str(bytes)) } else { .None }
+}
+
+priv fn session_digest(session: str, member_digest: str) -> Vec<u8> { digest_of("$session$member_digest") }
+
+priv fn digest_of(data: [u8]) -> Vec<u8> {
+    let digest = std.crypto.sha256(data)
+    Vec.from_fn(32, { index => digest[index] })
+}
+
+pub fn verify_member(owner: str, code: str) -> str needs { Secrets, sql.Db, std.sys.Random } fails { web.Failure } {
+    let digest = member(owner) ?? fail denied()
+    match db.write({ tx => provide { sql.InTx(tx) } { attempt(owner, code, digest)? } })? {
+        .Verified(session) => session
+        .Denied => fail denied()
+        .Throttled => fail .TooManyRequests("Too many incorrect verification attempts. Check your code or try again in five minutes.")
+    }
+}
+
+priv fn attempt(owner: str, code: str, digest: str) -> Attempt needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    if !db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM household_users WHERE id=$owner)")? { return .Denied }
+    if code.len() < 32 || !is_graphic(code) || !std.crypto.ct_eq(digest, std.enc.hex_str(digest_of(code))) {
+        let counted = db.run(sql"INSERT INTO integration_attempts(owner_id, failures, reset_at) VALUES($owner,1,unixepoch()+300)
+            ON CONFLICT(owner_id) DO UPDATE SET
+            failures=CASE WHEN reset_at<=unixepoch() THEN 1 ELSE failures+1 END,
+            reset_at=CASE WHEN reset_at<=unixepoch() THEN excluded.reset_at ELSE reset_at END
+            WHERE failures<5 OR reset_at<=unixepoch()")?
+        return if counted == 0 { .Throttled } else { .Denied }
+    }
+    let session = std.enc.base64_str(random(32)?, .UrlNoPad)
+    let _ = db.run(sql"DELETE FROM integration_attempts WHERE owner_id=$owner")?
+    let _ = db.run(sql"DELETE FROM integration_sessions WHERE expires_at<=unixepoch()")?
+    let _ = db.run(sql"INSERT INTO integration_sessions(owner_id, digest, expires_at) VALUES($owner,${session_digest(session, digest)},unixepoch()+900)")?
+    .Verified(session)
+}
+
+priv fn current(owner: str, session: Option<str>) -> Vec<u8> needs { Secrets } fails { web.Failure } {
+    let token = session.clone() ?? fail denied()
+    session_digest(token, member(owner) ?? fail denied())
+}
+
+priv fn lock_member(owner: str, session: Option<str>) needs { Secrets, sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"DELETE FROM integration_sessions WHERE owner_id=$owner AND digest=${current(owner, session)?}")?
+}
+
+pub fn require_member(owner: str, session: Option<str>) needs { Secrets, sql.Db } fails { web.Failure } {
+    let digest = current(owner, session)?
+    if !db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM integration_sessions WHERE owner_id=$owner AND digest=$digest AND expires_at>unixepoch())")? { fail denied() }
+}

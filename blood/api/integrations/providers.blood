@@ -1,0 +1,128 @@
+namespace integrations
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Provider { Anilist, Hardcover, Metron, Trakt }
+
+impl sql.Param for Provider { fn write_sql(provider: Provider, mut b: sql.QueryBuilder) { b.push_to_val(provider) } }
+impl sql.ToVal for Provider { fn to_val(provider: Provider) -> sql.Val fails { sql.Error } { db.word(provider) } }
+
+@derive(Eq, Show)
+pub enum Failure { Auth, Permission, Retry(u64), Invalid }
+
+pub struct Providers {
+    priv tokens: Map<str, Map<str, str>>
+    priv shared_metron: Option<str>
+    priv approved: bool
+    priv fixture: Option<str> = .None
+}
+
+priv const PROVIDERS: [Provider; 4] = [.Anilist, .Hardcover, .Metron, .Trakt]
+
+pub fn Provider.name(provider: Provider) -> str {
+    match provider {
+        .Anilist => "anilist"
+        .Hardcover => "hardcover"
+        .Metron => "metron"
+        .Trakt => "trakt"
+    }
+}
+
+pub fn Provider.parse(name: str) -> Option<Provider> {
+    for provider in PROVIDERS {
+        if provider.name() == name { return .Some(provider) }
+    }
+    .None
+}
+
+pub fn Providers.new(tokens: Map<str, Map<str, str>>, shared_metron: Option<str>, approved: bool) -> Providers {
+    Providers { tokens: tokens.clone(), shared_metron: shared_metron.clone(), approved }
+}
+
+pub fn Providers.open(tokens_file: Option<str>, shared_metron: Option<str>, approved: bool) -> Providers needs { std.Log, std.sys.Fs } {
+    let tokens: Map<str, Map<str, str>> = Map.new()
+    if tokens_file is .Some(path) {
+        tokens = read_json<Map<str, Map<str, str>>>(path) ?? {
+            std.Log.warn("Could not read or parse READING_TOKENS_FILE", [])
+            Map.new()
+        }
+    }
+    Providers.new(tokens, shared_metron, approved)
+}
+
+pub fn Providers.fixture(url: str) -> Providers {
+    assert url.starts_with("http://127.0.0.1:") && (std.num.parse_u16(url[17..url.len()]) ?? 0) > 0
+    Providers { fixture: .Some(url.clone()), ..Providers.new(Map.new(), .None, true) }
+}
+
+pub fn Providers.fixture_base(providers: Providers) -> Option<str> { providers.fixture.clone() }
+
+pub fn Providers.is_approved(providers: Providers) -> bool { providers.approved }
+
+pub fn Providers.interval(providers: Providers) -> i64 { if providers.fixture.is_some() { 3 } else { 900 } }
+
+pub fn Providers.credentials(providers: Providers, owner: str, provider: Provider) -> (str, str) fails { Failure } {
+    let endpoint = match provider {
+        .Anilist => {
+            if !providers.approved { fail .Permission }
+            "https://graphql.anilist.co"
+        }
+        .Hardcover => "https://api.hardcover.app/v1/graphql"
+        .Metron => "https://metron.cloud/api/issue/"
+        .Trakt => fail .Invalid
+    }
+    let token = providers.token(owner, provider) ?? fail .Auth
+    if providers.fixture is .Some(base) { endpoint = if provider == .Metron { "$base/metron/" } else { "$base/${provider.name()}" } }
+    (endpoint, token)
+}
+
+pub fn Providers.configured(providers: Providers, owner: str, provider: Provider) fails { Failure } {
+    let _ = providers.credentials(owner, provider)?
+}
+
+pub fn Providers.has_server_token(providers: Providers, owner: str, provider: Provider) -> bool {
+    provider != .Trakt && providers.token(owner, provider).is_some()
+}
+
+pub fn Providers.token(providers: Providers, owner: str, provider: Provider) -> Option<str> {
+    let named: Option<str> = if providers.tokens.get_view(owner) is .Some(row) { row.lookup(provider.name()) } else { .None }
+    let shared: Option<str> = match providers.fixture {
+        .Some(_) => .Some(if provider == .Metron { "fixture" } else { owner.clone() })
+        .None => if provider == .Metron { providers.shared_metron.clone() } else { .None }
+    }
+    let token = bare_token(named ?? shared ?? return .None)
+    if token == "" { .None } else { .Some(token) }
+}
+
+priv fn bare_token(text: str) -> str {
+    let token = web.trim(text)
+    if token.starts_with("Bearer ") { web.trim(token[7..token.len()]) } else { token }
+}
+
+priv fn override_token(mut providers: Providers, owner: str, provider: Provider, token: str) {
+    let row = providers.tokens.lookup(owner) ?? Map.new()
+    row.insert(provider.name(), token.clone())
+    providers.tokens.insert(owner.clone(), row)
+}
+
+pub fn Providers.with_credential(providers: Providers, owner: str, provider: Provider, credential: Credential) -> Providers needs { std.sys.Clock } {
+    let candidate = providers.clone()
+    override_token(mut candidate, owner, provider, if credential.is_expired() { "" } else { credential.token.clone() })
+    candidate
+}
+
+pub fn Providers.with_saved(providers: Providers, owner: str, wanted: [Provider]) -> Providers needs { Secrets, sql.Db, std.sys.Clock, std.sys.Random } {
+    let known = providers.clone()
+    for provider in wanted {
+        match try load_credential(owner, provider) {
+            .Ok(.None) => ()
+            .Ok(.Some(credential)) => { known = known.with_credential(owner, provider, credential) }
+            .Err(_) => override_token(mut known, owner, provider, "")
+        }
+    }
+    known
+}
+
+pub fn Providers.resolved(providers: Providers, owner: str) -> Providers needs { Secrets, sql.Db, std.sys.Clock, std.sys.Random } {
+    providers.with_saved(owner, [.Metron, .Hardcover, .Anilist])
+}

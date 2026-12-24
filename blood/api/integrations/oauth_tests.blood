@@ -1,0 +1,140 @@
+namespace integrations
+
+priv fn applications(origin: str) -> Applications {
+    let application = Application { client_id: "public", client_secret: "private" }
+    Applications { origin: origin.clone(), anilist: .Some(application.clone()), trakt: .Some(application) }
+}
+
+priv fn fixture_flow(origin: str, provider: Provider) -> Flow fails { web.Failure } {
+    flow_for(applications(origin), provider, Providers.fixture(FIXTURE)) ?? fail .Internal("no sign-in flow")
+}
+
+priv fn trakt_flow() -> Flow fails { web.Failure } { fixture_flow("http://localhost:3000", .Trakt)? }
+
+priv fn authorize(session: str) -> str needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let url = begin(trakt_flow()?, "a", session)?
+    assert !url.contains("private")
+    let cut = url.find("?") ?? 0
+    for pair in http.parse_query_pairs(url[cut + 1..url.len()]) ?? [] {
+        if pair.0 == "state" { return pair.1.clone() }
+    }
+    ""
+}
+
+priv fn consumes(session: str, state: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let outcome: Option<()> = try { provide { sql.sqlite.Open(app.MAIN, trusted: true) } { consume(trakt_flow()?, "a", session, state)? } }
+    outcome.is_some()
+}
+
+priv fn refreshed(owner: str) -> str needs { http.Client, Secrets, std.sys.Clock, std.sys.Fs, std.sys.Random, Traffic } {
+    provide { sql.sqlite.Open(app.MAIN, trusted: true) } { access_token(trakt_flow()?, owner)? } catch { _ => "" }
+}
+
+test "website and api are distinct and tracker needs approval" {
+    let providers = Providers.new(Map.new(), .None, false)
+    let config = applications("https://openhome.example")
+    assert flow_for(config, .Anilist, providers) is .None
+    assert Provider.parse("unknown") is .None
+    assert flow_for(config, .Hardcover, providers) is .None
+    assert flow_for(config, .Metron, providers) is .None
+    let flow = flow_for(config, .Trakt, providers).get()?
+    assert flow.authorize == "https://trakt.tv/oauth/authorize"
+    assert flow.token == "https://api.trakt.tv/oauth/token"
+    assert flow.redirect_uri == "https://openhome.example/settings/integrations/callback/trakt"
+    for origin in [
+        "http://localhost:3000"
+        "http://openhome.example"
+        "https://user@openhome.example"
+        "https://openhome.example/path"
+        "https://openhome.example?redirect=elsewhere"
+    ] {
+        assert flow_for(applications(origin), .Trakt, providers) is .None
+    }
+}
+
+test "state is single use and bound to owner session client and provider" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), std.tasks.PoolTasks } {
+        add_members([("a", "Alex"), ("b", "Robin")])?
+        let first = authorize("first")?
+        let state = authorize("first")?
+        assert first != "" && state != "" && first != state
+        assert (try consume(trakt_flow()?, "a", "first", first)) is .Err(_)
+        assert (try consume(trakt_flow()?, "b", "first", state)) is .Err(_)
+        assert (try consume(trakt_flow()?, "a", "other", state)) is .Err(_)
+        let anilist = fixture_flow("http://localhost:3000", .Anilist)?
+        assert (try consume(anilist, "a", "first", state)) is .Err(_)
+        let rotated = trakt_flow()?
+        rotated.client.client_id = "other"
+        assert (try consume(rotated, "a", "first", state)) is .Err(_)
+        let (one, two) = all { consumes("first", state), consumes("first", state) }
+        assert one != two
+        let expiring = authorize("first")?
+        let _ = db.run(sql"UPDATE integration_oauth_states SET expires_at=unixepoch()")?
+        assert (try consume(trakt_flow()?, "a", "first", expiring)) is .Err(_)
+        let cancelled = authorize("first")?
+        cancel_sign_in("a", .Trakt)?
+        assert (try consume(trakt_flow()?, "a", "first", cancelled)) is .Err(_)
+    }
+}
+
+test "anilist exchange and trakt rotation honor provider lifetimes" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        let issued = std.sys.Clock.wall().ns / 1_000_000_000 - 150
+        for (provider, name, sent, granted, grant, refresh) in [
+            (Provider.Anilist, "anilist", r#""grant_type":"authorization_code","code":"auth""#, "", Grant.AuthorizationCode("auth"), Option<str>.None)
+            (Provider.Trakt, "trakt", r#""grant_type":"refresh_token","refresh_token":"old""#, r#","refresh_token":"rotated""#, Grant.RefreshToken("old"), Option<str>.Some("rotated"))
+        ] {
+            let flow = fixture_flow("http://127.0.0.1:3000", provider)?
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Post), path: .Some("/$name/oauth/token")
+                json: .Some("""
+                    {"client_id":"public","client_secret":"private",
+                     "redirect_uri":"http://127.0.0.1:3000/settings/integrations/callback/$name",$sent}
+                    """)
+                body: """
+                    {"access_token":"new","expires_in":900,"created_at":$issued$granted}
+                    """
+                times: .Some(1)
+            })
+            let credential = exchange(flow, grant)?
+            assert credential.token == "new"
+            assert credential.expires_at == .Some(issued + 900)
+            assert credential.refresh == refresh
+        }
+    }
+}
+
+test "throttled exchange stays paused and never relays error details" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        app.Upstream.mount(app.Mock {
+            path: .Some("/trakt/oauth/token"), status: 429, reply_headers: [("Retry-After", "600")], body: "private", times: .Some(1)
+        })
+        for _ in 0..2 {
+            match try exchange(trakt_flow()?, .AuthorizationCode("auth")) {
+                .Err(web.Failure.ServiceUnavailable(message)) => { assert !message.contains("private") }
+                _ => { assert false }
+            }
+        }
+        let delay = db.scalar<i64>(sql"SELECT retry_at-unixepoch() FROM integration_oauth_limits")?
+        assert delay >= 590 && delay <= 600
+    }
+}
+
+test "simultaneous syncs rotate the same refresh token only once" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), Secrets.Files(files()), Traffic.Live, std.tasks.PoolTasks } {
+        add_members([("a", "Alex"), ("b", "Robin")])?
+        let _ = sign_in("a")?
+        save_credential("a", .Trakt, Credential { token: "expired", username: .None, refresh: .Some("initial"), expires_at: .Some(0) })?
+        app.Upstream.mount(app.Mock {
+            path: .Some("/trakt/oauth/token")
+            body: r#"{"access_token":"current","refresh_token":"rotated","expires_in":86400}"#
+            times: .Some(1)
+        })
+        let (one, two) = all { refreshed("a"), refreshed("a") }
+        assert one == "current"
+        assert two == "current"
+        let stored = load_credential("a", .Trakt)?
+        assert stored.get()?.refresh == .Some("rotated")
+        assert (try access_token(trakt_flow()?, "b")) is .Err(web.Failure.Unauthorized(_))
+    }
+}

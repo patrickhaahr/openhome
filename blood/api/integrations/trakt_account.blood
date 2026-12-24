@@ -1,0 +1,112 @@
+namespace integrations
+
+priv const TRAKT: str = "https://api.trakt.tv"
+priv const TRAKT_LIMIT: u64 = 16 * 1024 * 1024
+priv const TRAKT_TAKEN: str = "Trakt account is already connected"
+
+pub fn limit_trakt(delay: u64) needs { sql.Db } fails { web.Failure } {
+    let longest = std.i64.MAX.to_u64()
+    let seconds = if delay > longest { std.i64.MAX / 2 } else { delay.to_i64() }
+    let _ = db.run(sql"INSERT INTO trakt_limit(id,retry_at) VALUES(1,unixepoch()+$seconds)
+        ON CONFLICT(id) DO UPDATE SET retry_at=max(retry_at,excluded.retry_at)")?
+}
+
+pub fn trakt_request(method: http.Method, url: str, access: TraktAccess) -> http.ClientRequest fails { http.InvalidHeader } {
+    bearer_request(method, url, access.token, TRAKT_LIMIT)?
+        .with_header("trakt-api-key", access.client_id)?
+        .with_header("trakt-api-version", "2")?
+        .with_header("Content-Type", "application/json")?
+}
+
+priv fn trakt_account(access: TraktAccess, providers: Providers) -> str needs { http.Client, std.sys.Clock, Traffic } fails { Failure } {
+    let base = if providers.fixture_base() is .Some(fixture) { "$fixture/trakt" } else {
+        paced(.TraktRead)
+        TRAKT
+    }
+    let request = trakt_request(.Get, "$base/users/settings", access) ?? fail .Auth
+    let response = http.Client.execute(request) ?? fail .Retry(0)
+    let delay: Option<u64> = try std.num.parse_u64(response.header("retry-after") ?? "")
+    match response.status {
+        200 | 201 => ()
+        401 | 403 => fail .Auth
+        429 => fail .Retry(std.num.max(delay ?? 60, 1))
+        status if status == 408 || (status >= 500 && status <= 599) => fail .Retry(delay ?? 0)
+        _ => fail .Invalid
+    }
+    let settings: TraktSettings = response.json() ?? fail .Invalid
+    let id = settings.user.ids.uuid.clone()
+    if web.trim(id) == "" || id.len() > 128 || web.has_control(id) { fail .Invalid }
+    id
+}
+
+@derive(std.Json)
+priv struct TraktSettings { user: TraktUser }
+
+@derive(std.Json)
+priv struct TraktUser { ids: TraktIds }
+
+@derive(std.Json)
+priv struct TraktIds { uuid: str }
+
+priv fn verified_trakt(access: Result<TraktAccess, Failure>, providers: Providers) -> str needs { http.Client, sql.Db, std.sys.Clock, Traffic } fails { web.Failure } {
+    if db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM trakt_limit WHERE retry_at>unixepoch())")? { fail .ServiceUnavailable("Trakt is rate limited") }
+    let checked: Result<str, Failure> = match access {
+        .Ok(granted) => try trakt_account(granted, providers)
+        .Err(failure) => .Err(failure.clone())
+    }
+    match checked {
+        .Ok(account) => account.clone()
+        .Err(failure) => {
+            if failure is .Retry(delay) { limit_trakt(delay)? }
+            fail .ServiceUnavailable("Could not verify Trakt account")
+        }
+    }
+}
+
+pub fn trakt_client(owner: str, providers: Providers) -> TraktAccess needs { http.Client, Secrets, sql.Db, std.sys.Clock, std.sys.Random, Traffic } fails { Failure } {
+    trakt_access(owner, providers) catch {
+        web.Failure.ServiceUnavailable(_) => fail .Retry(0)
+        _ => fail .Auth
+    }
+}
+
+pub fn test_trakt(owner: str, providers: Providers) needs { http.Client, Secrets, sql.Db, std.sys.Clock, std.sys.Random, Traffic } fails { web.Failure } {
+    gated(.TraktDelivery, { =>
+        let account = verified_trakt(try trakt_client(owner, providers), providers)?
+        if !db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM trakt_connections WHERE owner_id=$owner AND account=$account AND state<>'disconnected')")? {
+            fail web.Failure.Conflict("Reconnect Trakt to verify this account")
+        }
+    })?
+}
+
+pub fn check_trakt_candidate(owner: str, providers: Providers, access: TraktAccess) -> str needs { http.Client, sql.Db, std.sys.Clock, Traffic } fails { web.Failure } {
+    gated(.TraktDelivery, { =>
+        let account = verified_trakt(.Ok(access.clone()), providers)?
+        if db.scalar<bool>(sql"SELECT EXISTS(SELECT 1 FROM trakt_connections WHERE owner_id<>$owner AND account=$account AND state<>'disconnected')")? {
+            fail web.Failure.Conflict(TRAKT_TAKEN)
+        }
+        account
+    })?
+}
+
+pub fn activate_trakt(owner: str, account: str) needs { sql.Db, std.sys.Random, Traffic } fails { web.Failure } {
+    gated(.TraktDelivery, { =>
+        let _ = db.run(sql"INSERT INTO trakt_connections(owner_id,account,generation,state) VALUES($owner,$account,${web.new_id()?},'syncing')
+            ON CONFLICT(owner_id) DO UPDATE SET account=excluded.account,generation=excluded.generation,
+            state='syncing',next_at=0,attempts=0,error=NULL,
+            plan_retry_at=CASE WHEN account=excluded.account THEN plan_retry_at ELSE 0 END,
+            last_success=CASE WHEN account=excluded.account THEN last_success END") catch { failure => fail failure.or_taken(TRAKT_TAKEN) }
+    })?
+}
+
+pub fn disconnect_trakt(owner: str) needs { sql.Db, std.sys.Random, Traffic } fails { web.Failure } {
+    gated(.TraktDelivery, { =>
+        let _ = db.run(sql"UPDATE trakt_connections SET generation=${web.new_id()?}, state='disconnected', error=NULL WHERE owner_id=$owner")?
+    })?
+}
+
+pub fn sync_trakt(owner: str) needs { sql.Db, Traffic } fails { web.Failure } {
+    let due = gated(.TraktDelivery, { => db.run(sql"UPDATE trakt_connections SET next_at=0,state='syncing'
+        WHERE owner_id=$owner AND state NOT IN ('disconnected','reauthorize')")? })?
+    if due == 0 { fail .Conflict("Reconnect Trakt to sync") }
+}
