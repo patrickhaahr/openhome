@@ -1,0 +1,95 @@
+namespace photo
+
+pub struct Metadata {
+    pub orientation: u16
+    pub profile: Option<Vec<u8>>
+}
+
+priv const EXIF: [u8; 6] = b"Exif\0\0"
+priv const PROFILE: [u8; 12] = b"ICC_PROFILE\0"
+priv const MAX_PROFILE_BYTES: u64 = 4_194_304
+priv const PNG_SIGNATURE_BYTES: u64 = 8
+
+priv struct Tiff { bytes: view [u8], little: bool }
+
+priv fn Tiff.short(tiff: Tiff, at: u64) -> u16 {
+    if tiff.little { std.bytes.load_u16_le(tiff.bytes, at) } else { std.bytes.load_u16_be(tiff.bytes, at) }
+}
+
+priv fn Tiff.long(tiff: Tiff, at: u64) -> u32 {
+    if tiff.little { std.bytes.load_u32_le(tiff.bytes, at) } else { std.bytes.load_u32_be(tiff.bytes, at) }
+}
+
+priv fn exif_orientation(bytes: [u8]) -> Option<u16> {
+    if bytes.len() < 8 || (bytes[0..2] != b"II" && bytes[0..2] != b"MM") { return .None }
+    let tiff = Tiff { bytes, little: bytes[0..2] == b"II" }
+    let directory = tiff.long(4).to_u64()
+    if directory + 2 > bytes.len() { return .None }
+    for index in 0u64..tiff.short(directory).to_u64() {
+        let entry = directory + 2 + index * 12
+        if entry + 12 > bytes.len() { return .None }
+        if tiff.short(entry) == 0x0112 && tiff.short(entry + 2) == 3 && tiff.long(entry + 4) == 1 { return .Some(tiff.short(entry + 8)) }
+    }
+    .None
+}
+
+priv struct Chunk { sequence: u8, count: u8, data: Vec<u8> }
+
+priv fn joined(move chunks: Vec<Chunk>) -> Option<Vec<u8>> {
+    let count = chunks.get_view(0)?.count
+    if count.to_u64() != chunks.len() || chunks.any({ chunk => chunk.count != count }) { return .None }
+    chunks.sort_by({ a, b => a.sequence.cmp(b.sequence) })
+    let profile: Vec<u8> = []
+    for chunk in chunks { profile.push_bytes(chunk.data) }
+    .Some(profile)
+}
+
+priv fn jpeg_metadata(bytes: [u8]) -> Metadata {
+    let orientation: Option<u16> = .None
+    let chunks: Vec<Chunk> = []
+    let at: u64 = 2
+    while at + 4 <= bytes.len() && bytes[at] == 0xFF {
+        let marker = bytes[at + 1]
+        if marker == 0xFF { at += 1; continue }
+        if marker == 0xDA || marker == 0xD9 { break }
+        let length = std.bytes.load_u16_be(bytes, at + 2).to_u64()
+        let end = at + 2 + length
+        if length < 2 || end > bytes.len() { break }
+        let payload = bytes[at + 4..end]
+        if marker == 0xE1 && orientation.is_none() && payload.starts_with(EXIF) {
+            orientation = exif_orientation(payload[EXIF.len()..payload.len()])
+        }
+        if marker == 0xE2 && payload.starts_with(PROFILE) && payload.len() > PROFILE.len() + 2 {
+            chunks.push(Chunk {
+                sequence: payload[PROFILE.len()]
+                count: payload[PROFILE.len() + 1]
+                data: payload[PROFILE.len() + 2..payload.len()].to_vec()
+            })
+        }
+        at = end
+    }
+    Metadata { orientation: orientation ?? 1, profile: joined(move chunks) }
+}
+
+priv fn inflated_profile(chunk: [u8]) -> Option<Vec<u8>> {
+    let name = chunk.find_index({ byte => byte == 0 })?
+    if name + 2 > chunk.len() || chunk[name + 1] != 0 { return .None }
+    let options = std.compress.deflate.Options { max_out: MAX_PROFILE_BYTES }
+    (try std.compress.deflate.inflate_zlib(chunk[name + 2..chunk.len()], options)).ok()
+}
+
+priv fn png_metadata(bytes: [u8]) -> Metadata {
+    let found = Metadata { orientation: 1, profile: .None }
+    let at = PNG_SIGNATURE_BYTES
+    while at + 12 <= bytes.len() {
+        let length = std.bytes.load_u32_be(bytes, at).to_u64()
+        let kind = bytes[at + 4..at + 8]
+        let end = at + 8 + length
+        if end + 4 > bytes.len() || kind == b"IDAT" { break }
+        let data = bytes[at + 8..end]
+        if kind == b"iCCP" && found.profile.is_none() { found.profile = inflated_profile(data) }
+        if kind == b"eXIf" { found.orientation = exif_orientation(data) ?? 1 }
+        at = end + 4
+    }
+    found
+}

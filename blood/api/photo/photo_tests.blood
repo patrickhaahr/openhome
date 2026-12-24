@@ -1,0 +1,148 @@
+namespace photo
+
+const DISPLAY_P3: str = "0000025600000000043000006d6e74725247422058595a2007ea000c001800130024003561637370000000000000000000000000000000000000000000000000000000000000f6c3000100000000d3230000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b7258595a00000108000000146758595a0000011c000000146258595a000001300000001463686164000001440000002c72545243000001700000002067545243000001900000002062545243000001b00000002077747074000001d00000001463696370000001e40000000c64657363000001f00000003063707274000002200000003658595a2000000000000083d400003db9ffffffbb58595a200000000000004ac90000b13d00000ab958595a20000000000000283a0000110a0000c8cb73663332000000000000e52500004433ffffd6aeffff3ff30001b6a800000965000009f5ffffee7700010794706172610000000000030000000266660000f2a700000d59000013d000000a5b706172610000000000030000000266660000f2a700000d59000013d000000a5b706172610000000000030000000266660000f2a700000d59000013d000000a5b58595a20000000000000f33d000100000001169863696370000000000b0d01006d6c756300000000000000010000000c656e5553000000140000001c0044006900730070006c006100790020005000336d6c756300000000000000010000000c656e55530000001a0000001c005000750062006c0069006300200044006f006d00610069006e"
+const GRAY_GAMMA_1_8: str = "0000013800000000044000006d6e74724752415958595a2007ea000c001800130024003561637370000000000000000000000000000000000000000000000000000000000000f6c3000100000000d3230000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000463686164000000b40000002c6b545243000000e00000000e77747074000000ee0000001463707274000001020000003673663332000000000000e52500004433ffffd6aeffff3ff30001b6a800000965000009f5ffffee770001079463757276000000000000000101cd58595a20000000000000f33d00010000000116986d6c756300000000000000010000000c656e55530000001a0000001c005000750062006c0069006300200044006f006d00610069006e"
+
+fn picture(w: u32, h: u32, pixels: [[u8; 3]]) -> image.Image {
+    let bytes: Vec<u8> = []
+    for pixel in pixels {
+        bytes.push_bytes(pixel)
+        bytes.push(255)
+    }
+    image.Image { w, h, pixels: move bytes }
+}
+
+fn colours(source: image.Image) -> Vec<[u8; 3]> {
+    let found: Vec<[u8; 3]> = []
+    for index in 0..source.pixels.len() / 4 {
+        let at = index * 4
+        found.push([source.pixels[at], source.pixels[at + 1], source.pixels[at + 2]])
+    }
+    found
+}
+
+fn red_channel(source: image.Image) -> Vec<u8> {
+    let found: Vec<u8> = []
+    for colour in colours(source) { found.push(colour[0]) }
+    found
+}
+
+fn segment(marker: u8, payload: [u8]) -> Vec<u8> {
+    let bytes: Vec<u8> = [0xFF, marker]
+    let length = (payload.len() + 2).to_u16()
+    bytes.push((length >> 8).to_u8())
+    bytes.push((length & 0xFF).to_u8())
+    bytes.push_bytes(payload)
+    bytes
+}
+
+fn tiff(orientation: u8, little: bool) -> Vec<u8> {
+    if little {
+        [0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0]
+    } else {
+        [0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0]
+    }
+}
+
+fn jpeg_with(segments: [Vec<u8>]) -> Vec<u8> {
+    let bytes: Vec<u8> = [0xFF, 0xD8]
+    for segment in segments { bytes.push_bytes(segment) }
+    bytes.push_bytes([0xFF, 0xDA, 0, 2])
+    bytes
+}
+
+fn exif(orientation: u8, little: bool) -> Vec<u8> {
+    let payload = b"Exif\0\0".to_vec()
+    payload.push_bytes(tiff(orientation, little))
+    segment(0xE1, payload)
+}
+
+fn profile_part(sequence: u8, count: u8, data: [u8]) -> Vec<u8> {
+    let payload = b"ICC_PROFILE\0".to_vec()
+    payload.push(sequence)
+    payload.push(count)
+    payload.push_bytes(data)
+    segment(0xE2, payload)
+}
+
+test "every EXIF orientation is turned upright" {
+    let cases: [(u16, (u32, u32), [u8; 6])] = [
+        (1, (3, 2), [1, 2, 3, 4, 5, 6])
+        (2, (3, 2), [3, 2, 1, 6, 5, 4])
+        (3, (3, 2), [6, 5, 4, 3, 2, 1])
+        (4, (3, 2), [4, 5, 6, 1, 2, 3])
+        (5, (2, 3), [1, 4, 2, 5, 3, 6])
+        (6, (2, 3), [4, 1, 5, 2, 6, 3])
+        (7, (2, 3), [6, 3, 5, 2, 4, 1])
+        (8, (2, 3), [3, 6, 2, 5, 1, 4])
+        (9, (3, 2), [1, 2, 3, 4, 5, 6])
+    ]
+    for (orientation, size, expected) in cases {
+        let turned = upright(picture(3, 2, [[1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0], [5, 0, 0], [6, 0, 0]]), orientation)
+        assert (turned.w, turned.h) == size
+        assert red_channel(turned) == expected
+    }
+}
+
+test "JPEG orientation is read in both byte orders" {
+    for little in [true, false] {
+        assert jpeg_metadata(jpeg_with([exif(6, little)])).orientation == 6
+    }
+    assert jpeg_metadata(jpeg_with([segment(0xE0, b"JFIF")])).orientation == 1
+}
+
+test "a JPEG profile split over segments is joined in order" {
+    let split = jpeg_with([profile_part(2, 2, b"world"), profile_part(1, 2, b"hello ")])
+    assert jpeg_metadata(split).profile.get()?.view_of() == b"hello world"
+    assert jpeg_metadata(jpeg_with([profile_part(1, 2, b"hello ")])).profile.is_none()
+}
+
+test "a truncated segment ends the scan" {
+    let cut = jpeg_with([exif(6, true)])
+    for length in 0..cut.len() {
+        let _ = jpeg_metadata(cut[0..length])
+    }
+    let whole = tiff(6, true)
+    for length in 0..whole.len() {
+        let _ = exif_orientation(whole[0..length])
+    }
+}
+
+test "wide gamut colours become the sRGB values the source computes" {
+    let profile = Profile.parse(std.enc.hex_decode_vec(DISPLAY_P3)?).get()?
+    let patch = picture(7, 1, [[128, 200, 64], [255, 255, 255], [0, 0, 0], [200, 30, 40], [10, 20, 250], [90, 91, 92], [255, 0, 0]])
+    profile.convert(mut patch)
+    let expected: [[u8; 3]; 7] = [[103, 202, 19], [255, 255, 255], [0, 0, 0], [218, 0, 27], [6, 21, 255], [90, 91, 92], [255, 0, 0]]
+    let actual = colours(patch)
+    for index in 0..expected.len() {
+        for channel in 0u64..3 { assert std.i32.abs(actual[index][channel].to_i32() - expected[index][channel].to_i32()) <= 1 }
+    }
+}
+
+test "a gray profile keeps the picture gray" {
+    let profile = Profile.parse(std.enc.hex_decode_vec(GRAY_GAMMA_1_8)?).get()?
+    let patch = picture(4, 1, [[0, 0, 0], [64, 64, 64], [128, 128, 128], [255, 255, 255]])
+    profile.convert(mut patch)
+    assert colours(patch) == [[0, 0, 0], [81, 81, 81], [146, 146, 146], [255, 255, 255]]
+}
+
+test "a damaged profile is refused instead of trapping" {
+    let whole = std.enc.hex_decode_vec(DISPLAY_P3)?
+    for length in 0..whole.len() {
+        let _ = Profile.parse(whole[0..length])
+    }
+    assert Profile.parse(b"not a profile").is_none()
+}
+
+test "the long side shrinks to the limit and never grows" {
+    let cases: [((u32, u32), u32, (u32, u32))] = [
+        ((3200, 800), 1600, (1600, 400))
+        ((1600, 400), 400, (400, 100))
+        ((1000, 800), 1600, (1000, 800))
+        ((300, 200), 400, (300, 200))
+        ((12_000, 1), 400, (400, 1))
+    ]
+    for ((width, height), long_side, (w, h)) in cases {
+        assert fitted(Size { width, height }, long_side) == Size { width: w, height: h }
+    }
+}

@@ -3,7 +3,10 @@ Package {
     version: "0.6.11"
     entry: "openhome.main"
     deps: [
+        Dep { name: "avif", source: .Workspace, allow_ffi: true }
+        Dep { name: "color", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }

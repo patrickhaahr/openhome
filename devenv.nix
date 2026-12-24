@@ -61,7 +61,14 @@
   # no-op; remove this if you want lint re-checked on each `cd`.
   tasks."devenv:git-hooks:run".exec = lib.mkForce ":";
 
-  env.BLOOD_CC = lib.getExe pkgs.clang;
+  # Blood port: only its links see libavif, so the Rust builds in this shell keep their flags.
+  env.BLOOD_CC = lib.getExe (
+    pkgs.writeShellScriptBin "blood-cc" ''
+      exec ${lib.getExe pkgs.clang} -Wno-unused-command-line-argument \
+        -isystem ${lib.getDev pkgs.libavif}/include \
+        -L${lib.getLib pkgs.libavif}/lib -Wl,-rpath,${lib.getLib pkgs.libavif}/lib "$@"
+    ''
+  );
 
   enterShell = ''
     repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)

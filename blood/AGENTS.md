@@ -15,6 +15,8 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `RequireKey`, `Gzip`, `Unrouted` |
 | `db` | query wrappers that fail with `web.Failure`, `write` transactions, `Noop` and `Food` databases, migrations |
 | `calendar` | `Day` and `Moment` (JSON, order, Copenhagen day and wall clock), `today()` |
+| `photo` | JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides |
+| `avif` (its own package) | libavif through `avif/native.c`; the only native code in the workspace |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
 
 ## Tests
@@ -57,6 +59,9 @@ test "removed dates are gone" {
 - `"""` needs a line break after the opening quotes; `r#".."#` does not interpolate; `$` is `$$`.
 - `catch` takes a bare binder only when one error type is left, and its arms name the type (`web.Failure.NotFound(_)`).
 - Closures cannot be stored, cannot name a failure type and use the services visible where they are written, so `provide` goes inside `db.write`'s closure.
+- `try` wraps one failure type unless its target is an `Option`; a bare `.None` in an `if`/`else` needs a typed `let`; `@std.Json(flatten)` refuses enums.
+- `sql.Db` is not shareable: every branch of `all` and every `fork` in a test opens its own `sql.sqlite.Open`.
+- A long `needs` list is a `pub bundle Name = { .. }` of services, which `needs { Name }` accepts.
 - A layer operation cannot return a view of layer state; clone it. A `bundle` cannot pass arguments to its members.
 - `all { .. }` with three or more arms can fail to compile (`UseUninit`); nest pairs.
 - A slice (`[T]`) has `any`, `all` and `find_index` but no `map`; take `Vec<T>` when you need `map`.

@@ -1,0 +1,132 @@
+namespace photo
+
+priv const HEADER_BYTES: u64 = 128
+priv const TAG_BYTES: u64 = 12
+
+priv const SRGB_FROM_D50: [f32; 9] = [
+    3.1338561, -1.6168667, -0.4906146,
+    -0.9787684, 1.9161415, 0.0334540,
+    0.0719453, -0.2289914, 1.4052427,
+]
+
+pub enum Profile {
+    Colour { curves: [Vec<f32>; 3], to_srgb: [f32; 9] }
+    Gray { curve: Vec<f32> }
+}
+
+priv fn fixed(bytes: [u8], at: u64) -> f64 {
+    std.bytes.load_i32_be(bytes, at).to_f64() / 65_536.0
+}
+
+priv fn tag(profile: [u8], name: [u8]) -> Option<[u8]> from { profile } {
+    let count = std.bytes.load_u32_be(profile, HEADER_BYTES).to_u64()
+    for index in 0..std.num.min<u64>(count, 256) {
+        let entry = HEADER_BYTES + 4 + index * TAG_BYTES
+        if entry + TAG_BYTES > profile.len() { return .None }
+        if profile[entry..entry + 4] == name {
+            let start = std.bytes.load_u32_be(profile, entry + 4).to_u64()
+            let end = start + std.bytes.load_u32_be(profile, entry + 8).to_u64()
+            return if end <= profile.len() && end >= start + 12 { .Some(profile[start..end]) } else { .None }
+        }
+    }
+    .None
+}
+
+priv fn entry(bytes: [u8], index: u64) -> f64 {
+    std.bytes.load_u16_be(bytes, 12 + index * 2).to_f64() / 65_535.0
+}
+
+priv fn sampled(bytes: [u8], count: u64, signal: f64) -> f64 {
+    let position = signal * (count - 1).to_f64()
+    let low = position.to_u64()
+    let high = std.num.min<u64>(low + 1, count - 1)
+    entry(bytes, low) + (entry(bytes, high) - entry(bytes, low)) * (position - low.to_f64())
+}
+
+priv fn parametric(bytes: [u8], signal: f64) -> Option<f64> {
+    let kind = std.bytes.load_u16_be(bytes, 8)
+    let needed: u64 = match kind { 0 => 1, 1 => 3, 2 => 4, 3 => 5, 4 => 7, _ => return .None }
+    if bytes.len() < 12 + needed * 4 { return .None }
+    let p: [f64; 7] = [0.0; 7]
+    for index in 0..needed { p[index] = fixed(bytes, 12 + index * 4) }
+    let (gamma, a, b, c, d) = (p[0], p[1], p[2], p[3], p[4])
+    let power = std.f64.pow(std.f64.max(if kind == 0 { signal } else { a * signal + b }, 0.0), gamma)
+    .Some(match kind {
+        0 => power
+        1 => if a * signal + b >= 0.0 { power } else { 0.0 }
+        2 => if a * signal + b >= 0.0 { power + c } else { c }
+        3 => if signal >= d { power } else { c * signal }
+        _ => if signal >= d { power + p[5] } else { c * signal + p[6] }
+    })
+}
+
+priv fn curve(bytes: [u8]) -> Option<Vec<f32>> {
+    let table: Vec<f32> = Vec.with_capacity(256)
+    let count = std.bytes.load_u32_be(bytes, 8).to_u64()
+    for step in 0u64..256 {
+        let signal = step.to_f64() / 255.0
+        let linear = if bytes[0..4] == b"para" {
+            parametric(bytes, signal) ?? return .None
+        } else if bytes[0..4] != b"curv" {
+            return .None
+        } else if count == 0 {
+            signal
+        } else if bytes.len() < 12 + count * 2 {
+            return .None
+        } else if count == 1 {
+            std.f64.pow(signal, std.bytes.load_u16_be(bytes, 12).to_f64() / 256.0)
+        } else {
+            sampled(bytes, count, signal)
+        }
+        table.push(linear.to_f32())
+    }
+    .Some(table)
+}
+
+pub fn Profile.parse(bytes: [u8]) -> Option<Profile> {
+    if bytes.len() < HEADER_BYTES + 4 || bytes[36..40] != b"acsp" { return .None }
+    if bytes[16..20] == b"GRAY" { return .Some(.Gray { curve: curve(tag(bytes, b"kTRC")?)? }) }
+    if bytes[16..20] != b"RGB " { return .None }
+    let colorants = [tag(bytes, b"rXYZ")?, tag(bytes, b"gXYZ")?, tag(bytes, b"bXYZ")?]
+    if colorants.any({ colorant => colorant.len() < 20 }) { return .None }
+    let to_srgb: [f32; 9] = [0.0; 9]
+    for row in 0u64..3 {
+        for column in 0u64..3 {
+            let sum: f64 = 0.0
+            for axis in 0u64..3 { sum += SRGB_FROM_D50[row * 3 + axis].to_f64() * fixed(colorants[column], 8 + axis * 4) }
+            to_srgb[row * 3 + column] = sum.to_f32()
+        }
+    }
+    .Some(.Colour {
+        curves: [curve(tag(bytes, b"rTRC")?)?, curve(tag(bytes, b"gTRC")?)?, curve(tag(bytes, b"bTRC")?)?]
+        to_srgb
+    })
+}
+
+pub fn Profile.convert(profile: Profile, mut picture: image.Image) {
+    let pixels = picture.pixels.slice_mut(0, picture.pixels.len())
+    let count = pixels.len() / 4
+    match profile {
+        .Gray { curve } => {
+            for index in 0..count {
+                let at = index * 4
+                let luma = (pixels[at].to_u32() * 2126 + pixels[at + 1].to_u32() * 7152 + pixels[at + 2].to_u32() * 722) / 10_000
+                let shade = color.to_srgb_u8(curve[luma.to_u64()])
+                pixels[at] = shade
+                pixels[at + 1] = shade
+                pixels[at + 2] = shade
+            }
+        }
+        .Colour { curves, to_srgb: m } => {
+            for index in 0..count {
+                let at = index * 4
+                let r = curves[0][pixels[at].to_u64()]
+                let g = curves[1][pixels[at + 1].to_u64()]
+                let b = curves[2][pixels[at + 2].to_u64()]
+                pixels[at] = color.to_srgb_u8(m[0] * r + m[1] * g + m[2] * b)
+                pixels[at + 1] = color.to_srgb_u8(m[3] * r + m[4] * g + m[5] * b)
+                pixels[at + 2] = color.to_srgb_u8(m[6] * r + m[7] * g + m[8] * b)
+            }
+        }
+    }
+}
