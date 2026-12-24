@@ -25,6 +25,11 @@
     # Firmware / PlatformIO (`pio`)
     platformio
 
+    # Blood port: links with clang, and wasm-ld builds the Dashboard target.
+    (callPackage ./blood/toolchain.nix { })
+    clang
+    lld
+
     # Repo tooling
     just
     git
@@ -55,6 +60,8 @@
   # Hooks are already enforced at commit time, so make the shell-entry run a
   # no-op; remove this if you want lint re-checked on each `cd`.
   tasks."devenv:git-hooks:run".exec = lib.mkForce ":";
+
+  env.BLOOD_CC = lib.getExe pkgs.clang;
 
   enterShell = ''
     repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)

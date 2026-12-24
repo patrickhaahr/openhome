@@ -1,0 +1,46 @@
+namespace adguard
+
+priv const MAX_MINUTES: u64 = 1440
+
+@derive(std.Json)
+priv struct Pause { minutes: u64 }
+
+priv fn configured(resolver: Option<Resolver>) -> view Resolver fails { web.Failure } {
+    match resolver {
+        .Some(value) => value
+        .None => fail .ServiceUnavailable("AdGuard is not configured")
+    }
+}
+
+priv fn pause(resolver: Option<Resolver>, minutes: u64) -> Protection needs { http.Client } fails { web.Failure } {
+    if minutes < 1 || minutes > MAX_MINUTES { fail .Validation("minutes must be between 1 and $MAX_MINUTES") }
+    configured(resolver)?.set_protection(false, .Some(minutes * 60000))?
+}
+
+priv fn respond(resolver: Option<Resolver>, req: http.Request) -> Option<http.Response> needs { http.Client } fails { web.Failure } {
+    let status = match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/adguard/status") => configured(resolver)?.status()?
+        (.Post, "/api/adguard/enable") => configured(resolver)?.set_protection(true, .None)?
+        (.Post, "/api/adguard/disable") => configured(resolver)?.set_protection(false, .None)?
+        (.Post, "/api/adguard/pause") => pause(resolver, web.body<Pause>(req)?.minutes)?
+        _ => return .None
+    }
+    .Some(http.Response.json(200, status))
+}
+
+pub layer Resolver.Routes(resolver: Option<Resolver>): http.App needs { http.App, http.Client, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/adguard/status")
+            (.Post, "/api/adguard/enable")
+            (.Post, "/api/adguard/disable")
+            (.Post, "/api/adguard/pause")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(resolver, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

@@ -1,0 +1,66 @@
+namespace household
+
+@derive(std.Json, sql.Row)
+pub struct User { pub id: str, pub name: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Naming { name: str }
+
+pub fn users() -> Vec<User> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT id, name FROM household_users ORDER BY name, id")?
+}
+
+pub fn require_user(id: str) needs { sql.Db } fails { web.Failure } {
+    if db.scalar_opt<str>(sql"SELECT id FROM household_users WHERE id = $id")? is .None {
+        fail .NotFound("Household User not found; discover household users first")
+    }
+}
+
+priv fn add_user(request: Naming) -> User needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let name = web.text(request.name, "name", 200)?
+    db.returning<User>(sql"INSERT INTO household_users (id, name) VALUES (${web.new_id()?}, $name) RETURNING id, name")? ?? fail .Internal("an inserted Household User was not returned")
+}
+
+priv fn rename_user(id: str, request: Naming) -> User needs { sql.Db } fails { web.Failure } {
+    let name = web.text(request.name, "name", 200)?
+    db.returning<User>(sql"UPDATE household_users SET name = $name WHERE id = $id RETURNING id, name")? ?? fail .NotFound("Household User not found")
+}
+
+priv fn remove_user(id: str) needs { sql.Db } fails { web.Failure } {
+    if db.run(sql"DELETE FROM household_users WHERE id = $id")? == 0 { fail .NotFound("Wishlist destination not found; refresh before trying again") }
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/household-users") => .Some(http.Response.json(200, users()?))
+        (.Post, "/api/household-users") => .Some(http.Response.json(201, add_user(web.body(req)?)?))
+        (.Patch, "/api/household-users/{owner_id}") => .Some(http.Response.json(200, rename_user(web.param(req, 0)?, web.body(req)?)?))
+        (.Delete, "/api/household-users/{owner_id}") => {
+            remove_user(web.param(req, 0)?)?
+            .Some(http.Response.no_content())
+        }
+        _ => .None
+    }
+}
+
+pub service Household {}
+
+pub layer Household.Routes: http.App needs { http.App, sql.Db, std.sys.Random, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/household-users")
+            (.Post, "/api/household-users")
+            (.Patch, "/api/household-users/{owner_id}")
+            (.Delete, "/api/household-users/{owner_id}")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch {
+            failure => .Some(failure.or_taken("This name already exists for the household or list owner").response())
+        }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

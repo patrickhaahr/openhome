@@ -1,0 +1,45 @@
+namespace adguard
+
+pub struct Resolver { priv base_url: str, priv authorization: str }
+
+@derive(std.Json)
+pub struct Protection {
+    pub protection_enabled: bool
+    pub protection_disabled_duration: i64
+    pub protection_disabled_until: Option<str>
+    pub version: str
+    pub running: bool
+}
+
+@derive(std.Json)
+priv struct Command {
+    enabled: bool
+    @std.Json(omit_empty: true) duration: Option<u64>
+}
+
+pub fn Resolver.new(host: str, username: str, password: str) -> Resolver {
+    Resolver {
+        base_url: std.text.trim_matches(host, "/")
+        authorization: "Basic ${std.enc.base64_str("$username:$password", .Standard)}"
+    }
+}
+
+priv fn Resolver.send(resolver: Resolver, move request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { web.Failure } {
+    let authorized = (move request).with_header("Authorization", resolver.authorization) ?? fail .Internal("AdGuard credentials cannot form a header")
+    let response = http.Client.execute(authorized) catch { error => fail .Internal("$error") }
+    match response.status {
+        status if status >= 200 && status <= 299 => response
+        401 | 403 => fail .ServiceUnavailable("AdGuard rejected the configured credentials")
+        status => fail .Internal("AdGuard returned status $status")
+    }
+}
+
+pub fn Resolver.status(resolver: Resolver) -> Protection needs { http.Client } fails { web.Failure } {
+    let response = resolver.send(http.ClientRequest.get("${resolver.base_url}/control/status"))?
+    response.json<Protection>() catch { error => fail .Internal("$error") }
+}
+
+pub fn Resolver.set_protection(resolver: Resolver, enabled: bool, duration: Option<u64>) -> Protection needs { http.Client } fails { web.Failure } {
+    let _ = resolver.send(http.ClientRequest.post("${resolver.base_url}/control/protection").with_json(Command { enabled, duration }))?
+    resolver.status()?
+}

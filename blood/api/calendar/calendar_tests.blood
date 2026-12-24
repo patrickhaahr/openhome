@@ -1,0 +1,33 @@
+namespace calendar
+
+test "only canonical days parse" {
+    for text in ["2026-9-15", "2026-09-5", "2026-02-30", "15-09-2026", "", " 2026-09-15"] {
+        assert Day.parse(text) == .None
+    }
+    assert Day.parse("2026-09-15").get()?.text() == "2026-09-15"
+}
+
+test "day bounds follow daylight saving" {
+    let autumn = Day.parse("2026-10-25").get()?
+    assert autumn.start().local_text() == "2026-10-25T00:00:00+02:00"
+    assert autumn.plus(1).start().local_text() == "2026-10-26T00:00:00+01:00"
+    assert autumn.start().until(autumn.plus(1).start()) == 25 * 3600
+
+    let spring = Day.parse("2026-03-29").get()?
+    assert spring.start().local_text() == "2026-03-29T00:00:00+01:00"
+    assert spring.start().until(spring.plus(1).start()) == 23 * 3600
+}
+
+test "instants land on their local day" {
+    let instant = Moment.from_unix(1_789_425_000).get()?
+    assert instant.day() == Day.parse("2026-09-15").get()?
+    assert instant.local_text() == "2026-09-15T00:30:00+02:00"
+}
+
+test "moments keep the fraction the source printed" {
+    for text in ["2026-12-24T12:00:00Z", "2026-12-24T12:00:00.500Z", "2026-12-24T12:00:00.000250Z", "2026-12-24T12:00:00.000000001Z"] {
+        assert Moment.parse(text).get()?.text() == text
+    }
+    assert Moment.parse("2026-12-24T13:00:00.5+01:00").get()?.text() == "2026-12-24T12:00:00.500Z"
+    assert "${Moment.from_unix_ms(-1).get()?}" == "1969-12-31T23:59:59.999Z"
+}

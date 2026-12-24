@@ -1,0 +1,58 @@
+namespace app
+
+priv fn push_sorted(mut out: str, value: std.json.Value) {
+    match value {
+        .List { .. } => {
+            out.push("[")
+            for index in 0..value.len() {
+                if index > 0 { out.push(",") }
+                push_sorted(mut out, value.at_view(index) ?? return)
+            }
+            out.push("]")
+        }
+        .Object { keys, .. } => {
+            let names: Vec<str> = Vec.from_fn(keys.len(), { index => keys[index].clone() })
+            names.sort()
+            out.push("{")
+            for index in 0..names.len() {
+                if index > 0 { out.push(",") }
+                out.push(std.json.encode(names[index]))
+                out.push(":")
+                push_sorted(mut out, value.get_view(names[index]) ?? return)
+            }
+            out.push("}")
+        }
+        _ => out.push(value.encode())
+    }
+}
+
+pub fn json_of(value: std.json.Value) -> str {
+    let out = ""
+    push_sorted(mut out, value)
+    out
+}
+
+pub fn json(text: str) -> str {
+    let value = std.json.Value.parse(text) catch { _ => return "not JSON: $text" }
+    json_of(value)
+}
+
+priv fn holds(value: std.json.Value, part: std.json.Value) -> bool {
+    match part {
+        .Object { keys, .. } => {
+            for index in 0..keys.len() {
+                let .Some(have) = value.get_view(keys[index]) else { return false }
+                let .Some(want) = part.get_view(keys[index]) else { return false }
+                if !holds(have, want) { return false }
+            }
+            true
+        }
+        _ => json_of(value) == json_of(part)
+    }
+}
+
+pub fn contains_json(text: str, part: str) -> bool {
+    let value = std.json.Value.parse(text) ?? return false
+    let want = std.json.Value.parse(part) ?? return false
+    holds(value, want)
+}

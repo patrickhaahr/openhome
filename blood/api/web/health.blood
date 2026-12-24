@@ -1,0 +1,20 @@
+namespace web
+
+@derive(std.Json)
+priv struct HealthStatus { status: str }
+
+pub service Health {}
+
+pub layer Health.Routes: http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        add_routes(mut b, [(.Get, "/api/health")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match req.route_pattern() {
+            .Some("/api/health") => http.Response.json(200, HealthStatus { status: "ok" })
+            _ => http.App.handle(mut req)
+        }
+    }
+}

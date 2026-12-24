@@ -1,0 +1,20 @@
+namespace web
+
+priv service Pages {}
+
+priv layer Pages.Sized: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b, [(.Get, "/large"), (.Get, "/small")])? }
+    fn handle(mut req: http.Request) -> http.Response {
+        http.Response.text(200, std.text.repeat("x", if req.route_id() == 0 { 1025 } else { 1024 }))
+    }
+}
+
+test "only answers above a kilobyte are compressed, and only when asked" {
+    provide { Pages.Sized, Gzip.Large } {
+        let large = app.send(http.TestReq.get("/large").header("Accept-Encoding", "br, gzip"))
+        assert large.raw.header("content-encoding") is .Some("gzip")
+        assert large.raw.body.len() < 100
+        assert app.send(http.TestReq.get("/large")).raw.header("content-encoding") is .None
+        assert app.send(http.TestReq.get("/small").header("Accept-Encoding", "gzip")).raw.header("content-encoding") is .None
+    }
+}

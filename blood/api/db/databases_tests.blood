@@ -1,0 +1,22 @@
+namespace db
+
+priv fn feeds() -> i64 needs { sql.Db } fails { web.Failure } { scalar<i64>(sql"SELECT count(*) FROM sqlite_master WHERE name = 'feeds'")? }
+
+test "each database keeps its own tables and transactions" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true) } {
+            assert feeds()? == 1
+            provide { OnNoop } { assert feeds()? == 0 }
+            write({ main => provide { sql.InTx(main) } {
+                let _ = run(sql"INSERT INTO feeds(url) VALUES('kept')")?
+                let undone = provide { OnNoop } { try write({ noop => provide { sql.InTx(noop) } {
+                    let _ = run(sql"INSERT INTO receiver_state(id, receiver_state_id) VALUES(1, 'x')")?
+                    fail web.Failure.Internal("stop")
+                } }) }
+                assert undone is .Err(_)
+            } })?
+            assert scalar<i64>(sql"SELECT count(*) FROM feeds")? == 1
+            provide { OnNoop } { assert scalar<i64>(sql"SELECT count(*) FROM receiver_state")? == 0 }
+        }
+    }
+}

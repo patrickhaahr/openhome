@@ -1,0 +1,76 @@
+namespace db
+
+pub struct Migration {
+    pub version: i64
+    pub description: str
+    pub up: str
+    pub down: str
+}
+
+@derive(Eq, Show)
+pub enum MigrationFailure {
+    Interrupted { version: i64 }
+    Changed { version: i64 }
+    Unknown { version: i64 }
+    Rejected { version: i64, error: sql.Error }
+    Database(sql.Error)
+}
+
+@derive(sql.Row)
+priv struct Applied {
+    version: i64
+    success: bool
+    checksum: str
+}
+
+priv fn checksum(script: str) -> str { std.enc.hex_str(std.crypto.sha384(script)) }
+
+priv fn applied() -> Vec<Applied> needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+            version BIGINT PRIMARY KEY,
+            description TEXT NOT NULL,
+            installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            success BOOLEAN NOT NULL,
+            checksum BLOB NOT NULL,
+            execution_time BIGINT NOT NULL
+        )
+        """)?
+    sql"SELECT version, success, lower(hex(checksum)) AS checksum FROM _sqlx_migrations ORDER BY version".query_as<Applied>()?
+}
+
+priv fn transaction(script: str) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("BEGIN IMMEDIATE; ${script}; COMMIT") catch {
+        error => {
+            sql.exec_script("ROLLBACK") ?? ()
+            fail error
+        }
+    }
+}
+
+pub fn migrate(migrations: [Migration]) needs { sql.Db } fails { MigrationFailure } {
+    let known = applied() catch { error => fail .Database(error) }
+    for entry in known {
+        if !entry.success { fail .Interrupted { version: entry.version } }
+        let .Some(at) = migrations.find_index({ migration => migration.version == entry.version }) else { fail .Unknown { version: entry.version } }
+        if checksum(migrations[at].up) != entry.checksum { fail .Changed { version: entry.version } }
+    }
+    for migration in migrations {
+        if known.any({ entry => entry.version == migration.version }) { continue }
+        transaction("""
+            ${migration.up};
+            INSERT INTO _sqlx_migrations(version, description, success, checksum, execution_time)
+            VALUES (${migration.version}, '${migration.description}', TRUE, X'${checksum(migration.up)}', -1)
+            """) catch { error => fail .Rejected { version: migration.version, error } }
+    }
+}
+
+pub fn undo(migrations: [Migration], target: i64) needs { sql.Db } fails { MigrationFailure } {
+    for index in 0..migrations.len() {
+        let migration = migrations[migrations.len() - 1 - index]
+        if migration.version <= target { return }
+        transaction("${migration.down}; DELETE FROM _sqlx_migrations WHERE version = ${migration.version}") catch {
+            error => fail .Rejected { version: migration.version, error }
+        }
+    }
+}

@@ -1,0 +1,76 @@
+namespace dates
+
+priv fn day(text: str) -> calendar.Day { calendar.Day.parse(text) ?? calendar.Day.of(std.time.civil_from_days(0)) }
+
+priv fn span(from: str, to: str) -> (i64, i64, i64, i64) {
+    let value = elapsed(day(from), day(to)) ?? return (-1, -1, -1, -1)
+    (value.years, value.months, value.days, value.total_days)
+}
+
+priv fn ahead(date: str, on: str) -> (str, i64, i64) {
+    let value = next(day(date), day(on))
+    (value.date.text(), value.days_until, value.years)
+}
+
+test "elapsed counts whole years months then days" {
+    assert span("2024-02-14", "2024-02-14") == (0, 0, 0, 0)
+    assert span("2024-02-14", "2024-02-15") == (0, 0, 1, 1)
+    assert span("2024-02-14", "2024-03-13") == (0, 0, 28, 28)
+    assert span("2024-02-14", "2024-03-14") == (0, 1, 0, 29)
+    assert span("2024-02-14", "2026-05-26") == (2, 3, 12, 832)
+    assert span("2016-10-18", "2026-10-17") == (9, 11, 29, 3651)
+    assert elapsed(day("2026-10-18"), day("2026-10-17")) is .None
+}
+
+test "month ends clamp instead of overflowing" {
+    assert span("2025-01-31", "2025-02-27") == (0, 0, 27, 27)
+    assert span("2025-01-31", "2025-02-28") == (0, 1, 0, 28)
+    assert span("2025-01-31", "2025-03-01") == (0, 1, 1, 29)
+    assert span("2025-01-31", "2025-03-31") == (0, 2, 0, 59)
+    assert span("2024-01-31", "2024-02-29") == (0, 1, 0, 29)
+    assert span("2025-08-31", "2025-09-30") == (0, 1, 0, 30)
+    assert span("2025-12-31", "2026-01-01") == (0, 0, 1, 1)
+}
+
+test "leap day counts its years on 28 february in common years" {
+    assert span("2024-02-29", "2025-02-27") == (0, 11, 29, 364)
+    assert span("2024-02-29", "2025-02-28") == (1, 0, 0, 365)
+    assert span("2024-02-29", "2025-03-01") == (1, 0, 1, 366)
+    assert span("2024-02-29", "2028-02-28") == (3, 11, 30, 1460)
+    assert span("2024-02-29", "2028-02-29") == (4, 0, 0, 1461)
+    assert span("2023-03-01", "2024-02-29") == (0, 11, 28, 365)
+}
+
+test "next anniversary counts down and is zero on the day" {
+    assert ahead("1990-11-04", "2026-10-17") == ("2026-11-04", 18, 36)
+    assert ahead("1990-10-17", "2026-10-17") == ("2026-10-17", 0, 36)
+    assert ahead("1990-10-16", "2026-10-17") == ("2027-10-16", 364, 37)
+    assert ahead("2019-01-01", "2026-12-31") == ("2027-01-01", 1, 8)
+    assert ahead("2026-12-24", "2026-10-17") == ("2026-12-24", 68, 0)
+}
+
+test "leap day anniversary falls back to 28 february" {
+    assert ahead("2000-02-29", "2026-02-01") == ("2026-02-28", 27, 26)
+    assert ahead("2000-02-29", "2026-02-28") == ("2026-02-28", 0, 26)
+    assert ahead("2000-02-29", "2026-03-01") == ("2027-02-28", 364, 27)
+    assert ahead("2000-02-29", "2027-03-01") == ("2028-02-29", 365, 28)
+    assert ahead("2000-02-29", "2028-02-29") == ("2028-02-29", 0, 28)
+}
+
+test "days follow copenhagen midnight across daylight saving" {
+    for (instant, expected) in [
+        ("2026-03-28T22:59:00Z", "2026-03-28")
+        ("2026-03-28T23:00:00Z", "2026-03-29")
+        ("2026-03-29T21:59:00Z", "2026-03-29")
+        ("2026-03-29T22:00:00Z", "2026-03-30")
+        ("2026-10-24T21:59:00Z", "2026-10-24")
+        ("2026-10-24T22:00:00Z", "2026-10-25")
+        ("2026-10-25T22:59:00Z", "2026-10-25")
+        ("2026-10-25T23:00:00Z", "2026-10-26")
+    ] {
+        assert calendar.Moment.parse(instant).get()?.day().text() == expected
+    }
+    assert span("2026-03-28", "2026-03-30") == (0, 0, 2, 2)
+    assert span("2026-10-24", "2026-10-26") == (0, 0, 2, 2)
+    assert ahead("2020-03-30", "2026-03-28") == ("2026-03-30", 2, 6)
+}

@@ -1,0 +1,90 @@
+namespace adguard
+
+priv const BASIC: str = "Basic dGVzdDp0ZXN0"
+
+priv fn resolver(url: str) -> Option<Resolver> { .Some(Resolver.new(url, "test", "test")) }
+
+priv fn status_json(enabled: bool, duration: i64, until: str) -> str {
+    """
+    {"version":"v1.5.0","running":true,"protection_enabled":$enabled,"protection_disabled_duration":$duration,"protection_disabled_until":$until}
+    """
+}
+
+test "requires auth and reports unconfigured protection for every operation" {
+    provide { app.Machine, Resolver.Routes(.None), web.RequireKey(app.KEY) } {
+        for (action, method, payload) in [
+            ("status", http.Method.Get, "")
+            ("enable", http.Method.Post, "")
+            ("disable", http.Method.Post, "")
+            ("pause", http.Method.Post, r#"{"minutes":5}"#)
+        ] {
+            let path = "/api/adguard/$action"
+            assert app.send(http.TestReq.new(method, path).body_json(payload)).status == 401
+            let reply = app.request(method, path, payload)
+            assert reply.status == 503
+            assert reply.text("error") == "AdGuard is not configured"
+        }
+    }
+}
+
+test "rejects unknown routes wrong methods and invalid durations" {
+    provide { app.Machine, Resolver.Routes(.None), web.RequireKey(app.KEY) } {
+        assert app.get("/api/adguard/undefined").status == 404
+        assert app.post("/api/adguard/status", "").status == 405
+        assert app.get("/api/adguard/enable").status == 405
+        assert app.post("/api/adguard/pause", r#""invalid""#).status == 422
+        assert app.post("/api/adguard/pause", "{}").status == 422
+        assert app.post("/api/adguard/pause", r#"{"minutes":0}"#).status == 400
+        assert app.post("/api/adguard/pause", r#"{"minutes":1441}"#).status == 400
+    }
+}
+
+test "sends the requested change then reads back only public status fields" {
+    for (action, payload, command, enabled, duration, until) in [
+        ("status", "", "", true, 0i64, "null")
+        ("enable", "", r#"{"enabled":true}"#, true, 0i64, "null")
+        ("disable", "", r#"{"enabled":false}"#, false, 0i64, "null")
+        ("pause", r#"{"minutes":5}"#, r#"{"enabled":false,"duration":300000}"#, false, 300000i64, r#""2026-01-15T10:30:00Z""#)
+    ] {
+        provide { app.Machine, Resolver.Routes(resolver("${app.UPSTREAM}/")), web.RequireKey(app.KEY) } {
+            let expected = status_json(enabled, duration, until)
+            if command != "" {
+                app.Upstream.mount(app.Mock {
+                    method: .Some(.Post), path: .Some("/control/protection"), headers: [("Authorization", BASIC)]
+                    json: .Some(command.clone()), status: 204, times: .Some(1)
+                })
+            }
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Get), path: .Some("/control/status"), headers: [("Authorization", BASIC)]
+                body: std.text.replace(expected, "{", r#"{"dns_addresses":["192.0.2.1"],"#), times: .Some(1)
+            })
+            let path = "/api/adguard/$action"
+            let reply = if command == "" { app.get(path) } else { app.post(path, payload) }
+            assert reply.status == 200
+            assert reply.json("") == app.json(expected)
+            let received = app.Upstream.received()
+            assert app.sent_path(received[received.len() - 1]) == "/control/status"
+        }
+    }
+}
+
+test "upstream failures do not leak private resolver details" {
+    provide { app.Machine, Resolver.Routes(resolver(app.UPSTREAM)), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/control/protection"), status: 500, body: "private resolver error", times: .Some(1) })
+        app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/control/status"), body: "private resolver error", times: .Some(1) })
+        for reply in [app.post("/api/adguard/enable", ""), app.get("/api/adguard/status")] {
+            assert reply.status == 500
+            assert reply.json("") == app.json(r#"{"error":"An internal error occurred","status":500}"#)
+        }
+    }
+}
+
+test "rejected provider credentials are reported as unavailable" {
+    provide { app.Machine, Resolver.Routes(resolver(app.UPSTREAM)), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { status: 401 })
+        for reply in [app.get("/api/adguard/status"), app.post("/api/adguard/enable", "")] {
+            assert reply.status == 503
+            assert reply.text("error") == "AdGuard rejected the configured credentials"
+        }
+    }
+}

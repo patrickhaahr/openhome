@@ -1,0 +1,49 @@
+namespace dates
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Elapsed { pub years: i64, pub months: i64, pub days: i64, pub total_days: i64 }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Next { pub date: calendar.Day, pub days_until: i64, pub years: i64 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Milestone {
+    Anniversary { years: i64 }
+    DayCount { days: i64 }
+    Yearly { years: i64 }
+}
+
+pub fn milestone(kind: Kind, elapsed: Option<Elapsed>, next: Next) -> Option<Milestone> {
+    match kind {
+        .Yearly => if next.days_until == 0 { .Some(.Yearly { years: next.years }) } else { .None }
+        .Since if next.days_until == 0 && next.years > 0 => .Some(.Anniversary { years: next.years })
+        .Since => {
+            let days = (elapsed ?? return .None).total_days
+            if days == 100 || days == 500 || (days >= 1000 && days % 1000 == 0) { .Some(.DayCount { days }) } else { .None }
+        }
+    }
+}
+
+pub fn elapsed(date: calendar.Day, on: calendar.Day) -> Option<Elapsed> {
+    if on < date { return .None }
+    let span = (on.year() - date.year()).to_i64() * 12 + on.month().to_i64() - date.month().to_i64()
+    let months = if date.plus_months(span) > on { span - 1 } else { span }
+    .Some(Elapsed {
+        years: months / 12
+        months: months % 12
+        days: date.plus_months(months).until(on)
+        total_days: date.until(on)
+    })
+}
+
+pub fn next(date: calendar.Day, on: calendar.Day) -> Next {
+    if on <= date { return Next { date, days_until: on.until(date), years: 0 } }
+    let years = (on.year() - date.year()).to_i64()
+    let occurrence = date.plus_months(years * 12)
+    if occurrence < on {
+        years += 1
+        occurrence = date.plus_months(years * 12)
+    }
+    Next { date: occurrence, days_until: on.until(occurrence), years }
+}

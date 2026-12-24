@@ -1,0 +1,105 @@
+namespace web
+
+pub const USER_AGENT: str = "OpenHome/0.6.11 (+https://github.com/patrickhaahr/openhome)"
+
+pub fn body<T: std.Json>(req: http.Request) -> T fails { Failure } {
+    let media = (req.header("content-type") ?? "").lower()
+    if !media.starts_with("application/json") {
+        fail .Rejected { status: 415, message: "Expected request with `Content-Type: application/json`" }
+    }
+    std.json.decode_bytes<T>(req.body_bytes()) catch { bad => fail body_rejection(req.body_bytes(), bad) }
+}
+
+priv fn body_rejection(bytes: [u8], bad: std.json.Bad) -> Failure {
+    let _ = std.json.Value.parse_bytes(bytes) catch {
+        syntax => return .Rejected { status: 400, message: "Failed to parse the request body as JSON: ${syntax.format()}" }
+    }
+    .Rejected { status: 422, message: "Failed to deserialize the JSON body into the target type: ${bad.format()}" }
+}
+
+pub fn query<T: http.Query>(req: http.Request) -> T fails { Failure } {
+    let raw = std.text.from_utf8_slice(req.query()) ?? fail bad_query("not UTF-8")
+    http.parse_query<T>(raw) catch { error => fail bad_query(error.describe()) }
+}
+
+pub fn strict_query<T: http.Query>(req: http.Request) -> T fails { Failure } {
+    let value = query<T>(req)?
+    let raw = std.text.from_utf8_slice(req.query()) ?? ""
+    let known = http.parse_query_pairs(http.format_query<T>(value)) ?? []
+    for pair in http.parse_query_pairs(raw) ?? [] {
+        if !known.any({ entry => entry.0 == pair.0 }) { fail bad_query("unknown field `${pair.0}`") }
+    }
+    value
+}
+
+priv fn bad_query(detail: str) -> Failure {
+    .Rejected { status: 400, message: "Failed to deserialize query string: $detail" }
+}
+
+pub fn param(req: http.Request, index: u64) -> str fails { Failure } {
+    let raw = req.param(index) ?? fail .Rejected { status: 400, message: "Invalid URL" }
+    let decoded = ""
+    std.url.decode_segment(raw, mut decoded) ?? fail .Rejected { status: 400, message: "Invalid URL" }
+    decoded
+}
+
+pub fn created<T: std.Json>(replayed: bool, value: T) -> http.Response {
+    http.Response.json(if replayed { 200 } else { 201 }, value)
+}
+
+priv fn is_whitespace(char: u32) -> bool {
+    match char {
+        9 | 10 | 11 | 12 | 13 | 32 | 133 | 160 | 5760 | 8232 | 8233 | 8239 | 8287 | 12288 => true
+        _ => char >= 8192 && char <= 8202
+    }
+}
+
+pub fn trim(value: str) -> str {
+    let start = value.len()
+    let end = 0u64
+    let at = 0u64
+    for char in std.text.chars(value) {
+        let next = at + std.text.from_scalar(char).len()
+        if !is_whitespace(char) {
+            if start > at { start = at }
+            end = next
+        }
+        at = next
+    }
+    if start >= end { return "" }
+    value[start..end].clone()
+}
+
+pub fn has_control(value: str) -> bool {
+    for char in std.text.chars(value) {
+        if char < 32 || (char >= 127 && char < 160) { return true }
+    }
+    false
+}
+
+pub fn text(value: str, field: str, max: u64) -> str fails { Failure } {
+    let trimmed = trim(value)
+    if trimmed == "" || trimmed.char_count() > max || has_control(trimmed) {
+        fail .Validation("$field must contain 1-$max characters without control characters")
+    }
+    trimmed
+}
+
+pub fn request_id(value: str) -> str fails { Failure } { text(value, "request_id", 128)? }
+
+pub fn day(value: str, field: str) -> calendar.Day fails { Failure } {
+    calendar.Day.parse(value) ?? fail .Validation("$field must be a real calendar date in YYYY-MM-DD (years 0001-9999)")
+}
+
+pub fn supplied<T: std.Clone>(patch: std.FieldPatch<T>, field: str) -> Option<T> fails { Failure } {
+    match patch {
+        .Unchanged => .None
+        .Clear => fail .Validation("$field cannot be null")
+        .Set(value) => .Some(value.clone())
+    }
+}
+
+pub fn new_id() -> str needs { std.sys.Random } fails { Failure } {
+    let id = std.Uuid.v4() catch { _ => fail .Internal("the system has no random bytes") }
+    id.text()
+}

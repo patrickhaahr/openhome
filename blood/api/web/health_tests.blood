@@ -1,0 +1,27 @@
+namespace web
+
+test "test should return ok status with valid api key" {
+    provide { app.Machine, Health.Routes, RequireKey(app.KEY) } {
+        let reply = app.get("/api/health")
+        assert reply.status == 200
+        assert reply.text("status") == "ok"
+    }
+}
+
+test "test should return unauthorized without api key" {
+    provide { app.Machine, Health.Routes, RequireKey(app.KEY) } {
+        let reply = app.send(http.TestReq.get("/api/health"))
+        assert reply.status == 401
+        assert reply.text("error") == "Missing or invalid API key"
+        assert reply.int("status") == 401
+    }
+}
+
+test "test should return unauthorized with invalid api key" {
+    provide { app.Machine, Health.Routes, RequireKey(app.KEY) } {
+        let reply = app.send(http.TestReq.get("/api/health").bearer("wrong-api-key"))
+        assert reply.status == 401
+        assert reply.text("error") == "Missing or invalid API key"
+        assert reply.int("status") == 401
+    }
+}

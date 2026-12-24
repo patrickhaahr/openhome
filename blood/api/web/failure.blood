@@ -1,0 +1,59 @@
+namespace web
+
+@derive(Eq, Show)
+pub enum Failure {
+    Unauthorized(str)
+    TooManyRequests(str)
+    NotFound(str)
+    Conflict(str)
+    Validation(str)
+    Unprocessable(str)
+    ServiceUnavailable(str)
+    Rejected { status: u16, message: str }
+    Answer { status: u16, body: str }
+    Database(sql.Error)
+    Internal(str)
+}
+
+@derive(std.Json)
+priv struct ErrorBody {
+    @std.Json(omit_empty: true) code: Option<str>
+    error: str
+    status: u16
+}
+
+priv fn error_response(status: u16, error: str) -> http.Response {
+    http.Response.json(status, ErrorBody { code: .None, error: error.clone(), status })
+}
+
+pub fn coded(status: u16, code: str, error: str) -> Failure {
+    .Answer { status, body: std.json.encode(ErrorBody { code: .Some(code.clone()), error: error.clone(), status }) }
+}
+
+pub fn Failure.or_taken(failure: Failure, message: str) -> Failure {
+    match failure {
+        .Database(.UniqueViolation) => .Conflict(message.clone())
+        other => other.clone()
+    }
+}
+
+pub fn Failure.response(failure: Failure) -> http.Response needs { std.Log } {
+    match failure {
+        .Unauthorized(message) => error_response(401, message)
+        .TooManyRequests(message) => error_response(429, message)
+        .NotFound(message) => error_response(404, message)
+        .Conflict(message) => error_response(409, message)
+        .Validation(message) => error_response(400, message)
+        .Unprocessable(message) => error_response(422, message)
+        .ServiceUnavailable(message) => error_response(503, message)
+        .Rejected { status, message } => http.Response.text(status, message.clone())
+        .Answer { status, body } => http.Response.text(status, body.clone()).with_content_type("application/json")
+        .Database(error) => internal("$error")
+        .Internal(detail) => internal(detail)
+    }
+}
+
+priv fn internal(detail: str) -> http.Response needs { std.Log } {
+    std.Log.error("Internal server error", [.Str("error", detail)])
+    error_response(500, "An internal error occurred")
+}

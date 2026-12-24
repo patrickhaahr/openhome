@@ -1,0 +1,38 @@
+namespace app
+
+pub const NOW: str = "2026-12-24T12:00:00Z"
+pub const MAIN: str = "/main.db"
+pub const NOOP: str = "/noop.db"
+pub const FOOD: str = "/food.db"
+
+priv fn epoch_ns() -> i64 { (std.time.parse_rfc3339(NOW) ?? std.time.Timestamp { ns: 0 }).ns }
+
+pub layer Dated: std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: epoch_ns() + std.sys.Clock.now().to_i64() } }
+    ..
+}
+
+pub layer Dice: std.sys.Random {
+    let rolls: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.rand.stream_bytes(rolls.with({ count => count.fetch_add(1, .Relaxed) }), n)
+    }
+}
+
+priv fn unpacked(image: str) -> Vec<u8> fails { std.Malformed, std.compress.deflate.Error } {
+    std.compress.deflate.inflate_raw(std.enc.base64_decode_vec(image, .Standard)?, 1 << 20)?
+}
+
+priv fn write_databases() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.compress.deflate.Error } {
+    std.sys.Fs.write(MAIN, unpacked(MAIN_IMAGE)?)?
+    std.sys.Fs.write(NOOP, unpacked(NOOP_IMAGE)?)?
+    std.sys.Fs.write(FOOD, unpacked(FOOD_IMAGE)?)?
+    true
+}
+
+pub layer Disk: std.sys.Fs needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.compress.deflate.Error } {
+    let written: bool = write_databases()?
+    ..
+}
+
+pub bundle Machine = { std.sys.Clock.Test, Dated, Dice, std.sys.MemFs, Disk, Upstream.Mock, Logs.Kept, web.Unrouted }

@@ -1,0 +1,1760 @@
+namespace db
+
+pub const MAIN: [Migration; 49] = [
+    Migration {
+        version: 1
+        description: "create feeds"
+        up: r#"CREATE TABLE feeds (
+    id INTEGER PRIMARY KEY,
+    url TEXT UNIQUE NOT NULL,
+    enabled BOOLEAN DEFAULT TRUE
+);
+
+CREATE TABLE feed_items (
+    id INTEGER PRIMARY KEY,
+    feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    description TEXT,
+    link TEXT NOT NULL,
+    guid TEXT NOT NULL,
+    pub_date DATETIME,
+    UNIQUE(feed_id, guid)
+);
+"#
+        down: r#"DROP TABLE IF EXISTS feed_items;
+DROP TABLE IF EXISTS feeds;
+"#
+    }
+    Migration {
+        version: 2
+        description: "feeds metadata and read at"
+        up: r#"ALTER TABLE feeds ADD COLUMN title TEXT;
+ALTER TABLE feeds ADD COLUMN etag TEXT;
+ALTER TABLE feeds ADD COLUMN last_modified TEXT;
+ALTER TABLE feeds ADD COLUMN last_fetched_at DATETIME;
+ALTER TABLE feeds ADD COLUMN last_error TEXT;
+
+ALTER TABLE feed_items ADD COLUMN read_at DATETIME;
+
+CREATE INDEX feed_items_pub_date_idx ON feed_items(pub_date);
+CREATE INDEX feed_items_read_at_idx ON feed_items(read_at);
+CREATE INDEX feed_items_feed_id_idx ON feed_items(feed_id);
+"#
+        down: r#"DROP INDEX IF EXISTS feed_items_pub_date_idx;
+DROP INDEX IF EXISTS feed_items_read_at_idx;
+DROP INDEX IF EXISTS feed_items_feed_id_idx;
+
+ALTER TABLE feed_items DROP COLUMN read_at;
+
+ALTER TABLE feeds DROP COLUMN title;
+ALTER TABLE feeds DROP COLUMN etag;
+ALTER TABLE feeds DROP COLUMN last_modified;
+ALTER TABLE feeds DROP COLUMN last_fetched_at;
+ALTER TABLE feeds DROP COLUMN last_error;
+"#
+    }
+    Migration {
+        version: 3
+        description: "fitness"
+        up: r#"CREATE TABLE exercises (
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('calisthenics', 'gym')),
+    muscle_group TEXT,
+    equipment TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE workouts (
+    id INTEGER PRIMARY KEY,
+    date DATE NOT NULL,
+    name TEXT,
+    notes TEXT,
+    body_weight_kg REAL,
+    sleep_hours REAL,
+    energy_level INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE workout_exercises (
+    id INTEGER PRIMARY KEY,
+    workout_id INTEGER NOT NULL REFERENCES workouts(id) ON DELETE CASCADE,
+    exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+    order_index INTEGER NOT NULL,
+    notes TEXT
+);
+
+CREATE TABLE sets (
+    id INTEGER PRIMARY KEY,
+    workout_exercise_id INTEGER NOT NULL REFERENCES workout_exercises(id) ON DELETE CASCADE,
+    set_number INTEGER NOT NULL,
+    reps INTEGER,
+    weight_kg REAL,
+    duration_seconds INTEGER,
+    rpe INTEGER CHECK (rpe IS NULL OR (rpe >= 1 AND rpe <= 10)),
+    notes TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE body_weight (
+    id INTEGER PRIMARY KEY,
+    date DATE NOT NULL UNIQUE,
+    weight_kg REAL NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    height_cm REAL,
+    sex TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX workout_exercises_workout_id_idx ON workout_exercises(workout_id);
+CREATE INDEX workout_exercises_exercise_id_idx ON workout_exercises(exercise_id);
+CREATE INDEX sets_workout_exercise_id_idx ON sets(workout_exercise_id);
+CREATE INDEX workouts_date_idx ON workouts(date);
+
+INSERT INTO exercises (name, category, muscle_group, equipment) VALUES
+    -- Calisthenics
+    ('Planche Hold', 'calisthenics', 'core', 'bodyweight'),
+    ('Planche Push-up', 'calisthenics', 'chest', 'bodyweight'),
+    ('Planche Press', 'calisthenics', 'chest', 'bodyweight'),
+    ('Front Lever Hold', 'calisthenics', 'back', 'bodyweight'),
+    ('Front Lever Pull-up', 'calisthenics', 'back', 'bodyweight'),
+    ('Front Lever Raise', 'calisthenics', 'back', 'bodyweight'),
+    ('Front Lever Touch', 'calisthenics', 'back', 'bodyweight'),
+    ('Handstand Push-up', 'calisthenics', 'shoulders', 'bodyweight'),
+    ('Handstand (timed)', 'calisthenics', 'shoulders', 'bodyweight'),
+    ('Ring Dip', 'calisthenics', 'triceps', 'rings'),
+    ('Pull-up', 'calisthenics', 'back', 'bodyweight'),
+    ('Dip', 'calisthenics', 'triceps', 'bodyweight'),
+    -- Gym: chest
+    ('Converging Chest Press', 'gym', 'chest', 'machine'),
+    ('Incline Chest Press Machine', 'gym', 'chest', 'machine'),
+    -- Gym: shoulders
+    ('Side Delt Raise Cable', 'gym', 'shoulders', 'cable'),
+    ('Side Delt Raise Machine', 'gym', 'shoulders', 'machine'),
+    ('Rear Delt Machine', 'gym', 'shoulders', 'machine'),
+    ('Shoulder Press Machine', 'gym', 'shoulders', 'machine'),
+    -- Gym: biceps
+    ('Preacher Biceps Machine', 'gym', 'biceps', 'machine'),
+    ('Biceps Curl Cable', 'gym', 'biceps', 'cable'),
+    -- Gym: triceps
+    ('Triceps Pushdown', 'gym', 'triceps', 'cable'),
+    ('Overhead Triceps Extension Cable', 'gym', 'triceps', 'cable'),
+    -- Gym: back
+    ('Seal Row', 'gym', 'back', 'barbell'),
+    ('T-bar Row', 'gym', 'back', 'barbell'),
+    ('Lat Pull-down', 'gym', 'back', 'cable'),
+    ('Chest Supported Row Machine', 'gym', 'back', 'machine'),
+    -- Gym: glutes
+    ('Glute Bridge Machine', 'gym', 'glutes', 'machine'),
+    ('Hip Abduction Machine', 'gym', 'glutes', 'machine'),
+    ('Seated Hip Abduction Machine', 'gym', 'glutes', 'machine'),
+    ('Cable Kickback', 'gym', 'glutes', 'cable');
+"#
+        down: r#"DROP TABLE IF EXISTS sets;
+DROP TABLE IF EXISTS workout_exercises;
+DROP TABLE IF EXISTS workouts;
+DROP TABLE IF EXISTS exercises;
+DROP TABLE IF EXISTS body_weight;
+DROP TABLE IF EXISTS profile;
+"#
+    }
+    Migration {
+        version: 4
+        description: "remove workout body weight"
+        up: r#"ALTER TABLE workouts DROP COLUMN body_weight_kg;
+"#
+        down: r#"ALTER TABLE workouts ADD COLUMN body_weight_kg REAL;
+"#
+    }
+    Migration {
+        version: 5
+        description: "profile hr max"
+        up: r#"ALTER TABLE profile ADD COLUMN hr_max_bpm INTEGER;
+"#
+        down: r#"ALTER TABLE profile DROP COLUMN hr_max_bpm;
+"#
+    }
+    Migration {
+        version: 6
+        description: "wishlists"
+        up: r#"CREATE TABLE household_users (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) BETWEEN 1 AND 200)
+);
+
+CREATE TABLE wishlists (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE CHECK (length(trim(name)) BETWEEN 1 AND 200),
+    UNIQUE (owner_id, name)
+);
+
+CREATE TABLE wishlist_items (
+    id TEXT PRIMARY KEY NOT NULL,
+    list_id TEXT NOT NULL REFERENCES wishlists(id) ON DELETE CASCADE,
+    title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 500),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    request_id TEXT NOT NULL UNIQUE,
+    requested_owner_id TEXT,
+    requested_list_id TEXT
+);
+CREATE INDEX wishlist_items_list ON wishlist_items(list_id, created_at, id);
+"#
+        down: r#"DROP TABLE wishlist_items;
+DROP TABLE wishlists;
+DROP TABLE household_users;
+"#
+    }
+    Migration {
+        version: 7
+        description: "wishlist addition receipts"
+        up: r#"-- Accepted additions survive title edits and cascading deletion. A removed item cannot
+-- be recreated by a delayed retry; a new intention needs a new request ID.
+CREATE TABLE wishlist_addition_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    item_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    requested_owner_id TEXT,
+    requested_list_id TEXT
+);
+INSERT INTO wishlist_addition_receipts
+    SELECT request_id, id, title, requested_owner_id, requested_list_id FROM wishlist_items;
+"#
+        down: r#"DROP TABLE wishlist_addition_receipts;
+"#
+    }
+    Migration {
+        version: 8
+        description: "wishlist item details"
+        up: r#"ALTER TABLE wishlist_items ADD COLUMN url TEXT;
+ALTER TABLE wishlist_items ADD COLUMN image_url TEXT;
+ALTER TABLE wishlist_items ADD COLUMN notes TEXT;
+ALTER TABLE wishlist_items ADD COLUMN price TEXT;
+ALTER TABLE wishlist_items ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity BETWEEN 1 AND 999);
+ALTER TABLE wishlist_items ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high'));
+-- Preserve title-only additions' identity using the same canonical JSON as Axum.
+ALTER TABLE wishlist_addition_receipts ADD COLUMN details TEXT NOT NULL DEFAULT '{"image_url":null,"notes":null,"price":null,"priority":"normal","quantity":1,"url":null}';
+"#
+        down: r#"ALTER TABLE wishlist_addition_receipts DROP COLUMN details;
+ALTER TABLE wishlist_items DROP COLUMN priority;
+ALTER TABLE wishlist_items DROP COLUMN quantity;
+ALTER TABLE wishlist_items DROP COLUMN price;
+ALTER TABLE wishlist_items DROP COLUMN notes;
+ALTER TABLE wishlist_items DROP COLUMN image_url;
+ALTER TABLE wishlist_items DROP COLUMN url;
+"#
+    }
+    Migration {
+        version: 9
+        description: "watchlists"
+        up: r#"CREATE TABLE watchlist_entries (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('movie', 'series')),
+    title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 500),
+    status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'watching', 'completed')),
+    date_added TEXT NOT NULL
+);
+CREATE INDEX watchlist_entries_owner ON watchlist_entries(owner_id, date_added, id);
+
+-- No foreign key: accepted intentions remain retired after entry/owner deletion.
+CREATE TABLE watchlist_addition_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    entry_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL
+);
+"#
+        down: r#"DROP TABLE watchlist_addition_receipts;
+DROP TABLE watchlist_entries;
+"#
+    }
+    Migration {
+        version: 10
+        description: "watchlist completion"
+        up: r#"-- Rebuild so legacy completed rows receive a date before the final constraint is checked.
+CREATE TABLE watchlist_entries_with_completion (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('movie', 'series')),
+    title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 500),
+    status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'watching', 'completed')),
+    date_added TEXT NOT NULL,
+    completion_date TEXT CHECK (
+        (status = 'completed' AND completion_date IS NOT NULL AND completion_date >= date_added)
+        OR (status != 'completed' AND completion_date IS NULL)
+    )
+);
+INSERT INTO watchlist_entries_with_completion (id, owner_id, kind, title, status, date_added, completion_date)
+SELECT id, owner_id, kind, title, status, date_added,
+    CASE WHEN status = 'completed' THEN date_added ELSE NULL END
+FROM watchlist_entries;
+-- Addition receipts deliberately have no foreign key and survive this replacement.
+DROP TABLE watchlist_entries;
+ALTER TABLE watchlist_entries_with_completion RENAME TO watchlist_entries;
+CREATE INDEX watchlist_entries_owner ON watchlist_entries(owner_id, date_added, id);
+"#
+        down: r#"-- The previous application can decode only planned entries; downgrade discards viewing progress.
+UPDATE watchlist_entries SET status = 'planned', completion_date = NULL;
+ALTER TABLE watchlist_entries DROP COLUMN completion_date;
+"#
+    }
+    Migration {
+        version: 11
+        description: "watchlist metadata"
+        up: r#"ALTER TABLE watchlist_entries ADD COLUMN tmdb_id INTEGER CHECK (tmdb_id > 0 AND tmdb_id <= 9007199254740991);
+ALTER TABLE watchlist_entries ADD COLUMN overview TEXT;
+ALTER TABLE watchlist_entries ADD COLUMN poster_path TEXT;
+ALTER TABLE watchlist_entries ADD COLUMN release_date TEXT;
+CREATE UNIQUE INDEX watchlist_provider_identity ON watchlist_entries(owner_id, kind, tmdb_id) WHERE tmdb_id IS NOT NULL;
+-- The selected provider identity is part of an immutable addition intention.
+ALTER TABLE watchlist_addition_receipts ADD COLUMN tmdb_id INTEGER;
+"#
+        down: r#"ALTER TABLE watchlist_addition_receipts DROP COLUMN tmdb_id;
+DROP INDEX watchlist_provider_identity;
+ALTER TABLE watchlist_entries DROP COLUMN release_date;
+ALTER TABLE watchlist_entries DROP COLUMN poster_path;
+ALTER TABLE watchlist_entries DROP COLUMN overview;
+ALTER TABLE watchlist_entries DROP COLUMN tmdb_id;
+"#
+    }
+    Migration {
+        version: 12
+        description: "active route"
+        up: r#"-- Only Axum-generated measured loops are offered for selection.
+CREATE TABLE route_candidates (
+    id TEXT PRIMARY KEY NOT NULL,
+    snapshot TEXT NOT NULL CHECK (json_valid(snapshot))
+);
+CREATE TABLE active_route (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    route_id TEXT NOT NULL REFERENCES route_candidates(id),
+    version INTEGER NOT NULL CHECK (version > 0 AND version <= 9007199254740991)
+);
+"#
+        down: r#"DROP TABLE active_route;
+DROP TABLE route_candidates;
+"#
+    }
+    Migration {
+        version: 13
+        description: "important dates"
+        up: r#"-- Household-shared Important Dates: no owner; 0..n Household Users are tagged instead.
+CREATE TABLE important_dates (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 200),
+    date TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    kind TEXT NOT NULL CHECK (kind IN ('since', 'yearly')),
+    show_when_idle INTEGER NOT NULL DEFAULT 0 CHECK (show_when_idle IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- A removed date or Household User removes its tags.
+CREATE TABLE important_date_people (
+    date_id TEXT NOT NULL REFERENCES important_dates(id) ON DELETE CASCADE,
+    person_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    PRIMARY KEY (date_id, person_id)
+);
+CREATE INDEX important_date_people_person ON important_date_people(person_id);
+
+-- No foreign key: accepted intentions remain retired after the date is deleted.
+CREATE TABLE important_date_addition_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    date_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    date TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    person_ids TEXT NOT NULL,
+    show_when_idle INTEGER NOT NULL
+);
+"#
+        down: r#"DROP TABLE important_date_addition_receipts;
+DROP TABLE important_date_people;
+DROP TABLE important_dates;
+"#
+    }
+    Migration {
+        version: 14
+        description: "backlight"
+        up: r#"CREATE TABLE backlight (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    tv_sync_profile TEXT,
+    intended TEXT NOT NULL DEFAULT '{"mode":"off"}'
+);
+INSERT INTO backlight (id) VALUES (1);
+"#
+        down: r#"DROP TABLE backlight;
+"#
+    }
+    Migration {
+        version: 15
+        description: "backlight routine"
+        up: r#"ALTER TABLE backlight ADD COLUMN bedtime TEXT NOT NULL DEFAULT '{"enabled":false,"start":"23:00","end":"00:00","brightness":20}';
+ALTER TABLE backlight ADD COLUMN manual_override TEXT;
+UPDATE backlight SET manual_override = json_object('selection', json(intended), 'expires_at', NULL);
+"#
+        down: r#"ALTER TABLE backlight DROP COLUMN manual_override;
+ALTER TABLE backlight DROP COLUMN bedtime;
+"#
+    }
+    Migration {
+        version: 16
+        description: "meal logs"
+        up: r#"-- Meal Logs (CONTEXT.md, Nutrition): what the user ate, at an explicit time. User data, so it
+-- lives in app.db; Foods stay in the rebuildable food.db. Every Portion keeps its own copy of the
+-- per-100 g values it was logged with (ADR 0012), so a later import never rewrites the past.
+
+CREATE TABLE meal_logs (
+    id TEXT PRIMARY KEY NOT NULL,
+    -- The instant eaten, in UTC: 'YYYY-MM-DDTHH:MM:SSZ'.
+    eaten_at TEXT NOT NULL,
+    -- The Europe/Copenhagen calendar day of eaten_at, midnight to midnight.
+    day TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    note TEXT CHECK (note IS NULL OR length(trim(note)) BETWEEN 1 AND 500),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX meal_logs_day ON meal_logs (day, eaten_at);
+
+-- A Portion: grams of a Food, in the Meal Log's order. FoodIDs change between dataset versions,
+-- so the Food's names and the dataset version are kept beside its ID.
+CREATE TABLE meal_log_portions (
+    id INTEGER PRIMARY KEY,
+    meal_log_id TEXT NOT NULL REFERENCES meal_logs (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    grams REAL NOT NULL CHECK (grams > 0),
+    food_id INTEGER NOT NULL,
+    name_da TEXT NOT NULL,
+    name_en TEXT NOT NULL,
+    dataset_version TEXT NOT NULL,
+    UNIQUE (meal_log_id, position)
+);
+
+-- A Portion's snapshot: every per-100 g value, keyed and united as in the parameter vocabulary,
+-- with where it came from (the food database, a Product label or an agent estimate). An unknown
+-- value has no row: unknown, never zero.
+CREATE TABLE meal_log_portion_values (
+    portion_id INTEGER NOT NULL REFERENCES meal_log_portions (id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value REAL NOT NULL,
+    unit TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('food', 'label', 'estimate')),
+    PRIMARY KEY (portion_id, key)
+) WITHOUT ROWID;
+
+-- One receipt per accepted log_meal request_id, holding its normalized arguments. No foreign key:
+-- a deleted Meal Log keeps its receipt, so an old retry cannot recreate it.
+CREATE TABLE meal_log_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    meal_log_id TEXT NOT NULL,
+    request TEXT NOT NULL
+);
+"#
+        down: r#"DROP TABLE meal_log_receipts;
+DROP TABLE meal_log_portion_values;
+DROP TABLE meal_log_portions;
+DROP INDEX meal_logs_day;
+DROP TABLE meal_logs;
+"#
+    }
+    Migration {
+        version: 17
+        description: "meal log photos"
+        up: r#"-- A Meal Log's optional photo (CONTEXT.md, Meal Log). The AVIF photo and its thumbnail are files
+-- in the data directory's meal-photos/ named by photo_id; the database keeps only their ID and
+-- pixel sizes. All five columns are set together or all are null.
+ALTER TABLE meal_logs ADD COLUMN photo_id TEXT;
+ALTER TABLE meal_logs ADD COLUMN photo_width INTEGER CHECK (photo_width > 0);
+ALTER TABLE meal_logs ADD COLUMN photo_height INTEGER CHECK (photo_height > 0);
+ALTER TABLE meal_logs ADD COLUMN photo_thumbnail_width INTEGER CHECK (photo_thumbnail_width > 0);
+ALTER TABLE meal_logs ADD COLUMN photo_thumbnail_height INTEGER CHECK (photo_thumbnail_height > 0);
+CREATE UNIQUE INDEX meal_logs_photo_id ON meal_logs (photo_id) WHERE photo_id IS NOT NULL;
+"#
+        down: r#"DROP INDEX meal_logs_photo_id;
+ALTER TABLE meal_logs DROP COLUMN photo_thumbnail_height;
+ALTER TABLE meal_logs DROP COLUMN photo_thumbnail_width;
+ALTER TABLE meal_logs DROP COLUMN photo_height;
+ALTER TABLE meal_logs DROP COLUMN photo_width;
+ALTER TABLE meal_logs DROP COLUMN photo_id;
+"#
+    }
+    Migration {
+        version: 18
+        description: "products"
+        up: r#"-- Products (CONTEXT.md, Product): packaged foods by barcode, each linked to the one Food that fills
+-- the values its label lacks. User data, so it lives in app.db; FoodIDs refer to food.db, whose
+-- names are kept beside the ID because a dataset upgrade can replace them.
+CREATE TABLE products (
+    -- Canonical digits: EAN-8 or GTIN-13.
+    barcode TEXT PRIMARY KEY NOT NULL
+        CHECK (length(barcode) IN (8, 13) AND barcode NOT GLOB '*[^0-9]*'),
+    name TEXT,
+    brand TEXT,
+    -- Open Food Facts' nova_group.
+    nova_class INTEGER CHECK (nova_class BETWEEN 1 AND 4),
+    food_id INTEGER NOT NULL,
+    food_name_da TEXT NOT NULL,
+    food_name_en TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- The label's values per 100 g, keyed and united as in the parameter vocabulary. A value the
+-- label lacks has no row: unknown, never zero.
+CREATE TABLE product_label_values (
+    barcode TEXT NOT NULL REFERENCES products (barcode) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value REAL NOT NULL,
+    unit TEXT NOT NULL,
+    PRIMARY KEY (barcode, key)
+) WITHOUT ROWID;
+
+-- One receipt per accepted link_product request_id.
+CREATE TABLE product_link_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    barcode TEXT NOT NULL,
+    food_id INTEGER NOT NULL
+);
+
+-- A Product Portion keeps the Product it was logged as; food_id stays the Food linked then.
+ALTER TABLE meal_log_portions ADD COLUMN product_barcode TEXT;
+ALTER TABLE meal_log_portions ADD COLUMN product_name TEXT;
+ALTER TABLE meal_log_portions ADD COLUMN product_brand TEXT;
+"#
+        down: r#"ALTER TABLE meal_log_portions DROP COLUMN product_brand;
+ALTER TABLE meal_log_portions DROP COLUMN product_name;
+ALTER TABLE meal_log_portions DROP COLUMN product_barcode;
+DROP TABLE product_link_receipts;
+DROP TABLE product_label_values;
+DROP TABLE products;
+"#
+    }
+    Migration {
+        version: 19
+        description: "nova classes"
+        up: r#"-- NOVA Classes (CONTEXT.md, NOVA Class) the agent gives Foods, by FoodID. The user's decision, so
+-- it lives in app.db and survives a rebuild of food.db; Products keep Open Food Facts' class on
+-- their own row.
+CREATE TABLE food_nova_classes (
+    food_id INTEGER PRIMARY KEY NOT NULL CHECK (food_id > 0),
+    nova_class INTEGER NOT NULL CHECK (nova_class BETWEEN 1 AND 4),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- The class a Portion was logged with (ADR 0012): its Product's, or its Food's. Null while
+-- unclassified; classifying the Food later fills the Food Portions of the same dataset version.
+ALTER TABLE meal_log_portions ADD COLUMN nova_class INTEGER CHECK (nova_class BETWEEN 1 AND 4);
+"#
+        down: r#"ALTER TABLE meal_log_portions DROP COLUMN nova_class;
+DROP TABLE food_nova_classes;
+"#
+    }
+    Migration {
+        version: 20
+        description: "meals"
+        up: r#"-- Meals (CONTEXT.md, Meal): named, reusable lists of items the user logs again by name. User
+-- data, so they live in app.db. A Meal holds references, never values: logging it snapshots its
+-- items afresh (ADR 0012), so editing or deleting a Meal never changes a Meal Log.
+
+CREATE TABLE meals (
+    id TEXT PRIMARY KEY NOT NULL,
+    -- As the user named it, trimmed with inner whitespace collapsed.
+    name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+    -- The lowercased name; names are unique case-insensitively, including non-ASCII letters.
+    name_key TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- A Meal's Food and Product items in order: grams of a Food or of a linked Product. A Food keeps
+-- the names and dataset version it was saved with, because FoodIDs change between versions; a
+-- Product is read from products when the Meal is shown or logged. Supplement Doses get their
+-- own table beside this one, as on Meal Logs.
+CREATE TABLE meal_portions (
+    meal_id TEXT NOT NULL REFERENCES meals (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    grams REAL NOT NULL CHECK (grams > 0),
+    food_id INTEGER CHECK (food_id > 0),
+    food_name_da TEXT,
+    food_name_en TEXT,
+    dataset_version TEXT,
+    product_barcode TEXT REFERENCES products (barcode),
+    CHECK (
+        (food_id IS NOT NULL AND food_name_da IS NOT NULL AND food_name_en IS NOT NULL
+            AND dataset_version IS NOT NULL AND product_barcode IS NULL)
+        OR (food_id IS NULL AND food_name_da IS NULL AND food_name_en IS NULL
+            AND dataset_version IS NULL AND product_barcode IS NOT NULL)
+    ),
+    PRIMARY KEY (meal_id, position)
+) WITHOUT ROWID;
+
+-- One receipt per accepted save_meal request_id, holding its normalized arguments. No foreign
+-- key: a deleted Meal keeps its receipt, so an old retry cannot recreate it.
+CREATE TABLE meal_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    meal_id TEXT NOT NULL,
+    request TEXT NOT NULL
+);
+
+-- The name of the Meal a Meal Log was logged from, as it was named then; null otherwise.
+ALTER TABLE meal_logs ADD COLUMN meal_name TEXT;
+"#
+        down: r#"ALTER TABLE meal_logs DROP COLUMN meal_name;
+DROP TABLE meal_receipts;
+DROP TABLE meal_portions;
+DROP TABLE meals;
+"#
+    }
+    Migration {
+        version: 21
+        description: "supplements"
+        up: r#"-- Supplements (CONTEXT.md, Supplement): labelled products whose amounts are given per dose
+-- (tablet, capsule, scoop or ml) rather than per 100 g. User data, so they live in app.db.
+
+CREATE TABLE supplements (
+    id TEXT PRIMARY KEY NOT NULL,
+    -- As the user named it, trimmed with inner whitespace collapsed.
+    name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+    -- The lowercased name; names are unique case-insensitively, including non-ASCII letters.
+    name_key TEXT NOT NULL UNIQUE,
+    dose_unit TEXT NOT NULL CHECK (dose_unit IN ('tablet', 'capsule', 'scoop', 'ml')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- One dose's amount of a Food database parameter, keyed and united as in the parameter
+-- vocabulary. form names the chemical form where Upper Limits differ by form (folic acid,
+-- retinol, nicotinamide), so a supplement-only Upper Limit can find its share; null otherwise.
+CREATE TABLE supplement_amounts (
+    supplement_id TEXT NOT NULL REFERENCES supplements (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    key TEXT NOT NULL,
+    form TEXT,
+    value REAL NOT NULL CHECK (value >= 0),
+    unit TEXT NOT NULL,
+    PRIMARY KEY (supplement_id, position)
+) WITHOUT ROWID;
+
+-- One dose's amount of a named compound the Food database has no parameter for (creatine).
+CREATE TABLE supplement_compounds (
+    supplement_id TEXT NOT NULL REFERENCES supplements (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+    value REAL NOT NULL CHECK (value >= 0),
+    unit TEXT NOT NULL CHECK (unit IN ('g', 'mg', 'µg')),
+    PRIMARY KEY (supplement_id, position)
+) WITHOUT ROWID;
+
+-- One receipt per accepted add_supplement request_id, holding its normalized arguments. No
+-- foreign key: a deleted Supplement keeps its receipt, so an old retry cannot recreate it.
+CREATE TABLE supplement_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    supplement_id TEXT NOT NULL,
+    request TEXT NOT NULL
+);
+
+-- A Meal's Supplement Doses in order, beside its Portions. A Meal holds references: a dose is
+-- snapshotted when the Meal is logged. A Supplement in a Meal cannot be deleted.
+CREATE TABLE meal_supplement_doses (
+    meal_id TEXT NOT NULL REFERENCES meals (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    supplement_id TEXT NOT NULL REFERENCES supplements (id),
+    doses REAL NOT NULL CHECK (doses > 0),
+    PRIMARY KEY (meal_id, position)
+) WITHOUT ROWID;
+CREATE INDEX meal_supplement_doses_supplement ON meal_supplement_doses (supplement_id);
+
+-- A Meal Log's Supplement Doses, beside its Portions: the Supplement as it was named and
+-- labelled when logged (ADR 0012). No foreign key to supplements: a later edit or deletion never
+-- changes a Meal Log.
+CREATE TABLE meal_log_supplement_doses (
+    id INTEGER PRIMARY KEY,
+    meal_log_id TEXT NOT NULL REFERENCES meal_logs (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    supplement_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    dose_unit TEXT NOT NULL CHECK (dose_unit IN ('tablet', 'capsule', 'scoop', 'ml')),
+    doses REAL NOT NULL CHECK (doses > 0),
+    UNIQUE (meal_log_id, position)
+);
+
+-- A logged dose's snapshot of its per-dose parameter amounts, as in supplement_amounts.
+CREATE TABLE meal_log_dose_amounts (
+    dose_id INTEGER NOT NULL REFERENCES meal_log_supplement_doses (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    key TEXT NOT NULL,
+    form TEXT,
+    value REAL NOT NULL CHECK (value >= 0),
+    unit TEXT NOT NULL,
+    PRIMARY KEY (dose_id, position)
+) WITHOUT ROWID;
+
+-- A logged dose's snapshot of its per-dose named compounds, as in supplement_compounds.
+CREATE TABLE meal_log_dose_compounds (
+    dose_id INTEGER NOT NULL REFERENCES meal_log_supplement_doses (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    name TEXT NOT NULL,
+    value REAL NOT NULL CHECK (value >= 0),
+    unit TEXT NOT NULL,
+    PRIMARY KEY (dose_id, position)
+) WITHOUT ROWID;
+"#
+        down: r#"DROP TABLE meal_log_dose_compounds;
+DROP TABLE meal_log_dose_amounts;
+DROP TABLE meal_log_supplement_doses;
+DROP INDEX meal_supplement_doses_supplement;
+DROP TABLE meal_supplement_doses;
+DROP TABLE supplement_receipts;
+DROP TABLE supplement_compounds;
+DROP TABLE supplement_amounts;
+DROP TABLE supplements;
+"#
+    }
+    Migration {
+        version: 22
+        description: "profile birth date"
+        up: r#"-- The Profile gains an optional birth date (CONTEXT.md, Profile): the BMR formula behind the
+-- nutrition targets and the NNR age bands need it.
+
+ALTER TABLE profile ADD COLUMN birth_date TEXT
+    CHECK (birth_date IS NULL OR birth_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]');
+"#
+        down: r#"ALTER TABLE profile DROP COLUMN birth_date;
+"#
+    }
+    Migration {
+        version: 23
+        description: "nutrition targets"
+        up: r#"-- Nutrition targets (CONTEXT.md, Trend Weight, Estimated Expenditure, Nutrition Goal, Calorie
+-- Target, Macro Targets; ADR 0014).
+
+-- Nutrition Goal history: each change takes effect from the Copenhagen day it is set and holds
+-- until the next one. Before the first row the goal is lose 0.5 kg per week. A second change on
+-- the same day replaces that day's row.
+CREATE TABLE nutrition_goals (
+    effective_from TEXT PRIMARY KEY NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('lose', 'maintain', 'lean_bulk')),
+    -- Kilograms per week, never signed: the direction gives the sign.
+    rate_kg_per_week REAL NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (
+        (direction = 'lose' AND rate_kg_per_week IN (0.25, 0.5, 0.75))
+        OR (direction = 'maintain' AND rate_kg_per_week = 0)
+        OR (direction = 'lean_bulk' AND rate_kg_per_week IN (0.1, 0.25))
+    )
+) WITHOUT ROWID;
+
+-- Weekly target record: the Estimated Expenditure and BMR fixed for the ISO week starting on
+-- `monday`, from the Meal Logs and Body Weight dated before that Monday. Written once, on the
+-- first read of any day in the week, and never updated, so later backfills and Profile changes
+-- never rewrite a past week's Calorie Target. The other columns say how the expenditure was found.
+CREATE TABLE nutrition_weeks (
+    monday TEXT PRIMARY KEY NOT NULL,
+    expenditure_kcal REAL NOT NULL CHECK (expenditure_kcal > 0),
+    bmr_kcal REAL NOT NULL CHECK (bmr_kcal > 0),
+    -- Mifflin-St Jeor BMR x 1.5.
+    prior_kcal REAL NOT NULL CHECK (prior_kcal > 0),
+    -- Null when the trailing 28 days could not give one (no logged day or no Trend Weight change).
+    data_estimate_kcal REAL,
+    -- Days of the trailing 28 with known logged energy, and the data estimate's blend weight.
+    logged_days INTEGER NOT NULL CHECK (logged_days BETWEEN 0 AND 28),
+    blend_weight REAL NOT NULL CHECK (blend_weight BETWEEN 0 AND 1),
+    -- The Trend Weight the BMR was computed from, and the day it was read on.
+    trend_weight_kg REAL NOT NULL CHECK (trend_weight_kg > 0),
+    trend_weight_day TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+) WITHOUT ROWID;
+"#
+        down: r#"DROP TABLE nutrition_weeks;
+DROP TABLE nutrition_goals;
+"#
+    }
+    Migration {
+        version: 24
+        description: "food nova class datasets"
+        up: r#"-- A FoodID names the same Food only within one dataset version, so each NOVA Class records the
+-- dataset version it was given in and is read only while food.db holds that version; a rebuild of
+-- the same version keeps it. Existing classes were given in DTU 6.1, the only version imported so
+-- far.
+CREATE TABLE food_nova_classes_by_dataset (
+    food_id INTEGER PRIMARY KEY NOT NULL CHECK (food_id > 0),
+    dataset_version TEXT NOT NULL CHECK (dataset_version <> ''),
+    nova_class INTEGER NOT NULL CHECK (nova_class BETWEEN 1 AND 4),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+INSERT INTO food_nova_classes_by_dataset (food_id, dataset_version, nova_class, created_at, updated_at)
+SELECT food_id, '6.1', nova_class, created_at, updated_at FROM food_nova_classes;
+
+DROP TABLE food_nova_classes;
+
+ALTER TABLE food_nova_classes_by_dataset RENAME TO food_nova_classes;
+"#
+        down: r#"ALTER TABLE food_nova_classes DROP COLUMN dataset_version;
+"#
+    }
+    Migration {
+        version: 25
+        description: "nutrition receipt results"
+        up: r#"-- Results are captured in the accepting transaction. Older receipts cannot recover an original
+-- result after edits, so remain null and return a conflict directing the client to read first.
+ALTER TABLE meal_log_receipts ADD COLUMN result TEXT CHECK (result IS NULL OR json_valid(result));
+ALTER TABLE meal_receipts ADD COLUMN result TEXT CHECK (result IS NULL OR json_valid(result));
+ALTER TABLE supplement_receipts ADD COLUMN result TEXT CHECK (result IS NULL OR json_valid(result));
+ALTER TABLE product_link_receipts ADD COLUMN result TEXT CHECK (result IS NULL OR json_valid(result));
+"#
+        down: r#"ALTER TABLE meal_log_receipts DROP COLUMN result;
+ALTER TABLE meal_receipts DROP COLUMN result;
+ALTER TABLE supplement_receipts DROP COLUMN result;
+ALTER TABLE product_link_receipts DROP COLUMN result;
+"#
+    }
+    Migration {
+        version: 26
+        description: "workout receipts"
+        up: r#"-- One receipt per accepted Workout create that carried a request_id, holding its normalized
+-- arguments, so a retry after a lost response finds the Workout it already created. Deleting the
+-- Workout clears workout_id (ids can be reused) but keeps the receipt, so an old retry cannot
+-- recreate it.
+CREATE TABLE workout_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL,
+    request TEXT NOT NULL
+);
+"#
+        down: r#"DROP TABLE workout_receipts;
+"#
+    }
+    Migration {
+        version: 27
+        description: "exercise receipts"
+        up: r#"-- One receipt per accepted Exercise create that carried a request_id, holding its normalized
+-- arguments, so a retry after a lost response finds the Exercise it already created rather than
+-- failing on its unique name. Deleting the Exercise clears exercise_id (ids can be reused) but keeps
+-- the receipt, so an old retry cannot recreate it.
+CREATE TABLE exercise_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    exercise_id INTEGER REFERENCES exercises(id) ON DELETE SET NULL,
+    request TEXT NOT NULL
+);
+"#
+        down: r#"DROP TABLE exercise_receipts;
+"#
+    }
+    Migration {
+        version: 28
+        description: "workout client revision"
+        up: r#"-- The newest edit revision an offline client has applied to this Workout, so its replayed or late
+-- edits cannot restore an older one. Null until a client sends one; edits without one leave it alone.
+ALTER TABLE workouts ADD COLUMN client_revision INTEGER;
+"#
+        down: r#"ALTER TABLE workouts DROP COLUMN client_revision;
+"#
+    }
+    Migration {
+        version: 29
+        description: "body weight receipts"
+        up: r#"-- One receipt per accepted Body Weight record that carried a request_id, holding its normalized
+-- arguments, so a retry after a lost response finds the record it already created rather than
+-- failing on its unique date. A new request_id for a recorded date stays a conflict. Removing the
+-- record clears body_weight_id (ids can be reused) but keeps the receipt, so an old retry cannot
+-- recreate it.
+CREATE TABLE body_weight_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    body_weight_id INTEGER REFERENCES body_weight(id) ON DELETE SET NULL,
+    request TEXT NOT NULL
+);
+"#
+        down: r#"DROP TABLE body_weight_receipts;
+"#
+    }
+    Migration {
+        version: 30
+        description: "profile client revision"
+        up: r#"-- The newest edit revision an offline client has applied to the Profile, so its replayed or late edits
+-- cannot restore an older one. Null until a client sends one; edits without one leave it alone.
+ALTER TABLE profile ADD COLUMN client_revision INTEGER;
+"#
+        down: r#"ALTER TABLE profile DROP COLUMN client_revision;
+"#
+    }
+    Migration {
+        version: 31
+        description: "cards"
+        up: r#"-- One row per catalogue variant (a normal print or a parallel art), never edited after storing.
+-- `id` is the catalogue's image identifier, kept opaque (OP01-001_p1, OP09-078-r1, EB03_OP09-034_p1);
+-- `position` keeps catalogue order.
+CREATE TABLE cards (
+    id TEXT PRIMARY KEY NOT NULL CHECK (length(id) BETWEEN 1 AND 64),
+    card_code TEXT NOT NULL CHECK (length(card_code) BETWEEN 1 AND 20),
+    position INTEGER NOT NULL CHECK (position >= 0),
+    name TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 200),
+    set_id TEXT,
+    set_name TEXT,
+    rarity TEXT,
+    color TEXT,
+    card_type TEXT,
+    life TEXT,
+    cost TEXT,
+    power TEXT,
+    counter_amount TEXT,
+    attribute TEXT,
+    sub_types TEXT,
+    text TEXT,
+    inventory_price_usd REAL CHECK (inventory_price_usd IS NULL OR inventory_price_usd >= 0),
+    price_usd REAL CHECK (price_usd IS NULL OR price_usd >= 0),
+    price_observed_on TEXT,
+    image_avif BLOB NOT NULL CHECK (length(image_avif) > 0),
+    CHECK ((price_usd IS NULL) = (price_observed_on IS NULL))
+);
+CREATE INDEX cards_code ON cards(card_code, position);
+
+-- A Card Code the catalogue did not list on `checked_on` (a Copenhagen day): it is asked for again
+-- on a later day, so a card the catalogue lists later can still be found.
+CREATE TABLE unlisted_cards (
+    card_code TEXT PRIMARY KEY NOT NULL CHECK (length(card_code) BETWEEN 1 AND 20),
+    checked_on TEXT NOT NULL CHECK (checked_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')
+);
+"#
+        down: r#"DROP TABLE unlisted_cards;
+DROP TABLE cards;
+"#
+    }
+    Migration {
+        version: 32
+        description: "binder entries"
+        up: r#"CREATE TABLE binder_entries (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    card_id TEXT NOT NULL REFERENCES cards(id),
+    language TEXT NOT NULL CHECK (language IN ('en', 'ja')),
+    quantity INTEGER NOT NULL CHECK (quantity >= 1),
+    note TEXT CHECK (note IS NULL OR length(trim(note)) BETWEEN 1 AND 500),
+    date_added TEXT NOT NULL CHECK (date_added GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    UNIQUE (owner_id, card_id, language)
+);
+CREATE INDEX binder_entries_card ON binder_entries(card_id);
+
+-- No foreign key: an accepted addition stays retired after its entry or owner is deleted.
+-- `result` is the original response, so a replay never reflects later quantity changes.
+CREATE TABLE binder_addition_receipts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    entry_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    language TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    note TEXT,
+    result TEXT NOT NULL CHECK (json_valid(result))
+);
+"#
+        down: r#"DROP TABLE binder_addition_receipts;
+DROP TABLE binder_entries;
+"#
+    }
+    Migration {
+        version: 33
+        description: "exchange rates"
+        up: r#"-- The ECB's reference rates per euro for one working day, as integers with six decimals
+-- (1.1081 is 1108100), so a conversion never meets a float. A day is written once the ECB file
+-- for it is read; a failed read writes nothing.
+CREATE TABLE exchange_rates (
+    rate_date TEXT PRIMARY KEY NOT NULL CHECK (rate_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    usd_micros INTEGER NOT NULL CHECK (usd_micros > 0),
+    dkk_micros INTEGER NOT NULL CHECK (dkk_micros > 0)
+);
+
+-- The catalogue's inventory price was never shown anywhere; Card Value uses the market price.
+ALTER TABLE cards DROP COLUMN inventory_price_usd;
+"#
+        down: r#"ALTER TABLE cards ADD COLUMN inventory_price_usd REAL CHECK (inventory_price_usd IS NULL OR inventory_price_usd >= 0);
+DROP TABLE exchange_rates;
+"#
+    }
+    Migration {
+        version: 34
+        description: "price points"
+        up: r#"-- One Card Price per observation date, in USD cents. The first row is written when the Card is
+-- first stored; the daily refresh appends a row only when the catalogue's observation date is
+-- newer than the Card's latest one, so `cards.price_observed_on` is always the newest row's date.
+-- A Card's history outlives its Binder Entries.
+CREATE TABLE price_points (
+    card_id TEXT NOT NULL REFERENCES cards(id),
+    observed_on TEXT NOT NULL CHECK (observed_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    price_usd_cents INTEGER NOT NULL CHECK (price_usd_cents >= 0),
+    PRIMARY KEY (card_id, observed_on)
+) WITHOUT ROWID;
+
+-- Cards stored before this table existed have no recorded first price, and the catalogue cannot
+-- supply one honestly, so the stored latest price and its date stand in as that first point.
+INSERT INTO price_points (card_id, observed_on, price_usd_cents)
+SELECT id, price_observed_on, CAST(ROUND(price_usd * 100) AS INTEGER)
+FROM cards
+WHERE price_usd IS NOT NULL;
+"#
+        down: r#"DROP TABLE price_points;
+"#
+    }
+    Migration {
+        version: 35
+        description: "price refresh state"
+        up: r#"-- When the daily Card Price refresh is next due, as Unix seconds. A restart reads it, so the
+-- catalogue is asked once a day however often the process starts. A pass pushes it a day ahead
+-- when it starts, not when it ends: a crash mid-pass waits for the next day instead of sending
+-- every owned code again on each restart. A pass the database failed pulls it back to a short
+-- retry.
+CREATE TABLE price_refresh_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    next_due_at INTEGER NOT NULL CHECK (next_due_at >= 0)
+);
+"#
+        down: r#"DROP TABLE price_refresh_state;
+"#
+    }
+    Migration {
+        version: 36
+        description: "bf700"
+        up: r#"ALTER TABLE body_weight ADD COLUMN bf700_measured_at INTEGER;
+ALTER TABLE body_weight ADD COLUMN bf700_sample BLOB
+    CHECK ((bf700_sample IS NULL AND bf700_measured_at IS NULL)
+        OR (bf700_measured_at IS NOT NULL AND bf700_sample IS NOT NULL AND length(bf700_sample) = 22));
+"#
+        down: r#"ALTER TABLE body_weight DROP COLUMN bf700_sample;
+ALTER TABLE body_weight DROP COLUMN bf700_measured_at;
+"#
+    }
+    Migration {
+        version: 37
+        description: "bf700 transfers"
+        up: r#"CREATE TABLE bf700_transfers (
+    payload BLOB PRIMARY KEY CHECK (length(payload) BETWEEN 22 AND 660 AND length(payload) % 22 = 0),
+    received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT, WITHOUT ROWID;
+"#
+        down: r#"DROP TABLE bf700_transfers;
+"#
+    }
+    Migration {
+        version: 38
+        description: "bf700 composition"
+        up: r#"ALTER TABLE body_weight ADD COLUMN bf700_composition TEXT
+    CHECK (bf700_composition IS NULL OR (bf700_sample IS NOT NULL AND json_valid(bf700_composition)));
+"#
+        down: r#"ALTER TABLE body_weight DROP COLUMN bf700_composition;
+"#
+    }
+    Migration {
+        version: 39
+        description: "local reboot"
+        up: r#"CREATE TABLE local_reboot (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    operation_id TEXT NOT NULL,
+    boot_id TEXT NOT NULL,
+    requested_at INTEGER NOT NULL
+) STRICT;
+"#
+        down: r#"DROP TABLE local_reboot;
+"#
+    }
+    Migration {
+        version: 40
+        description: "reading"
+        up: r#"CREATE TABLE reading_entries (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    format TEXT NOT NULL CHECK (format IN ('comic', 'book', 'novel', 'light_novel', 'manga')),
+    unit TEXT NOT NULL CHECK (unit IN ('page', 'chapter', 'volume', 'issue')),
+    year INTEGER,
+    issue TEXT,
+    status TEXT NOT NULL DEFAULT 'planning' CHECK (status IN ('planning', 'reading', 'complete')),
+    progress INTEGER NOT NULL DEFAULT 0 CHECK (progress >= 0),
+    total INTEGER CHECK (total > 0),
+    source TEXT,
+    external_id TEXT,
+    revision INTEGER NOT NULL DEFAULT 1,
+    request_id TEXT UNIQUE,
+    request_details TEXT,
+    UNIQUE (owner_id, id),
+    UNIQUE (owner_id, source, external_id)
+);
+
+CREATE UNIQUE INDEX reading_comic_identity
+    ON reading_entries(owner_id, title COLLATE NOCASE, year, issue COLLATE NOCASE)
+    WHERE format = 'comic';
+
+CREATE TABLE reading_lists (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    request_id TEXT NOT NULL UNIQUE,
+    UNIQUE (owner_id, id)
+);
+
+CREATE TABLE reading_list_entries (
+    owner_id TEXT NOT NULL,
+    list_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (list_id, position),
+    UNIQUE (list_id, entry_id),
+    FOREIGN KEY (owner_id, list_id) REFERENCES reading_lists(owner_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id, entry_id) REFERENCES reading_entries(owner_id, id) ON DELETE CASCADE
+);
+"#
+        down: r#"DROP TABLE reading_list_entries;
+DROP TABLE reading_lists;
+DROP TABLE reading_entries;
+"#
+    }
+    Migration {
+        version: 41
+        description: "reading sync"
+        up: r#"CREATE TABLE reading_connections (
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL CHECK (provider IN ('anilist', 'hardcover')),
+    generation TEXT NOT NULL UNIQUE,
+    account TEXT,
+    state TEXT NOT NULL DEFAULT 'connected' CHECK (state IN ('connected', 'retrying', 'reauthorize')),
+    failures INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER NOT NULL DEFAULT 0,
+    last_synced_at TEXT,
+    PRIMARY KEY (owner_id, provider),
+    UNIQUE (provider, account)
+);
+
+CREATE TABLE reading_provider_limits (
+    provider TEXT PRIMARY KEY NOT NULL,
+    retry_at INTEGER NOT NULL
+);
+
+CREATE TABLE reading_sync_points (
+    entry_id TEXT PRIMARY KEY NOT NULL REFERENCES reading_entries(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    progress INTEGER NOT NULL,
+    sending_status TEXT,
+    sending_progress INTEGER,
+    conflict_id TEXT UNIQUE,
+    conflict_revision INTEGER,
+    conflict_status TEXT,
+    conflict_progress INTEGER,
+    conflict_total INTEGER
+);
+
+CREATE VIEW reading_conflicts AS
+SELECT c.owner_id, c.provider, p.entry_id, p.conflict_id,
+       p.conflict_status AS status, p.conflict_progress AS progress, p.conflict_total AS total
+FROM reading_connections c
+JOIN reading_entries e ON e.owner_id = c.owner_id AND e.source = c.provider
+    AND substr(e.external_id, 1, instr(e.external_id, ':') - 1) = c.account
+JOIN reading_sync_points p ON p.entry_id = e.id AND p.conflict_revision = e.revision
+WHERE p.conflict_id IS NOT NULL;
+"#
+        down: r#"DROP VIEW reading_conflicts;
+DROP TABLE reading_sync_points;
+DROP TABLE reading_provider_limits;
+DROP TABLE reading_connections;
+"#
+    }
+    Migration {
+        version: 42
+        description: "reading metadata"
+        up: r#"ALTER TABLE reading_entries ADD COLUMN catalog_source TEXT;
+ALTER TABLE reading_entries ADD COLUMN catalog_work_id TEXT;
+ALTER TABLE reading_entries ADD COLUMN catalog_edition_id TEXT;
+ALTER TABLE reading_entries ADD COLUMN catalog_applied INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE reading_entries ADD COLUMN goodreads_id TEXT;
+ALTER TABLE reading_entries ADD COLUMN goodreads_metadata TEXT;
+ALTER TABLE reading_entries ADD COLUMN metadata TEXT;
+ALTER TABLE reading_entries ADD COLUMN overrides TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE reading_entries ADD COLUMN refresh_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE reading_entries ADD COLUMN display_metadata TEXT AS (
+    CASE WHEN metadata IS NOT NULL OR goodreads_metadata IS NOT NULL OR overrides <> '{}'
+    THEN json_patch(json_patch(coalesce(goodreads_metadata, json_object(
+        'title', title, 'provider', 'manual', 'external_id', id, 'format', format, 'unit', unit
+    )), coalesce(metadata, '{}')), overrides) END
+);
+UPDATE reading_entries SET goodreads_id = external_id WHERE source = 'goodreads';
+UPDATE reading_entries SET catalog_source = source, catalog_work_id = substr(external_id, instr(external_id, ':') + 1)
+WHERE source IN ('hardcover', 'anilist');
+CREATE UNIQUE INDEX reading_goodreads ON reading_entries(owner_id, goodreads_id);
+CREATE UNIQUE INDEX reading_applied ON reading_entries(owner_id, catalog_source, catalog_work_id) WHERE catalog_applied = 1;
+CREATE INDEX reading_refresh ON reading_entries(refresh_at);
+CREATE TABLE reading_applications (
+    owner_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (owner_id, request_id),
+    FOREIGN KEY (owner_id, entry_id) REFERENCES reading_entries(owner_id, id) ON DELETE CASCADE
+);
+ALTER TABLE reading_sync_points ADD COLUMN conflict_edition_id TEXT;
+"#
+        down: r#"DROP TABLE reading_applications;
+DROP INDEX reading_refresh;
+DROP INDEX reading_applied;
+DROP INDEX reading_goodreads;
+ALTER TABLE reading_entries DROP COLUMN display_metadata;
+ALTER TABLE reading_entries DROP COLUMN refresh_at;
+ALTER TABLE reading_entries DROP COLUMN overrides;
+ALTER TABLE reading_entries DROP COLUMN metadata;
+ALTER TABLE reading_entries DROP COLUMN goodreads_metadata;
+ALTER TABLE reading_entries DROP COLUMN goodreads_id;
+ALTER TABLE reading_entries DROP COLUMN catalog_applied;
+ALTER TABLE reading_entries DROP COLUMN catalog_edition_id;
+ALTER TABLE reading_entries DROP COLUMN catalog_work_id;
+ALTER TABLE reading_entries DROP COLUMN catalog_source;
+ALTER TABLE reading_sync_points DROP COLUMN conflict_edition_id;
+"#
+    }
+    Migration {
+        version: 43
+        description: "integration credentials"
+        up: r#"CREATE TABLE integration_credentials (
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    ciphertext BLOB NOT NULL,
+    PRIMARY KEY (owner_id, provider)
+);
+
+CREATE TABLE integration_sessions (
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    digest BLOB NOT NULL PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE integration_attempts (
+    owner_id TEXT NOT NULL PRIMARY KEY REFERENCES household_users(id) ON DELETE CASCADE,
+    failures INTEGER NOT NULL,
+    reset_at INTEGER NOT NULL
+);
+"#
+        down: r#"DROP TABLE integration_attempts;
+DROP TABLE integration_sessions;
+DROP TABLE integration_credentials;
+"#
+    }
+    Migration {
+        version: 44
+        description: "integration oauth"
+        up: r#"CREATE TABLE integration_oauth_states (
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL CHECK (provider IN ('anilist', 'trakt')),
+    proof BLOB NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, provider)
+);
+
+CREATE TABLE integration_oauth_limits (
+    provider TEXT PRIMARY KEY NOT NULL,
+    retry_at INTEGER NOT NULL
+);
+"#
+        down: r#"DROP TABLE integration_oauth_limits;
+DROP TABLE integration_oauth_states;
+"#
+    }
+    Migration {
+        version: 45
+        description: "trakt"
+        up: r#"CREATE TABLE trakt_connections (
+    owner_id TEXT PRIMARY KEY NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    account TEXT NOT NULL,
+    generation TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL CHECK(state IN ('disconnected','syncing','connected','retrying','reauthorize','conflict')),
+    last_success TEXT,
+    error TEXT,
+    next_at INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX trakt_one_owner ON trakt_connections(account) WHERE state <> 'disconnected';
+
+CREATE TABLE trakt_limit (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    retry_at INTEGER NOT NULL
+);
+
+CREATE TABLE watchlist_episodes (
+    entry_id TEXT NOT NULL REFERENCES watchlist_entries(id) ON DELETE CASCADE,
+    season INTEGER NOT NULL CHECK(season BETWEEN 0 AND 65535),
+    episode INTEGER NOT NULL CHECK(episode BETWEEN 1 AND 65535),
+    watched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(entry_id, season, episode)
+);
+
+CREATE TABLE trakt_points (
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    account TEXT NOT NULL,
+    entry_id TEXT NOT NULL REFERENCES watchlist_entries(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    episode_count INTEGER NOT NULL DEFAULT 0,
+    remote TEXT NOT NULL,
+    ignored TEXT NOT NULL,
+    pending TEXT,
+    conflict TEXT,
+    conflict_id TEXT,
+    resolution TEXT CHECK(resolution IN ('local','remote')),
+    PRIMARY KEY(owner_id, account, entry_id)
+);
+
+CREATE TABLE trakt_removed (
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    account TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    tmdb INTEGER NOT NULL,
+    unplan INTEGER NOT NULL,
+    PRIMARY KEY(owner_id, account, kind, tmdb)
+);
+
+CREATE TRIGGER trakt_local_removal BEFORE DELETE ON watchlist_entries
+WHEN OLD.tmdb_id IS NOT NULL
+BEGIN
+    INSERT OR IGNORE INTO trakt_removed (owner_id, account, kind, tmdb, unplan)
+    SELECT owner_id, account, OLD.kind, OLD.tmdb_id, OLD.status = 'planned'
+      FROM trakt_points WHERE entry_id = OLD.id;
+END;
+
+CREATE TRIGGER trakt_local_readd AFTER INSERT ON watchlist_entries
+WHEN NEW.tmdb_id IS NOT NULL
+BEGIN
+    DELETE FROM trakt_removed WHERE owner_id = NEW.owner_id AND kind = NEW.kind AND tmdb = NEW.tmdb_id;
+END;
+"#
+        down: r#"DROP TRIGGER trakt_local_readd;
+DROP TRIGGER trakt_local_removal;
+DROP TABLE trakt_removed;
+DROP TABLE trakt_points;
+DROP TABLE watchlist_episodes;
+DROP TABLE trakt_limit;
+DROP TABLE trakt_connections;
+"#
+    }
+    Migration {
+        version: 46
+        description: "imdb preview"
+        up: r#"CREATE TABLE imdb_previews (
+    owner_id TEXT PRIMARY KEY NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    digest BLOB NOT NULL,
+    expires_at INTEGER NOT NULL,
+    selection TEXT NOT NULL
+);
+"#
+        down: r#"DROP TABLE imdb_previews;
+"#
+    }
+    Migration {
+        version: 47
+        description: "integration checks"
+        up: r#"CREATE TABLE integration_checks (
+    owner_id TEXT NOT NULL REFERENCES household_users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    last_success TEXT,
+    failed_at TEXT,
+    PRIMARY KEY (owner_id, provider)
+);
+"#
+        down: r#"DROP TABLE integration_checks;
+"#
+    }
+    Migration {
+        version: 48
+        description: "trakt plan limit"
+        up: r#"ALTER TABLE trakt_connections ADD COLUMN plan_retry_at INTEGER NOT NULL DEFAULT 0;
+"#
+        down: r#"ALTER TABLE trakt_connections DROP COLUMN plan_retry_at;
+"#
+    }
+    Migration {
+        version: 49
+        description: "reading chapters"
+        up: r#"ALTER TABLE reading_entries ADD COLUMN chapters TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_type(chapters) = 'array');
+ALTER TABLE reading_entries ADD COLUMN chapter_revision INTEGER NOT NULL DEFAULT 0
+    CHECK (chapter_revision >= 0);
+"#
+        down: r#"ALTER TABLE reading_entries DROP COLUMN chapter_revision;
+ALTER TABLE reading_entries DROP COLUMN chapters;
+"#
+    }
+]
+
+pub const NOOP: [Migration; 5] = [
+    Migration {
+        version: 20260925234639
+        description: "receiver state"
+        up: r#"-- Receiver state for the NOOP push endpoint (lives in noop.db, not app.db).
+-- A single row holds the receiverStateId advertised in capabilities. The API
+-- seeds it on first start; rotating it signals that continuity with previously
+-- acknowledged data was lost (for example after restoring a stale backup).
+CREATE TABLE receiver_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    receiver_state_id TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+"#
+        down: r#"DROP TABLE receiver_state;
+"#
+    }
+    Migration {
+        version: 20260925235820
+        description: "append streams"
+        up: r#"-- Append ingest for the NOOP push endpoint (lives in noop.db, not app.db).
+--
+-- batch_ledger remembers every accepted batch under (sourceId, deviceId, batchId), scoped to the
+-- receiverStateId that accepted it. A byte-identical retry replays the stored ack; a different
+-- body under the same batchId is a conflict. Scoping by receiver_state_id means rotating the
+-- receiverStateId starts a new idempotency generation: older acks are no longer consulted, so
+-- baseline batches are applied again instead of being short-circuited.
+CREATE TABLE batch_ledger (
+    receiver_state_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    body_sha256 BLOB NOT NULL,
+    ack TEXT NOT NULL,
+    accepted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (receiver_state_id, source_id, device_id, batch_id)
+) STRICT, WITHOUT ROWID;
+
+-- One typed table per v1 append stream. Every row is scoped by (source_id, device_id) plus the
+-- stream's natural key, so two installations reporting the same strap never overwrite each other.
+-- Booleans are stored as 0/1 integers.
+
+CREATE TABLE hr_sample (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    bpm INTEGER NOT NULL,
+    PRIMARY KEY (source_id, device_id, ts)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE rr_interval (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    rr_ms INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    ord INTEGER,
+    src_channel INTEGER,
+    ts_suspect INTEGER,
+    PRIMARY KEY (source_id, device_id, ts, rr_ms, seq)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE event (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (source_id, device_id, ts, kind)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE battery (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    soc REAL,
+    mv INTEGER,
+    charging INTEGER CHECK (charging IN (0, 1)),
+    PRIMARY KEY (source_id, device_id, ts)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE spo2_sample (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    red INTEGER NOT NULL,
+    ir INTEGER NOT NULL,
+    PRIMARY KEY (source_id, device_id, ts)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE skin_temp_sample (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    raw INTEGER NOT NULL,
+    -- REAL: the protocol does not type the aux readings as integers (see registry.rs).
+    aux1_raw REAL,
+    aux2_raw REAL,
+    PRIMARY KEY (source_id, device_id, ts)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE resp_sample (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    raw INTEGER NOT NULL,
+    PRIMARY KEY (source_id, device_id, ts)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE gravity_sample (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    z REAL NOT NULL,
+    dyn_accel REAL,
+    PRIMARY KEY (source_id, device_id, ts)
+) STRICT, WITHOUT ROWID;
+"#
+        down: r#"DROP TABLE gravity_sample;
+DROP TABLE resp_sample;
+DROP TABLE skin_temp_sample;
+DROP TABLE spo2_sample;
+DROP TABLE battery;
+DROP TABLE event;
+DROP TABLE rr_interval;
+DROP TABLE hr_sample;
+DROP TABLE batch_ledger;
+"#
+    }
+    Migration {
+        version: 20260926001649
+        description: "replace window streams"
+        up: r#"-- Replace-window ingest for the NOOP push endpoint (lives in noop.db, not app.db).
+--
+-- One typed table per v1 mutable stream, scoped by (source_id, device_id) plus the stream's
+-- natural key like the append tables. Booleans are stored as 0/1 integers; `day` is YYYY-MM-DD.
+-- sleep_session and workout keep a rowid because their JSON/polyline text can make rows large,
+-- which WITHOUT ROWID tables handle poorly.
+
+CREATE TABLE daily_metric (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    total_sleep_min REAL,
+    efficiency REAL,
+    deep_min REAL,
+    rem_min REAL,
+    light_min REAL,
+    disturbances INTEGER,
+    resting_hr REAL,
+    avg_hrv REAL,
+    recovery REAL,
+    strain REAL,
+    exercise_count INTEGER,
+    spo2_pct REAL,
+    skin_temp_dev_c REAL,
+    resp_rate_bpm REAL,
+    steps INTEGER,
+    active_kcal_est REAL,
+    spo2_red REAL,
+    spo2_ir REAL,
+    PRIMARY KEY (source_id, device_id, day)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE sleep_session (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    start_ts INTEGER NOT NULL,
+    end_ts INTEGER NOT NULL,
+    efficiency REAL,
+    resting_hr REAL,
+    avg_hrv REAL,
+    stages_json TEXT,
+    user_edited INTEGER NOT NULL CHECK (user_edited IN (0, 1)),
+    start_ts_adjusted INTEGER,
+    motion_json TEXT,
+    sleep_state_json TEXT,
+    staging_sparse INTEGER CHECK (staging_sparse IN (0, 1)),
+    PRIMARY KEY (source_id, device_id, start_ts)
+) STRICT;
+
+CREATE TABLE workout (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    start_ts INTEGER NOT NULL,
+    sport TEXT NOT NULL,
+    end_ts INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    duration_s REAL,
+    energy_kcal REAL,
+    avg_hr REAL,
+    max_hr REAL,
+    strain REAL,
+    distance_m REAL,
+    zones_json TEXT,
+    notes TEXT,
+    route_polyline TEXT,
+    steps INTEGER,
+    PRIMARY KEY (source_id, device_id, start_ts, sport)
+) STRICT;
+
+CREATE TABLE journal (
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    question TEXT NOT NULL,
+    answered_yes INTEGER NOT NULL CHECK (answered_yes IN (0, 1)),
+    notes TEXT,
+    numeric_value REAL,
+    PRIMARY KEY (source_id, device_id, day, question)
+) STRICT, WITHOUT ROWID;
+
+-- Replacement generations. Every accepted replace_window part belongs to one replacement
+-- (replacementId) with a fixed stream, window and part count; reusing the replacementId with
+-- different metadata is a conflict. `state` is `staging` until every part is present,
+-- `applied` once the atomic apply committed, or `superseded` when a newer generation for the same
+-- (source, device, stream) arrived first; superseded rows are the generation fences that turn
+-- late parts into 409s. Like batch_ledger, everything is scoped to the receiverStateId, so a
+-- rotation starts with no staging and no fences.
+CREATE TABLE replacement (
+    receiver_state_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    replacement_id TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    selector TEXT NOT NULL,
+    -- Canonical text of the bounds: the day itself or the decimal Unix-second value.
+    start_inclusive TEXT NOT NULL,
+    end_exclusive TEXT NOT NULL,
+    parts INTEGER NOT NULL CHECK (parts >= 1),
+    state TEXT NOT NULL CHECK (state IN ('staging', 'applied', 'superseded')),
+    PRIMARY KEY (receiver_state_id, source_id, device_id, replacement_id)
+) STRICT, WITHOUT ROWID;
+
+-- The latest generation observed per (source, device, stream). At most one generation per scope
+-- is `staging`, and it is always the current one.
+CREATE TABLE replacement_scope (
+    receiver_state_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    current_replacement_id TEXT NOT NULL,
+    PRIMARY KEY (receiver_state_id, source_id, device_id, stream)
+) STRICT, WITHOUT ROWID;
+
+-- One row per accepted part. `batch_id` is kept for the life of the replacement so reusing a
+-- part number with a different batch is detected; `entity` holds the part's decoded NDJSON only
+-- while it is staged and is cleared once the replacement is applied or superseded.
+CREATE TABLE replacement_part (
+    receiver_state_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    replacement_id TEXT NOT NULL,
+    part INTEGER NOT NULL CHECK (part >= 1),
+    batch_id TEXT NOT NULL,
+    entity BLOB,
+    PRIMARY KEY (receiver_state_id, source_id, device_id, replacement_id, part)
+) STRICT;
+
+-- Operators rotate the ID directly in receiver_state. Clear protocol metadata in that same
+-- transaction so no old acknowledgements, staged health payloads or generation fences survive.
+-- The stream tables retain their health records for the next baseline to reconcile.
+CREATE TRIGGER receiver_state_rotation
+AFTER UPDATE OF receiver_state_id ON receiver_state
+WHEN OLD.receiver_state_id <> NEW.receiver_state_id
+BEGIN
+    DELETE FROM replacement_part;
+    DELETE FROM replacement_scope;
+    DELETE FROM replacement;
+    DELETE FROM batch_ledger;
+END;
+"#
+        down: r#"DROP TRIGGER receiver_state_rotation;
+DROP TABLE replacement_part;
+DROP TABLE replacement_scope;
+DROP TABLE replacement;
+DROP TABLE journal;
+DROP TABLE workout;
+DROP TABLE sleep_session;
+DROP TABLE daily_metric;
+"#
+    }
+    Migration {
+        version: 20261213042855
+        description: "step estimates"
+        up: r#"CREATE TABLE step_estimate (
+    source_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    coefficient REAL,
+    steps INTEGER,
+    valid_until INTEGER,
+    PRIMARY KEY (source_id, day)
+) STRICT, WITHOUT ROWID;
+"#
+        down: r#"DROP TABLE step_estimate;
+"#
+    }
+    Migration {
+        version: 20261214232900
+        description: "step history"
+        up: r#"CREATE TABLE step_history (
+    receiver_state_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    previous_source_id TEXT NOT NULL CHECK (previous_source_id <> source_id),
+    PRIMARY KEY (receiver_state_id, source_id)
+) STRICT, WITHOUT ROWID;
+"#
+        down: r#"DROP TABLE step_history;
+"#
+    }
+]
+
+pub const FOOD: [Migration; 1] = [
+    Migration {
+        version: 20261030000000
+        description: "food database"
+        up: r#"-- The Danish Food Composition Database, imported from DTU's pinned workbook (ADR 0013).
+-- Rebuildable reference data: every import replaces all rows in one transaction.
+
+-- The one complete import the Foods below come from.
+CREATE TABLE dataset (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    imported_at TEXT NOT NULL
+);
+
+-- Every parameter the workbook defines, keyed by DTU ParameterID with OpenHome's vocabulary key.
+CREATE TABLE parameter (
+    parameter_id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    name_da TEXT NOT NULL,
+    name_en TEXT NOT NULL,
+    group_da TEXT NOT NULL,
+    group_en TEXT NOT NULL,
+    -- NULL for unitless factors such as pH.
+    unit TEXT,
+    -- 1 when values are amounts per 100 g edible part; 0 for properties such as waste and density.
+    per_100g INTEGER NOT NULL CHECK (per_100g IN (0, 1)),
+    sort_key INTEGER NOT NULL
+);
+
+CREATE TABLE food (
+    food_id INTEGER PRIMARY KEY,
+    name_da TEXT NOT NULL,
+    name_en TEXT NOT NULL,
+    food_group_id INTEGER,
+    food_group_da TEXT,
+    food_group_en TEXT
+);
+
+-- An empty workbook cell has no row: unknown, never zero. A recorded zero is stored as 0.
+CREATE TABLE food_value (
+    food_id INTEGER NOT NULL REFERENCES food (food_id),
+    parameter_id INTEGER NOT NULL REFERENCES parameter (parameter_id),
+    value REAL NOT NULL,
+    PRIMARY KEY (food_id, parameter_id)
+) WITHOUT ROWID;
+"#
+        down: r#"DROP TABLE food_value;
+DROP TABLE food;
+DROP TABLE parameter;
+DROP TABLE dataset;
+"#
+    }
+]

@@ -1,0 +1,8 @@
+namespace db
+
+pub fn word<T: std.Json>(value: T) -> sql.Val { sql.text(std.text.trim_matches(std.json.encode(value), "\"")) }
+
+pub fn from_word<T: std.Json>(value: sql.Val) -> T fails { sql.Error } {
+    let .Text(word) = value else { fail .Decode }
+    std.json.decode<T>(std.json.encode(word)) ?? fail .Decode
+}

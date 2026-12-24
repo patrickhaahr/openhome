@@ -1,0 +1,74 @@
+namespace app
+
+pub const KEY: str = "test-api-key"
+
+pub struct Reply {
+    pub status: u16
+    pub body: std.json.Value
+    pub raw: http.TestRes
+}
+
+priv fn step(value: std.json.Value, key: str) -> Option<view std.json.Value> {
+    if value.is_array() { return value.at_view(std.num.parse_u64(key) ?? return .None) }
+    value.get_view(key)
+}
+
+pub fn Reply.at(reply: Reply, path: str) -> std.json.Value {
+    let value = reply.body.clone()
+    if path == "" { return value }
+    for key in std.text.split(path, "/") {
+        value = (step(value, key) ?? return .Null).to_owned()
+    }
+    value
+}
+
+pub fn Reply.json(reply: Reply, path: str) -> str { json_of(reply.at(path)) }
+pub fn Reply.len(reply: Reply, path: str) -> u64 { reply.at(path).len() }
+
+pub fn Reply.text(reply: Reply, path: str) -> str {
+    let value = reply.at(path)
+    assert value.is_str()
+    value.as_str() ?? ""
+}
+
+pub fn Reply.int(reply: Reply, path: str) -> i64 {
+    let value = reply.at(path).as_i64()
+    assert value.is_some()
+    value ?? 0
+}
+
+pub fn Reply.num(reply: Reply, path: str) -> f64 {
+    let value = reply.at(path).as_f64()
+    assert value.is_some()
+    value ?? 0.0
+}
+
+pub fn Reply.flag(reply: Reply, path: str) -> bool {
+    let value = reply.at(path).as_bool()
+    assert value.is_some()
+    value ?? false
+}
+
+pub fn send(req: http.TestReq) -> Reply needs { http.App } {
+    let raw = http.call_req(req)
+    let text = raw.body_text() ?? ""
+    Reply { status: raw.status, body: std.json.Value.parse(text) ?? .Null, raw }
+}
+
+pub fn request(method: http.Method, path: str, body: str) -> Reply needs { http.App } {
+    send(http.TestReq.new(method, path).bearer(KEY).body_json(body))
+}
+
+pub fn get(path: str) -> Reply needs { http.App } { send(http.TestReq.get(path).bearer(KEY)) }
+pub fn delete(path: str) -> Reply needs { http.App } { send(http.TestReq.delete(path).bearer(KEY)) }
+pub fn post(path: str, body: str) -> Reply needs { http.App } { request(.Post, path, body) }
+pub fn put(path: str, body: str) -> Reply needs { http.App } { request(.Put, path, body) }
+pub fn patch(path: str, body: str) -> Reply needs { http.App } { request(.Patch, path, body) }
+
+pub fn owner(name: str) -> str needs { http.App } {
+    let added = post("/api/household-users", """
+        {"name":"$name"}
+        """)
+    assert added.status == 201
+    added.text("id")
+}

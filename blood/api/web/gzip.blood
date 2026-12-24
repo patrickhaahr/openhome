@@ -1,0 +1,26 @@
+namespace web
+
+priv const SMALLEST: u64 = 1024
+
+pub service Gzip {}
+
+pub layer Gzip.Large: http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let accepted = (req.header("accept-encoding") ?? "").lower().contains("gzip")
+        let response = http.App.handle(mut req)
+        if accepted { compressed(move response) } else { response }
+    }
+}
+
+priv fn compressed(move response: http.Response) -> http.Response {
+    let plain: Vec<u8> = match response.body {
+        .Text(text) => std.bytes.of_str(text)
+        .Bytes(bytes) => bytes.clone()
+        _ => return response
+    }
+    if plain.len() <= SMALLEST { return response }
+    response.body = .Bytes(std.compress.gzip.compress_level(plain, 1))
+    (move response).with_header("content-encoding", "gzip").with_added_header("vary", "accept-encoding")
+}

@@ -1,0 +1,163 @@
+namespace app
+
+pub const UPSTREAM: str = "http://upstream.test"
+
+pub struct Mock {
+    pub method: Option<http.Method> = .None
+    pub path: Option<str> = .None
+    pub host: Option<str> = .None
+    pub query: Vec<(str, str)> = []
+    pub headers: Vec<(str, str)> = []
+    pub json: Option<str> = .None
+    pub json_part: Option<str> = .None
+    pub text: Option<str> = .None
+    pub status: u16 = 200
+    pub body: str = ""
+    pub bytes: Vec<u8> = []
+    pub reply_headers: Vec<(str, str)> = []
+    pub refuses: Option<http.RequestError> = .None
+    pub delay_ms: i64 = 0
+    pub limit: u64 = std.u64.MAX
+    pub times: Option<u64> = .None
+}
+
+priv struct Mounted { mock: Mock, answered: u64 }
+priv struct Exchange { mounted: Vec<Mounted>, received: Vec<http.ClientRequest>, bodies: Vec<Vec<u8>> }
+
+pub shareable service Upstream {
+    fn mount(mock: Mock)
+    fn received() -> Vec<http.ClientRequest>
+}
+
+pub fn sent_text(req: http.ClientRequest) -> str {
+    match req.body {
+        .Empty => ""
+        .Bytes(data) => data.to_str() ?? ""
+        .Text(data) => data.clone()
+        .Json(data) => data.clone()
+    }
+}
+
+pub fn sent_target(req: http.ClientRequest) -> str {
+    let url = http.parse_url(req.url) ?? return ""
+    url.target
+}
+
+pub fn sent_path(req: http.ClientRequest) -> str {
+    let target = sent_target(req)
+    let cut = target.find("?") ?? target.len()
+    target[0..cut].clone()
+}
+
+pub fn sent_query(req: http.ClientRequest) -> Vec<(str, str)> {
+    let target = sent_target(req)
+    let cut = target.find("?") ?? return []
+    http.parse_query_pairs(target[cut + 1..target.len()]) ?? []
+}
+
+priv fn accepts(mock: Mock, req: http.ClientRequest) -> bool {
+    let url = http.parse_url(req.url) ?? return false
+    let sent = sent_text(req)
+    let query = sent_query(req)
+    if mock.method is .Some(method) && method != req.method { return false }
+    if mock.path is .Some(path) && path != sent_path(req) { return false }
+    if mock.host is .Some(host) && host != url.host { return false }
+    if mock.json is .Some(want) && json(sent) != json(want) { return false }
+    if mock.json_part is .Some(want) && !contains_json(sent, want) { return false }
+    if mock.text is .Some(want) && want != sent { return false }
+    mock.query.all({ pair => query.contains(pair) })
+        && mock.headers.all({ pair => req.headers.get(pair.0) == .Some(pair.1.clone()) })
+}
+
+priv fn failed(req: http.ClientRequest, move kind: http.RequestError) -> http.ClientError {
+    .Request { method: req.method, url: req.url.clone(), kind }
+}
+
+priv fn pick(mut exchange: Exchange, req: http.ClientRequest) -> Option<Mock> {
+    exchange.received.push(req.clone())
+    for index in 0..exchange.mounted.len() {
+        if exchange.mounted[index].answered >= exchange.mounted[index].mock.limit { continue }
+        if !accepts(exchange.mounted[index].mock, req) { continue }
+        exchange.mounted[index].answered += 1
+        return .Some(exchange.mounted[index].mock.clone())
+    }
+    .None
+}
+
+priv fn answer(mock: Mock, req: http.ClientRequest) -> http.ClientResponse needs { std.sys.Clock } fails { http.ClientError } {
+    let patience = (if req.timeout.headers_ms < req.timeout.total_ms { req.timeout.headers_ms } else { req.timeout.total_ms }).to_i64()
+    if mock.delay_ms > patience {
+        std.sys.Clock.sleep(std.time.millis(patience))
+        fail failed(req, .Timeout(.Header))
+    }
+    std.sys.Clock.sleep(std.time.millis(mock.delay_ms))
+    if mock.refuses is .Some(kind) { fail failed(req, kind.clone()) }
+    let headers = http.ClientHeaders.new()
+    for pair in mock.reply_headers { headers.append(pair.0, pair.1) ?? () }
+    let body = if mock.bytes.is_empty() { std.bytes.of_str(mock.body) } else { mock.bytes.clone() }
+    http.ClientResponse { status: mock.status, headers, body, method: req.method, url: req.url.clone() }
+}
+
+priv fn unmet(exchange: Exchange) -> str {
+    let lines: Vec<str> = []
+    for mounted in exchange.mounted {
+        let .Some(times) = mounted.mock.times else { continue }
+        if mounted.answered != times {
+            lines.push("${mounted.mock.path ?? "any path"} answered ${mounted.answered} of $times expected requests")
+        }
+    }
+    std.text.join(lines, "; ")
+}
+
+priv fn verify(move state: std.sync.Shared<std.sync.Mutex<Exchange>>) {
+    let missing = std.sync.Shared.with_mutex(state, { mut exchange => unmet(exchange) })
+    std.sync.Shared.release_mutex(move state)
+    assert missing == ""
+}
+
+pub layer Upstream.Mock: http.Client, Upstream needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<Exchange>> = std.sync.Shared.new_mutex(Exchange { mounted: [], received: [], bodies: [] })
+    let issuer: http.BodyMintCap = http.next_client_issuer()
+    defer verify(move state)
+
+    fn mount(mock: Mock) {
+        std.sync.Shared.with_mutex(state, { mut exchange => exchange.mounted.push(Mounted { mock: mock.clone(), answered: 0 }) })
+    }
+
+    fn received() -> Vec<http.ClientRequest> { std.sync.Shared.with_mutex(state, { mut exchange => exchange.received.clone() }) }
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let mock = std.sync.Shared.with_mutex(state, { mut exchange => pick(mut exchange, req) }) ?? Mock { status: 404 }
+        let answered = answer(mock, req)?
+        let slot = std.sync.Shared.with_mutex(state, { mut exchange =>
+            exchange.bodies.push(answered.body.clone())
+            exchange.bodies.len() - 1
+        })
+        http.OpenedResponse.new(answered.status, answered.headers.clone(), http.BodyHandle.mint(issuer, slot.to_u32(), 1))
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let .Some((slot, _)) = http.BodyHandle.parts(issuer, handle) else { fail http.invalid_body_handle_error(.Get, "", "foreign body") }
+        std.sync.Shared.with_mutex(state, { mut exchange =>
+            let index = slot.to_u64()
+            let left = exchange.bodies[index].len()
+            let take = if max_bytes < left { max_bytes } else { left }
+            let data = exchange.bodies[index].slice(0, take)
+            exchange.bodies[index].drop_front(take)
+            http.ClientBodyChunk { data, done: take == left }
+        })
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        let _ = http.BodyHandle.unpack(issuer, move handle)
+    }
+
+    fn execute_all(reqs: [http.ClientRequest], _max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let answers: Vec<Result<http.ClientResponse, http.ClientError>> = []
+        for req in reqs {
+            let mock = std.sync.Shared.with_mutex(state, { mut exchange => pick(mut exchange, req) }) ?? Mock { status: 404 }
+            answers.push(try answer(mock, req))
+        }
+        answers
+    }
+}

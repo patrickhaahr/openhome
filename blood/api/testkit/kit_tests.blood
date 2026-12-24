@@ -1,0 +1,29 @@
+namespace app
+
+test "json ignores member order and keeps number text" {
+    assert json(r#"{"b":1,"a":[{"d":2.0,"c":null}]}"#) == r#"{"a":[{"c":null,"d":2.0}],"b":1}"#
+    assert contains_json(r#"{"a":{"b":1,"c":2},"d":3}"#, r#"{"a":{"c":2}}"#)
+    assert !contains_json(r#"{"a":{"b":1}}"#, r#"{"a":{"c":2}}"#)
+}
+
+test "an upstream answers the first matching mock within its limit" {
+    provide { Machine } {
+        Upstream.mount(Mock { path: .Some("/a"), query: [("q", "x y")], body: "first", limit: 1, times: .Some(1) })
+        Upstream.mount(Mock { path: .Some("/a"), body: "second", delay_ms: 20 })
+        let url = "$UPSTREAM/a?q=x%20y"
+        assert http.Client.get(url)?.text()? == "first"
+        let before = std.sys.Clock.now()
+        assert http.Client.get(url)?.text()? == "second"
+        assert std.sys.Clock.now() - before == 20_000_000
+        assert http.Client.get("$UPSTREAM/b")?.status == 404
+        assert Upstream.received().len() == 3
+    }
+}
+
+test "the machine starts at a fixed time with migrated databases and fresh identifiers" {
+    provide { Machine, sql.sqlite.Open(MAIN, trusted: true) } {
+        assert calendar.today().text() == "2026-12-24"
+        assert sql"SELECT count(*) FROM exercises".scalar<i64>()? == 30
+        assert std.Uuid.v4()?.text() != std.Uuid.v4()?.text()
+    }
+}

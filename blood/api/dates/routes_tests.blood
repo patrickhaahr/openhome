@@ -1,0 +1,164 @@
+namespace dates.routes_tests
+
+priv fn add(title: str, date: str, kind: str, people: str, request_id: str, extra: str = "") -> app.Reply needs { http.App } {
+    app.post("/api/important-dates", """
+        {"title":"$title","date":"$date","kind":"$kind","person_ids":$people,"request_id":"$request_id"$extra}
+        """)
+}
+
+priv fn list(query: str) -> app.Reply needs { http.App } {
+    let reply = app.get("/api/important-dates$query")
+    assert reply.status == 200
+    reply
+}
+
+test "milestones follow calendar anniversaries and round day boundaries" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), dates.Dates.Routes, web.RequireKey(app.KEY) } {
+        for (date, kind, on, expected) in [
+            ("2024-02-29", "since", "2025-02-27", "null")
+            ("2024-02-29", "since", "2025-02-28", r#"{"kind":"anniversary","years":1}"#)
+            ("2024-02-29", "since", "2028-02-28", "null")
+            ("2024-02-29", "since", "2028-02-29", r#"{"kind":"anniversary","years":4}"#)
+            ("2025-01-31", "since", "2025-02-28", "null")
+            ("2000-01-01", "since", "2679-01-01", r#"{"kind":"anniversary","years":679}"#)
+            ("2025-01-31", "since", "2026-01-31", r#"{"kind":"anniversary","years":1}"#)
+            ("2026-03-29", "since", "2026-03-29", "null")
+            ("2026-03-30", "since", "2026-03-29", "null")
+            ("2025-12-19", "since", "2026-03-29", r#"{"days":100,"kind":"day_count"}"#)
+            ("2026-07-17", "since", "2026-10-25", r#"{"days":100,"kind":"day_count"}"#)
+            ("1992-03-29", "yearly", "2026-03-29", r#"{"kind":"yearly","years":34}"#)
+            ("2017-10-25", "yearly", "2026-10-25", r#"{"kind":"yearly","years":9}"#)
+            ("2000-02-29", "yearly", "2026-02-28", r#"{"kind":"yearly","years":26}"#)
+            ("2026-03-29", "yearly", "2026-03-29", r#"{"kind":"yearly","years":0}"#)
+        ] {
+            let added = add("Synthetic date", date, kind, "[]", "case-$date-$kind-$on")
+            assert added.status == 201
+            let read = app.get("/api/important-dates/${added.text("important_date/id")}?on=$on")
+            assert "$date $kind $on ${read.json("milestone")}" == "$date $kind $on $expected"
+        }
+        let id = add("Round days", "2024-01-01", "since", "[]", "round").text("important_date/id")
+        let start = calendar.Day.parse("2024-01-01") ?? fail NotFound {}
+        for days in [99i64, 100, 101, 499, 500, 501, 999, 1000, 1001, 1999, 2000, 2001, 3000] {
+            let read = app.get("/api/important-dates/$id?on=${start.plus(days)}")
+            let round = [100i64, 500, 1000, 2000, 3000].any({ round => round == days })
+            assert read.json("milestone") == (if round { app.json("{\"kind\":\"day_count\",\"days\":$days}") } else { "null" })
+        }
+    }
+}
+
+test "idle milestones require show when idle but dates tab keeps every milestone" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), dates.Dates.Routes, web.RequireKey(app.KEY) } {
+        for (title, idle) in [("Visible anniversary", true), ("Private anniversary", false)] {
+            let _ = add(title, "2024-02-14", "since", "[]", title, ",\"show_when_idle\":$idle")
+        }
+        let expected = r#"{"kind":"anniversary","years":2}"#
+        let all = list("?on=2026-02-14")
+        assert all.len("dates") == 2
+        assert all.json("dates/0/milestone") == expected
+        assert all.json("dates/1/milestone") == expected
+        let idle = list("?on=2026-02-14&show_when_idle=true")
+        assert idle.len("dates") == 1
+        assert idle.text("dates/0/title") == "Visible anniversary"
+        assert idle.json("dates/0/milestone") == expected
+    }
+}
+
+test "dates tag zero one or two members and report figures for the requested day" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, dates.Dates.Routes, web.RequireKey(app.KEY) } {
+        let alex = app.owner("Alex")
+        let robin = app.owner("Robin")
+        let together = add(" Together ", "2024-02-14", "since", "[\"$robin\",\"$alex\"]", "together", ",\"show_when_idle\":true")
+        assert together.status == 201
+        assert !together.flag("replayed")
+        assert together.text("important_date/title") == "Together"
+        assert together.json("important_date/person_ids") == "[\"$alex\",\"$robin\"]"
+        assert together.flag("important_date/show_when_idle")
+        let birthday = add("Alex's birthday", "1992-11-04", "yearly", "[\"$alex\"]", "birthday")
+        assert !birthday.flag("important_date/show_when_idle")
+        let friend = add("A friend's birthday", "2000-02-29", "yearly", "[]", "friend")
+        assert friend.json("important_date/person_ids") == "[]"
+
+        let listed = list("?on=2026-05-26")
+        assert listed.text("on") == "2026-05-26"
+        assert listed.len("dates") == 3
+        assert listed.text("dates/0/title") == "Together"
+        assert listed.text("dates/1/title") == "Alex's birthday"
+        assert listed.text("dates/2/title") == "A friend's birthday"
+        assert listed.json("dates/0/elapsed") == app.json(r#"{"years":2,"months":3,"days":12,"total_days":832}"#)
+        assert listed.json("dates/0/next") == app.json(r#"{"date":"2027-02-14","days_until":264,"years":3}"#)
+        assert listed.json("dates/1/next") == app.json(r#"{"date":"2026-11-04","days_until":162,"years":34}"#)
+        assert listed.json("dates/2/next") == app.json(r#"{"date":"2027-02-28","days_until":278,"years":27}"#)
+
+        let early = list("?on=2024-02-01")
+        assert early.json("dates/0/elapsed") == "null"
+        assert early.json("dates/0/next") == app.json(r#"{"date":"2024-02-14","days_until":13,"years":0}"#)
+
+        assert list("?on=2026-05-26&show_when_idle=true").len("dates") == 1
+        assert list("").text("on") == calendar.today().text()
+        for query in ["?on=2026-02-30", "?on=26-05-2026", "?on=0000-01-01", "?owner=x"] {
+            assert app.get("/api/important-dates$query").status == 400
+        }
+
+        assert app.delete("/api/household-users/$robin").status == 204
+        let read = app.get("/api/important-dates/${together.text("important_date/id")}?on=2026-05-26")
+        assert read.status == 200
+        assert read.json("person_ids") == "[\"$alex\"]"
+        assert read.int("elapsed/total_days") == 832
+    }
+}
+
+test "additions replay by request id and never infer or duplicate tags" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, dates.Dates.Routes, web.RequireKey(app.KEY) } {
+        let alex = app.owner("Alex")
+        let tagged = "[\"$alex\"]"
+        let added = add("First date", "2023-06-03", "yearly", tagged, "first")
+        assert added.status == 201
+        let replayed = add("First date", "2023-06-03", "yearly", tagged, "first")
+        assert replayed.status == 200
+        assert replayed.flag("replayed")
+        assert replayed.json("important_date") == added.json("important_date")
+        assert add("First date", "2023-06-03", "yearly", "[]", "first").status == 409
+
+        let title = "First date"
+        assert add(title, "2023-06-03", "yearly", "[\"$alex\",\"$alex\"]", "fresh").status == 400
+        assert add(title, "2023-06-03", "yearly", r#"["00000000-0000-0000-0000-000000000000"]"#, "fresh").status == 404
+        assert add(title, "2023-02-29", "yearly", tagged, "fresh").status == 400
+        assert add(title, "2023-6-3", "yearly", tagged, "fresh").status == 400
+        assert add(title, "2023-06-03", "monthly", tagged, "fresh").status == 422
+        assert add("   ", "2023-06-03", "yearly", tagged, "fresh").status == 400
+        assert add(std.text.repeat("a", 201), "2023-06-03", "yearly", tagged, "fresh").status == 400
+        assert app.post("/api/important-dates", r#"{"title":"First date","date":"2023-06-03","kind":"yearly","request_id":"fresh"}"#).status == 422
+        assert add(title, "2023-06-03", "yearly", tagged, "fresh").status == 201
+
+        let path = "/api/important-dates/${added.text("important_date/id")}"
+        assert app.delete(path).status == 204
+        assert app.delete(path).status == 404
+        assert add(title, "2023-06-03", "yearly", tagged, "first").status == 409
+        assert sql"SELECT COUNT(*) FROM important_date_people".scalar<i64>()? == 1
+    }
+}
+
+test "edits change only supplied fields and replace tags together" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, dates.Dates.Routes, web.RequireKey(app.KEY) } {
+        let alex = app.owner("Alex")
+        let sam = app.owner("Sam")
+        let path = "/api/important-dates/${add("Moved in", "2022-08-01", "since", "[\"$alex\"]", "moved").text("important_date/id")}"
+        let edited = app.patch(path, "{\"person_ids\":[\"$sam\",\"$alex\"],\"show_when_idle\":true}")
+        assert edited.status == 200
+        assert edited.json("person_ids") == "[\"$alex\",\"$sam\"]"
+        assert edited.text("title") == "Moved in"
+        assert edited.text("date") == "2022-08-01"
+        assert edited.flag("show_when_idle")
+        let again = app.patch(path, r#"{"title":"Our flat","date":"2022-08-02","kind":"yearly","person_ids":[]}"#)
+        assert again.json("person_ids") == "[]"
+        assert again.text("kind") == "yearly"
+        assert again.flag("show_when_idle")
+        for invalid in [r#"{"title":null}"#, r#"{"person_ids":null}"#, r#"{"date":"2022-13-01"}"#, "{\"owner_id\":\"$alex\"}"] {
+            let status = app.patch(path, invalid).status
+            assert status >= 400 && status < 500
+        }
+        assert app.get(path).text("title") == "Our flat"
+        assert app.patch("/api/important-dates/missing", r#"{"title":"x"}"#).status == 404
+        assert app.send(http.TestReq.get("/api/important-dates")).status == 401
+    }
+}

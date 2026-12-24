@@ -1,0 +1,21 @@
+namespace calendar
+
+priv const SECONDS_PER_HOUR: i64 = 3600
+
+priv fn last_sunday(year: i32, month: u8) -> Day {
+    let last = Day.of(std.time.date(year, std.time.Month(month), 31) ?? std.time.date(year, std.time.Month(month), 30) ?? std.time.civil_from_days(0))
+    last.plus(-((last.since_epoch() + 4) % 7))
+}
+
+priv fn changes_at(day: Day) -> i64 { day.since_epoch() * SECONDS_PER_DAY + SECONDS_PER_HOUR }
+
+priv fn is_summer_time(unix_seconds: i64) -> bool {
+    let year = std.time.civil_from_days(floor_div(unix_seconds, SECONDS_PER_DAY)).year
+    if year < 1981 { return false }
+    let end_month: u8 = if year < 1996 { 9 } else { 10 }
+    unix_seconds >= changes_at(last_sunday(year, 3)) && unix_seconds < changes_at(last_sunday(year, end_month))
+}
+
+pub fn copenhagen_offset(unix_seconds: i64) -> i64 {
+    if is_summer_time(unix_seconds) { 2 * SECONDS_PER_HOUR } else { SECONDS_PER_HOUR }
+}

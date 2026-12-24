@@ -1,0 +1,41 @@
+namespace db
+
+pub fn all<T: sql.Row>(query: sql.Query) -> Vec<T> needs { sql.Db } fails { web.Failure } {
+    query.query_as<T>() catch { error => fail .Database(error) }
+}
+
+pub fn one<T: sql.Row>(query: sql.Query) -> T needs { sql.Db } fails { web.Failure } {
+    query.query_one<T>() catch { error => fail .Database(error) }
+}
+
+pub fn opt<T: sql.Row>(query: sql.Query) -> Option<T> needs { sql.Db } fails { web.Failure } {
+    query.query_opt<T>() catch { error => fail .Database(error) }
+}
+
+pub fn returning<T: sql.Row>(query: sql.Query) -> Option<T> needs { sql.Db } fails { web.Failure } {
+    query.returning_opt<T>() catch { error => fail .Database(error) }
+}
+
+pub fn scalar<T: sql.FromVal>(query: sql.Query) -> T needs { sql.Db } fails { web.Failure } {
+    query.scalar<T>() catch { error => fail .Database(error) }
+}
+
+pub fn scalar_opt<T: sql.FromVal>(query: sql.Query) -> Option<T> needs { sql.Db } fails { web.Failure } {
+    query.scalar_opt<T>() catch { error => fail .Database(error) }
+}
+
+pub fn column<T: sql.FromVal>(query: sql.Query) -> Vec<T> needs { sql.Db } fails { web.Failure } {
+    sql.column<T>(query) catch { error => fail .Database(error) }
+}
+
+pub fn run(query: sql.Query) -> i64 needs { sql.Db } fails { web.Failure } {
+    query.exec() catch { error => fail .Database(error) }
+}
+
+pub fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { web.Failure, E } {
+    let tx = sql.Db.begin(.Immediate) catch { error => fail .Database(error) }
+    errdefer { sql.Db.rollback(tx) ?? () }
+    let value = body(tx)?
+    sql.Db.commit(tx) catch { error => fail .Database(error) }
+    value
+}

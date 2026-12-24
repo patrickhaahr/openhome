@@ -1,0 +1,257 @@
+namespace dates
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Kind { Since, Yearly }
+
+impl sql.Param for Kind { fn write_sql(kind: Kind, mut b: sql.QueryBuilder) { b.push_to_val(kind) } }
+impl sql.ToVal for Kind { fn to_val(kind: Kind) -> sql.Val fails { sql.Error } { db.word(kind) } }
+impl sql.FromVal for Kind { fn from_val(value: sql.Val) -> Kind fails { sql.Error } { db.from_word<Kind>(value)? } }
+
+@derive(std.Json)
+pub struct ImportantDate {
+    pub id: str
+    pub title: str
+    pub date: calendar.Day
+    pub kind: Kind
+    pub person_ids: Vec<str>
+    pub show_when_idle: bool
+    pub elapsed: Option<Elapsed>
+    pub next: Next
+    pub milestone: Option<Milestone>
+}
+
+@derive(std.Json)
+priv struct Listing { on: calendar.Day, dates: Vec<ImportantDate> }
+
+@derive(sql.Row)
+priv struct Row {
+    id: str
+    title: str
+    date: calendar.Day
+    kind: Kind
+    show_when_idle: bool
+    person_ids: Option<str>
+}
+
+@derive(http.Query)
+priv struct ListQuery { on: Option<str>, show_when_idle: Option<bool> }
+
+@derive(http.Query)
+priv struct OnQuery { on: Option<str> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AddDate {
+    title: str
+    date: str
+    kind: Kind
+    person_ids: Vec<str>
+    show_when_idle: bool = false
+    request_id: str
+}
+
+@derive(std.Json)
+priv struct Addition { important_date: ImportantDate, replayed: bool }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EditDate {
+    title: std.FieldPatch<str> = .Unchanged
+    date: std.FieldPatch<str> = .Unchanged
+    kind: std.FieldPatch<Kind> = .Unchanged
+    person_ids: std.FieldPatch<Vec<str>> = .Unchanged
+    show_when_idle: std.FieldPatch<bool> = .Unchanged
+}
+
+@derive(sql.Row)
+priv struct Receipt {
+    date_id: str
+    title: str
+    date: str
+    kind: Kind
+    person_ids: str
+    show_when_idle: bool
+}
+
+priv fn figure(row: Row, on: calendar.Day) -> ImportantDate {
+    let elapsed = elapsed(row.date, on)
+    let next = next(row.date, on)
+    ImportantDate {
+        id: row.id.clone()
+        title: row.title.clone()
+        date: row.date
+        kind: row.kind
+        person_ids: if row.person_ids is .Some(ids) { std.text.split(ids, ",") } else { [] }
+        show_when_idle: row.show_when_idle
+        elapsed
+        next
+        milestone: milestone(row.kind, elapsed, next)
+    }
+}
+
+priv fn resolve_on(on: Option<str>) -> calendar.Day needs { std.sys.Clock } fails { web.Failure } {
+    match on {
+        .Some(text) => web.day(text, "on")?
+        .None => calendar.today()
+    }
+}
+
+priv fn people(ids: Vec<str>) -> Vec<str> needs { sql.Db } fails { web.Failure } {
+    let sorted = trimmed(ids)
+    for index in 1..sorted.len() {
+        if sorted[index - 1] == sorted[index] { fail .Validation("person_ids must list each Household User once") }
+    }
+    for id in sorted { household.require_user(id)? }
+    sorted
+}
+
+priv fn trimmed(ids: Vec<str>) -> Vec<str> {
+    let sorted = ids.map({ id => web.trim(id) })
+    sorted.sort()
+    sorted
+}
+
+priv fn rows(id: Option<str>) -> Vec<Row> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT d.id, d.title, d.date, d.kind, d.show_when_idle,
+        (SELECT group_concat(person_id, ',') FROM (SELECT p.person_id FROM important_date_people p
+            JOIN household_users u ON u.id = p.person_id WHERE p.date_id = d.id ORDER BY u.name, u.id)) AS person_ids
+        FROM important_dates d WHERE ($id IS NULL OR d.id = $id)")?
+}
+
+priv fn list(query: ListQuery) -> Listing needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let on = resolve_on(query.on)?
+    let dates: Vec<ImportantDate> = []
+    for row in rows(.None)? {
+        if query.show_when_idle is .Some(idle) && row.show_when_idle != idle { continue }
+        dates.push(figure(row, on))
+    }
+    dates.sort_by({ a, b => rank(a).cmp(rank(b)).then(a.occurrence().cmp(b.occurrence())).then(a.title.cmp(b.title)).then(a.id.cmp(b.id)) })
+    Listing { on, dates }
+}
+
+priv fn rank(date: ImportantDate) -> u8 { match date.kind { .Since => 0, .Yearly => 1 } }
+
+priv fn ImportantDate.occurrence(date: ImportantDate) -> calendar.Day {
+    match date.kind { .Since => date.date, .Yearly => date.next.date }
+}
+
+priv fn read(id: str, on: calendar.Day) -> ImportantDate needs { sql.Db } fails { web.Failure } {
+    let found = rows(.Some(id.clone()))?
+    figure(found.get_view(0) ?? fail .NotFound("Important Date not found"), on)
+}
+
+priv fn receipt(request_id: str) -> Option<Receipt> needs { sql.Db } fails { web.Failure } {
+    db.opt(sql"SELECT date_id, title, date, kind, person_ids, show_when_idle FROM important_date_addition_receipts WHERE request_id = $request_id")?
+}
+
+priv fn replay(receipt: Receipt, request: AddDate, people: str) -> Addition needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let same = receipt.title == request.title && receipt.date == request.date && receipt.kind == request.kind
+        && receipt.person_ids == people && receipt.show_when_idle == request.show_when_idle
+    if !same { fail .Conflict("request_id was already used for a different addition; use a new ID for a new request") }
+    let important_date = read(receipt.date_id, calendar.today()) catch {
+        web.Failure.NotFound(_) => fail .Conflict("The retried date was removed; use a new request_id to add it again")
+        failure => fail failure
+    }
+    Addition { important_date, replayed: true }
+}
+
+priv fn add(move request: AddDate) -> Addition needs { sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    request.title = web.text(request.title, "title", 200)?
+    request.request_id = web.request_id(request.request_id)?
+    let date = web.day(request.date, "date")?
+    let listed = std.text.join(trimmed(request.person_ids), ",")
+    if receipt(request.request_id)? is .Some(earlier) { return replay(earlier, request, listed)? }
+    let tagged = people(request.person_ids)?
+    let id = web.new_id()?
+    let claimed = db.write({ tx => provide { sql.InTx(tx) } { insert(id, date, request, listed, tagged)? } })?
+    if !claimed {
+        let earlier = receipt(request.request_id)? ?? fail .Conflict("Retry receipt unavailable; refresh before trying again")
+        return replay(earlier, request, listed)?
+    }
+    Addition { important_date: read(id, calendar.today())?, replayed: false }
+}
+
+priv fn insert(id: str, date: calendar.Day, request: AddDate, listed: str, tagged: [str]) -> bool needs { sql.Db } fails { web.Failure } {
+    let claimed = db.run(sql"INSERT INTO important_date_addition_receipts (request_id, date_id, title, date, kind, person_ids, show_when_idle)
+        VALUES (${request.request_id}, $id, ${request.title}, $date, ${request.kind}, $listed, ${request.show_when_idle}) ON CONFLICT(request_id) DO NOTHING")?
+    if claimed == 0 { return false }
+    let _ = db.run(sql"INSERT INTO important_dates (id, title, date, kind, show_when_idle) VALUES ($id, ${request.title}, $date, ${request.kind}, ${request.show_when_idle})")?
+    tag(id, tagged)?
+    true
+}
+
+priv fn tag(id: str, tagged: [str]) needs { sql.Db } fails { web.Failure } {
+    for person in tagged {
+        let _ = db.run(sql"INSERT INTO important_date_people (date_id, person_id) VALUES ($id, $person)")?
+    }
+}
+
+priv fn edit(id: str, request: EditDate) -> ImportantDate needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let title = web.supplied(request.title, "title")?
+    if title is .Some(text) { title = .Some(web.text(text, "title", 200)?) }
+    let date = web.supplied(request.date, "date")?
+    if date is .Some(text) { let _ = web.day(text, "date")? }
+    let kind = web.supplied(request.kind, "kind")?
+    let show_when_idle = web.supplied(request.show_when_idle, "show_when_idle")?
+    let tagged: Option<Vec<str>> = match web.supplied(request.person_ids, "person_ids")? {
+        .Some(ids) => .Some(people(ids)?)
+        .None => .None
+    }
+    db.write({ tx =>
+        provide { sql.InTx(tx) } {
+            let updated = db.run(sql"UPDATE important_dates SET title = COALESCE($title, title), date = COALESCE($date, date),
+                kind = COALESCE($kind, kind), show_when_idle = COALESCE($show_when_idle, show_when_idle) WHERE id = $id")?
+            if updated == 0 { fail web.Failure.NotFound("Important Date not found") }
+            if tagged is .Some(ids) {
+                let _ = db.run(sql"DELETE FROM important_date_people WHERE date_id = $id")?
+                tag(id, ids)?
+            }
+        }
+    })?
+    read(id, calendar.today())?
+}
+
+priv fn remove(id: str) needs { sql.Db } fails { web.Failure } {
+    if db.run(sql"DELETE FROM important_dates WHERE id = $id")? == 0 { fail .NotFound("Important Date not found") }
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/important-dates") => .Some(http.Response.json(200, list(web.strict_query(req)?)?))
+        (.Post, "/api/important-dates") => {
+            let addition = add(web.body(req)?)?
+            .Some(web.created(addition.replayed, addition))
+        }
+        (.Get, "/api/important-dates/{id}") => {
+            let query: OnQuery = web.strict_query(req)?
+            .Some(http.Response.json(200, read(web.param(req, 0)?, resolve_on(query.on)?)?))
+        }
+        (.Patch, "/api/important-dates/{id}") => .Some(http.Response.json(200, edit(web.param(req, 0)?, web.body(req)?)?))
+        (.Delete, "/api/important-dates/{id}") => {
+            remove(web.param(req, 0)?)?
+            .Some(http.Response.no_content())
+        }
+        _ => .None
+    }
+}
+
+pub service Dates {}
+
+pub layer Dates.Routes: http.App needs { http.App, sql.Db, std.sys.Clock, std.sys.Random, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/important-dates")
+            (.Post, "/api/important-dates")
+            (.Get, "/api/important-dates/{id}")
+            (.Patch, "/api/important-dates/{id}")
+            (.Delete, "/api/important-dates/{id}")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.or_taken("This request is already in use").response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

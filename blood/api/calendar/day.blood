@@ -1,0 +1,75 @@
+namespace calendar
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Day { priv since_epoch: i64 }
+
+priv fn civil(day: Day) -> std.time.Date { std.time.civil_from_days(day.since_epoch) }
+
+pub fn Day.of(date: std.time.Date) -> Day { Day { since_epoch: std.time.days_from_civil(date) } }
+
+pub fn Day.from_ymd(year: i32, month: u8, day: u8) -> Option<Day> {
+    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let date = std.time.date(year, std.time.Month(month), std.time.Day(day)) ?? return .None
+    .Some(Day.of(date))
+}
+
+pub fn Day.parse(text: str) -> Option<Day> {
+    if text.len() != 10 { return .None }
+    let date = std.time.parse_date(text) ?? return .None
+    if date.year < 1 || date.year > 9999 { return .None }
+    .Some(Day.of(date))
+}
+
+pub fn Day.text(day: Day) -> str { std.time.format_date(civil(day)) }
+pub fn Day.year(day: Day) -> i32 { civil(day).year }
+pub fn Day.month(day: Day) -> u8 { civil(day).month }
+pub fn Day.day_of_month(day: Day) -> u8 { civil(day).day }
+pub fn Day.weekday(day: Day) -> std.time.Weekday { std.time.weekday(civil(day)) }
+pub fn Day.since_epoch(day: Day) -> i64 { day.since_epoch }
+pub fn Day.plus(day: Day, days: i64) -> Day { Day { since_epoch: day.since_epoch + days } }
+pub fn Day.until(from: Day, to: Day) -> i64 { to.since_epoch - from.since_epoch }
+pub fn Day.plus_months(day: Day, months: i64) -> Day { Day.of(std.time.add_months(civil(day), months)) }
+
+pub fn Day.monday(day: Day) -> Day {
+    let since_monday = (day.since_epoch + 3) % 7
+    day.plus(-(if since_monday < 0 { since_monday + 7 } else { since_monday }))
+}
+
+impl std.Show for Day {
+    fn show(day: Day, mut out: str) { std.time.push_date(mut out, civil(day)) }
+}
+
+impl std.Json for Day {
+    fn to_json(day: Day, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, day.text()) }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Day fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Day fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let text = std.json.get_str(bytes, mut at)?
+        let .Some(day) = Day.parse(text) else {
+            fail std.json.Bad { at: start, field: .None, expected: "a YYYY-MM-DD date", found: .Str }
+        }
+        day
+    }
+
+    fn absent() -> Day fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a YYYY-MM-DD date", found: .Missing }
+    }
+}
+
+impl sql.Param for Day {
+    fn write_sql(day: Day, mut b: sql.QueryBuilder) { b.push_to_val(day) }
+}
+
+impl sql.ToVal for Day {
+    fn to_val(day: Day) -> sql.Val fails { sql.Error } { sql.text(day.text()) }
+}
+
+impl sql.FromVal for Day {
+    fn from_val(value: sql.Val) -> Day fails { sql.Error } {
+        let .Text(text) = value else { fail .Decode }
+        let .Some(day) = Day.parse(text) else { fail .Decode }
+        day
+    }
+}

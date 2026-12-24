@@ -1,0 +1,65 @@
+# Blood port guidance
+
+A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.22. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed.
+
+- `just blood-test [PATH|-k TEXT]` runs tests, `just blood-check` is the gate, `just blood-parity [PATH]` lists source tests without a Blood counterpart.
+- Look up APIs instead of guessing: `blood map --sig 'std.text.*'`, `blood show --docs NAME`, `blood guide TOPIC`.
+- Refresh embedded SQL with `just blood-migrations` after changing `api/*migrations/`.
+
+## Layout
+
+`api/<area>/` holds one namespace per feature area. `dates` is the worked example; copy its shape.
+
+| Namespace | Holds |
+|---|---|
+| `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `RequireKey`, `Gzip`, `Unrouted` |
+| `db` | query wrappers that fail with `web.Failure`, `write` transactions, `Noop` and `Food` databases, migrations |
+| `calendar` | `Day` and `Moment` (JSON, order, Copenhagen day and wall clock), `today()` |
+| `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
+
+## Tests
+
+- A ported test keeps its source name with underscores as spaces, so parity can match it. Assert everything the source asserts.
+- Inline Rust tests go in the area's own namespace; HTTP tests go in `<area>.routes_tests`, because test helpers share names with the namespace they sit in.
+- Compose exactly the layers a test needs:
+
+```blood
+test "removed dates are gone" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), dates.Dates.Routes, web.RequireKey(app.KEY) } {
+        let reply = app.get("/api/important-dates/missing")
+        assert reply.status == 404
+        assert reply.json("") == app.json(r#"{"error":"Important Date not found","status":404}"#)
+    }
+}
+```
+
+- `app.Machine` pins the time to `app.NOW` (sleeping only moves the clock), numbers random bytes, keeps files in memory with migrated databases on them, answers `http.Client` through `app.Upstream` and keeps logs for `app.Logs.lines()`.
+- `app.Upstream.mount(app.Mock { path: .Some("/x"), json: .Some(".."), body: "..", times: .Some(1) })`: the first match wins, unmatched requests get 404, `times` is verified when the test ends.
+- `reply.json("a/0/b")` is canonical JSON to compare with `app.json(..)`; `text`, `int`, `num`, `flag` fail the test on another type; `len` counts.
+- A test that touches the NOOP database wraps an outer `provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current }` around the main one, and seeds it with `provide { db.OnNoop } { .. }`.
+- A test may fail, so `option.get()?` and `call()?` unwrap in tests.
+- Write a signature with a typed hole (`?0: ReturnType`) for code that is not ported yet: only tests that reach the hole are refused.
+
+## Code
+
+- An area is plain functions with `needs`, plus one `X.Routes(config)` layer over `http.App`: `routes` forwards then calls `web.add_routes`; `handle` calls `respond`, which matches `(req.method(), req.route_pattern())` and returns `.None` for other areas.
+- Configuration for an optional integration is `Option<Config>`; a missing one answers 503 with the source's message.
+- Expected failures are `web.Failure` values. `failure.or_taken("..")` turns a unique violation into a 409; `web.coded(status, code, message)` adds a machine-readable code; anything unexpected is `.Internal(detail)`, logged and hidden.
+- State that outlives a request (caches, schedules) is a service with a `.Live` layer holding `std.sync.Shared<std.sync.Mutex<State>>`. Never keep the lock across an upstream request.
+- A background job is one function that makes a single pass, logs its own failures and returns the nanoseconds until the next pass. `openhome.main` owns the loop and the stop flag, so tests call the pass directly.
+- Several upstream requests at once: `http.Client.execute_all(requests, 0)`. Read-write database work: `db.write({ tx => provide { sql.InTx(tx) } { .. } })?`.
+- An enum stored as text gets `sql.Param`, `sql.ToVal` and `sql.FromVal` in one line each through `db.word` and `db.from_word`.
+- Time, randomness, files, processes and sockets come only from `std.sys.*` services, so tests can replace them.
+
+## Traps in Blood 0.0.22
+
+- Arithmetic, indexing and narrowing trap, and a trap ends the server: bound request data first, use `get_view` and checked operations.
+- `"""` needs a line break after the opening quotes; `r#".."#` does not interpolate; `$` is `$$`.
+- `catch` takes a bare binder only when one error type is left, and its arms name the type (`web.Failure.NotFound(_)`).
+- Closures cannot be stored, cannot name a failure type and use the services visible where they are written, so `provide` goes inside `db.write`'s closure.
+- A layer operation cannot return a view of layer state; clone it. A `bundle` cannot pass arguments to its members.
+- A slice (`[T]`) has `any`, `all` and `find_index` but no `map`; take `Vec<T>` when you need `map`.
+- Tuples compare with `==` but have no `.cmp`; chain `a.x.cmp(b.x).then(a.y.cmp(b.y))`.
+- bsqlite has no `WITH RECURSIVE`, `json_group_array`, `json_group_object` or `ORDER BY` inside an aggregate; build those lists in code.
+- `Val` does not turn an integer column into `f64`; use `CAST(x AS REAL)` where SQLite may hold an integer.
+- `None` encodes as `null`; `@std.Json(omit_empty: true)` leaves it out. Missing `Option` fields decode as `.None`.

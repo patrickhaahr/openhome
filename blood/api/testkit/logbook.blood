@@ -1,0 +1,35 @@
+namespace app
+
+pub shareable service Logs { fn lines() -> Vec<str> }
+
+priv fn line(level: std.log.Level, message: str, fields: [std.log.Field]) -> str {
+    let out = "$level $message"
+    for field in fields {
+        match field {
+            .Str(key, value) => out.push(" $key=$value")
+            .Int(key, value) => out.push(" $key=$value")
+            .Uint(key, value) => out.push(" $key=$value")
+            .Float(key, value) => out.push(" $key=$value")
+            .Bool(key, value) => out.push(" $key=$value")
+        }
+    }
+    out
+}
+
+pub layer Logs.Kept: std.Log, Logs {
+    let kept: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        std.sync.Shared.with_mutex(kept, { mut lines => lines.push(line(level, msg, fields)) })
+    }
+
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+
+    fn lines() -> Vec<str> { std.sync.Shared.with_mutex(kept, { mut lines => lines.clone() }) }
+}

@@ -1,0 +1,67 @@
+namespace db
+
+pub service Noop {
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, statement: str, params: [sql.Val], id: u64) -> sql.BatchOut fails { sql.Error }
+    fn exec_script(script: str) fails { sql.Error }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error }
+    fn commit(tx: u64) fails { sql.Error }
+    fn rollback(tx: u64) fails { sql.Error }
+}
+
+pub layer Noop.Current: Noop needs { sql.Db } {
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, statement: str, params: [sql.Val], id: u64) -> sql.BatchOut fails { sql.Error } { sql.Db.run(tx, kind, statement, params, id)? }
+    fn exec_script(script: str) fails { sql.Error } { sql.Db.exec_script(script)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(tx: u64) fails { sql.Error } { sql.Db.commit(tx)? }
+    fn rollback(tx: u64) fails { sql.Error } { sql.Db.rollback(tx)? }
+}
+
+pub layer Noop.Absent: Noop {
+    fn run(_tx: sql.TxScope, _kind: sql.BatchKind, _statement: str, _params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } { fail .Connection }
+    fn exec_script(_script: str) fails { sql.Error } { fail .Connection }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail .Connection }
+    fn commit(_tx: u64) fails { sql.Error } { fail .Connection }
+    fn rollback(_tx: u64) fails { sql.Error } { fail .Connection }
+}
+
+pub layer OnNoop: sql.Db needs { Noop } {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, statement: str, params: [sql.Val], id: u64) -> sql.BatchOut fails { sql.Error } { Noop.run(tx, kind, statement, params, id)? }
+    fn exec_script(script: str) fails { sql.Error } { Noop.exec_script(script)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { Noop.begin(mode)? }
+    fn commit(tx: u64) fails { sql.Error } { Noop.commit(tx)? }
+    fn rollback(tx: u64) fails { sql.Error } { Noop.rollback(tx)? }
+}
+
+pub service Food {
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, statement: str, params: [sql.Val], id: u64) -> sql.BatchOut fails { sql.Error }
+    fn exec_script(script: str) fails { sql.Error }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error }
+    fn commit(tx: u64) fails { sql.Error }
+    fn rollback(tx: u64) fails { sql.Error }
+}
+
+pub layer Food.Current: Food needs { sql.Db } {
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, statement: str, params: [sql.Val], id: u64) -> sql.BatchOut fails { sql.Error } { sql.Db.run(tx, kind, statement, params, id)? }
+    fn exec_script(script: str) fails { sql.Error } { sql.Db.exec_script(script)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(tx: u64) fails { sql.Error } { sql.Db.commit(tx)? }
+    fn rollback(tx: u64) fails { sql.Error } { sql.Db.rollback(tx)? }
+}
+
+pub layer Food.Absent: Food {
+    fn run(_tx: sql.TxScope, _kind: sql.BatchKind, _statement: str, _params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } { fail .Connection }
+    fn exec_script(_script: str) fails { sql.Error } { fail .Connection }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail .Connection }
+    fn commit(_tx: u64) fails { sql.Error } { fail .Connection }
+    fn rollback(_tx: u64) fails { sql.Error } { fail .Connection }
+}
+
+pub layer OnFood: sql.Db needs { Food } {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, statement: str, params: [sql.Val], id: u64) -> sql.BatchOut fails { sql.Error } { Food.run(tx, kind, statement, params, id)? }
+    fn exec_script(script: str) fails { sql.Error } { Food.exec_script(script)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { Food.begin(mode)? }
+    fn commit(tx: u64) fails { sql.Error } { Food.commit(tx)? }
+    fn rollback(tx: u64) fails { sql.Error } { Food.rollback(tx)? }
+}

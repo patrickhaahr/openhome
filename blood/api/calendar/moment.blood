@@ -1,0 +1,118 @@
+namespace calendar
+
+priv const SECONDS_PER_DAY: i64 = 86400
+priv const FIRST_SECOND: i64 = -62135596800
+priv const LAST_SECOND: i64 = 253402300799
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Moment { priv seconds: i64, priv nanos: u32 }
+
+priv fn floor_div(value: i64, by: i64) -> i64 {
+    let quotient = value / by
+    if value % by < 0 { quotient - 1 } else { quotient }
+}
+
+priv fn from_ns(ns: i64) -> Moment {
+    let seconds = floor_div(ns, 1_000_000_000)
+    Moment { seconds, nanos: (ns - seconds * 1_000_000_000).to_u32() }
+}
+
+pub fn Moment.now() -> Moment needs { std.sys.Clock } { from_ns(std.time.wall_ns()) }
+
+pub fn Moment.from_unix(seconds: i64) -> Option<Moment> {
+    if seconds < FIRST_SECOND || seconds > LAST_SECOND { return .None }
+    .Some(Moment { seconds, nanos: 0 })
+}
+
+pub fn Moment.from_unix_ms(ms: i64) -> Option<Moment> {
+    let whole = Moment.from_unix(floor_div(ms, 1000)) ?? return .None
+    .Some(Moment { seconds: whole.seconds, nanos: (ms - whole.seconds * 1000).to_u32() * 1_000_000 })
+}
+
+pub fn Moment.parse(text: str) -> Option<Moment> {
+    let instant = std.time.parse_rfc3339(text) ?? return .None
+    .Some(from_ns(instant.ns))
+}
+
+pub fn Moment.unix(moment: Moment) -> i64 { moment.seconds }
+pub fn Moment.unix_ms(moment: Moment) -> i64 { moment.seconds * 1000 + (moment.nanos / 1_000_000).to_i64() }
+
+pub fn Moment.plus(moment: Moment, seconds: i64) -> Moment {
+    let sum = moment.seconds.saturating_add(seconds)
+    Moment { seconds: if sum < FIRST_SECOND { FIRST_SECOND } else if sum > LAST_SECOND { LAST_SECOND } else { sum }, nanos: moment.nanos }
+}
+
+pub fn Moment.until(from: Moment, to: Moment) -> i64 {
+    let whole = to.seconds - from.seconds
+    if whole > 0 && to.nanos < from.nanos { return whole - 1 }
+    if whole < 0 && to.nanos > from.nanos { return whole + 1 }
+    whole
+}
+
+priv fn civil_at(moment: Moment, offset: i64) -> std.time.DateTime {
+    let shifted = moment.seconds + offset
+    let day = floor_div(shifted, SECONDS_PER_DAY)
+    let second = shifted - day * SECONDS_PER_DAY
+    std.time.DateTime {
+        date: std.time.civil_from_days(day)
+        time: std.time.TimeOfDay {
+            hour: std.time.Hour((second / 3600).to_u8())
+            minute: std.time.Minute((second / 60 % 60).to_u8())
+            second: std.time.Second((second % 60).to_u8())
+            nano: std.time.Nano(moment.nanos)
+        }
+    }
+}
+
+pub fn Moment.local(moment: Moment) -> std.time.DateTime { civil_at(moment, copenhagen_offset(moment.seconds)) }
+pub fn Moment.day(moment: Moment) -> Day { Day.of(moment.local().date) }
+
+pub fn Moment.text(moment: Moment) -> str {
+    let whole = std.time.format_civil(civil_at(moment, 0), "%Y-%m-%dT%H:%M:%S")
+    let fraction = match moment.nanos {
+        0 => ""
+        nanos if nanos % 1_000_000 == 0 => ".${padded(nanos / 1_000_000, 3)}"
+        nanos if nanos % 1000 == 0 => ".${padded(nanos / 1000, 6)}"
+        nanos => ".${padded(nanos, 9)}"
+    }
+    "$whole${fraction}Z"
+}
+
+priv fn padded(value: u32, width: u64) -> str {
+    let digits = "$value"
+    "${std.text.repeat("0", width - digits.len())}$digits"
+}
+
+pub fn Moment.local_text(moment: Moment) -> str {
+    "${std.time.format_civil(moment.local(), "%Y-%m-%dT%H:%M:%S")}+0${copenhagen_offset(moment.seconds) / 3600}:00"
+}
+
+pub fn Day.start(day: Day) -> Moment {
+    let midnight = day.since_epoch() * SECONDS_PER_DAY
+    Moment { seconds: midnight - copenhagen_offset(midnight - 3600), nanos: 0 }
+}
+
+pub fn today() -> Day needs { std.sys.Clock } { Moment.now().day() }
+
+impl std.Show for Moment {
+    fn show(moment: Moment, mut out: str) { out.push(moment.text()) }
+}
+
+impl std.Json for Moment {
+    fn to_json(moment: Moment, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, moment.text()) }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Moment fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Moment fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let text = std.json.get_str(bytes, mut at)?
+        let .Some(moment) = Moment.parse(text) else {
+            fail std.json.Bad { at: start, field: .None, expected: "an RFC 3339 time", found: .Str }
+        }
+        moment
+    }
+
+    fn absent() -> Moment fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "an RFC 3339 time", found: .Missing }
+    }
+}
