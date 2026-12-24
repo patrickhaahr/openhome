@@ -1,0 +1,63 @@
+namespace noop_push
+
+pub const PUSH_PATH: str = "/api/noop/push"
+pub const CURRENT_VERSION: str = "1.0"
+pub const V1_STREAMS: [str; 12] = [
+    "hrSample", "rrInterval", "event", "battery", "spo2Sample", "skinTempSample"
+    "respSample", "gravitySample", "dailyMetric", "sleepSession", "workout", "journal"
+]
+
+@derive(Eq)
+pub enum ConfigError { BlankToken, TokenWhitespace, UnderivableDbUrl }
+
+impl std.Show for ConfigError {
+    fn show(error: ConfigError, mut out: str) {
+        out.push(match error {
+            .BlankToken => "NOOP_PUSH_TOKEN must not be blank"
+            .TokenWhitespace => "NOOP_PUSH_TOKEN must not have leading or trailing whitespace (check quoting in .env)"
+            .UnderivableDbUrl => "cannot derive the NOOP push database location from DATABASE_URL; set NOOP_DB_URL explicitly"
+        })
+    }
+}
+
+@derive(Eq, Show)
+pub struct BadStateId {}
+
+pub struct Token { priv secret: str }
+
+pub fn Token.new(secret: str) -> Token fails { ConfigError } {
+    let trimmed = web.trim(secret)
+    if trimmed == "" { fail .BlankToken }
+    if trimmed != secret { fail .TokenWhitespace }
+    Token { secret: trimmed }
+}
+
+pub fn Token.matches(token: Token, candidate: str) -> bool { std.crypto.ct_eq(candidate, token.secret) }
+
+impl std.Show for Token {
+    fn show(_token: Token, mut out: str) { out.push("PushToken(<redacted>)") }
+}
+
+pub fn negotiate_version(offers: [str]) -> Option<str> {
+    for offer in offers {
+        for version in std.text.split(offer, ",") {
+            if std.text.trim_bytes(version, { byte => byte == ' ' || byte == '\t' }) == CURRENT_VERSION { return .Some(CURRENT_VERSION) }
+        }
+    }
+    .None
+}
+
+pub fn resolve_db_url(database_url: str, override_url: Option<str>) -> str fails { ConfigError } {
+    db.beside(database_url, override_url, "noop.db") ?? fail .UnderivableDbUrl
+}
+
+pub fn initialize() needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let id = std.Uuid.v4()?.text()
+    let _ = sql"INSERT INTO receiver_state (id, receiver_state_id) VALUES (1, $id) ON CONFLICT(id) DO NOTHING".exec()?
+}
+
+pub fn receiver_state_id() -> str needs { sql.Db } fails { sql.Error, BadStateId } {
+    let stored = sql"SELECT receiver_state_id FROM receiver_state WHERE id = 1".scalar<str>()?
+    let id = std.Uuid.parse(web.trim(stored)) ?? fail BadStateId {}
+    id.text()
+}

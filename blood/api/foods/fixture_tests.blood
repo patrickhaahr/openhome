@@ -1,0 +1,167 @@
+namespace foods.fixture
+
+pub const CACHE: str = "/food-dataset"
+
+pub enum Cell { Blank, Text(str), Number(f64) }
+
+pub struct SyntheticParameter {
+    pub id: i64
+    pub name_da: str
+    pub name_en: str
+    pub unit: str
+    pub sort_key: i64
+    pub group_da: str
+    pub group_en: str
+    pub has_column: bool = true
+}
+
+pub struct SyntheticFood {
+    pub id: i64
+    pub name_da: str
+    pub name_en: str
+    pub group: (i64, str, str)
+    pub values: Vec<(i64, f64)>
+}
+
+priv fn texts(values: [str]) -> Vec<Cell> {
+    let cells: Vec<Cell> = []
+    for value in values { cells.push(.Text(value.clone())) }
+    cells
+}
+
+priv fn whole(value: i64) -> Cell { .Number(value.to_f64()) }
+
+priv fn label_row(label: str, columns: [SyntheticParameter], value: |SyntheticParameter| -> Cell) -> Vec<Cell> {
+    let row: Vec<Cell> = [.Blank, .Blank, .Text(label.clone())]
+    for column in columns { row.push(value(column)) }
+    row
+}
+
+priv fn value_row(food: SyntheticFood, columns: [SyntheticParameter]) -> Vec<Cell> {
+    let row: Vec<Cell> = [.Text(food.name_da.clone()), .Text(food.name_en.clone()), whole(food.id)]
+    for column in columns {
+        match food.values.find_index({ entry => entry.0 == column.id }) {
+            .Some(at) => row.push(.Number(food.values[at].1))
+            .None => row.push(.Blank)
+        }
+    }
+    row.append_move([whole(food.group.0), .Text(food.group.1.clone()), .Text(food.group.2.clone())])
+    row
+}
+
+priv fn data_table(parameters: [SyntheticParameter], foods: [SyntheticFood]) -> Vec<Vec<Cell>> {
+    let columns: Vec<SyntheticParameter> = []
+    for parameter in parameters { if parameter.has_column { columns.push(parameter.clone()) } }
+    let header = texts(["↓FødevareNavn", "↓FoodName", "↓FoodID/→ParameterID"])
+    for column in columns { header.push(whole(column.id)) }
+    header.append_move(texts(["↓FoodGroupID", "↓FødevareGruppe", "↓FoodGroup"]))
+    let rows: Vec<Vec<Cell>> = [
+        label_row("→ParameterNavn", columns, { column => .Text(column.name_da.clone()) })
+        label_row("→ParameterName", columns, { column => .Text(column.name_en.clone()) })
+        label_row("→Unit", columns, { column => .Text(column.unit.clone()) })
+        header
+    ]
+    for food in foods { rows.push(value_row(food, columns)) }
+    rows
+}
+
+priv fn food_sheet(foods: [SyntheticFood]) -> Vec<Vec<Cell>> {
+    let rows: Vec<Vec<Cell>> = [texts(["FødevareNavn", "FoodName", "FoodID", "TaxonomicName", "FoodGroupID", "FødevareGruppe", "FoodGroup"])]
+    for food in foods {
+        rows.push([
+            .Text(food.name_da.clone()), .Text(food.name_en.clone()), whole(food.id), .Text("NULL")
+            whole(food.group.0), .Text(food.group.1.clone()), .Text(food.group.2.clone())
+        ])
+    }
+    rows
+}
+
+priv fn parameter_sheet(parameters: [SyntheticParameter]) -> Vec<Vec<Cell>> {
+    let rows: Vec<Vec<Cell>> = [texts([
+        "ParameterNavn", "ParameterName", "Unit", "SortKey", "ParameterID", "ParameterGroupID", "ParameterGruppeNavn", "ParameterGroupName"
+    ])]
+    for parameter in parameters {
+        rows.push([
+            .Text(parameter.name_da.clone()), .Text(parameter.name_en.clone()), .Text(parameter.unit.clone()), whole(parameter.sort_key)
+            whole(parameter.id), .Number(1.0), .Text(parameter.group_da.clone()), .Text(parameter.group_en.clone())
+        ])
+    }
+    rows
+}
+
+priv fn column_name(index: u64) -> str {
+    let letter = std.text.from_scalar(65 + (index % 26).to_u32())
+    if index < 26 { letter } else { "${column_name(index / 26 - 1)}$letter" }
+}
+
+priv fn sheet_xml(rows: [Vec<Cell>], mut shared: Vec<str>) -> str {
+    let out = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet><sheetData>"#
+    for row in 0..rows.len() {
+        out.push("<row r=\"${row + 1}\">")
+        for column in 0..rows[row].len() {
+            let place = "${column_name(column)}${row + 1}"
+            match rows[row][column] {
+                .Blank => {}
+                .Number(value) => out.push("<c r=\"$place\"><v>$value</v></c>")
+                .Text(value) => {
+                    out.push("<c r=\"$place\" t=\"s\"><v>${shared.len()}</v></c>")
+                    shared.push(value.clone())
+                }
+            }
+        }
+        out.push("</row>")
+    }
+    out.push("</sheetData></worksheet>")
+    out
+}
+
+priv fn escaped(value: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(value, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+}
+
+pub fn packed(sheets: [(str, Vec<Vec<Cell>>)]) -> Vec<u8> fails { zip.Error } {
+    let shared: Vec<str> = []
+    let listed = ""
+    let relations = ""
+    let book = zip.Archive.new()
+    for index in 0..sheets.len() {
+        let id = index + 1
+        listed.push("<sheet name=\"${sheets[index].0}\" sheetId=\"$id\" r:id=\"rId$id\"/>")
+        relations.push("<Relationship Id=\"rId$id\" Target=\"worksheets/sheet$id.xml\"/>")
+        book.put("xl/worksheets/sheet$id.xml", sheet_xml(sheets[index].1, mut shared), .Deflated)?
+    }
+    let strings = ""
+    for value in shared { strings.push("<si><t>${escaped(value)}</t></si>") }
+    book.put("xl/workbook.xml", "<workbook><sheets>$listed</sheets></workbook>", .Deflated)?
+    book.put("xl/_rels/workbook.xml.rels", "<Relationships>$relations</Relationships>", .Deflated)?
+    book.put("xl/sharedStrings.xml", "<sst>$strings</sst>", .Deflated)?
+    book.to_bytes()
+}
+
+pub fn workbook(parameters: [SyntheticParameter], foods: [SyntheticFood]) -> Vec<u8> fails { zip.Error } {
+    packed([
+        ("Readme", [texts(["Synthetic workbook for tests"])])
+        ("Data_Table", data_table(parameters, foods))
+        ("Food", food_sheet(foods))
+        ("Parameter", parameter_sheet(parameters))
+    ])?
+}
+
+pub fn pin(version: str, bytes: [u8]) -> foods.DatasetPin {
+    foods.DatasetPin {
+        version: version.clone()
+        url: "${app.UPSTREAM}/files/$version.xlsx"
+        sha256: std.enc.hex_str(std.crypto.sha256(bytes))
+    }
+}
+
+pub fn serve(version: str, bytes: Vec<u8>, times: Option<u64> = .None) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/files/$version.xlsx"), bytes: bytes.clone(), times })
+}
+
+pub fn import(version: str, bytes: Vec<u8>) needs { app.Upstream, foods.Catalog, db.Food, std.sys.Fs, std.sys.Clock, http.Client, std.Log } fails { web.Failure } {
+    serve(version, bytes)
+    let pin = pin(version, bytes)
+    assert foods.open(pin)?
+    foods.import(pin, CACHE)
+}

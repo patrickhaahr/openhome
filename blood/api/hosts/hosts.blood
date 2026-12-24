@@ -1,0 +1,149 @@
+namespace hosts
+
+pub struct Host { pub machine: Machine, pub state: State }
+
+@derive(sql.Row)
+priv struct Reboot { operation_id: str, boot_id: str, elapsed: i64 }
+
+priv const NAMES: [str; 4] = ["nika", "zaza", "vivi", "lili"]
+priv const RECORDED: str = "lili"
+priv const OBSERVE_EVERY_NS: u64 = 3 * SECOND_NS
+
+pub shareable service Hosts {
+    fn find(name: str) -> Machine fails { web.Failure }
+    fn state(name: str) -> State fails { web.Failure }
+    fn apply(name: str, event: Event) -> State fails { web.Failure }
+    fn pending() -> Vec<str>
+}
+
+priv fn can_wake(name: str) -> bool { name == "nika" || name == "zaza" }
+
+priv fn index(known: Vec<Host>, name: str) -> u64 fails { web.Failure } {
+    if !NAMES.any({ known => known == name }) { fail .NotFound("Unknown host") }
+    known.find_index({ host => host.machine.name == name }) ?? fail .ServiceUnavailable("Host power controls are not configured")
+}
+
+priv fn advance(mut known: Vec<Host>, name: str, event: Event, now: u64) -> State fails { web.Failure } {
+    let at = index(known, name)?
+    known[at].state = known[at].state.after(event, now)?
+    known[at].state
+}
+
+priv fn awaiting(known: Vec<Host>) -> Vec<str> {
+    let names: Vec<str> = []
+    for host in known { if host.state.operation is .Pending { .. } { names.push(host.machine.name.clone()) } }
+    names
+}
+
+priv fn shared(initial: Vec<Host>) -> Shared<Mutex<Vec<Host>>> { Shared.new_mutex(initial.clone()) }
+
+pub layer Hosts.Live(initial: Vec<Host>): Hosts needs { std.sys.Clock } {
+    let known: Shared<Mutex<Vec<Host>>> = shared(initial)
+
+    fn find(name: str) -> Machine fails { web.Failure } {
+        Shared.with_mutex(known, { mut known => known[index(known, name)?].machine.clone() })
+    }
+
+    fn state(name: str) -> State fails { web.Failure } {
+        Shared.with_mutex(known, { mut known => known[index(known, name)?].state })
+    }
+
+    fn apply(name: str, event: Event) -> State fails { web.Failure } {
+        let now = std.sys.Clock.now()
+        Shared.with_mutex(known, { mut known => advance(mut known, name, event, now)? })
+    }
+
+    fn pending() -> Vec<str> { Shared.with_mutex(known, { mut known => awaiting(known) }) }
+}
+
+pub fn configured() -> Vec<Machine> needs { std.sys.Env } {
+    let machines: Vec<Machine> = []
+    for name in NAMES { if Machine.configured(name) is .Some(machine) { machines.push(machine) } }
+    machines
+}
+
+priv fn resumed(machine: Machine) -> State needs { sql.Db, std.sys.Process, std.sys.Clock } fails { web.Failure } {
+    let recorded = db.opt<Reboot>(sql"SELECT operation_id, boot_id, unixepoch() - requested_at AS elapsed FROM local_reboot
+        WHERE unixepoch() - requested_at BETWEEN 0 AND 119")?
+    let .Some(reboot) = recorded else { return State.new() }
+    let request = Request { id: recorded_id(reboot.operation_id)?, action: .Reboot }
+    let initial: Probe = .Online(recorded_id(reboot.boot_id)?)
+    let deadline = std.sys.Clock.now() + OBSERVED_NS - reboot.elapsed.to_u64() * SECOND_NS
+    let pending = State { operation: .Pending { request, initial, deadline }, last: initial, checked: .None }
+    let probe = machine.probe()
+    pending.after(.Probed { probe }, std.sys.Clock.now())?
+}
+
+priv fn recorded_id(text: str) -> std.Uuid fails { web.Failure } {
+    std.Uuid.parse(text) ?? fail .Internal("local_reboot holds an invalid identifier")
+}
+
+pub fn restored(machines: Vec<Machine>) -> Vec<Host> needs { sql.Db, std.sys.Process, std.sys.Clock } fails { web.Failure } {
+    let known: Vec<Host> = []
+    for machine in machines {
+        let state = if machine.name == RECORDED { resumed(machine)? } else { State.new() }
+        known.push(Host { machine: machine.clone(), state })
+    }
+    known
+}
+
+pub fn status(name: str) -> Status needs { Hosts, std.sys.Process, std.sys.Clock } fails { web.Failure } {
+    let state = Hosts.state(name)?
+    if state.is_stale(std.sys.Clock.now()) { state = Hosts.apply(name, .Probed { probe: Hosts.find(name)?.probe() })? }
+    state.status(name)
+}
+
+priv fn unconfirmed() -> web.Failure { bridge.refusal(502, "Could not confirm dispatch") }
+
+priv fn record(request: Request, initial: Probe) needs { sql.Db } fails { web.Failure } {
+    if initial is .Online(boot) {
+        let _ = db.run(sql"INSERT OR REPLACE INTO local_reboot(id, operation_id, boot_id, requested_at)
+            VALUES (1, ${request.id.text()}, ${boot.text()}, unixepoch())") catch { _ => fail unconfirmed() }
+    }
+}
+
+pub fn dispatch(name: str, action: Action) -> Status needs { Hosts, broadcast.Lan, sql.Db, std.sys.Process, std.sys.Clock, std.sys.Random, std.Log } fails { web.Failure } {
+    let machine = Hosts.find(name)?
+    let id = std.Uuid.v4() catch { _ => fail .Internal("the system has no random bytes") }
+    let request = Request { id, action }
+    let _ = Hosts.apply(name, .Claimed)?
+    let probe = machine.probe()
+    let allowed = match (action, probe) {
+        (.Wake, .Offline) | (.Shutdown | .Reboot, .Online(_)) => true
+        _ => false
+    }
+    if !allowed {
+        let _ = Hosts.apply(name, .Refused { probe })?
+        fail conflict()
+    }
+    if !machine.send(action) {
+        let _ = Hosts.apply(name, .Failed { request, probe })?
+        fail unconfirmed()
+    }
+    let state = Hosts.apply(name, .Sent { request, probe })?
+    if name == RECORDED && action == .Reboot { record(request, probe)? }
+    state.status(name)
+}
+
+priv fn observe_host(name: str) needs { Hosts, std.sys.Process, std.sys.Clock, std.Log } fails { web.Failure } {
+    let state = Hosts.state(name)?
+    let .Pending { request, deadline, .. } = state.operation else { return }
+    let event: Event = if std.sys.Clock.now() >= deadline { .Expired } else { .Probed { probe: Hosts.find(name)?.probe() } }
+    let observed = Hosts.apply(name, event)?
+    if observed.operation is .Finished(finish) {
+        let operation_id = request.id.text()
+        let action = "${request.action}"
+        let outcome = "${finish.outcome}"
+        std.Log.info("Host power observation finished", [.Str("host", name), .Str("action", action), .Str("operation_id", operation_id), .Str("outcome", outcome)])
+    }
+}
+
+pub fn observe() -> u64 needs { Hosts, std.sys.Process, std.sys.Clock, std.Log } {
+    for name in Hosts.pending() {
+        observe_host(name) catch { failure => {
+            let error = "$failure"
+            std.Log.error("Host power observation failed", [.Str("host", name), .Str("error", error)])
+        } }
+    }
+    OBSERVE_EVERY_NS
+}

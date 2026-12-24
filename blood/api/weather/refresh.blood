@@ -1,0 +1,14 @@
+namespace weather
+
+pub enum RefreshSchedule {
+    Unattempted
+    Scheduled(calendar.Moment)
+    Backoff(calendar.Moment)
+}
+
+pub fn RefreshSchedule.is_due(schedule: RefreshSchedule, now: calendar.Moment) -> bool {
+    match schedule {
+        .Unattempted => true
+        .Scheduled(at) | .Backoff(at) => now >= at
+    }
+}

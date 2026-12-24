@@ -1,0 +1,101 @@
+namespace products
+
+priv const KJ_PER_KCAL: f64 = 4.184
+priv const MAX_KCAL: f64 = 900.0
+priv const SALT_PER_SODIUM: f64 = 2.5
+priv const ETHANOL_DENSITY: f64 = 0.789
+priv const SALT: str = "salt_labelling"
+priv const SODIUM: str = "sodium"
+
+@derive(std.Json, sql.Row)
+pub struct LabelAmount { pub key: str, pub value: f64, pub unit: str }
+
+priv const MASSES: [(str, str); 51] = [
+    ("proteins", foods.PROTEIN)
+    ("carbohydrates", foods.AVAILABLE_CARBOHYDRATE)
+    ("sugars", foods.SUGARS)
+    ("added-sugars", "added_sugars")
+    ("fiber", foods.DIETARY_FIBRE)
+    ("fat", foods.FAT)
+    ("saturated-fat", "saturated_fat")
+    ("monounsaturated-fat", "monounsaturated_fat")
+    ("polyunsaturated-fat", "polyunsaturated_fat")
+    ("trans-fat", "trans_fat")
+    ("omega-3-fat", "omega_3_fatty_acids")
+    ("omega-6-fat", "omega_6_fatty_acids")
+    ("alpha-linolenic-acid", "ala")
+    ("eicosapentaenoic-acid", "epa")
+    ("docosahexaenoic-acid", "dha")
+    ("linoleic-acid", "linoleic_acid")
+    ("cholesterol", "cholesterol")
+    ("starch", "starch")
+    ("lactose", "lactose")
+    ("polyols", "sum_sugar_alcohols")
+    ("salt", SALT)
+    ("sodium", SODIUM)
+    ("vitamin-a", "vitamin_a")
+    ("vitamin-d", "vitamin_d")
+    ("vitamin-e", "vitamin_e")
+    ("vitamin-k", "vitamin_k")
+    ("vitamin-c", "vitamin_c")
+    ("vitamin-b1", "vitamin_b1")
+    ("vitamin-b2", "vitamin_b2")
+    ("vitamin-pp", "niacin_equivalent")
+    ("vitamin-b6", "vitamin_b6")
+    ("vitamin-b9", "folate")
+    ("folates", "folate")
+    ("vitamin-b12", "vitamin_b12")
+    ("biotin", "biotin")
+    ("pantothenic-acid", "pantothenic_acid")
+    ("calcium", "calcium")
+    ("phosphorus", "phosphorus")
+    ("iron", "iron")
+    ("magnesium", "magnesium")
+    ("zinc", "zinc")
+    ("copper", "copper")
+    ("manganese", "manganese")
+    ("fluoride", "fluoride")
+    ("selenium", "selenium")
+    ("chromium", "chromium")
+    ("molybdenum", "molybdenum")
+    ("iodine", "iodine")
+    ("potassium", "potassium")
+    ("chloride", "chloride")
+    ("caffeine", "caffeine")
+]
+
+pub fn significant(value: f64) -> f64 {
+    if value == 0.0 { return 0.0 }
+    let scale = std.f64.pow(10.0, 5.0 - std.f64.log10(value.abs()).floor())
+    (value * scale).round() / scale
+}
+
+priv fn per_100g(nutriments: Map<str, std.json.Value>, name: str, max: f64) -> Option<f64> {
+    let value = number(nutriments.get_cloned("${name}_100g"))?
+    if value >= 0.0 && value <= max { .Some(value) } else { .None }
+}
+
+priv fn label_values(nutriments: Map<str, std.json.Value>) -> Vec<LabelAmount> {
+    let grams: Map<str, f64> = Map.new()
+    for (name, key) in MASSES {
+        if !grams.contains(key) && per_100g(nutriments, name, 100.0) is .Some(value) { grams.insert(key.clone(), value) }
+    }
+    if grams.get_cloned(SALT) is .Some(salt) && !grams.contains(SODIUM) { grams.insert(SODIUM.clone(), salt / SALT_PER_SODIUM) }
+    if grams.get_cloned(SODIUM) is .Some(sodium) && !grams.contains(SALT) { grams.insert(SALT.clone(), sodium * SALT_PER_SODIUM) }
+    let kcal = per_100g(nutriments, "energy-kcal", MAX_KCAL)
+    let energy = if number(nutriments.get_cloned("energy-kj_100g")) is .Some(value) && value >= 0.0 { "energy-kj" } else { "energy" }
+    let kj = per_100g(nutriments, energy, MAX_KCAL * KJ_PER_KCAL)
+    let values: Vec<LabelAmount> = []
+    for parameter in foods.PARAMETERS {
+        let value: Option<f64> = match parameter.key {
+            key if key == foods.ENERGY_KCAL => if kcal.is_some() { kcal } else { kj.map({ move known => known / KJ_PER_KCAL }) }
+            key if key == foods.ENERGY_KJ => if kj.is_some() { kj } else { kcal.map({ move known => known * KJ_PER_KCAL }) }
+            key if key == foods.ALCOHOL => per_100g(nutriments, "alcohol", 100.0).map({ move known => known * ETHANOL_DENSITY })
+            key => if parameter.unit.per_gram() is .Some(factor) { grams.get_cloned(key).map({ move known => known * factor }) } else { .None }
+        }
+        if value is .Some(known) && parameter.unit.symbol() is .Some(unit) {
+            values.push(LabelAmount { key: parameter.key.clone(), value: significant(known), unit })
+        }
+    }
+    values
+}

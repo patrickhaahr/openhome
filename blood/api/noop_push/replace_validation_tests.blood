@@ -1,0 +1,85 @@
+namespace noop_push.routes_tests
+
+test "invalid replace window parts are 422" {
+    let days = day_window(id(100), 1, 10, 1, 1)
+    let times = ts_window(id(100), 1, 10, 1, 1)
+    let cases: Vec<(str, str, str)> = [
+        ("empty part of a multi-part replacement",
+            replace_part("dailyMetric", BATCH_1, day_window(id(100), 1, 10, 1, 2), []), "empty_batch")
+        ("day key at the exclusive end", replace_part("dailyMetric", BATCH_1, days, [daily(10, 1.0)]), "record_outside_window")
+        ("timestamp key before the window",
+            replace_part("sleepSession", BATCH_1, ts_window(id(100), 2, 10, 1, 1), [sleep(1, 60)]), "record_outside_window")
+        ("malformed day key", replace_part("journal", BATCH_1, days, [set(journal(3, "q", true), "key/day", "\"2026-08-3\"")]), "invalid_record")
+        ("missing journal.answeredYes",
+            replace_part("journal", BATCH_1, days, [without(journal(2, "coffee", true), "data/answeredYes")]), "invalid_record")
+        ("null journal.answeredYes",
+            replace_part("journal", BATCH_1, days, [set(journal(2, "coffee", true), "data/answeredYes", "null")]), "invalid_record")
+        ("duplicate key within a part", replace_part("dailyMetric", BATCH_1, days, [daily(2, 1.0), daily(2, 2.0)]), "duplicate_key")
+    ]
+    let day_header = replace_header("dailyMetric", BATCH_1, 1, days)
+    for (name, member, code) in [
+        ("missing window", "window", "invalid_window")
+        ("missing part", "window/part", "invalid_window")
+        ("missing endCursor", "endCursor", "invalid_header")
+    ] {
+        cases.push((name.clone(), ndjson(without(day_header, member), [daily(2, 1.0)]), code.clone()))
+    }
+    for (name, member, value, code) in [
+        ("append delivery for a mutable stream", "delivery", "\"append\"", "invalid_header")
+        ("null window", "window", "null", "invalid_window")
+        ("wrong selector", "window/selector", "\"startTs\"", "invalid_window")
+        ("unpadded day bound", "window/startInclusive", "\"2026-8-1\"", "invalid_window")
+        ("impossible day bound", "window/endExclusive", "\"2026-02-30\"", "invalid_window")
+        ("timestamp bound on a day selector", "window/startInclusive", "1", "invalid_window")
+        ("empty day window", "window/endExclusive", "\"${day(1)}\"", "invalid_window")
+        ("reversed day window", "window/startInclusive", "\"${day(11)}\"", "invalid_window")
+        ("part zero", "window/part", "0", "invalid_window")
+        ("part beyond parts", "window/part", "2", "invalid_window")
+        ("zero parts", "window/parts", "0", "invalid_window")
+        ("uppercase replacementId", "window/replacementId", "\"BF8B735E-F157-4B35-BEB2-9B086D10D5BD\"", "invalid_window")
+        ("non-null startCursor", "startCursor", cursor(1, START_SHA), "invalid_cursor")
+        ("non-null endCursor", "endCursor", cursor(1, END_SHA), "invalid_cursor")
+    ] {
+        cases.push((name.clone(), ndjson(set(day_header, member, value), [daily(2, 1.0)]), code.clone()))
+    }
+    let sleep_header = replace_header("sleepSession", BATCH_1, 1, times)
+    for (name, member, value) in [
+        ("string timestamp bound", "window/startInclusive", "\"${ts(1)}\"")
+        ("fractional timestamp bound", "window/endExclusive", "${ts(10)}.5")
+        ("empty timestamp window", "window/endExclusive", "${ts(1)}")
+    ] {
+        cases.push((name.clone(), ndjson(set(sleep_header, member, value), [sleep(2, 60)]), "invalid_window"))
+    }
+    for (stream, row, member, value) in [
+        ("sleepSession", sleep(2, 60), "endTs", "null")
+        ("sleepSession", sleep(2, 60), "userEdited", "null")
+        ("sleepSession", sleep(2, 60), "userEdited", "0")
+        ("sleepSession", sleep(2, 60), "endTs", "1.5")
+        ("workout", workout(2, "run", 60), "endTs", "null")
+        ("workout", workout(2, "run", 60), "source", "null")
+    ] {
+        cases.push(("$stream.$member $value", replace_part(stream, BATCH_1, times, [set(row, "data/$member", value)]), "invalid_record"))
+    }
+    assert cases.len() == 33
+    for (name, entity, code) in cases {
+        provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            let before = replace_state()?
+            assert_error(name, post(entity, true)?, 422, code)
+            assert "$name ${replace_state()?}" == "$name $before"
+        }
+    }
+}
+
+test "duplicate key across parts is 422 and leaves the replacement incomplete" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let part_1 = replace_part("dailyMetric", id(1), day_window(id(100), 1, 10, 1, 2), [daily(2, 1.0)])
+        let part_2 = replace_part("dailyMetric", id(2), day_window(id(100), 1, 10, 2, 2), [daily(2, 2.0)])
+        assert post(part_1, true)?.status == 200
+        let before = replace_state()?
+        assert_error("part 2", post(part_2, true)?, 422, "duplicate_key")
+        assert replace_state()? == before
+        assert count("SELECT count(*) FROM daily_metric")? == 0
+    }
+}

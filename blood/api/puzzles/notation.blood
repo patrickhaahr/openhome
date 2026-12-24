@@ -1,0 +1,145 @@
+namespace puzzles
+
+priv fn letter(kind: Kind) -> str {
+    match kind { .Pawn => "p", .Knight => "n", .Bishop => "b", .Rook => "r", .Queen => "q", .King => "k" }
+}
+
+priv fn kind(byte: u8) -> Option<Kind> {
+    match byte {
+        'p' => .Some(.Pawn)
+        'n' => .Some(.Knight)
+        'b' => .Some(.Bishop)
+        'r' => .Some(.Rook)
+        'q' => .Some(.Queen)
+        'k' => .Some(.King)
+        _ => .None
+    }
+}
+
+priv fn is_upper(byte: u8) -> bool { byte >= 'A' && byte <= 'Z' }
+
+priv fn placed(placement: str) -> Vec<Option<Man>> {
+    let men: Vec<Option<Man>> = []
+    let ranks = std.text.split(placement, "/")
+    ranks.reverse()
+    for rank in ranks {
+        for byte in std.bytes.of_str(rank) {
+            let color: Color = if is_upper(byte) { .White } else { .Black }
+            match kind(byte | 32) {
+                .Some(kind) => men.push(.Some(Man { kind, color }))
+                .None => { for _ in 0..byte - '0' { men.push(.None) } }
+            }
+        }
+    }
+    men
+}
+
+priv fn square_name(square: u64) -> str {
+    let name = std.text.from_scalar(97 + (square % 8).to_u32())
+    name.push_u64(square / 8 + 1)
+    name
+}
+
+priv fn on_axis(byte: u8, first: u8) -> Option<u64> {
+    if byte >= first && byte < first + 8 { .Some((byte - first).to_u64()) } else { .None }
+}
+
+priv fn square(file: u8, rank: u8) -> Option<u64> {
+    .Some((on_axis(rank, '1') ?? return .None) * 8 + (on_axis(file, 'a') ?? return .None))
+}
+
+pub fn Board.uci(board: Board, text: str) -> Move fails { Refusal } {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() < 4 { fail .Unreadable }
+    let from = square(bytes[0], bytes[1]) ?? fail .Unreadable
+    let to = square(bytes[2], bytes[3]) ?? fail .Unreadable
+    let promotion: Option<Kind> = if bytes.len() > 4 {
+        let named = kind(bytes[4]) ?? fail .Unreadable
+        if named is .Pawn | .King { .None } else { .Some(named) }
+    } else { .None }
+    let corner = board.castling_corner(from, to) ?? to
+    Move { from, to: corner, promotion }
+}
+
+pub fn Board.castling_corner(board: Board, from: u64, to: u64) -> Option<u64> {
+    if board.men[from] != .Some(Man { kind: .King, color: board.turn }) { return .None }
+    for index in 0u64..4 {
+        let home = CASTLING_HOMES[index]
+        let corner = CASTLING_CORNERS[index]
+        let landing = if corner > home { home + 2 } else { home - 2 }
+        if board.castling[index] && from == home && to == landing { return .Some(corner) }
+    }
+    .None
+}
+
+priv fn take_last(mut bytes: Vec<u8>, accept: u8 -> bool) -> Option<u8> {
+    if bytes.is_empty() || !accept(bytes[bytes.len() - 1]) { return .None }
+    try bytes.pop()
+}
+
+pub fn Board.allows(board: Board, uci: str) -> bool {
+    let named = board.uci(uci) ?? return false
+    (try board.play(named)).is_ok()
+}
+
+pub fn Board.san(board: Board, text: str) -> Move fails { Refusal } {
+    let rest = std.bytes.of_str(text)
+    let _ = take_last(mut rest, { byte => byte == '+' || byte == '#' })
+    if rest == std.bytes.of_str("O-O") { return board.castles(true)? }
+    if rest == std.bytes.of_str("O-O-O") { return board.castles(false)? }
+    let promotion: Option<Kind> = if take_last(mut rest, { byte => is_upper(byte) && kind(byte | 32).is_some() }) is .Some(byte) {
+        let _ = take_last(mut rest, { byte => byte == '=' })
+        kind(byte | 32)
+    } else { .None }
+    let to_rank = take_last(mut rest, { _ => true }) ?? fail .Unreadable
+    let to_file = take_last(mut rest, { _ => true }) ?? fail .Unreadable
+    let to = square(to_file, to_rank) ?? fail .Unreadable
+    let _ = take_last(mut rest, { byte => byte == 'x' })
+    let from_rank = take_last(mut rest, { byte => on_axis(byte, '1').is_some() })
+    let from_file = take_last(mut rest, { byte => on_axis(byte, 'a').is_some() })
+    let moving: Kind = if take_last(mut rest, { byte => is_upper(byte) }) is .Some(byte) { kind(byte | 32) ?? fail .Unreadable } else { .Pawn }
+    if !rest.is_empty() { fail .Unreadable }
+    let found: Option<Move> = .None
+    for from in 0..board.men.len() {
+        if board.men[from] != .Some(Man { kind: moving, color: board.turn }) { continue }
+        if from_rank is .Some(byte) && on_axis(byte, '1') != .Some(from / 8) { continue }
+        if from_file is .Some(byte) && on_axis(byte, 'a') != .Some(from % 8) { continue }
+        let candidate = Move { from, to, promotion }
+        if (try board.play(candidate)).is_err() { continue }
+        if found.is_some() { fail .Unreadable }
+        found = .Some(candidate)
+    }
+    found ?? fail .Illegal
+}
+
+pub fn Board.castles(board: Board, short: bool) -> Move fails { Refusal } {
+    let side: u64 = match board.turn { .White => 0, .Black => 2 }
+    let index = if short { side } else { side + 1 }
+    let castle = Move { from: CASTLING_HOMES[index], to: CASTLING_CORNERS[index], promotion: .None }
+    let _ = board.play(castle)?
+    castle
+}
+
+pub fn Board.fen(board: Board) -> str {
+    let out = ""
+    for row in 0u64..8 {
+        let empty = 0u64
+        for column in 0u64..8 {
+            let .Some(man) = board.men[(7 - row) * 8 + column] else {
+                empty += 1
+                continue
+            }
+            if empty > 0 { out.push_u64(empty) }
+            empty = 0
+            out.push(if man.color == .White { letter(man.kind).upper() } else { letter(man.kind) })
+        }
+        if empty > 0 { out.push_u64(empty) }
+        if row < 7 { out.push("/") }
+    }
+    let castling = ""
+    let rights = ["K", "Q", "k", "q"]
+    for index in 0u64..4 { if board.castling[index] { castling.push(rights[index]) } }
+    if castling == "" { castling = "-" }
+    let passant = if board.passant is .Some(square) { square_name(square) } else { "-" }
+    "$out ${if board.turn == .White { "w" } else { "b" }} $castling $passant ${board.quiet} ${board.number}"
+}

@@ -1,0 +1,90 @@
+namespace foods.nova_tests
+
+priv fn classify(food_id: i64, nova_class: str) -> app.Reply needs { http.App } {
+    app.put("/api/nutrition/foods/$food_id/nova-class", "{\"nova_class\":$nova_class}")
+}
+
+priv fn read_class(query: str, food_id: i64) -> (str, str) needs { http.App } {
+    let found = app.get("/api/nutrition/foods?query=$query")
+    assert found.status == 200
+    let food = app.get("/api/nutrition/foods/$food_id")
+    assert food.status == 200
+    for index in 0..found.len("foods") {
+        if found.int("foods/$index/food_id") == food_id { return (found.json("foods/$index/nova_class"), food.json("nova_class")) }
+    }
+    ("missing", food.json("nova_class"))
+}
+
+test "a food nova class is set changed read back and kept only for its dataset version" {
+    let first = foods.fixture.first_dataset()?
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            assert read_class("skyr", 1693) == ("null", "null")
+
+            let classified = classify(1693, "3")
+            assert classified.status == 200
+            assert classified.json("") == app.json(r#"{
+                "food_id":1693,"name_da":"Skyr, 0.2 % fedt","name_en":"Skyr, 0.2 % fat","nova_class":3,"classified_portions":0
+            }"#)
+            assert read_class("skyr", 1693) == ("3", "3")
+            assert classify(1693, "1").status == 200
+            assert read_class("skyr", 1693) == ("1", "1")
+            assert read_class("chicken", 907) == ("null", "null")
+
+            provide { db.OnFood } { let _ = db.run(sql"DELETE FROM dataset")? }
+            foods.fixture.import("1", first)?
+            assert read_class("skyr", 1693) == ("1", "1")
+
+            foods.fixture.import("2", foods.fixture.second_dataset()?)?
+            assert read_class("skyr", 1693) == ("null", "null")
+            assert foods.food_classes("2", [1693])?.is_empty()
+            assert classify(1693, "1").status == 200
+            assert read_class("skyr", 1693) == ("1", "1")
+        }
+    }
+}
+
+test "invalid classifications are refused and change nothing" {
+    let first = foods.fixture.first_dataset()?
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            for (food_id, nova_class, expected) in [
+                (1693i64, "0", 400u16)
+                (1693i64, "5", 400u16)
+                (1693i64, "2.5", 400u16)
+                (1693i64, r#""1""#, 400u16)
+                (1693i64, "null", 400u16)
+                (0i64, "1", 400u16)
+                (4242i64, "1", 404u16)
+            ] {
+                assert "$food_id $nova_class ${classify(food_id, nova_class).status}" == "$food_id $nova_class $expected"
+            }
+            assert read_class("skyr", 1693) == ("null", "null")
+        }
+    }
+}
+
+test "classifying a food fills only its unclassified portions of the current dataset" {
+    let first = foods.fixture.first_dataset()?
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let _ = db.run(sql"INSERT INTO meal_logs (id, eaten_at, day) VALUES ('log', '2026-10-29T07:15:00Z', '2026-10-29')")?
+            for (position, food_id, version, barcode, class) in [
+                (0i64, 1693i64, "1", Option<str>.None, Option<i64>.None)
+                (1i64, 1693i64, "0", Option<str>.None, Option<i64>.None)
+                (2i64, 1693i64, "1", Option<str>.Some("2001234567893"), Option<i64>.None)
+                (3i64, 1693i64, "1", Option<str>.None, Option<i64>.Some(4))
+                (4i64, 907i64, "1", Option<str>.None, Option<i64>.None)
+            ] {
+                let _ = db.run(sql"INSERT INTO meal_log_portions (meal_log_id, position, grams, food_id, name_da, name_en, dataset_version, product_barcode, nova_class)
+                    VALUES ('log', $position, 100.0, $food_id, 'x', 'x', $version, $barcode, $class)")?
+            }
+            assert classify(1693, "1").int("classified_portions") == 1
+            let classes = db.column<i64>(sql"SELECT COALESCE(nova_class, 0) FROM meal_log_portions ORDER BY position")?
+            assert classes == [1, 0, 0, 4, 0]
+        }
+    }
+}

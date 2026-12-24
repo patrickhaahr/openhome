@@ -1,0 +1,119 @@
+namespace noop_push.routes_tests
+
+test "stores every mutable stream columnar and acks with null end cursor" {
+    let scope = "\"source_id\":\"$SOURCE_A\",\"device_id\":\"$DEVICE\""
+    let start = ts(5)
+    for (stream, window, row, columns, table, expected) in [
+        ("dailyMetric", day_window(id(1000), 1, 15, 1, 1),
+            record(r#"{"day":"2026-08-05"}"#, """
+                {"totalSleepMin":420.5,"efficiency":0.91,"deepMin":80.0,"remMin":95.5,"lightMin":245.0,"disturbances":3,"restingHr":52,"avgHrv":61.2,"recovery":77.0,"strain":12.4,"exerciseCount":1,"spo2Pct":96.5,"skinTempDevC":-0.3,"respRateBpm":14.8,"steps":9001,"activeKcalEst":512.5,"spo2Red":1200.5,"spo2Ir":1300}
+                """),
+            "day total_sleep_min efficiency deep_min rem_min light_min disturbances resting_hr avg_hrv recovery strain exercise_count spo2_pct skin_temp_dev_c resp_rate_bpm steps active_kcal_est spo2_red spo2_ir",
+            "daily_metric", """
+                "day":"2026-08-05","total_sleep_min":420.5,"efficiency":0.91,"deep_min":80.0,"rem_min":95.5,"light_min":245.0,"disturbances":3,"resting_hr":52.0,"avg_hrv":61.2,"recovery":77.0,"strain":12.4,"exercise_count":1,"spo2_pct":96.5,"skin_temp_dev_c":-0.3,"resp_rate_bpm":14.8,"steps":9001,"active_kcal_est":512.5,"spo2_red":1200.5,"spo2_ir":1300.0
+                """)
+        ("sleepSession", ts_window(id(1001), 1, 15, 1, 1),
+            record("{\"startTs\":$start}", """
+                {"endTs":${start + 28_800},"efficiency":0.88,"restingHr":50.5,"avgHrv":70,"stagesJSON":"[{\\"stage\\":\\"deep\\"}]","userEdited":true,"startTsAdjusted":${start - 60},"motionJSON":"{\\"m\\":1}","sleepStateJSON":"[]","stagingSparse":false}
+                """),
+            "start_ts end_ts efficiency resting_hr avg_hrv stages_json user_edited start_ts_adjusted motion_json sleep_state_json staging_sparse",
+            "sleep_session", """
+                "start_ts":$start,"end_ts":${start + 28_800},"efficiency":0.88,"resting_hr":50.5,"avg_hrv":70.0,"stages_json":"[{\\"stage\\":\\"deep\\"}]","user_edited":1,"start_ts_adjusted":${start - 60},"motion_json":"{\\"m\\":1}","sleep_state_json":"[]","staging_sparse":0
+                """)
+        ("workout", ts_window(id(1002), 1, 15, 1, 1),
+            record("{\"startTs\":$start,\"sport\":\"running\"}", """
+                {"endTs":${start + 3600},"source":"healthConnect","durationS":3600,"energyKcal":640.5,"avgHr":151,"maxHr":182.5,"strain":14.1,"distanceM":10012.5,"zonesJSON":"{\\"z2\\":0.4}","notes":"tempo","routePolyline":"_p~iF~ps|U","steps":9500}
+                """),
+            "start_ts sport end_ts source duration_s energy_kcal avg_hr max_hr strain distance_m zones_json notes route_polyline steps",
+            "workout", """
+                "start_ts":$start,"sport":"running","end_ts":${start + 3600},"source":"healthConnect","duration_s":3600.0,"energy_kcal":640.5,"avg_hr":151.0,"max_hr":182.5,"strain":14.1,"distance_m":10012.5,"zones_json":"{\\"z2\\":0.4}","notes":"tempo","route_polyline":"_p~iF~ps|U","steps":9500
+                """)
+        ("journal", day_window(id(1003), 1, 15, 1, 1),
+            record(r#"{"day":"2026-08-05","question":"Caffeine after 2pm?"}"#, r#"{"answeredYes":true,"notes":"one espresso","numericValue":1.5}"#),
+            "day question answered_yes notes numeric_value",
+            "journal", r#""day":"2026-08-05","question":"Caffeine after 2pm?","answered_yes":1,"notes":"one espresso","numeric_value":1.5"#)
+    ] {
+        provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            let reply = post(replace_part(stream, BATCH_1, window, [std.text.replace(row, "\n", "")]), true)?
+            assert_ok(reply, replace_ack(stream, BATCH_1, 1))
+            assert reply.raw.header("content-type") == .Some("application/json")
+            let members = ""
+            for column in std.text.split(columns, " ") { members.push(", '$column', $column") }
+            let stored = rows("SELECT json_object('source_id', source_id, 'device_id', device_id$members) FROM $table")?
+            assert stored == [app.json("{$scope,$expected}")]
+        }
+    }
+}
+
+priv fn window_of(stream: str, replacement: u64, start: i64, end: i64) -> str {
+    if stream == "dailyMetric" || stream == "journal" { day_window(id(replacement), start, end, 1, 1) } else { ts_window(id(replacement), start, end, 1, 1) }
+}
+
+priv fn variant_of(stream: str, index: i64, variant: i64) -> str {
+    match stream {
+        "dailyMetric" => daily(index, variant.to_f64()),
+        "sleepSession" => sleep(index, variant),
+        "workout" => workout(index, "run", variant),
+        _ => journal(index, "coffee", variant == 2)
+    }
+}
+
+test "each mutable stream replaces its window and leaves rows outside untouched" {
+    for (stream, key, value, table) in [
+        ("dailyMetric", "day", "recovery", "daily_metric")
+        ("sleepSession", "start_ts", "end_ts - start_ts", "sleep_session")
+        ("workout", "start_ts", "end_ts - start_ts", "workout")
+        ("journal", "day", "answered_yes + 1", "journal")
+    ] {
+        provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            let seed: Vec<str> = []
+            for index in [1i64, 3, 5, 8] { seed.push(variant_of(stream, index, 1)) }
+            assert_ok(post(replace_part(stream, id(1), window_of(stream, 100, 1, 10), seed), true)?, replace_ack(stream, id(1), 4))
+            let replacement = [variant_of(stream, 3, 2), variant_of(stream, 4, 2)]
+            assert_ok(post(replace_part(stream, id(2), window_of(stream, 101, 3, 6), replacement), false)?, replace_ack(stream, id(2), 2))
+
+            let expected: Vec<str> = []
+            for (index, variant) in [(1i64, 1i64), (3, 2), (4, 2), (8, 1)] {
+                let stored_key = if key == "day" { "\"${day(index)}\"" } else { "${ts(index)}" }
+                let stored_value = if stream == "dailyMetric" { "$variant.0" } else { "$variant" }
+                expected.push(app.json("{\"k\":$stored_key,\"v\":$stored_value}"))
+            }
+            assert rows("SELECT json_object('k', $key, 'v', $value) FROM $table ORDER BY $key")? == expected
+        }
+    }
+}
+
+test "absent keys are deleted per full composite key" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        for (stream, batch, records) in [
+            ("workout", 1u64, [workout(3, "run", 60), workout(3, "swim", 60), workout(4, "row", 60)].to_vec())
+            ("journal", 2, [journal(3, "coffee", true), journal(3, "alcohol", false)].to_vec())
+            ("workout", 3, [workout(3, "swim", 90), workout(4, "row", 60)].to_vec())
+            ("journal", 4, [journal(3, "alcohol", true)].to_vec())
+        ] {
+            assert post(replace_part(stream, id(batch), window_of(stream, 99 + batch, 1, 10), records), true)?.status == 200
+        }
+        assert rows("SELECT json_object('sport', sport, 'len', end_ts - start_ts) FROM workout ORDER BY start_ts, sport")?
+            == [app.json(r#"{"sport":"swim","len":90}"#), app.json(r#"{"sport":"row","len":60}"#)]
+        assert rows("SELECT json_object('question', question, 'yes', answered_yes) FROM journal")? == [app.json(r#"{"question":"alcohol","yes":1}"#)]
+    }
+}
+
+test "empty window deletes every row in scope and window only" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let seed = Vec.from_fn(5, { index => daily(index.to_i64() + 1, 50.0) })
+        for (number, source, device) in [(0u64, SOURCE_A, DEVICE), (1, SOURCE_B, DEVICE), (2, SOURCE_A, "other-strap")] {
+            let header = replace_header("dailyMetric", id(number + 1), 5, day_window(id(100 + number), 1, 6, 1, 1))
+            let scoped = set(set(header, "sourceId", "\"$source\""), "deviceId", "\"$device\"")
+            assert post(ndjson(scoped, seed), true)?.status == 200
+        }
+        let reply = post(replace_part("dailyMetric", BATCH_1, day_window(id(200), 2, 5, 1, 1), []), true)?
+        assert_ok(reply, replace_ack("dailyMetric", BATCH_1, 0))
+        assert daily_recoveries()? == recovery_rows([(1, 50.0), (5, 50.0)])
+        assert count("SELECT count(*) FROM daily_metric")? == 12
+    }
+}

@@ -1,0 +1,37 @@
+namespace fitness
+
+@derive(std.Json, sql.Row)
+pub struct BodyWeight {
+    pub id: i64
+    pub date: str
+    pub weight_kg: f64
+    @std.Json(raw: true, omit_empty: true) pub composition: str
+}
+
+@derive(std.Json)
+priv struct NewBodyWeight {
+    @std.Json(omit_empty: true) request_id: Option<str>
+    date: str
+    weight_kg: f64
+}
+
+pub fn body_weights(history: History) -> Vec<BodyWeight> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT id, date, weight_kg, COALESCE(bf700_composition, '') AS composition FROM body_weight
+        WHERE (${history.from} IS NULL OR date >= ${history.from}) AND (${history.to} IS NULL OR date <= ${history.to})
+        ORDER BY date, id LIMIT ${history.limit}")?
+}
+
+priv fn create_body_weight(move created: NewBodyWeight) -> http.Response needs { sql.Db } fails { web.Failure } {
+    created.date = logged_day(created.date)?.text()
+    if created.weight_kg <= 0.0 { fail .Validation("weight_kg must be greater than zero") }
+    let request_id = created.request_id.take()
+    let creation = create_once(request_id, .BodyWeight(created))?
+    let recorded: BodyWeight = db.one(sql"SELECT id, date, weight_kg, COALESCE(bf700_composition, '') AS composition FROM body_weight WHERE id = ${creation.id}")?
+    web.created(creation.replayed, recorded)
+}
+
+priv fn insert_body_weight(new: NewBodyWeight) -> i64 needs { sql.Db } fails { web.Failure } {
+    insert(sql"INSERT INTO body_weight (date, weight_kg) VALUES (${new.date}, ${new.weight_kg}) RETURNING id") catch {
+        failure => fail failure.or_taken("Body weight for date '${new.date}' already recorded")
+    }
+}

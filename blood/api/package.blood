@@ -3,13 +3,16 @@ Package {
     version: "0.6.11"
     entry: "openhome.main"
     deps: [
-        Dep { name: "avif", source: .Workspace, allow_ffi: true }
-        Dep { name: "color", source: .Blood }
+        Dep { name: "broadcast", source: .Workspace, caps: [.Net], allow_ffi: true }
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "photo", source: .Workspace, allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "image", source: .Blood }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "time", source: .Blood, caps: [.Fs] }
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "zip", source: .Blood }
     ]
 }

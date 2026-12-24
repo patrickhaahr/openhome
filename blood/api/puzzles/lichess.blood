@@ -1,0 +1,110 @@
+namespace puzzles
+
+pub struct Lichess { priv base_url: str, priv token: Option<str>, priv rated: bool }
+
+priv struct Answer { status: u16, body: Vec<u8> }
+
+@derive(std.Json)
+priv struct Attempted { id: str, win: bool, rated: bool }
+
+@derive(std.Json)
+priv struct Submission { solutions: Vec<Attempted> }
+
+@derive(std.Json)
+priv struct Round { id: str, win: bool }
+
+@derive(std.Json)
+priv struct Rounds { rounds: Vec<Round> }
+
+priv const TIMEOUT_MS: u64 = 8_000
+priv const LARGEST_BODY: u64 = 65_536
+
+pub fn Lichess.new(base_url: str, token: Option<str>, rated: bool) -> Lichess {
+    let token = token.clone().filter({ value => web.trim(value) != "" })
+    let rated = rated && token.is_some()
+    Lichess { base_url: base_url.clone(), token, rated }
+}
+
+priv fn unavailable() -> web.Failure { .ServiceUnavailable("Lichess puzzles unavailable. Try again later.") }
+priv fn rate_limited() -> web.Failure { .TooManyRequests("Lichess is rate limiting requests. Try again in a minute.") }
+priv fn token_rejected() -> web.Failure { bridge.refusal(424, "Lichess rejected puzzle access.") }
+
+priv fn ask(move request: http.ClientRequest, token: Option<str>) -> Option<Answer> needs { http.Client } {
+    let options = http.RequestOptions {
+        bearer: token.clone()
+        headers: [("User-Agent", web.USER_AGENT)]
+        timeout: .Some(http.ClientTimeout { connect_ms: TIMEOUT_MS, headers_ms: TIMEOUT_MS, total_ms: TIMEOUT_MS, idle_ms: TIMEOUT_MS })
+        max_response_bytes: .Some(LARGEST_BODY)
+    }
+    let prepared = (move request).with_options(options) ?? return .None
+    let response = http.Client.execute(prepared) catch {
+        http.ClientError.Response { status, .. } => return .Some(Answer { status, body: [] })
+        _ => return .None
+    }
+    .Some(Answer { status: response.status, body: response.body.clone() })
+}
+
+priv fn succeeded(status: u16) -> bool { status >= 200 && status <= 299 }
+
+pub fn Lichess.load(lichess: Lichess, path: str, token: Option<str>) -> Puzzle needs { http.Client, Puzzles } fails { web.Failure } {
+    if Puzzles.is_limited() { fail rate_limited() }
+    let answer = ask(http.ClientRequest.get("${lichess.base_url}/$path"), token) ?? fail unavailable()
+    match answer.status {
+        401 | 403 if token.is_some() => fail token_rejected()
+        429 => {
+            Puzzles.limit()
+            fail rate_limited()
+        }
+        status if succeeded(status) => Puzzle.read(answer.body, token.is_some(), lichess.rated) ?? fail unavailable()
+        _ => fail unavailable()
+    }
+}
+
+pub fn Lichess.daily(lichess: Lichess) -> Position needs { http.Client, Puzzles, std.sys.Clock } fails { web.Failure } {
+    let today = calendar.Day.of(std.time.utc(std.sys.Clock.wall()).date)
+    if Puzzles.daily(today) is .Some(position) { return position }
+    let puzzle = lichess.load("daily", .None)?
+    Puzzles.keep_daily(today, puzzle)
+    puzzle.start.clone()
+}
+
+pub fn Lichess.next(lichess: Lichess) -> Position needs { http.Client, Puzzles } fails { web.Failure } {
+    let puzzle = lichess.load("next", lichess.token)?
+    Puzzles.keep(puzzle)
+    puzzle.start.clone()
+}
+
+pub fn Lichess.start_rated(lichess: Lichess) -> Position needs { http.Client, Puzzles, std.sys.Random } fails { web.Failure } {
+    if !lichess.rated { fail token_rejected() }
+    let puzzle = lichess.load("next", lichess.token)?
+    puzzle.attempt = .Active { provider_id: puzzle.start.id.clone(), ply: 0 }
+    puzzle.start.id = web.new_id()?
+    Puzzles.keep(puzzle)
+    puzzle.start.clone()
+}
+
+priv fn Lichess.submit(lichess: Lichess, id: str, win: bool) -> Rating needs { http.Client, Puzzles } {
+    if Puzzles.is_limited() { return .Unsent }
+    let request = http.ClientRequest.post("${lichess.base_url}/batch/mix?nb=0")
+        .with_json(Submission { solutions: [Attempted { id: id.clone(), win, rated: true }] })
+    let answer = ask(request, lichess.token) ?? return .Unknown
+    if answer.status == 429 { Puzzles.limit() }
+    if answer.status >= 400 && answer.status <= 499 { return .Unsent }
+    if !succeeded(answer.status) { return .Unknown }
+    let recorded = std.json.decode_bytes<Rounds>(answer.body) ?? return .Unknown
+    let round = recorded.rounds.get_view(0) ?? return .Unknown
+    if round.id != id || round.win != win { return .Unknown }
+    if win { .Won } else { .Lost }
+}
+
+pub fn Lichess.finish(lichess: Lichess, id: str, win: bool) -> Option<Rating> needs { http.Client, Puzzles } fails { web.Failure } {
+    match Puzzles.claim(id)? {
+        .Practice => .None
+        .Finished(rating) => .Some(rating)
+        .Active { provider_id, .. } => {
+            let rating = lichess.submit(provider_id, win)
+            Puzzles.settle(id, rating)
+            .Some(rating)
+        }
+    }
+}

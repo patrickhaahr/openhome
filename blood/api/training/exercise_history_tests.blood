@@ -1,0 +1,85 @@
+namespace training.routes_tests
+
+priv fn history(name: str, from: str, to: str) -> app.Reply needs { http.App } {
+    app.get("/api/training/exercises/$name/history/$from/$to")
+}
+
+test "returns every set in workout and logged order at both range boundaries" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let first = log_workout("2026-06-01", .Some("Pull A"), .Some("fresh"), [
+                Entry { order_index: 1, notes: .Some("wide grip"), sets: [
+                    Performed { set_number: 2, reps: .Some(4), weight_kg: .Some(10.0), rpe: .Some(9), notes: .Some("hard") }
+                    Performed { reps: .Some(5), rpe: .Some(8) }
+                ] }
+                Entry { notes: .Some("narrow grip") }
+            ])?
+            let second = log_workout("2026-06-01", .Some("Pull B"), .None, [Entry { sets: [Performed { duration_seconds: .Some(20) }] }])?
+            let last = log_workout("2026-08-29", .None, .Some("last day"), [
+                Entry { sets: [Performed { reps: .Some(6), weight_kg: .Some(12.5), rpe: .Some(10) }] }
+            ])?
+            let _ = log_workout("2026-08-30", .None, .None, [Entry { sets: [Performed { reps: .Some(7) }] }])?
+
+            let reply = history("pull-up", "2026-06-01", "2026-08-29")
+            assert reply.status == 200
+            assert reply.json("") == app.json("""
+                {
+                    "exercise":{"id":$PULL_UP,"name":"Pull-up","category":"calisthenics"},
+                    "from_day":"2026-06-01","to_day":"2026-08-29","time_zone":"Europe/Copenhagen",
+                    "workouts":[
+                        {"id":$first,"date":"2026-06-01","name":"Pull A","notes":"fresh","entries":[
+                            {"notes":"narrow grip","sets":[]},
+                            {"notes":"wide grip","sets":[
+                                {"set_number":1,"reps":5,"added_weight_kg":null,"hold_duration_s":null,"rpe":8,"notes":null},
+                                {"set_number":2,"reps":4,"added_weight_kg":10.0,"hold_duration_s":null,"rpe":9,"notes":"hard"}
+                            ]}
+                        ]},
+                        {"id":$second,"date":"2026-06-01","name":"Pull B","notes":null,"entries":[{"notes":null,"sets":[
+                            {"set_number":1,"reps":null,"added_weight_kg":null,"hold_duration_s":20,"rpe":null,"notes":null}
+                        ]}]},
+                        {"id":$last,"date":"2026-08-29","name":null,"notes":"last day","entries":[{"notes":null,"sets":[
+                            {"set_number":1,"reps":6,"added_weight_kg":12.5,"hold_duration_s":null,"rpe":10,"notes":null}
+                        ]}]}
+                    ]
+                }
+                """)
+        }
+    }
+}
+
+test "rejects oversized history instead of truncating it" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let sets: Vec<Performed> = Vec.from_fn(501, { index => Performed { set_number: index.to_i64() + 1, reps: .Some(5) } })
+            let _ = log_workout("2026-09-01", .None, .None, [Entry { sets }])?
+            let reply = history("Pull-up", "2026-09-01", "2026-09-01")
+            assert reply.status == 422
+            assert reply.text("error").contains("500")
+        }
+    }
+}
+
+test "reports empty unknown ambiguous and invalid requests" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let empty = history("Pull-up", "2026-09-01", "2026-09-01")
+            assert empty.status == 200
+            assert empty.json("workouts") == "[]"
+            assert empty.text("exercise/name") == "Pull-up"
+
+            assert app.send(http.TestReq.get("/api/training/exercises/Pull-up/history/2026-09-01/2026-09-01")).status == 401
+            let unknown = history("Unknown", "2026-09-01", "2026-09-01")
+            assert unknown.status == 404
+            assert unknown.text("error").contains("Unknown")
+
+            let _ = db.run(sql"INSERT INTO exercises(name, category) VALUES('PULL-UP', 'gym')")?
+            let ambiguous = history("pull-up", "2026-09-01", "2026-09-01")
+            assert ambiguous.status == 409
+            assert ambiguous.text("error").contains("ambiguous")
+
+            for (from, to) in [("2026-02-30", "2026-03-01"), ("2026-09-02", "2026-09-01"), ("2026-06-01", "2026-08-30")] {
+                assert history("Pull-up", from, to).status == 400
+            }
+        }
+    }
+}

@@ -1,0 +1,77 @@
+namespace training.routes_tests
+
+priv fn wear(device: str, from: i64, to: i64) needs { db.Noop } fails { sql.Error } {
+    provide { db.OnNoop } {
+        let _ = sql.exec("INSERT INTO gravity_sample(source_id, device_id, ts, x, y, z) $NUMBERS, second(ts) AS (SELECT $from + a.n + 1000 * b.n FROM number a, number b WHERE a.n < 1000 AND b.n < 200) SELECT ?, ?, ts, ts % 2, 0, 0 FROM second WHERE ts < $to", [sql.text(SOURCE.clone()), sql.text(device.clone())])?
+    }
+}
+
+test "gravity backfill respects reported zero and late corrections" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let accepted = "2026-10-27T00:00:00Z"
+        let start = start_of("2026-10-25")
+        mirror("2026-10-25", "2026-10-27", [DailyMetric { day: "2026-10-26", steps: .Some(0) }], [], [], accepted)?
+        wear(IMPORTED, start, start_of("2026-10-27"))?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            assert context("2026-10-25", "2026-10-26").json("days/0/steps/value") == "null"
+            let estimator = training.Estimator.new(0.1).get()?
+            assert estimator.refresh()? == 2
+            assert estimator.refresh()? == 0
+            let body = context("2026-10-25", "2026-10-26")
+            assert body.json("days/0/steps") == app.json(measured("9000", "count", "openhome-motion-estimate"))
+            assert body.json("days/1/steps") == app.json(measured("0", "count", IMPORTED))
+
+            let still: Vec<(i64, f64, f64, f64)> = Vec.from_fn(20, { offset => (start + offset.to_i64(), 0.0, 0.0, 0.0) })
+            push_gravity(IMPORTED, still, accepted)?
+            assert estimator.refresh()? == 1
+            assert context("2026-10-25", "2026-10-26").int("days/0/steps/value") == 8998
+            provide { db.OnNoop } { assert db.scalar<i64>(sql"SELECT count(*) FROM daily_metric")? == 1 }
+        }
+    }
+}
+
+test "incomplete motion and other straps do not fill a missing day" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let start = start_of("2026-03-29")
+        mirror("2026-03-29", "2026-03-30", [], [], [], "2026-03-30T00:00:00Z")?
+        wear(IMPORTED, start, start + 60)?
+        wear("another-strap", start, start + 23 * 3600)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let estimator = training.Estimator.new(0.1).get()?
+            assert estimator.refresh()? == 1
+            assert context("2026-03-29", "2026-03-29").json("days/0/steps") == app.json(unmeasured("count"))
+            assert training.Estimator.configured(.None)?.is_none()
+            provide { db.OnNoop } { assert db.scalar<i64>(sql"SELECT count(*) FROM step_estimate")? == 0 }
+        }
+    }
+}
+
+test "only confirmed history supplies missing past steps" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let date = "2026-10-25"
+        let next = "2026-10-26"
+        mirror(date, "2026-10-27", [DailyMetric { day: next.clone(), steps: .Some(0) }], [], [], "2026-10-27T00:00:00Z")?
+        provide { db.OnNoop } {
+            let _ = db.run(sql"INSERT INTO step_estimate(source_id, day, steps, valid_until, coefficient) VALUES
+                ('unrelated', $date, 9999, NULL, 0.1), ('previous', $date, 2345, NULL, 0.1),
+                ('previous', $next, 3456, NULL, 0.1), ($SOURCE, $date, 123, 1, 0.1)")?
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            assert context(date, next).json("days/0/steps/value") == "null"
+            provide { db.OnNoop } {
+                let _ = db.run(sql"INSERT INTO step_history(receiver_state_id, source_id, previous_source_id)
+                    SELECT receiver_state_id, $SOURCE, 'previous' FROM receiver_state")?
+            }
+            let body = context(date, next)
+            assert body.json("days/0/steps") == app.json(measured("2345", "count", "openhome-motion-estimate"))
+            assert body.int("days/1/steps/value") == 0
+            provide { db.OnNoop } { let _ = db.run(sql"UPDATE step_estimate SET valid_until = NULL WHERE source_id = $SOURCE")? }
+            assert context(date, next).int("days/0/steps/value") == 123
+            provide { db.OnNoop } {
+                let _ = db.run(sql"DELETE FROM step_estimate WHERE source_id = $SOURCE")?
+                let _ = db.run(sql"UPDATE step_history SET receiver_state_id = 'retired'")?
+            }
+            assert context(date, next).json("days/0/steps/value") == "null"
+        }
+    }
+}

@@ -1,0 +1,112 @@
+namespace fitness
+
+@derive(std.Json, sql.Row)
+pub struct Exercise {
+    pub id: i64
+    pub name: str
+    pub category: str
+    pub muscle_group: Option<str>
+    pub equipment: Option<str>
+}
+
+@derive(http.Query)
+priv struct ExerciseFilter { category: Option<str>, muscle_group: Option<str> }
+
+@derive(std.Json)
+priv struct NewExercise {
+    @std.Json(omit_empty: true) request_id: Option<str>
+    name: str
+    category: str
+    @std.Json(omit_empty: true) muscle_group: Option<str>
+    @std.Json(omit_empty: true) equipment: Option<str>
+}
+
+@derive(std.Json)
+priv struct ExerciseEdit {
+    name: Option<str>
+    category: Option<str>
+    muscle_group: std.FieldPatch<str> = .Unchanged
+    equipment: std.FieldPatch<str> = .Unchanged
+}
+
+@derive(http.Query)
+priv struct ProgressQuery { from: Option<str>, to: Option<str> }
+
+@derive(std.Json, sql.Row)
+priv struct ProgressPoint {
+    date: str
+    best_reps: Option<i64>
+    best_weight_kg: Option<f64>
+    total_volume_kg: Option<f64>
+    best_rpe: Option<i64>
+    estimated_1rm_kg: Option<f64>
+}
+
+@derive(std.Json)
+priv struct ExerciseProgress { exercise: Exercise, data: Vec<ProgressPoint> }
+
+priv fn require_category(category: str) fails { web.Failure } {
+    if category != "calisthenics" && category != "gym" {
+        fail .Validation("Invalid category '$category': must be 'calisthenics' or 'gym'")
+    }
+}
+
+pub fn exercises(category: Option<str>, muscle_group: Option<str>) -> Vec<Exercise> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT id, name, category, muscle_group, equipment FROM exercises
+        WHERE ($category IS NULL OR category = $category) AND ($muscle_group IS NULL OR muscle_group = $muscle_group) ORDER BY id")?
+}
+
+pub fn exercise(id: i64) -> Exercise needs { sql.Db } fails { web.Failure } {
+    db.opt<Exercise>(sql"SELECT id, name, category, muscle_group, equipment FROM exercises WHERE id = $id")? ?? fail unknown_exercise(id)
+}
+
+priv fn unknown_exercise(id: i64) -> web.Failure { .NotFound("Exercise with id $id not found") }
+
+priv fn create_exercise(move created: NewExercise) -> http.Response needs { sql.Db } fails { web.Failure } {
+    require_category(created.category)?
+    let request_id = created.request_id.take()
+    let creation = create_once(request_id, .Exercise(created))?
+    web.created(creation.replayed, exercise(creation.id)?)
+}
+
+priv fn insert_exercise(new: NewExercise) -> i64 needs { sql.Db } fails { web.Failure } {
+    insert(sql"INSERT INTO exercises (name, category, muscle_group, equipment)
+        VALUES (${new.name}, ${new.category}, ${new.muscle_group}, ${new.equipment}) RETURNING id") catch {
+        failure => fail failure.or_taken("Exercise '${new.name}' already exists")
+    }
+}
+
+priv fn edit_exercise(id: i64, edit: ExerciseEdit) -> Exercise needs { sql.Db } fails { web.Failure } {
+    if edit.category is .Some(category) { require_category(category)? }
+    let edited = db.returning<Exercise>(sql"UPDATE exercises SET name = COALESCE(${edit.name}, name), category = COALESCE(${edit.category}, category),
+        muscle_group = CASE WHEN ${edit.muscle_group.is_unchanged()} THEN muscle_group ELSE ${stated(edit.muscle_group)} END,
+        equipment = CASE WHEN ${edit.equipment.is_unchanged()} THEN equipment ELSE ${stated(edit.equipment)} END
+        WHERE id = $id RETURNING id, name, category, muscle_group, equipment") catch {
+        failure => fail failure.or_taken("Exercise '${edit.name ?? "existing exercise"}' already exists")
+    }
+    edited ?? fail unknown_exercise(id)
+}
+
+priv fn delete_exercise(id: i64) needs { sql.Db } fails { web.Failure } {
+    let deleted = db.run(sql"DELETE FROM exercises WHERE id = $id") catch {
+        web.Failure.Database(.ForeignKeyViolation) => fail .Conflict("Exercise with id $id is used by logged workouts and cannot be deleted")
+        failure => fail failure
+    }
+    if deleted == 0 { fail unknown_exercise(id) }
+}
+
+priv fn exercise_progress(id: i64, query: ProgressQuery) -> ExerciseProgress needs { sql.Db } fails { web.Failure } {
+    let exercise = exercise(id)?
+    let data: Vec<ProgressPoint> = db.all(sql"SELECT w.date AS date,
+            MAX(s.reps) AS best_reps,
+            CAST(MAX(s.weight_kg) AS REAL) AS best_weight_kg,
+            CAST(SUM(COALESCE(s.reps, s.duration_seconds) * COALESCE(s.weight_kg, 0.0)) AS REAL) AS total_volume_kg,
+            MAX(s.rpe) AS best_rpe,
+            CAST(MAX(CASE WHEN s.reps IS NOT NULL AND s.weight_kg IS NOT NULL THEN s.weight_kg * (1.0 + s.reps / 30.0) END) AS REAL) AS estimated_1rm_kg
+        FROM sets s
+        JOIN workout_exercises we ON we.id = s.workout_exercise_id
+        JOIN workouts w ON w.id = we.workout_id
+        WHERE we.exercise_id = $id AND (${query.from} IS NULL OR w.date >= ${query.from}) AND (${query.to} IS NULL OR w.date <= ${query.to})
+        GROUP BY w.date ORDER BY w.date")?
+    ExerciseProgress { exercise, data }
+}

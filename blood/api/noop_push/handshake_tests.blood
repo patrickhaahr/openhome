@@ -1,0 +1,155 @@
+namespace noop_push.routes_tests
+
+priv fn get(path: str, headers: [(str, str)]) -> app.Reply needs { db.Noop, std.sys.Random, std.Log } fails { noop_push.ConfigError } {
+    let request = http.TestReq.get(path)
+    for header in headers { request = (move request).header(header.0, header.1) }
+    provide { web.Unrouted, web.Health.Routes, web.RequireKey(app.KEY), noop_push.Receiver.Routes(noop_push.Token.new(TOKEN)?) } { app.send(request) }
+}
+
+priv fn capabilities(version: str) -> app.Reply needs { db.Noop, std.sys.Random, std.Log } fails { noop_push.ConfigError } {
+    get(noop_push.PUSH_PATH, [("accept", "application/json"), ("authorization", "Bearer $TOKEN"), ("noop-push-accept-version", version.clone())])?
+}
+
+test "returns capabilities with all v1 streams" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let reply = capabilities("1.0")?
+        assert reply.status == 200
+        assert reply.raw.header("content-type") == .Some("application/json")
+        let receiver_state_id = reply.text("receiverStateId")
+        assert std.Uuid.parse(receiver_state_id)?.text() == receiver_state_id
+        assert reply.json("") == app.json("""
+            {"type":"capabilities","protocolVersion":"1.0","receiverStateId":"$receiver_state_id","streams":[
+                "hrSample","rrInterval","event","battery","spo2Sample","skinTempSample",
+                "respSample","gravitySample","dailyMetric","sleepSession","workout","journal"]}
+            """)
+        assert reply.raw.body.len() < 16 * 1024
+        assert noop_push.V1_STREAMS.len() == 12
+    }
+}
+
+test "selects first supported version in sender order" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        for offer in ["2.0, 1.0", "1.1,1.0", " 1.0 ", "9.9, 1.0, 1.1"] {
+            let reply = capabilities(offer)?
+            assert "$offer ${reply.status}" == "$offer 200"
+            assert "$offer ${reply.text("protocolVersion")}" == "$offer 1.0"
+        }
+    }
+}
+
+test "unsupported or missing version is 406 before auth" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let offers: [Option<str>; 4] = [.None, .Some(""), .Some("2.0, 1.1"), .Some("1")]
+        let tokens: [Option<str>; 3] = [.Some(TOKEN), .Some("wrong"), .None]
+        for offer in offers {
+            for token in tokens {
+                let headers: Vec<(str, str)> = []
+                if offer is .Some(version) { headers.push(("noop-push-accept-version", version.clone())) }
+                if token is .Some(secret) { headers.push(("authorization", "Bearer $secret")) }
+                assert_error("$offer $token", get(noop_push.PUSH_PATH, headers)?, 406, "unsupported_version")
+            }
+        }
+    }
+}
+
+test "missing or invalid token is 401 and never echoed" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let credentials: [Option<str>; 5] = [.None, .Some("Bearer wrong-token"), .Some("Bearer "), .Some("Basic dGVzdC1wdXNoLXRva2Vu"), .Some("Bearer test-api-key")]
+        for credential in credentials {
+            let headers: Vec<(str, str)> = [("noop-push-accept-version", "1.0")]
+            if credential is .Some(value) { headers.push(("authorization", value.clone())) }
+            let reply = get(noop_push.PUSH_PATH, headers)?
+            assert_error("$credential", reply, 401, "unauthorized")
+            assert reply.raw.header("www-authenticate") == .Some("Bearer")
+            let body = reply.raw.body_text()?
+            assert !body.contains("token") && !body.contains("api-key")
+        }
+    }
+}
+
+test "push token does not unlock the main api" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        assert get("/api/health", [("authorization", "Bearer $TOKEN")])?.status == 401
+        assert get("/api/health", [("authorization", "Bearer ${app.KEY}")])?.status == 200
+    }
+}
+
+test "unknown push paths are 404" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        for path in ["/api/noop/push/extra", "/api/noop/other", "/api/noop"] {
+            let reply = get(path, [("noop-push-accept-version", "1.0"), ("authorization", "Bearer $TOKEN")])?
+            assert_error(path, reply, 404, "not_found")
+        }
+    }
+}
+
+test "receiver state id is stable and follows rotation" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let first = capabilities("1.0")?.text("receiverStateId")
+        assert capabilities("1.0")?.text("receiverStateId") == first
+        noop_push.initialize()?
+        assert capabilities("1.0")?.text("receiverStateId") == first
+        let rotated = "5FC7B9A0-8055-4E49-A308-3A290F98D81A"
+        change("UPDATE receiver_state SET receiver_state_id = '$rotated' WHERE id = 1")?
+        assert capabilities("1.0")?.text("receiverStateId") == rotated.lower()
+    }
+}
+
+priv fn connected_state_id() -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, db.MigrationFailure, std.os.Errno, noop_push.BadStateId } {
+    provide { sql.sqlite.Open("/fresh/noop.db", trusted: true) } {
+        db.migrate(db.NOOP)?
+        noop_push.initialize()?
+        noop_push.receiver_state_id()?
+    }
+}
+
+test "receiver state id persists across reconnects" {
+    provide { app.Machine } { assert connected_state_id()? == connected_state_id()? }
+}
+
+test "baseline retry converges after restart and database backup" {
+    let append = hr_batch(BATCH_1, [hr(1, 70)])
+    let part_1 = replace_part("dailyMetric", id(1), day_window(id(100), 1, 4, 1, 2), [daily(1, 50.0)])
+    let part_2 = replace_part("dailyMetric", id(2), day_window(id(100), 1, 4, 2, 2), [daily(2, 60.0)])
+    provide { app.Machine } {
+        let (state_id, append_ack, staged_ack) = provide { sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            let append_ack = post(append, true)?
+            let staged_ack = post(part_1, true)?
+            assert append_ack.status == 200
+            assert staged_ack.status == 200
+            assert count("SELECT count(*) FROM hr_sample")? == 1
+            assert count("SELECT count(*) FROM daily_metric")? == 0
+            (noop_push.receiver_state_id()?, append_ack.raw.body.clone(), staged_ack.raw.body.clone())
+        }
+        provide { sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            assert noop_push.receiver_state_id()? == state_id
+            assert post(append, false)?.raw.body == append_ack
+            assert post(part_1, false)?.raw.body == staged_ack
+            assert_error("append", post(hr_batch(BATCH_1, [hr(1, 71)]), false)?, 409, "batch_conflict")
+            let changed = replace_part("dailyMetric", id(1), day_window(id(100), 1, 4, 1, 2), [daily(1, 51.0)])
+            assert_error("part", post(changed, false)?, 409, "batch_conflict")
+            assert count("SELECT count(*) FROM hr_sample")? == 1
+            assert count("SELECT count(*) FROM batch_ledger")? == 2
+            assert staged()? == 1
+            assert post(part_2, true)?.status == 200
+            assert daily_recoveries()? == recovery_rows([(1, 50.0), (2, 60.0)])
+            let _ = sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
+        }
+        std.sys.Fs.write("/backup.db", std.sys.Fs.read(app.NOOP)?)?
+        provide { sql.sqlite.Open("/backup.db", trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            assert noop_push.receiver_state_id()? == state_id
+            assert count("SELECT count(*) FROM hr_sample")? == 1
+            assert count("SELECT count(*) FROM batch_ledger")? == 3
+            assert daily_recoveries()? == recovery_rows([(1, 50.0), (2, 60.0)])
+            assert post(part_2, false)?.status == 200
+        }
+    }
+}

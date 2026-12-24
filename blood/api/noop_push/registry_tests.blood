@@ -1,0 +1,52 @@
+namespace noop_push
+
+test "registry matches the advertised v1 streams" {
+    let known = streams()
+    assert known.map({ stream => stream.name.clone() }) == V1_STREAMS
+    assert known.filter({ stream => stream.selector is .None }).map({ stream => stream.name.clone() }) == V1_STREAMS[..8]
+}
+
+test "keys are required integers or text" {
+    for stream in streams() {
+        assert stream.key.all({ column => !column.nullable && (column.kind is .Integer | .Text) })
+    }
+}
+
+test "replace window selector is the first key column" {
+    for stream in streams() {
+        let .Some(selector) = stream.selector else { continue }
+        assert "${stream.name} ${stream.key[0].name}" == "${stream.name} ${selector.wire_name()}"
+        assert stream.key[0].kind == (match selector { .Day => .Text, .StartTs => .Integer })
+        assert std.text.split(stream.window_keys_sql(), "?").len() - 1 == 4
+        assert std.text.split(stream.delete_sql(), "?").len() - 1 == 2 + stream.key.len()
+    }
+}
+
+test "required mutable members match the protocol" {
+    let required: Vec<str> = []
+    for stream in streams() {
+        if stream.selector is .None { continue }
+        for column in stream.data {
+            if !column.nullable { required.push("${stream.name} ${column.name} ${column.kind}") }
+        }
+    }
+    let expected: Vec<str> = []
+    for (stream, name, kind) in [
+        ("sleepSession", "endTs", Kind.Integer)
+        ("sleepSession", "userEdited", Kind.Boolean)
+        ("workout", "endTs", Kind.Integer)
+        ("workout", "source", Kind.Text)
+        ("journal", "answeredYes", Kind.Boolean)
+    ] {
+        expected.push("$stream $name $kind")
+    }
+    assert required == expected
+}
+
+test "lookup covers all streams and nothing else" {
+    let daily = stream("dailyMetric") ?? fail NotFound {}
+    let heart_rate = stream("hrSample") ?? fail NotFound {}
+    assert daily.selector is .Some(_)
+    assert heart_rate.selector is .None
+    assert stream("ppgHrSample") is .None
+}

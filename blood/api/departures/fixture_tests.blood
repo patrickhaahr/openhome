@@ -1,0 +1,40 @@
+namespace departures
+
+priv const STOP: StopId = StopId { number: 1000 }
+priv const UNAVAILABLE: str = r#"{"reason":"provider-unavailable","state":"unavailable"}"#
+
+priv fn at(text: str) -> calendar.Moment fails { NotFound } { calendar.Moment.parse(text).get()? }
+priv fn evening() -> calendar.Moment fails { NotFound } { at("2026-11-30T21:00:00Z")? }
+
+priv fn row(line: str, destination: str, planned: str, expected: str) -> str {
+    """
+    {"plannedTime":"$planned","time":"$expected","line":"$line","destination":"$destination","stopNr":1000,"stopName":"Amagerhallen"}
+    """
+}
+
+priv fn punctual(line: str, destination: str, time: str) -> str { row(line, destination, time, time) }
+
+priv fn rows(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+priv fn evening_rows() -> str {
+    rows([
+        punctual("34", "Vestamager", "2026-11-30T22:05:00")
+        row("32", "Lufthavnen", "2026-11-30T22:15:00", "2026-11-30T22:20:30.250")
+        punctual("34", "Vestamager", "2026-11-30T22:40:00")
+    ])
+}
+
+priv fn provider() -> Option<Provider> { Provider.parse(.Some(app.UPSTREAM), .Some("1000")) ?? .None }
+
+priv fn serve(status: u16, body: str, limit: u64 = std.u64.MAX) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Get), status, body: body.clone(), limit })
+}
+
+priv fn read(now: calendar.Moment) -> app.Reply needs { Boards } {
+    let text = std.json.encode(Boards.read_at(.None, now))
+    app.Reply {
+        status: 200
+        body: std.json.Value.parse(text) ?? .Null
+        raw: http.TestRes { status: 200, headers: [], body: std.bytes.of_str(text), saw_continue: false, closed: false, error: .None }
+    }
+}

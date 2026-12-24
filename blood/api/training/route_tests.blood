@@ -1,0 +1,40 @@
+namespace training
+
+priv const GOOGLE_EXAMPLE: str = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+
+priv fn same(actual: [(f64, f64)], expected: [(f64, f64)]) -> bool {
+    if actual.len() != expected.len() { return false }
+    for index in 0..actual.len() {
+        let (lat, lon) = actual[index]
+        let (want_lat, want_lon) = expected[index]
+        if (lat - want_lat).abs() >= 0.000001 || (lon - want_lon).abs() >= 0.000001 { return false }
+    }
+    true
+}
+
+test "decodes the documented google example" {
+    assert same(decode_route(GOOGLE_EXAMPLE), [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)])
+}
+
+test "keeps what it can parse of a truncated string" {
+    assert same(decode_route("_p~iF~ps|U_ulLnnqC_mqN"), [(38.5, -120.2), (40.7, -120.95)])
+}
+
+test "rejects text that is not a polyline" {
+    assert decode_route("").is_empty()
+    assert decode_route("route-stand-in").is_empty()
+    assert decode_route(std.text.from_utf8([127, 1])?).is_empty()
+}
+
+test "downsampling keeps both ends and the order" {
+    let fixes: Vec<(f64, f64)> = Vec.from_fn(1000, { index => (index.to_f64(), 0.0) })
+    let kept = downsample(fixes, 300)
+    assert kept.len() == 300
+    assert kept[0].0 == 0.0
+    assert kept[299].0 == 999.0
+    for index in 1..kept.len() { assert kept[index - 1].0 < kept[index].0 }
+}
+
+test "a short route is left alone" {
+    assert downsample([(1.0, 2.0), (3.0, 4.0)], 300).len() == 2
+}

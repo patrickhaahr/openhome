@@ -1,0 +1,126 @@
+namespace noop_push.routes_tests
+
+test "malformed ndjson is 400" {
+    let header_line = std.text.trim(header("hrSample", BATCH_1, 1))
+    let two_header = std.text.trim(header("hrSample", BATCH_1, 2))
+    let record_line = hr(1, 61)
+    let valid = hr_batch(BATCH_1, [record_line.clone()])
+    for (name, entity, code) in [
+        ("empty body", "", "malformed_ndjson")
+        ("missing final LF", std.text.trim(valid), "malformed_ndjson")
+        ("blank line", "$header_line\n\n$record_line\n", "malformed_ndjson")
+        ("trailing blank line", "$valid\n", "malformed_ndjson")
+        ("CRLF", std.text.replace(valid, "\n", "\r\n"), "malformed_ndjson")
+        ("BOM", "\u{FEFF}$valid", "malformed_ndjson")
+        ("JSON array", "[$header_line,$record_line]\n", "malformed_ndjson")
+        ("broken record JSON", "$header_line\n{\"type\":\"record\",\"key\":{\"ts\":1}\n", "malformed_ndjson")
+        ("broken header JSON", "{\"type\":\"batch\",}\n$record_line\n", "malformed_ndjson")
+        ("fewer lines than recordCount", "$two_header\n$record_line\n", "record_count_mismatch")
+        ("more lines than recordCount", "$header_line\n$record_line\n${hr(2, 62)}\n", "record_count_mismatch")
+    ] {
+        provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            assert_error(name, post(entity, false)?, 400, code)
+            assert "$name ${count("SELECT count(*) FROM hr_sample")?}" == "$name 0"
+        }
+    }
+}
+
+test "corrupt gzip is 400" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let headers = [("authorization", "Bearer $TOKEN"), ("content-type", "application/x-ndjson"), ("content-encoding", "gzip")]
+        assert_error("corrupt", send(headers, "definitely not gzip")?, 400, "invalid_content_encoding")
+    }
+}
+
+test "unsupported or invalid batches are 422" {
+    let batch = header("hrSample", BATCH_1, 1)
+    let one = [hr(1, 61)]
+    let battery = header("battery", BATCH_1, 1)
+    for (name, entity, code) in [
+        ("future protocol", ndjson(set(batch, "protocolVersion", "\"2.0\""), one), "unsupported_protocol_version")
+        ("missing protocol", ndjson(without(batch, "protocolVersion"), one), "unsupported_protocol_version")
+        ("unknown stream", ndjson(set(batch, "stream", "\"ppgHrSample\""), one), "unsupported_stream")
+        ("mutable stream with append delivery", ndjson(set(batch, "stream", "\"dailyMetric\""), one), "invalid_header")
+        ("not a batch header", ndjson(set(batch, "type", "\"record\""), one), "invalid_header")
+        ("replace_window delivery", ndjson(set(batch, "delivery", "\"replace_window\""), one), "invalid_header")
+        ("window on append", ndjson(set(batch, "window", "null"), one), "invalid_header")
+        ("uppercase batchId", ndjson(set(batch, "batchId", "\"${BATCH_1.upper()}\""), one), "invalid_header")
+        ("non-UUID sourceId", ndjson(set(batch, "sourceId", "\"install-1\""), one), "invalid_header")
+        ("empty deviceId", ndjson(set(batch, "deviceId", "\"\""), one), "invalid_header")
+        ("missing startCursor member", ndjson(without(batch, "startCursor"), one), "invalid_header")
+        ("fractional recordCount", ndjson(set(batch, "recordCount", "1.5"), one), "invalid_header")
+        ("recordCount over 5000", ndjson(set(batch, "recordCount", "5001"), one), "invalid_header")
+        ("float for integer", hr_batch(BATCH_1, [record(r#"{"ts":1}"#, r#"{"bpm":61.0}"#)]), "invalid_record")
+        ("string for integer key", hr_batch(BATCH_1, [record(r#"{"ts":"1"}"#, r#"{"bpm":61}"#)]), "invalid_record")
+        ("null required member", hr_batch(BATCH_1, [record(r#"{"ts":1}"#, r#"{"bpm":null}"#)]), "invalid_record")
+        ("missing data member", hr_batch(BATCH_1, [record(r#"{"ts":1}"#, "{}")]), "invalid_record")
+        ("missing key column", hr_batch(BATCH_1, [record("{}", r#"{"bpm":61}"#)]), "invalid_record")
+        ("extra key column", hr_batch(BATCH_1, [record("{\"ts\":1,\"deviceId\":\"$DEVICE\"}", r#"{"bpm":61}"#)]), "invalid_record")
+        ("wrong record type", hr_batch(BATCH_1, [r#"{"type":"row","key":{"ts":1},"data":{"bpm":61}}"#]), "invalid_record")
+        ("duplicate member in key", hr_batch(BATCH_1, [record(r#"{"ts":1,"ts":2}"#, r#"{"bpm":61}"#)]), "invalid_record")
+        ("integer beyond i64", hr_batch(BATCH_1, [record(r#"{"ts":1}"#, r#"{"bpm":18446744073709551615}"#)]), "invalid_record")
+        ("boolean as integer", ndjson(battery, [record(r#"{"ts":1}"#, r#"{"soc":null,"mv":null,"charging":1}"#)]), "invalid_record")
+        ("missing nullable member", ndjson(battery, [record(r#"{"ts":1}"#, r#"{"soc":80.0,"mv":3700}"#)]), "invalid_record")
+        ("nested object instead of JSON text",
+            ndjson(header("event", BATCH_1, 1), [record(r#"{"ts":1,"kind":"X"}"#, r#"{"payloadJSON":{"level":80}}"#)]), "invalid_record")
+        ("duplicate key in batch", hr_batch(BATCH_1, [hr(1, 61), hr(1, 62)]), "duplicate_key")
+    ] {
+        provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            assert_error(name, post(entity, true)?, 422, code)
+            assert "$name ${count("SELECT count(*) FROM hr_sample")?}" == "$name 0"
+            assert "$name ${count("SELECT count(*) FROM batch_ledger")?}" == "$name 0"
+        }
+    }
+}
+
+test "unknown members are ignored" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let batch = set(header("hrSample", BATCH_1, 1), "futureHeaderMember", r#"{"nested":true}"#)
+        let reply = post(ndjson(batch, [r#"{"type":"record","key":{"ts":1},"data":{"bpm":61,"future":1},"x":2}"#]), true)?
+        assert_ok(reply, expected_ack("hrSample", BATCH_1, cursor(101, END_SHA), 1))
+    }
+}
+
+test "empty append batch is rejected" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let batch = set(header("hrSample", BATCH_1, 0), "endCursor", cursor(101, END_SHA))
+        assert_error("empty", post(ndjson(batch, []), true)?, 422, "empty_batch")
+    }
+}
+
+test "cursors must satisfy the contract inequality" {
+    let start = cursor(100, START_SHA)
+    for (start, end, records, accepted) in [
+        (start.clone(), cursor(102, END_SHA), 2u64, true)
+        ("null", cursor(2, END_SHA), 2, true)
+        (start.clone(), cursor(101, END_SHA), 2, false)
+        ("null", cursor(1, END_SHA), 2, false)
+        (start.clone(), cursor(100, END_SHA), 1, false)
+        (start.clone(), cursor(50, END_SHA), 1, false)
+        (start.clone(), "null", 1, false)
+        (cursor(0, START_SHA), cursor(5, END_SHA), 1, false)
+        (cursor(-5, START_SHA), cursor(5, END_SHA), 1, false)
+        (start.clone(), cursor(101, END_SHA.upper()), 1, false)
+        (cursor(100, "abc"), cursor(101, END_SHA), 1, false)
+        (start.clone(), r#"{"rowId":101}"#, 1, false)
+        (start.clone(), "{\"rowId\":101.5,\"keySha256\":\"$END_SHA\"}", 1, false)
+    ] {
+        provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            let batch = set(set(header("hrSample", BATCH_1, records), "startCursor", start), "endCursor", end)
+            let reply = post(ndjson(batch, Vec.from_fn(records, { index => hr(index.to_i64() + 1, 61) })), true)?
+            if accepted {
+                assert "$start $end ${reply.status}" == "$start $end 200"
+                assert reply.json("endCursor") == app.json(end)
+            } else {
+                assert "$start $end ${reply.status}" == "$start $end 422"
+                assert reply.text("code") == "invalid_cursor" || reply.text("code") == "invalid_header"
+            }
+        }
+    }
+}

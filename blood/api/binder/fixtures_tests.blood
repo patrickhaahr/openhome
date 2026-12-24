@@ -1,0 +1,132 @@
+namespace binder.fixtures
+
+pub const OUTAGE: str = "OP77-503"
+priv const IMAGES: str = "/media/static/Card_Images/"
+
+pub fn market_price(code: str) -> (Option<f64>, i64) {
+    match code {
+        "OP01-002" => (.None, 1)
+        "OP01-010" => (.Some(2.25), 20)
+        "OP10-001" => (.Some(7.1), 30)
+        "ST01-001" => (.Some(3.33), 31)
+        "OP02-001" => (.Some(4.0), 120)
+        _ => (.Some(2.25), 1)
+    }
+}
+
+pub fn day(days_ago: i64) -> str needs { std.sys.Clock } { calendar.today().plus(-days_ago).text() }
+
+pub fn store_day(date: str, usd: str, dkk: str) needs { sql.Db } fails { web.Failure } {
+    prices.store_rates([prices.DailyRates {
+        date: calendar.Day.parse(date) ?? fail .Internal("bad fixture day")
+        usd: prices.Rate.parse(usd) ?? fail .Internal("bad fixture rate")
+        dkk: prices.Rate.parse(dkk) ?? fail .Internal("bad fixture rate")
+    }])?
+}
+
+pub fn store_rates() needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    store_day(day(1), "1.1081", "7.4754")?
+    store_day(day(20), "1.2000", "7.5000")?
+    store_day(day(45), "1.1000", "7.4000")?
+}
+
+pub fn picture(w: u32, h: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.with_capacity((w * h * 4).to_u64())
+    for _ in 0..w * h { pixels.push_bytes([200, 30, 30, 255]) }
+    image.png_encode(image.Image { w, h, pixels }) ?? []
+}
+
+pub struct Variant {
+    pub code: str
+    pub id: str
+    pub observed: str
+    pub price: str = "2.25"
+    pub name: str = "\"Invented Captain\""
+    pub picture: str = ""
+}
+
+priv fn Variant.listed(variant: Variant) -> str {
+    let shown = if variant.picture == "" { "${app.UPSTREAM}$IMAGES${variant.id}.jpg" } else { variant.picture.clone() }
+    """
+    {"inventory_price":1.95,"market_price":${variant.price},"card_name":${variant.name},"set_name":"Synthetic Set",
+     "card_text":"[Your Turn] Gain +1000 power.","set_id":"OP-01","rarity":"L","card_set_id":"${variant.code}",
+     "card_color":"Red","card_type":"Leader","life":"5","card_cost":null,"card_power":"5000",
+     "sub_types":"Invented Crew","counter_amount":null,"attribute":"Slash","date_scraped":"${variant.observed}",
+     "card_image_id":"${variant.id}","card_image":"$shown"}
+    """
+}
+
+pub fn listing(variants: Vec<Variant>) -> str { "[${std.text.join(variants.map({ variant => variant.listed() }), ",")}]" }
+
+pub fn mount_listing(code: str, variants: Vec<Variant>) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/api/sets/card/$code/"), body: listing(variants) })
+}
+
+pub fn mount_image(name: str, picture: Vec<u8>) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("$IMAGES$name.jpg"), bytes: picture.clone() })
+}
+
+pub fn mount_catalogue(days_later: i64 = 0) needs { app.Upstream, std.sys.Clock } {
+    let shown = picture(60, 84)
+    for (code, listed) in [
+        ("OP01-001", "OP01-001 OP01-001_p1")
+        ("OP01-002", "OP01-002")
+        ("OP01-010", "OP01-010 OP01-010_p1 OP01-010_p2")
+        ("OP09-034", "EB03_OP09-034_p1 OP09-034")
+        ("OP10-001", "OP10-001")
+        ("ST01-001", "ST01-001")
+        ("OP02-001", "OP02-001")
+    ] {
+        let (usd, age) = market_price(code)
+        let price = if usd is .Some(price) { "${price + days_later.to_f64() * 0.05}" } else { "null" }
+        let observed = day(if age > days_later { age - days_later } else { 0 })
+        let ids = std.text.split(listed, " ")
+        mount_listing(code, ids.map({ id => Variant { code: code.clone(), id: id.clone(), observed: observed.clone(), price: price.clone(), name: "\"Invented $id\"" } }))
+        for id in ids { mount_image(id, shown) }
+    }
+    app.Upstream.mount(app.Mock { path: .Some("/api/sets/card/$OUTAGE/"), status: 503 })
+    app.Upstream.mount(app.Mock { status: 404, body: r#"{"error":"Card not found."}"# })
+}
+
+pub fn requests() -> u64 needs { app.Upstream } { app.Upstream.received().len() }
+
+pub fn requests_to(path: str) -> u64 needs { app.Upstream } {
+    app.Upstream.received().filter({ sent => app.sent_path(sent) == path }).len()
+}
+
+pub fn requests_below(prefix: str) -> u64 needs { app.Upstream } {
+    app.Upstream.received().filter({ sent => app.sent_path(sent).starts_with(prefix) }).len()
+}
+
+pub fn card_requests() -> u64 needs { app.Upstream } { requests_below("/api/sets/card/") }
+
+pub fn add(owner: str, card: str, request: str, extra: str = "") -> app.Reply needs { http.App } {
+    app.post("/api/binder/entries", "{\"owner_id\":\"$owner\",\"card_id\":\"$card\",\"request_id\":\"$request\"$extra}")
+}
+
+pub fn list(query: str = "") -> app.Reply needs { http.App } {
+    let reply = app.get("/api/binder/entries$query")
+    assert reply.status == 200
+    reply
+}
+
+pub fn listed(reply: app.Reply) -> str {
+    let lines = Vec.from_fn(reply.len("entries"), { index =>
+        let at = "entries/$index"
+        "${reply.text("$at/card/id")} ${reply.text("$at/language")} ${reply.int("$at/quantity")}"
+    })
+    std.text.join(lines, ", ")
+}
+
+pub fn image_of(id: str) -> app.Reply needs { http.App } { app.get("/api/binder/cards/$id/image") }
+
+pub fn is_avif(bytes: [u8]) -> bool { bytes.len() > 12 && bytes[4..12] == b"ftypavif" }
+
+pub fn stored_picture(id: str) -> image.Image needs { http.App, photo.Native } fails { photo.Failure } {
+    let reply = image_of(id)
+    assert reply.status == 200
+    assert is_avif(reply.raw.body)
+    photo.decode_avif(reply.raw.body)?
+}
+
+pub bundle Household = { app.Machine, photo.Encoder.Live, cards.Turns.Live, household.Household.Routes }

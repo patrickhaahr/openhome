@@ -1,0 +1,83 @@
+namespace foods
+
+pub const ENERGY_KCAL: str = "energy_kcal"
+pub const ENERGY_KJ: str = "energy_kj"
+pub const PROTEIN: str = "protein"
+pub const FAT: str = "fat"
+pub const AVAILABLE_CARBOHYDRATE: str = "available_carbohydrate"
+pub const SUGARS: str = "sugars"
+pub const DIETARY_FIBRE: str = "dietary_fibre"
+pub const ALCOHOL: str = "alcohol"
+pub const WASTE: str = "waste"
+pub const DENSITY: str = "density"
+
+@derive(Copy, Eq, Show)
+pub enum Unit {
+    Kilojoule
+    Kilocalorie
+    Gram
+    Milligram
+    Microgram
+    MicrogramRetinolEquivalent
+    MilligramAlphaTocopherolEquivalent
+    MilligramNiacinEquivalent
+    Percent
+    GramPerMillilitre
+    Unitless
+}
+
+pub struct Parameter { pub id: i64, pub key: str, pub unit: Unit }
+
+pub fn Unit.from_dtu(text: str) -> Option<Unit> {
+    .Some(match web.trim(text) {
+        "kJ/100g" | "kJ/100 g" => .Kilojoule
+        "kcal/100g" | "kcal/100 g" => .Kilocalorie
+        "g/100g" | "g/100 g" => .Gram
+        "mg/100g" | "mg/100 g" => .Milligram
+        "µg/100g" | "µg/100 g" => .Microgram
+        "RE (µg/100g)" | "RE (µg/100 g)" => .MicrogramRetinolEquivalent
+        "alfa-TE" => .MilligramAlphaTocopherolEquivalent
+        "NE" => .MilligramNiacinEquivalent
+        "%" => .Percent
+        "g/ml" => .GramPerMillilitre
+        "No Unit" => .Unitless
+        _ => return .None
+    })
+}
+
+pub fn Unit.symbol(unit: Unit) -> Option<str> {
+    match unit {
+        .Kilojoule => .Some("kJ")
+        .Kilocalorie => .Some("kcal")
+        .Gram => .Some("g")
+        .Milligram => .Some("mg")
+        .Microgram => .Some("µg")
+        .MicrogramRetinolEquivalent => .Some("µg RE")
+        .MilligramAlphaTocopherolEquivalent => .Some("mg α-TE")
+        .MilligramNiacinEquivalent => .Some("mg NE")
+        .Percent => .Some("%")
+        .GramPerMillilitre => .Some("g/ml")
+        .Unitless => .None
+    }
+}
+
+pub fn Unit.per_gram(unit: Unit) -> Option<f64> {
+    match unit {
+        .Gram => .Some(1.0)
+        .Milligram | .MilligramAlphaTocopherolEquivalent | .MilligramNiacinEquivalent => .Some(1_000.0)
+        .Microgram | .MicrogramRetinolEquivalent => .Some(1_000_000.0)
+        _ => .None
+    }
+}
+
+pub fn Unit.per_100g(unit: Unit) -> bool { !(unit is .Percent | .GramPerMillilitre | .Unitless) }
+
+pub fn by_id(id: i64) -> Option<Parameter> {
+    for parameter in PARAMETERS { if parameter.id == id { return .Some(parameter.clone()) } }
+    .None
+}
+
+pub fn by_key(key: str) -> Option<Parameter> {
+    for parameter in PARAMETERS { if parameter.key == key { return .Some(parameter.clone()) } }
+    .None
+}

@@ -1,0 +1,35 @@
+namespace switchbot
+
+pub struct Lights { priv base_url: str }
+
+pub fn Lights.at(url: str) -> Lights fails { std.Malformed } {
+    let base_url = bridge.base_url(url)?
+    let _ = http.parse_url(base_url) ?? fail std.Malformed { at: 0 }
+    Lights { base_url }
+}
+
+priv fn send(lights: Option<Lights>, command: str) -> bridge.Message needs { http.Client } fails { web.Failure } {
+    let .Some(lights) = lights else { fail .ServiceUnavailable("SwitchBot service is not configured") }
+    bridge.Bridge.Switchbot.send<bridge.Message>(http.ClientRequest.post("${lights.base_url}/lights/$command"))?
+}
+
+priv fn respond(lights: Option<Lights>, req: http.Request) -> Option<http.Response> needs { http.Client } fails { web.Failure } {
+    let command = match (req.method(), req.route_pattern() ?? return .None) {
+        (.Post, "/api/lights/on") => "on"
+        (.Post, "/api/lights/off") => "off"
+        _ => return .None
+    }
+    .Some(http.Response.json(200, send(lights, command)?))
+}
+
+pub layer Lights.Routes(lights: Option<Lights>): http.App needs { http.App, http.Client, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Post, "/api/lights/on"), (.Post, "/api/lights/off")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(lights, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

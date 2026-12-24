@@ -1,0 +1,133 @@
+namespace training
+
+@derive(sql.Row, Eq, Show)
+pub struct SessionRow {
+    @sql.Row(column: "device_id") pub device: Device
+    pub start_ts: i64
+    pub end_ts: i64
+    pub efficiency: Option<f64> = .None
+    pub resting_hr: Option<f64> = .None
+    pub avg_hrv: Option<f64> = .None
+    pub stages_json: Option<str> = .None
+    pub user_edited: bool = false
+    pub start_ts_adjusted: Option<i64> = .None
+    pub staging_sparse: Option<bool> = .None
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct StageMinutes {
+    pub awake: f64 = 0.0
+    pub light: f64 = 0.0
+    pub deep: f64 = 0.0
+    pub rem: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Stage { Awake, Light, Deep, Rem }
+
+@derive(Copy, Eq, Show)
+pub struct StageSegment { pub start: i64, pub end: i64, pub stage: Stage }
+
+pub fn SessionRow.effective_start_ts(session: SessionRow) -> i64 { session.start_ts_adjusted ?? session.start_ts }
+
+priv fn number(value: std.json.Value, key: str) -> Option<f64> { (value.get_view(key) ?? return .None).as_f64() }
+
+priv fn stage_of(entry: std.json.Value) -> Option<Stage> {
+    let name = (entry.get_view("stage") ?? return .None).as_str() ?? return .None
+    match name {
+        "wake" | "awake" => .Some(.Awake)
+        "light" => .Some(.Light)
+        "deep" => .Some(.Deep)
+        "rem" => .Some(.Rem)
+        _ => .None
+    }
+}
+
+priv fn covered_seconds(stages: str) -> f64 {
+    let segments = std.json.Value.parse(stages) ?? return 0.0
+    if !segments.is_array() { return 0.0 }
+    let covered = 0.0f64
+    for index in 0..segments.len() {
+        let segment = segments.at_view(index) ?? return 0.0
+        if !segment.is_object() { return 0.0 }
+        if number(segment, "start") is .Some(start) && number(segment, "end") is .Some(end) && end > start { covered += end - start }
+    }
+    covered
+}
+
+pub fn SessionRow.richness(session: SessionRow) -> u8 {
+    let stages = web.trim(session.stages_json ?? return 0)
+    if stages == "" || stages == "[]" { return 0 }
+    let span = session.end_ts.wrapping_sub(session.start_ts)
+    let covered = covered_seconds(stages)
+    if span > 0 && covered > 0.0 && covered / span.to_f64() < 0.95 { 1 } else { 2 }
+}
+
+priv fn richest(sessions: [SessionRow]) -> u8 {
+    let most = 0u8
+    for session in sessions { most = std.num.max(most, session.richness()) }
+    most
+}
+
+pub fn merge_sleep_sessions(sessions: [SessionRow]) -> Vec<SessionRow> {
+    let imported: Vec<SessionRow> = []
+    let computed: Vec<SessionRow> = []
+    for session in sessions {
+        match session.device { .Imported => imported.push(session.clone()), .Computed => computed.push(session.clone()) }
+    }
+    let selected = if imported.is_empty() || richest(computed) > richest(imported) { computed } else { imported }
+    selected.sort_by({ a, b => a.effective_start_ts().cmp(b.effective_start_ts()).then(a.start_ts.cmp(b.start_ts)) })
+    selected
+}
+
+priv fn StageMinutes.add(mut totals: StageMinutes, stage: Stage, minutes: f64) {
+    match stage {
+        .Awake => totals.awake += minutes
+        .Light => totals.light += minutes
+        .Deep => totals.deep += minutes
+        .Rem => totals.rem += minutes
+    }
+}
+
+priv fn entry_minutes(entry: std.json.Value) -> Option<f64> {
+    if number(entry, "start") is .Some(start) && number(entry, "end") is .Some(end) { return .Some((end - start) / 60.0) }
+    number(entry, "min")
+}
+
+pub fn stage_minutes(stages: str) -> Option<StageMinutes> {
+    let value = std.json.Value.parse(stages) ?? return .None
+    let totals = StageMinutes {}
+    if value.is_object() {
+        totals = StageMinutes {
+            awake: number(value, "awake") ?? 0.0
+            light: number(value, "light") ?? 0.0
+            deep: number(value, "deep") ?? 0.0
+            rem: number(value, "rem") ?? 0.0
+        }
+    } else if value.is_array() {
+        for index in 0..value.len() {
+            let entry = value.at_view(index) ?? return .None
+            if entry_minutes(entry) is .Some(minutes) && minutes > 0.0 && stage_of(entry) is .Some(stage) { totals.add(stage, minutes) }
+        }
+    }
+    if totals.awake + totals.light + totals.deep + totals.rem > 0.0 { .Some(totals) } else { .None }
+}
+
+pub fn stage_segments(stages: str, from: i64, to: i64) -> Option<Vec<StageSegment>> {
+    let value = std.json.Value.parse(stages) ?? return .None
+    if !value.is_array() { return .None }
+    let segments: Vec<StageSegment> = []
+    for index in 0..value.len() {
+        let entry = value.at_view(index) ?? return .None
+        let .Some(stage) = stage_of(entry) else { continue }
+        let .Some(first) = number(entry, "start") else { continue }
+        let .Some(last) = number(entry, "end") else { continue }
+        let start = std.num.max(first.round().to_i64(), from)
+        let end = std.num.min(last.round().to_i64(), to)
+        if end > start { segments.push(StageSegment { start, end, stage }) }
+    }
+    if segments.is_empty() { return .None }
+    segments.sort_by({ a, b => a.start.cmp(b.start).then(a.end.cmp(b.end)) })
+    .Some(segments)
+}

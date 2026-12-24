@@ -1,0 +1,133 @@
+namespace noop_push.routes_tests
+
+test "stores every append stream columnar and acks exactly" {
+    let scope = "\"source_id\":\"$SOURCE_A\",\"device_id\":\"$DEVICE\""
+    for (stream, row, columns, table, expected) in [
+        ("hrSample", record(r#"{"ts":1723939201}"#, r#"{"bpm":61}"#),
+            "'ts', ts, 'bpm', bpm", "hr_sample", r#""ts":1723939201,"bpm":61"#)
+        ("rrInterval", record(r#"{"ts":100,"rrMs":812,"seq":1}"#, r#"{"ord":3,"srcChannel":null,"tsSuspect":0}"#),
+            "'ts', ts, 'rr_ms', rr_ms, 'seq', seq, 'ord', ord, 'src_channel', src_channel, 'ts_suspect', ts_suspect", "rr_interval",
+            r#""ts":100,"rr_ms":812,"seq":1,"ord":3,"src_channel":null,"ts_suspect":0"#)
+        ("event", record(r#"{"ts":100,"kind":"BATTERY_LEVEL(3)"}"#, r#"{"payloadJSON":"{\"level\":80}"}"#),
+            "'ts', ts, 'kind', kind, 'payload_json', payload_json", "event",
+            r#""ts":100,"kind":"BATTERY_LEVEL(3)","payload_json":"{\"level\":80}""#)
+        ("battery", record(r#"{"ts":101}"#, r#"{"soc":80.5,"mv":null,"charging":true}"#),
+            "'ts', ts, 'soc', soc, 'mv', mv, 'charging', charging", "battery", r#""ts":101,"soc":80.5,"mv":null,"charging":1"#)
+        ("spo2Sample", record(r#"{"ts":102}"#, r#"{"red":12345,"ir":23456}"#),
+            "'ts', ts, 'red', red, 'ir', ir", "spo2_sample", r#""ts":102,"red":12345,"ir":23456"#)
+        ("skinTempSample", record(r#"{"ts":103}"#, r#"{"raw":1000,"aux1Raw":null,"aux2Raw":7}"#),
+            "'ts', ts, 'raw', raw, 'aux1_raw', aux1_raw, 'aux2_raw', aux2_raw", "skin_temp_sample",
+            r#""ts":103,"raw":1000,"aux1_raw":null,"aux2_raw":7.0"#)
+        ("respSample", record(r#"{"ts":104}"#, r#"{"raw":-5}"#),
+            "'ts', ts, 'raw', raw", "resp_sample", r#""ts":104,"raw":-5"#)
+        ("gravitySample", record(r#"{"ts":105}"#, r#"{"x":0.01,"y":-0.98,"z":1,"dynAccel":null}"#),
+            "'ts', ts, 'x', x, 'y', y, 'z', z, 'dyn_accel', dyn_accel", "gravity_sample",
+            r#""ts":105,"x":0.01,"y":-0.98,"z":1.0,"dyn_accel":null"#)
+    ] {
+        provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            let reply = post(ndjson(header(stream, BATCH_1, 1), [row.clone()]), true)?
+            assert reply.raw.header("content-type") == .Some("application/json")
+            assert_ok(reply, expected_ack(stream, BATCH_1, cursor(101, END_SHA), 1))
+            let stored = rows("SELECT json_object('source_id', source_id, 'device_id', device_id, $columns) FROM $table")?
+            assert stored == [app.json("{$scope,$expected}")]
+        }
+    }
+}
+
+test "multi record batch acks record count and echoes key sha verbatim" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let batch = set(set(header("hrSample", BATCH_1, 3), "startCursor", "null"), "endCursor", cursor(48119, sha))
+        let reply = post(ndjson(batch, [hr(3, 63), hr(1, 61), hr(2, 62)]), false)?
+        assert_ok(reply, expected_ack("hrSample", BATCH_1, cursor(48119, sha), 3))
+        assert count("SELECT count(*) FROM hr_sample")? == 3
+    }
+}
+
+test "byte identical retry replays the ack across encodings without reapplying" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let entity = hr_batch(BATCH_1, [hr(1, 61), hr(2, 62)])
+        let first = post(entity, true)?
+        assert first.status == 200
+        change("UPDATE hr_sample SET bpm = 0 WHERE ts = 1")?
+        for gzipped in [false, true] {
+            let retry = post(entity, gzipped)?
+            assert retry.status == 200
+            assert retry.raw.body == first.raw.body
+        }
+        assert count("SELECT bpm FROM hr_sample WHERE ts = 1")? == 0
+        assert count("SELECT count(*) FROM hr_sample")? == 2
+        assert count("SELECT count(*) FROM batch_ledger")? == 1
+    }
+}
+
+test "identity first then gzip retry is the same batch" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let entity = hr_batch(BATCH_1, [hr(1, 61)])
+        let first = post(entity, false)?
+        let retry = post(entity, true)?
+        assert first.status == 200
+        assert retry.status == 200
+        assert retry.raw.body == first.raw.body
+        assert count("SELECT count(*) FROM batch_ledger")? == 1
+    }
+}
+
+test "reused batch id with different bytes is 409 without data change" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        assert post(hr_batch(BATCH_1, [hr(1, 61)]), true)?.status == 200
+        for (name, row) in [
+            ("value", hr(1, 99))
+            ("key", hr(2, 61))
+            ("member order", r#"{"key":{"ts":1},"type":"record","data":{"bpm":61}}"#)
+        ] {
+            assert_error(name, post(hr_batch(BATCH_1, [row.clone()]), true)?, 409, "batch_conflict")
+        }
+        assert rows("SELECT json_object('ts', ts, 'bpm', bpm) FROM hr_sample")? == [app.json(r#"{"ts":1,"bpm":61}"#)]
+        assert count("SELECT count(*) FROM batch_ledger")? == 1
+    }
+}
+
+test "batch ids are scoped by source and device" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        assert post(hr_batch(BATCH_1, [hr(1, 61)]), true)?.status == 200
+        for (member, value) in [("sourceId", "\"$SOURCE_B\""), ("deviceId", "\"other-strap\"")] {
+            let reply = post(ndjson(set(header("hrSample", BATCH_1, 1), member, value), [hr(1, 70)]), true)?
+            assert "$member ${reply.status}" == "$member 200"
+        }
+        assert count("SELECT count(*) FROM batch_ledger")? == 3
+        assert count("SELECT count(*) FROM hr_sample")? == 3
+    }
+}
+
+test "upsert updates by scoped key and sources never overwrite each other" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        assert post(hr_batch(BATCH_1, [hr(1, 60)]), true)?.status == 200
+        assert post(hr_batch(BATCH_2, [hr(1, 70)]), true)?.status == 200
+        let other = set(header("hrSample", BATCH_1, 1), "sourceId", "\"$SOURCE_B\"")
+        assert post(ndjson(other, [hr(1, 80)]), true)?.status == 200
+        assert rows("SELECT json_object('source_id', source_id, 'ts', ts, 'bpm', bpm) FROM hr_sample ORDER BY source_id")? == [
+            app.json("{\"source_id\":\"$SOURCE_A\",\"ts\":1,\"bpm\":70}")
+            app.json("{\"source_id\":\"$SOURCE_B\",\"ts\":1,\"bpm\":80}")
+        ]
+    }
+}
+
+test "rotating receiver state id starts a new idempotency generation" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let entity = hr_batch(BATCH_1, [hr(1, 61)])
+        assert post(entity, true)?.status == 200
+        change("UPDATE hr_sample SET bpm = 0")?
+        change("UPDATE receiver_state SET receiver_state_id = '${web.new_id()?}' WHERE id = 1")?
+        assert post(entity, true)?.status == 200
+        assert count("SELECT bpm FROM hr_sample WHERE ts = 1")? == 61
+    }
+}

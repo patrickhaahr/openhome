@@ -1,0 +1,53 @@
+namespace fitness
+
+@derive(std.Json, sql.Row)
+pub struct Profile {
+    pub height_cm: Option<f64>
+    pub sex: Option<str>
+    pub hr_max_bpm: Option<i64>
+    pub birth_date: Option<str>
+    @std.Json(omit_empty: true) pub client_revision: Option<i64>
+}
+
+@derive(std.Json)
+priv struct ProfileEdit {
+    client_revision: Option<i64>
+    height_cm: std.FieldPatch<f64> = .Unchanged
+    sex: std.FieldPatch<str> = .Unchanged
+    hr_max_bpm: std.FieldPatch<i64> = .Unchanged
+    birth_date: std.FieldPatch<str> = .Unchanged
+}
+
+pub fn profile() -> Profile needs { sql.Db } fails { web.Failure } {
+    db.opt<Profile>(sql"SELECT height_cm, sex, hr_max_bpm, birth_date, client_revision FROM profile WHERE id = 1")?
+        ?? Profile { height_cm: .None, sex: .None, hr_max_bpm: .None, birth_date: .None, client_revision: .None }
+}
+
+priv fn born_since_1900(text: str) -> bool needs { std.sys.Clock } {
+    let day = calendar.Day.parse(text) ?? return false
+    day.year() >= 1900 && day <= calendar.today()
+}
+
+priv fn edit_profile(edit: ProfileEdit) -> Profile needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let revision = client_revision(edit.client_revision)?
+    let height = stated(edit.height_cm)
+    let sex = stated(edit.sex)
+    let hr_max = stated(edit.hr_max_bpm)
+    let birth_date = stated(edit.birth_date)
+    if height is .Some(cm) && cm <= 0.0 { fail .Validation("height_cm must be greater than zero") }
+    if hr_max is .Some(bpm) && (bpm < 100 || bpm > 240) { fail .Validation("hr_max_bpm must be between 100 and 240") }
+    if birth_date is .Some(text) && !born_since_1900(text) {
+        fail .Validation("birth_date must be a date written YYYY-MM-DD, from 1900-01-01 up to today")
+    }
+    db.returning<Profile>(sql"INSERT INTO profile (id, height_cm, sex, hr_max_bpm, birth_date, client_revision)
+        VALUES (1, $height, $sex, $hr_max, $birth_date, $revision)
+        ON CONFLICT(id) DO UPDATE SET
+            height_cm = CASE WHEN ${edit.height_cm.is_unchanged()} THEN height_cm ELSE $height END,
+            sex = CASE WHEN ${edit.sex.is_unchanged()} THEN sex ELSE $sex END,
+            hr_max_bpm = CASE WHEN ${edit.hr_max_bpm.is_unchanged()} THEN hr_max_bpm ELSE $hr_max END,
+            birth_date = CASE WHEN ${edit.birth_date.is_unchanged()} THEN birth_date ELSE $birth_date END,
+            client_revision = COALESCE($revision, client_revision),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE $revision IS NULL OR client_revision IS NULL OR client_revision < $revision
+        RETURNING height_cm, sex, hr_max_bpm, birth_date, client_revision")? ?? profile()?
+}

@@ -1,0 +1,151 @@
+namespace training
+
+pub const JOURNAL_DEVICE_ID: str = "noop-journal"
+pub const MOTION_SOURCE: str = "openhome-motion-estimate"
+pub const RECOVERY_STREAMS: [Stream; 2] = [Stream.DailyMetric, Stream.SleepSession]
+
+@derive(std.Json)
+pub struct Measurement<T> { pub value: Option<T>, pub unit: str, pub source: Option<str> }
+
+@derive(sql.Row)
+pub struct DailyRow {
+    pub day: str
+    @sql.Row(column: "device_id") pub device: Device
+    pub total_sleep_min: Option<f64>
+    pub efficiency: Option<f64>
+    pub deep_min: Option<f64>
+    pub rem_min: Option<f64>
+    pub light_min: Option<f64>
+    pub disturbances: Option<i64>
+    pub resting_hr: Option<f64>
+    pub avg_hrv: Option<f64>
+    pub recovery: Option<f64>
+    pub strain: Option<f64>
+    pub skin_temp_dev_c: Option<f64>
+    pub resp_rate_bpm: Option<f64>
+    pub spo2_pct: Option<f64>
+    pub steps: Option<i64>
+}
+
+pub struct ResolvedDaily {
+    pub total_sleep: Measurement<f64>
+    pub efficiency: Measurement<f64>
+    pub deep: Measurement<f64>
+    pub rem: Measurement<f64>
+    pub light: Measurement<f64>
+    pub disturbances: Measurement<i64>
+    pub resting_hr: Measurement<f64>
+    pub hrv_rmssd: Measurement<f64>
+    pub recovery: Measurement<f64>
+    pub strain: Measurement<f64>
+    pub skin_temp_deviation: Measurement<f64>
+    pub respiratory_rate: Measurement<f64>
+    pub spo2: Measurement<f64>
+    pub steps: Measurement<i64>
+}
+
+pub struct DailyMetrics {
+    priv imported: Map<str, DailyRow>
+    priv computed: Map<str, DailyRow>
+    priv estimated_steps: Map<str, i64>
+    priv edited: Vec<calendar.Day>
+}
+
+@derive(sql.Row)
+priv struct StepEstimate { day: str, steps: i64 }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct NoopCoverage { pub daily_metrics: Coverage, pub sleep_sessions: Coverage }
+
+pub fn measured<T: std.Copy>(value: Option<T>, unit: str, source: str) -> Measurement<T> {
+    Measurement { value, unit: unit.clone(), source: if value.is_some() { .Some(source.clone()) } else { .None } }
+}
+
+priv fn DailyRow.is_bare_sleep_aggregate(row: DailyRow) -> bool {
+    row.total_sleep_min.is_some() && row.efficiency.is_none() && row.deep_min.is_none() && row.rem_min.is_none() && row.light_min.is_none()
+}
+
+priv fn pick<T: std.Copy>(imported: Option<DailyRow>, computed: Option<DailyRow>, unit: str, field: |DailyRow| -> Option<T>) -> Measurement<T> {
+    if imported is .Some(row) && field(row) is .Some(value) { return measured(.Some(value), unit, IMPORTED_DEVICE_ID) }
+    measured(if computed is .Some(row) { field(row) } else { .None }, unit, COMPUTED_DEVICE_ID)
+}
+
+priv fn computed_sleep_wins(imported: Option<DailyRow>, computed: Option<DailyRow>, sleep_edited: bool) -> bool {
+    let .Some(ours) = imported else { return false }
+    let .Some(theirs) = computed else { return false }
+    sleep_edited || (ours.is_bare_sleep_aggregate() && theirs.total_sleep_min.is_some() && !theirs.is_bare_sleep_aggregate())
+}
+
+pub fn merge_daily(imported: Option<DailyRow>, computed: Option<DailyRow>, sleep_edited: bool) -> ResolvedDaily {
+    let night: Option<DailyRow> = if computed_sleep_wins(imported, computed, sleep_edited) { .None } else { imported.clone() }
+    ResolvedDaily {
+        total_sleep: pick(night, computed, "min", { row => row.total_sleep_min })
+        efficiency: pick(night, computed, "fraction", { row => row.efficiency })
+        deep: pick(night, computed, "min", { row => row.deep_min })
+        rem: pick(night, computed, "min", { row => row.rem_min })
+        light: pick(night, computed, "min", { row => row.light_min })
+        disturbances: pick(night, computed, "count", { row => row.disturbances })
+        resting_hr: pick(imported, computed, "beats/min", { row => row.resting_hr })
+        hrv_rmssd: pick(imported, computed, "ms", { row => row.avg_hrv })
+        recovery: pick(imported, computed, "score_0_100", { row => row.recovery })
+        strain: pick(imported, computed, "score_0_100", { row => row.strain })
+        skin_temp_deviation: pick(imported, computed, "degC", { row => row.skin_temp_dev_c })
+        respiratory_rate: pick(imported, computed, "breaths/min", { row => row.resp_rate_bpm })
+        spo2: pick(imported, computed, "percent", { row => row.spo2_pct })
+        steps: pick(imported, computed, "count", { row => row.steps })
+    }
+}
+
+pub fn DailyMetrics.load(installation: Option<Installation>, from: calendar.Day, to: calendar.Day, read_edits: bool) -> DailyMetrics needs { db.Noop, std.sys.Clock } fails { web.Failure } {
+    let metrics = DailyMetrics { imported: Map.new(), computed: Map.new(), estimated_steps: Map.new(), edited: [] }
+    let .Some(current) = installation else { return metrics }
+    let source = current.source_id
+    provide { db.OnNoop } {
+        let rows: Vec<DailyRow> = db.all(sql"SELECT day, device_id, total_sleep_min, efficiency, deep_min, rem_min, light_min,
+                disturbances, resting_hr, avg_hrv, recovery, strain, skin_temp_dev_c, resp_rate_bpm, spo2_pct, steps
+            FROM daily_metric WHERE source_id = $source AND device_id IN ($IMPORTED_DEVICE_ID, $COMPUTED_DEVICE_ID) AND day BETWEEN $from AND $to")?
+        for row in rows {
+            match row.device {
+                .Imported => metrics.imported.insert(row.day.clone(), row.clone())
+                .Computed => metrics.computed.insert(row.day.clone(), row.clone())
+            }
+        }
+        let estimates: Vec<StepEstimate> = db.all(sql"SELECT day, steps FROM step_estimate
+            WHERE source_id IN ($source, ${current.previous_steps}) AND day BETWEEN $from AND $to
+                AND steps IS NOT NULL AND (valid_until IS NULL OR valid_until >= unixepoch())
+                AND (source_id = $source OR day < ${calendar.today()}) ORDER BY source_id = $source")?
+        for estimate in estimates { metrics.estimated_steps.insert(estimate.day.clone(), estimate.steps) }
+        if read_edits {
+            for end_ts in db.column<i64>(sql"SELECT end_ts FROM sleep_session WHERE source_id = $source AND device_id = $COMPUTED_DEVICE_ID
+                AND end_ts >= ${from.start().unix()} AND end_ts < ${to.plus(1).start().unix()} AND user_edited = 1")? {
+                metrics.mark_edited(noop_moment(end_ts)?.day())
+            }
+        }
+    }
+    metrics
+}
+
+pub fn DailyMetrics.mark_edited(mut metrics: DailyMetrics, day: calendar.Day) { metrics.edited.push(day) }
+
+pub fn DailyMetrics.resolve(metrics: DailyMetrics, day: calendar.Day) -> ResolvedDaily {
+    let key = day.text()
+    let daily = merge_daily(metrics.imported.lookup(key), metrics.computed.lookup(key), metrics.edited.contains(day))
+    if daily.steps.value.is_none() { daily.steps = measured(metrics.estimated_steps.lookup(key), "count", MOTION_SOURCE) }
+    daily
+}
+
+pub fn recovery_day_sync(sync: SyncRange, day: calendar.Day) -> DaySync<NoopCoverage> {
+    DaySync {
+        freshness: sync.day(day).freshness
+        coverage: NoopCoverage { daily_metrics: sync.coverage(.DailyMetric, day), sleep_sessions: sync.coverage(.SleepSession, day) }
+    }
+}
+
+pub fn journal_rank(device_id: str) -> u8 {
+    match device_id {
+        id if id == JOURNAL_DEVICE_ID => 0
+        id if id == IMPORTED_DEVICE_ID => 1
+        id if id == COMPUTED_DEVICE_ID => 2
+        _ => 3
+    }
+}

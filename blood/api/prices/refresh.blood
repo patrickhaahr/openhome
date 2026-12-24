@@ -1,0 +1,77 @@
+namespace prices
+
+priv const PACE: std.time.Duration = std.time.seconds(2)
+
+@derive(Eq, Show)
+pub struct Pass { pub codes: u64, pub appended: u64, pub failed: u64 }
+
+pub fn refresh(catalogue: str) -> Pass needs { sql.Db, http.Client, cards.Turns, std.sys.Clock, std.Log } fails { web.Failure } {
+    cards.Turns.enter(.PriceRefresh)
+    defer cards.Turns.leave(.PriceRefresh)
+    let codes = db.column<str>(sql"SELECT DISTINCT cards.card_code FROM cards
+        JOIN binder_entries ON binder_entries.card_id = cards.id ORDER BY cards.card_code")?
+    let pass = Pass { codes: codes.len(), appended: 0, failed: 0 }
+    for index in 0..codes.len() {
+        if index > 0 { std.sys.Clock.sleep(PACE) }
+        if std.tasks.scope_cancelled() { break }
+        let code = cards.Code.parse(codes[index]) catch { _ => fail .Internal("stored Card Code is invalid") }
+        let variants = cards.listing(catalogue, code) catch {
+            _ => {
+                std.Log.warn("Card Price refresh: the catalogue failed for this code", [.Str("card_code", codes[index])])
+                pass.failed += 1
+                continue
+            }
+        }
+        for variant in variants {
+            if variant.price is .Some(price) && record_newer(variant.printing.id, price)? { pass.appended += 1 }
+        }
+    }
+    pass
+}
+
+priv fn due_in_ns() -> u64 needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let due = db.scalar_opt<i64>(sql"SELECT next_due_at FROM price_refresh_state WHERE id = 1")? ?? return 0
+    let day = (DAY_NS / 1_000_000_000).to_i64()
+    let wait = due - calendar.Moment.now().unix()
+    std.num.clamp(wait, 0, day).to_u64() * 1_000_000_000
+}
+
+priv fn schedule_next(after_ns: u64) needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let due = calendar.Moment.now().unix() + (after_ns / 1_000_000_000).to_i64()
+    let _ = db.run(sql"INSERT INTO price_refresh_state (id, next_due_at) VALUES (1, $due)
+        ON CONFLICT (id) DO UPDATE SET next_due_at = excluded.next_due_at")?
+}
+
+priv fn run_pass(catalogue: str) needs { sql.Db, http.Client, cards.Turns, std.sys.Clock, std.Log } fails { web.Failure } {
+    schedule_next(DAY_NS)?
+    let pass = refresh(catalogue) catch {
+        error => {
+            let detail = "$error"
+            std.Log.warn("Card Price refresh failed", [.Str("error", detail)])
+            return schedule_next(RETRY_NS)?
+        }
+    }
+    std.Log.info("Card Price refresh finished", [.Uint("codes", pass.codes), .Uint("appended", pass.appended), .Uint("failed", pass.failed)])
+}
+
+pub fn price_pass(catalogue: str) -> u64 needs { sql.Db, http.Client, cards.Turns, std.sys.Clock, std.Log } {
+    let wait = due_in_ns() catch {
+        error => {
+            let detail = "$error"
+            std.Log.warn("Card Price refresh could not read its due time", [.Str("error", detail)])
+            return RETRY_NS
+        }
+    }
+    if wait > 0 {
+        std.Log.info("Card Price refresh is not due yet", [.Uint("wait_secs", wait / 1_000_000_000)])
+        return wait
+    }
+    run_pass(catalogue) catch {
+        error => {
+            let detail = "$error"
+            std.Log.warn("Card Price refresh could not schedule its next pass", [.Str("error", detail)])
+            return RETRY_NS
+        }
+    }
+    due_in_ns() ?? RETRY_NS
+}

@@ -1,0 +1,116 @@
+namespace noop_push
+
+@derive(sql.Row)
+priv struct Replacement {
+    stream: str
+    selector: str
+    start_inclusive: str
+    end_exclusive: str
+    parts: i64
+    state: str
+}
+
+priv fn check_replacement(scope: Scope, batch: Batch, window: Window, is_retry: bool) needs { sql.Db } fails { Rejection, sql.Error } {
+    let known = sql"""
+        SELECT stream, selector, start_inclusive, end_exclusive, parts, state FROM replacement
+        WHERE ${scope.matches()} AND replacement_id = ${window.replacement_id}
+        """.query_opt<Replacement>()?
+    if known is .Some(replacement) {
+        let same = replacement.stream == batch.stream.name
+            && replacement.selector == batch.stream.key[0].name
+            && replacement.start_inclusive == plain(window.start)
+            && replacement.end_exclusive == plain(window.end)
+            && replacement.parts == window.parts.to_i64()
+        if !same { fail .Conflict("replacement_conflict") }
+        if replacement.state != "staging" && replacement.state != "applied" { fail .Conflict("replacement_superseded") }
+    }
+    let part_batch = sql"""
+        SELECT batch_id FROM replacement_part
+        WHERE ${scope.matches()} AND replacement_id = ${window.replacement_id} AND part = ${window.part}
+        """.scalar_opt<str>()?
+    if part_batch is .Some(batch_id) && batch_id != batch.batch_id { fail .Conflict("replacement_conflict") }
+    if !is_retry && known is .Some(replacement) && replacement.state == "applied" { fail .Conflict("replacement_conflict") }
+}
+
+priv fn accept_part(scope: Scope, batch: Batch, window: Window, entity: [u8]) needs { sql.Db, std.sys.Random, std.Log } fails { Rejection, sql.Error } {
+    let current = sql"""
+        SELECT current_replacement_id FROM replacement_scope WHERE ${scope.matches()} AND stream = ${batch.stream.name}
+        """.scalar_opt<str>()?
+    if current != .Some(window.replacement_id.clone()) { begin_generation(scope, batch, window, current)? }
+    let _ = sql"""
+        INSERT INTO replacement_part (receiver_state_id, source_id, device_id, replacement_id, part, batch_id, entity)
+        VALUES (${scope.state_id}, ${scope.source_id}, ${scope.device_id}, ${window.replacement_id}, ${window.part}, ${batch.batch_id}, ${entity.to_vec()})
+        """.exec()?
+    let staged = sql"""
+        SELECT count(*) FROM replacement_part
+        WHERE ${scope.matches()} AND replacement_id = ${window.replacement_id} AND entity IS NOT NULL
+        """.scalar<i64>()?
+    if staged >= window.parts.to_i64() { apply_replacement(scope, batch, window)? }
+}
+
+priv fn begin_generation(scope: Scope, batch: Batch, window: Window, previous: Option<str>) needs { sql.Db } fails { sql.Error } {
+    if previous is .Some(replacement_id) {
+        let _ = sql"""
+            UPDATE replacement SET state = 'superseded'
+            WHERE ${scope.matches()} AND replacement_id = $replacement_id AND state = 'staging'
+            """.exec()?
+        discard_staged(scope, replacement_id)?
+    }
+    let _ = sql"""
+        INSERT INTO replacement_scope (receiver_state_id, source_id, device_id, stream, current_replacement_id)
+        VALUES (${scope.state_id}, ${scope.source_id}, ${scope.device_id}, ${batch.stream.name}, ${window.replacement_id})
+        ON CONFLICT (receiver_state_id, source_id, device_id, stream)
+        DO UPDATE SET current_replacement_id = excluded.current_replacement_id
+        """.exec()?
+    let _ = sql"""
+        INSERT INTO replacement
+        (receiver_state_id, source_id, device_id, replacement_id, stream, selector, start_inclusive, end_exclusive, parts, state)
+        VALUES (${scope.state_id}, ${scope.source_id}, ${scope.device_id}, ${window.replacement_id}, ${batch.stream.name},
+            ${batch.stream.key[0].name}, ${plain(window.start)}, ${plain(window.end)}, ${window.parts}, 'staging')
+        """.exec()?
+}
+
+priv fn discard_staged(scope: Scope, replacement_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE replacement_part SET entity = NULL WHERE ${scope.matches()} AND replacement_id = $replacement_id".exec()?
+}
+
+priv fn apply_replacement(scope: Scope, batch: Batch, window: Window) needs { sql.Db, std.sys.Random, std.Log } fails { Rejection, sql.Error } {
+    let kept = KeySet.new()?
+    for part in 1..window.parts.to_u64() + 1 {
+        if part == window.part.to_u64() {
+            apply_part(batch, mut kept)?
+        } else {
+            let entity = sql"""
+                SELECT entity FROM replacement_part WHERE ${scope.matches()} AND replacement_id = ${window.replacement_id} AND part = $part
+                """.scalar<Vec<u8>>()?
+            apply_part(parse_batch(entity) catch { _ => fail Rejection.Internal("corrupt_staged_part") }, mut kept)?
+        }
+    }
+    let deleted = delete_absent(batch, window, kept)?
+    let _ = sql"UPDATE replacement SET state = 'applied' WHERE ${scope.matches()} AND replacement_id = ${window.replacement_id}".exec()?
+    discard_staged(scope, window.replacement_id)?
+    std.Log.info("NOOP push replacement applied", [
+        .Str("stream", batch.stream.name), .Uint("parts", window.parts.to_u64()), .Uint("upserted", kept.keys.len()), .Uint("deleted", deleted)
+    ])
+}
+
+priv fn apply_part(batch: Batch, mut kept: KeySet) needs { sql.Db } fails { Rejection, sql.Error } {
+    for record in batch.records { kept.add(record.key)? }
+    upsert(batch)?
+}
+
+priv fn delete_absent(batch: Batch, window: Window, kept: KeySet) -> u64 needs { sql.Db } fails { sql.Error } {
+    let owner: Vec<sql.Val> = [.Text(batch.source_id.clone()), .Text(batch.device_id.clone())]
+    let bounds = owner.clone()
+    bounds.push(window.start.clone())
+    bounds.push(window.end.clone())
+    let .Rows { rows } = sql.Db.run(.Auto, .Query, batch.stream.window_keys_sql(), bounds, 0)? else { return 0 }
+    let deleted = 0u64
+    for row in rows.items {
+        if kept.contains(row.vals) { continue }
+        let key = owner.clone()
+        for value in row.vals { key.push(value.clone()) }
+        deleted += sql.exec(batch.stream.delete_sql(), key)?.to_u64()
+    }
+    deleted
+}

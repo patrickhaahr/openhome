@@ -1,0 +1,155 @@
+namespace noop_push.routes_tests
+
+priv const TOKEN: str = "test-push-token"
+priv const SOURCE_A: str = "3a3486dd-5030-4e17-a00d-a781399890f9"
+priv const SOURCE_B: str = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+priv const DEVICE: str = "strap-local-id"
+priv const BATCH_1: str = "e835f32f-60e7-4c93-90a0-51eb6830119a"
+priv const BATCH_2: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+priv const START_SHA: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const END_SHA: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+priv fn send(headers: [(str, str)], body: [u8]) -> app.Reply needs { db.Noop, std.sys.Random, std.Log } fails { noop_push.ConfigError } {
+    let request = http.TestReq.post(noop_push.PUSH_PATH).body_bytes(body)
+    for header in headers { request = (move request).header(header.0, header.1) }
+    provide { web.Unrouted, noop_push.Receiver.Routes(noop_push.Token.new(TOKEN)?) } { app.send(request) }
+}
+
+priv fn post(entity: [u8], gzipped: bool) -> app.Reply needs { db.Noop, std.sys.Random, std.Log } fails { noop_push.ConfigError } {
+    let headers = [("authorization", "Bearer $TOKEN"), ("content-type", "application/x-ndjson; charset=utf-8"), ("accept", "application/json")]
+    if !gzipped { return send(headers, entity)? }
+    let encoded: Vec<(str, str)> = Vec.from_fn(headers.len(), { index => headers[index].clone() })
+    encoded.push(("content-encoding", "gzip"))
+    send(encoded, std.compress.gzip.compress(entity))?
+}
+
+priv fn cursor(row_id: i64, key_sha256: str) -> str { "{\"rowId\":$row_id,\"keySha256\":\"$key_sha256\"}" }
+priv fn record(key: str, data: str) -> str { "{\"type\":\"record\",\"key\":$key,\"data\":$data}" }
+priv fn hr(ts: i64, bpm: i64) -> str { record("{\"ts\":$ts}", "{\"bpm\":$bpm}") }
+
+priv fn header(stream: str, batch_id: str, count: u64) -> str {
+    let last = cursor(100 + count.to_i64(), END_SHA)
+    """
+        {"type":"batch","protocolVersion":"1.0","batchId":"$batch_id","sourceId":"$SOURCE_A","deviceId":"$DEVICE","stream":"$stream","delivery":"append","recordCount":$count,"startCursor":${cursor(100, START_SHA)},"endCursor":$last}
+        """
+}
+
+priv fn replace_header(stream: str, batch_id: str, count: u64, window: str) -> str {
+    """
+        {"type":"batch","protocolVersion":"1.0","batchId":"$batch_id","sourceId":"$SOURCE_A","deviceId":"$DEVICE","stream":"$stream","delivery":"replace_window","recordCount":$count,"startCursor":null,"endCursor":null,"window":$window}
+        """
+}
+
+priv fn ndjson(header: str, records: [str]) -> str {
+    let entity = std.text.trim(header)
+    entity.push("\n")
+    for line in records {
+        entity.push(line)
+        entity.push("\n")
+    }
+    entity
+}
+
+priv fn hr_batch(batch_id: str, records: [str]) -> str { ndjson(header("hrSample", batch_id, records.len()), records) }
+
+priv fn replace_part(stream: str, batch_id: str, window: str, records: [str]) -> str {
+    ndjson(replace_header(stream, batch_id, records.len(), window), records)
+}
+
+priv fn edited(value: std.json.Value, path: [str], change: Option<std.json.Value>) -> std.json.Value {
+    let .Object { keys, values } = value else { return value.clone() }
+    let out = std.json.object()
+    let found = false
+    for index in 0..keys.len() {
+        if keys[index] != path[0] {
+            out.push(keys[index], values[index])
+        } else {
+            found = true
+            if path.len() > 1 {
+                out.push(keys[index], edited(values[index], path[1..], change))
+            } else if change is .Some(to) {
+                out.push(keys[index], to)
+            }
+        }
+    }
+    if !found && change is .Some(to) { out.push(path[0], to) }
+    out.finish()
+}
+
+priv fn set(json: str, path: str, value: str) -> str {
+    edited(std.json.Value.parse(json) ?? .Null, std.text.split(path, "/"), .Some(std.json.Value.parse(value) ?? .Null)).encode()
+}
+
+priv fn without(json: str, path: str) -> str { edited(std.json.Value.parse(json) ?? .Null, std.text.split(path, "/"), .None).encode() }
+
+priv fn expected_ack(stream: str, batch_id: str, end_cursor: str, rows: u64) -> str {
+    app.json("""
+        {"protocolVersion":"1.0","batchId":"$batch_id","stream":"$stream","deviceId":"$DEVICE","endCursor":$end_cursor,"acceptedRows":$rows,"status":"accepted"}
+        """)
+}
+
+priv fn replace_ack(stream: str, batch_id: str, rows: u64) -> str { expected_ack(stream, batch_id, "null", rows) }
+
+priv fn assert_error(name: str, reply: app.Reply, status: u16, code: str) {
+    assert "$name ${reply.status} ${reply.json("")}" == "$name $status ${app.json("{\"type\":\"error\",\"protocolVersion\":\"1.0\",\"code\":\"$code\"}")}"
+    assert reply.raw.body.len() < 256
+}
+
+priv fn assert_ok(reply: app.Reply, expected: str) { assert "${reply.status} ${reply.json("")}" == "200 $expected" }
+
+priv fn count(query: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>(query, [])? }
+
+priv fn rows(query: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql.column<str>(sql.unsafe_raw(query))?.map({ row => app.json(row) })
+}
+
+priv fn change(query: str) needs { sql.Db } fails { sql.Error } { let _ = sql.exec(query, [])? }
+
+priv fn id(number: u64) -> str { "00000000-0000-4000-8000-${std.text.fmt_hex_u64(number, 12)}" }
+
+priv fn day(index: i64) -> str { if index < 10 { "2026-08-0$index" } else { "2026-08-$index" } }
+priv fn ts(index: i64) -> i64 { 1_754_006_400 + index * 86_400 }
+
+priv fn day_window(replacement: str, start: i64, end: i64, part: u32, parts: u32) -> str {
+    "{\"replacementId\":\"$replacement\",\"selector\":\"day\",\"startInclusive\":\"${day(start)}\",\"endExclusive\":\"${day(end)}\",\"part\":$part,\"parts\":$parts}"
+}
+
+priv fn ts_window(replacement: str, start: i64, end: i64, part: u32, parts: u32) -> str {
+    "{\"replacementId\":\"$replacement\",\"selector\":\"startTs\",\"startInclusive\":${ts(start)},\"endExclusive\":${ts(end)},\"part\":$part,\"parts\":$parts}"
+}
+
+priv fn daily(index: i64, recovery: f64) -> str {
+    record("{\"day\":\"${day(index)}\"}", "{\"totalSleepMin\":null,\"efficiency\":null,\"deepMin\":null,\"remMin\":null,\"lightMin\":null,\"disturbances\":null,\"restingHr\":null,\"avgHrv\":null,\"recovery\":${std.json.encode(recovery)},\"strain\":null,\"exerciseCount\":null,\"spo2Pct\":null,\"skinTempDevC\":null,\"respRateBpm\":null,\"steps\":null,\"activeKcalEst\":null,\"spo2Red\":null,\"spo2Ir\":null}")
+}
+
+priv fn sleep(index: i64, end_offset: i64) -> str {
+    record("{\"startTs\":${ts(index)}}", "{\"endTs\":${ts(index) + end_offset},\"efficiency\":null,\"restingHr\":null,\"avgHrv\":null,\"stagesJSON\":null,\"userEdited\":false,\"startTsAdjusted\":null,\"motionJSON\":null,\"sleepStateJSON\":null,\"stagingSparse\":null}")
+}
+
+priv fn workout(index: i64, sport: str, end_offset: i64) -> str {
+    record("{\"startTs\":${ts(index)},\"sport\":\"$sport\"}", "{\"endTs\":${ts(index) + end_offset},\"source\":\"noop\",\"durationS\":null,\"energyKcal\":null,\"avgHr\":null,\"maxHr\":null,\"strain\":null,\"distanceM\":null,\"zonesJSON\":null,\"notes\":null,\"routePolyline\":null,\"steps\":null}")
+}
+
+priv fn journal(index: i64, question: str, answered_yes: bool) -> str {
+    record("{\"day\":\"${day(index)}\",\"question\":\"$question\"}", "{\"answeredYes\":$answered_yes,\"notes\":null,\"numericValue\":null}")
+}
+
+priv fn daily_recoveries() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    rows("SELECT json_object('day', day, 'recovery', recovery) FROM daily_metric WHERE source_id = '$SOURCE_A' AND device_id = '$DEVICE' ORDER BY day")?
+}
+
+priv fn recovery_rows(expected: Vec<(i64, f64)>) -> Vec<str> {
+    expected.map({ row => app.json("{\"day\":\"${day(row.0)}\",\"recovery\":${std.json.encode(row.1)}}") })
+}
+
+priv fn staged() -> i64 needs { sql.Db } fails { sql.Error } { count("SELECT count(*) FROM replacement_part WHERE entity IS NOT NULL")? }
+
+priv fn replace_state() -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let counts: Vec<i64> = []
+    for table in ["daily_metric", "sleep_session", "workout", "journal", "batch_ledger", "replacement", "replacement_scope", "replacement_part"] {
+        counts.push(count("SELECT count(*) FROM $table")?)
+    }
+    counts.push(staged()?)
+    counts.push(count("SELECT count(*) FROM replacement WHERE state = 'applied'")?)
+    counts
+}

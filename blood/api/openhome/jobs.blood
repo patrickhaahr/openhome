@@ -1,0 +1,43 @@
+namespace openhome
+
+pub struct Jobs { priv steps: Option<training.Estimator>, priv missing_foods: Option<str> }
+
+pub fn Jobs.prepare(settings: Settings) -> Jobs needs { db.Noop, db.Food, foods.Catalog } fails { web.Failure } {
+    let food_cache = foods.cache_dir(settings.food_database)?
+    Jobs {
+        steps: training.Estimator.configured(settings.steps_per_motion)?
+        missing_foods: if foods.open(foods.DatasetPin.pinned())? { .Some(food_cache) } else { .None }
+    }
+}
+
+pub fn Jobs.run(jobs: Jobs) needs { Backend } {
+    std.Log.info("Starting Card Price refresh (daily, persisted across restarts)")
+    std.Log.info("Starting ECB rate refresh (initial fetch + 24h interval)")
+    scope {
+        let steps = fork { jobs.estimate_steps() }
+        let missing_foods = fork { jobs.import_foods() }
+        let machines = fork { repeat({ => hosts.observe() }) }
+        let card_prices = fork { repeat({ => prices.price_pass(cards.CATALOGUE) }) }
+        repeat({ => prices.rates_pass(prices.Ecb {}) })
+        card_prices.join_ok()
+        machines.join_ok()
+        missing_foods.join_ok()
+        steps.join_ok()
+    }
+}
+
+priv fn Jobs.estimate_steps(jobs: Jobs) needs { Backend } {
+    if jobs.steps is .Some(prepared) {
+        let estimator = prepared.clone()
+        repeat({ => estimator.pass().to_u64() })
+    }
+}
+
+priv fn Jobs.import_foods(jobs: Jobs) needs { Backend } {
+    if jobs.missing_foods is .Some(cache) { foods.import(foods.DatasetPin.pinned(), cache) }
+}
+
+@inline
+priv fn repeat(pass: || -> u64) needs { std.tasks.Tasks } {
+    while (try std.tasks.sleep(std.time.nanos(pass()))).is_ok() {}
+}

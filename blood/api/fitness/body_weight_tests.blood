@@ -1,0 +1,179 @@
+namespace fitness.body_weight_tests
+
+priv const DATE: str = "2026-09-05"
+
+priv fn record(request_id: str, date: str, weight_kg: str) -> app.Reply needs { http.App } {
+    app.post("/api/body_weight", "{\"request_id\":\"$request_id\",\"date\":\"$date\",\"weight_kg\":$weight_kg}")
+}
+
+priv fn unkeyed(date: str, weight_kg: str) -> app.Reply needs { http.App } {
+    app.post("/api/body_weight", "{\"date\":\"$date\",\"weight_kg\":$weight_kg}")
+}
+
+priv fn stored() -> app.Reply needs { http.App } {
+    let reply = app.get("/api/body_weight")
+    assert reply.status == 200
+    reply
+}
+
+priv fn only(first: app.Reply) -> str { "[${first.json("")}]" }
+
+test "test body weight record and list sorted by date" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        for (date, weight, expected) in [("2026-09-05", "75.5", 75.5f64), ("2026-09-01", "76.0", 76.0), ("2026-09-03", "75.2", 75.2)] {
+            let reply = unkeyed(date, weight)
+            assert reply.status == 201
+            assert reply.text("date") == date
+            assert reply.num("weight_kg") == expected
+            assert reply.at("id").is_number()
+        }
+        let list = stored()
+        assert list.len("") == 3
+        assert list.text("0/date") == "2026-09-01"
+        assert list.text("1/date") == "2026-09-03"
+        assert list.text("2/date") == "2026-09-05"
+        assert list.num("0/weight_kg") == 76.0
+
+        let filtered = app.get("/api/body_weight?from=2026-09-02&to=2026-09-04")
+        assert filtered.status == 200
+        assert filtered.len("") == 1
+        assert filtered.text("0/date") == "2026-09-03"
+    }
+}
+
+test "test body weight ships empty and conflicts on duplicate date" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert stored().json("") == "[]"
+        assert unkeyed(DATE, "75.5").status == 201
+        let duplicate = unkeyed(DATE, "74.0")
+        assert duplicate.status == 409
+        assert duplicate.text("error").contains(DATE)
+    }
+}
+
+test "test body weight rejects bad input" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let written = unkeyed("09/05/2026", "75.0")
+        assert written.status == 400
+        assert written.text("error").contains("YYYY-MM-DD")
+        assert app.post("/api/body_weight", r#"{"date":"2026-09-05"}"#).status == 422
+    }
+}
+
+test "test body weight requires auth" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.send(http.TestReq.get("/api/body_weight")).status == 401
+    }
+}
+
+test "retrying a committed record answers with the same one and stores one" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let first = record("phone-weight-1", DATE, "75.5")
+        assert first.status == 201
+        for _ in 0..2 {
+            let retry = record("phone-weight-1", DATE, "75.5")
+            assert retry.status == 200
+            assert retry.json("") == first.json("")
+        }
+        assert stored().json("") == only(first)
+    }
+}
+
+test "a retry with the date written unpadded is the same operation" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let first = record("phone-weight-1", "2026-09-05", "75.5")
+        assert first.status == 201
+        let retry = record("phone-weight-1", "2026-9-5", "75.5")
+        assert retry.status == 200
+        assert retry.json("") == first.json("")
+    }
+}
+
+test "one request id with changed arguments is a conflict and changes nothing" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let first = record("phone-weight-1", DATE, "75.5")
+        let changed = record("phone-weight-1", DATE, "74.0")
+        assert changed.status == 409
+        assert changed.text("error").contains("request_id")
+        assert record("phone-weight-1", "2026-09-06", "75.5").status == 409
+        assert stored().json("") == only(first)
+    }
+}
+
+test "a new request id for a recorded date is still a duplicate date" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let first = record("phone-weight-1", DATE, "75.5")
+        for weight in ["74.0", "75.5"] {
+            let duplicate = record("phone-weight-2", DATE, weight)
+            assert duplicate.status == 409
+            assert duplicate.text("error").contains(DATE)
+        }
+        assert stored().json("") == only(first)
+    }
+}
+
+test "a record from a client without request ids still conflicts both ways" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let first = unkeyed(DATE, "75.5")
+        assert first.status == 201
+        assert record("phone-weight-1", DATE, "75.5").status == 409
+        assert unkeyed(DATE, "75.5").status == 409
+        assert stored().json("") == only(first)
+    }
+}
+
+test "a refused record uses up no request id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert record("phone-weight-1", DATE, "0.0").status == 400
+        let _ = record("phone-weight-other", "2026-09-06", "75.5")
+        assert record("phone-weight-1", "2026-09-06", "75.5").status == 409
+        assert record("phone-weight-1", DATE, "75.5").status == 201
+        assert stored().len("") == 2
+    }
+}
+
+test "an unusable request id is refused without recording" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let refused = record("  ", DATE, "75.5")
+        assert refused.status == 400
+        assert refused.text("error").contains("request_id")
+        assert stored().json("") == "[]"
+    }
+}
+
+test "changed arguments are refused before a removed records target" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert record("phone-weight-1", DATE, "75.5").status == 201
+        let _ = sql"DELETE FROM body_weight".exec()?
+        let changed = record("phone-weight-1", DATE, "74.0")
+        assert changed.status == 409
+        assert changed.text("error").contains("a different Body Weight")
+        assert !changed.text("error").contains("removed")
+        let removed = record("phone-weight-1", DATE, "75.5")
+        assert removed.status == 409
+        assert removed.text("error").contains("The retried Body Weight was removed")
+        assert stored().json("") == "[]"
+    }
+}
+
+test "simultaneous deliveries record one weight" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY), fitness.racing_tests.Earlier.Kept } {
+        let replies = fitness.racing_tests.deliver_three_at_once("/api/body_weight", r#"{"request_id":"phone-weight-1","date":"2026-09-05","weight_kg":75.5}"#)
+        assert replies.map({ reply => reply.0 }) == [200, 200, 201]
+        assert replies[0].1 == replies[1].1
+        assert replies[1].1 == replies[2].1
+        let kept = stored()
+        assert kept.len("") == 1
+        assert kept.json("0/id") == replies[0].1
+    }
+}
+
+test "a retry of a removed record does not recreate it" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let _ = record("phone-weight-1", DATE, "75.5")
+        let _ = sql"DELETE FROM body_weight".exec()?
+        assert record("phone-weight-1", DATE, "75.5").status == 409
+        assert stored().json("") == "[]"
+        assert record("phone-weight-2", DATE, "75.5").status == 201
+    }
+}

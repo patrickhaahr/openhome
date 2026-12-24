@@ -1,0 +1,9 @@
+namespace cards
+
+test "a number in a text field is kept as its digits" {
+    provide { app.Machine } {
+        let name = "7000"
+        binder.fixtures.mount_listing("OP01-001", [binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: "2026-11-12", name }])
+        assert listing(app.UPSTREAM, Code.parse("OP01-001")?)?[0].printing.name == "7000"
+    }
+}

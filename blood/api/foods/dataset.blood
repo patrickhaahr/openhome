@@ -1,0 +1,181 @@
+namespace foods
+
+priv const MAX_REDIRECTS: u32 = 5
+priv const DOWNLOAD_TIMEOUT_MS: u64 = 300_000
+priv const MAX_WORKBOOK_BYTES: u64 = 64 * 1024 * 1024
+priv const USER_AGENT: str = "OpenHome/0.6.11 (food database import)"
+priv const CACHE_DIR_NAME: str = "food-dataset"
+priv const CACHE_PREFIX: str = "dtu-fcdb-"
+priv const MAX_BINDS: u64 = 900
+
+pub struct DatasetPin { pub version: str, pub url: str, pub sha256: str }
+
+priv struct ResolvedParameter { key: str, unit: Unit, source: WorkbookParameter }
+
+@derive(sql.Row)
+priv struct Recorded { version: str, sha256: str }
+
+pub fn DatasetPin.pinned() -> DatasetPin {
+    DatasetPin {
+        version: "6.1"
+        url: "https://ndownloader.figshare.com/files/65016537"
+        sha256: "aba52ade9dd75f085954ca5561f001efb58e4b37d412b135622fd34d77f45c09"
+    }
+}
+
+priv fn DatasetPin.matches(pin: DatasetPin, bytes: [u8]) -> bool { std.enc.hex_str(std.crypto.sha256(bytes)) == pin.sha256 }
+
+priv fn DatasetPin.cache_file_name(pin: DatasetPin) -> str {
+    let version = ""
+    for char in std.text.chars(pin.version) {
+        let kept = char == '.' || (char < 128 && std.text.is_ascii_alnum(char.to_u8()))
+        version.push(if kept { std.text.from_scalar(char) } else { "_" })
+    }
+    "$CACHE_PREFIX$version.xlsx"
+}
+
+pub fn cache_dir(food_database: str) -> str fails { web.Failure } {
+    if food_database is "" | ":memory:" { fail .Internal("the food database must be a file so its workbook can be cached beside it") }
+    std.path.join(std.path.parent(food_database) ?? "", CACHE_DIR_NAME)
+}
+
+pub fn open(pin: DatasetPin) -> bool needs { db.Food, Catalog } fails { web.Failure } {
+    let recorded: Option<Recorded> = provide { db.OnFood } { db.opt(sql"SELECT version, sha256 FROM dataset WHERE id = 1")? }
+    let current = recorded is .Some(row) && row.version == pin.version && row.sha256 == pin.sha256
+    Catalog.publish(if current { load()? } else { .Importing })
+    !current
+}
+
+pub fn import(pin: DatasetPin, cache_dir: str) needs { db.Food, Catalog, std.sys.Fs, std.sys.Clock, http.Client, std.Log } {
+    import_workbook(pin, cache_dir) catch {
+        Unimportable { reason } => std.Log.error("The food database import failed", [.Str("error", reason), .Str("version", pin.version)])
+    }
+    Catalog.publish(load() catch { failure => {
+        let reason = "$failure"
+        std.Log.error("The food database could not be read after import", [.Str("error", reason)])
+        .Failed
+    } })
+}
+
+priv fn load() -> Dataset needs { db.Food } fails { web.Failure } {
+    provide { db.OnFood } {
+        let .Some(version) = db.scalar_opt<str>(sql"SELECT version FROM dataset WHERE id = 1")? else { return .Failed }
+        let rows: Vec<FoodRow> = db.all(sql"SELECT food_id, name_da, name_en, food_group_id, food_group_da, food_group_en FROM food ORDER BY food_id")?
+        .Ready { version, index: SearchIndex.new(rows.map({ row => row.identity() })) }
+    }
+}
+
+priv fn import_workbook(pin: DatasetPin, cache_dir: str) needs { db.Food, std.sys.Fs, std.sys.Clock, http.Client, std.Log } fails { Unimportable } {
+    let book = Workbook.read(cached_workbook(pin, cache_dir)?)?
+    let parameters = resolve_parameters(book.parameters)?
+    store(pin, book, parameters) catch { failure => fail Unimportable { reason: "the database write failed: $failure" } }
+    std.Log.info("Imported the Danish Food Composition Database", [
+        .Str("version", pin.version), .Uint("foods", book.foods.len()), .Uint("parameters", parameters.len()), .Uint("values", book.values.len())
+    ])
+    remove_stale_cache(pin, cache_dir)
+}
+
+priv fn cache_failure(error: std.sys.IoError) -> Unimportable { Unimportable { reason: "the workbook cache failed: $error" } }
+
+priv fn cached_workbook(pin: DatasetPin, cache_dir: str) -> Vec<u8> needs { std.sys.Fs, http.Client, std.Log } fails { Unimportable } {
+    std.sys.Fs.make_dir_all(cache_dir) catch { error => fail cache_failure(error) }
+    let path = std.path.join(cache_dir, pin.cache_file_name())
+    let cached = try { Option<Vec<u8>>.Some(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => Option<Vec<u8>>.None
+        error => fail cache_failure(error)
+    }
+    if cached is .Some(bytes) {
+        if pin.matches(bytes) {
+            std.Log.info("Using the cached food database workbook", [.Str("version", pin.version)])
+            return bytes.clone()
+        }
+        std.Log.warn("The cached food database workbook does not match the pin")
+        std.sys.Fs.remove(path) catch { error => fail cache_failure(error) }
+    }
+    let bytes = download(pin)?
+    std.sys.Fs.write(path, bytes) catch { error => fail cache_failure(error) }
+    bytes
+}
+
+priv fn download(pin: DatasetPin) -> Vec<u8> needs { http.Client, std.Log } fails { Unimportable } {
+    std.Log.info("Downloading the food database workbook", [.Str("version", pin.version)])
+    let request = http.ClientRequest.get(pin.url).with_header("User-Agent", USER_AGENT) ?? fail Unimportable { reason: "the download request is malformed" }
+    let bounded = (move request).with_max_response_bytes(MAX_WORKBOOK_BYTES).with_timeout(http.ClientTimeout {
+        connect_ms: DOWNLOAD_TIMEOUT_MS, headers_ms: DOWNLOAD_TIMEOUT_MS, total_ms: DOWNLOAD_TIMEOUT_MS, idle_ms: DOWNLOAD_TIMEOUT_MS
+    })
+    let redirects = http.RedirectConfig { max_redirects: MAX_REDIRECTS, allow_https_downgrade: true }
+    let response = http.execute_with_redirects(bounded, redirects) catch { error => fail Unimportable { reason: "the download failed: $error" } }
+    if response.status < 200 || response.status > 299 { fail Unimportable { reason: "the download answered HTTP ${response.status}" } }
+    if !pin.matches(response.body) {
+        fail Unimportable { reason: "the download's SHA-256 ${std.enc.hex_str(std.crypto.sha256(response.body))} does not match the pinned ${pin.sha256}" }
+    }
+    response.body.clone()
+}
+
+priv fn resolve_parameters(sources: [WorkbookParameter]) -> Vec<ResolvedParameter> needs { std.Log } fails { Unimportable } {
+    let resolved: Vec<ResolvedParameter> = []
+    for source in sources {
+        let unit = Unit.from_dtu(source.unit)
+        let key = match by_id(source.id) {
+            .Some(known) if unit != .Some(known.unit) =>
+                fail Unimportable { reason: "parameter ${source.id} is in ${source.unit}, but the vocabulary expects ${known.unit}" }
+            .Some(known) => known.key.clone()
+            .None => "dtu_${source.id}"
+        }
+        let known_unit = unit ?? fail Unimportable { reason: "parameter ${source.id} has the unknown unit ${source.unit}" }
+        if by_id(source.id) is .None { std.Log.warn("A food database parameter is not in the vocabulary", [.Int("parameter_id", source.id)]) }
+        resolved.push(ResolvedParameter { key, unit: known_unit, source: source.clone() })
+    }
+    resolved
+}
+
+priv fn store(pin: DatasetPin, book: Workbook, parameters: [ResolvedParameter]) needs { db.Food, std.sys.Clock } fails { web.Failure } {
+    provide { db.OnFood } { db.write({ tx => provide { sql.InTx(tx) } { replace_rows(pin, book, parameters)? } })? }
+}
+
+priv fn replace_rows(pin: DatasetPin, book: Workbook, parameters: [ResolvedParameter]) needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let _ = db.run(sql"DELETE FROM food_value")?
+    let _ = db.run(sql"DELETE FROM food")?
+    let _ = db.run(sql"DELETE FROM parameter")?
+    let _ = db.run(sql"DELETE FROM dataset")?
+    try {
+        let _ = sql.insert_many_chunked("parameter", ["parameter_id", "key", "name_da", "name_en", "group_da", "group_en", "unit", "per_100g", "sort_key"], parameters, MAX_BINDS, { row, mut out =>
+            out.push(.Int(row.source.id))
+            out.push(.Text(row.key.clone()))
+            out.push(.Text(row.source.name_da.clone()))
+            out.push(.Text(row.source.name_en.clone()))
+            out.push(.Text(row.source.group_da.clone()))
+            out.push(.Text(row.source.group_en.clone()))
+            out.push(text_or_null(row.unit.symbol()))
+            out.push(.Int(if row.unit.per_100g() { 1 } else { 0 }))
+            out.push(.Int(row.source.sort_key))
+        })?
+        let _ = sql.insert_many_chunked("food", ["food_id", "name_da", "name_en", "food_group_id", "food_group_da", "food_group_en"], book.foods, MAX_BINDS, { row, mut out =>
+            out.push(.Int(row.id))
+            out.push(.Text(row.name_da.clone()))
+            out.push(.Text(row.name_en.clone()))
+            out.push(if row.group_id is .Some(id) { .Int(id) } else { .Null })
+            out.push(text_or_null(row.group_da))
+            out.push(text_or_null(row.group_en))
+        })?
+        let _ = sql.insert_many_chunked("food_value", ["food_id", "parameter_id", "value"], book.values, MAX_BINDS, { row, mut out =>
+            out.push(.Int(row.food_id))
+            out.push(.Int(row.parameter_id))
+            out.push(.Real(row.value))
+        })?
+    } catch { error => fail .Database(error) }
+    let _ = db.run(sql"INSERT INTO dataset (id, version, sha256, imported_at) VALUES (1, ${pin.version}, ${pin.sha256}, ${calendar.Moment.now().text()})")?
+}
+
+priv fn text_or_null(value: Option<str>) -> sql.Val { if value is .Some(text) { .Text(text.clone()) } else { .Null } }
+
+priv fn remove_stale_cache(pin: DatasetPin, cache_dir: str) needs { std.sys.Fs, std.Log } {
+    let current = pin.cache_file_name()
+    for entry in std.sys.Fs.list(cache_dir) ?? [] {
+        if !entry.name.starts_with(CACHE_PREFIX) || entry.name == current { continue }
+        std.sys.Fs.remove(std.path.join(cache_dir, entry.name)) catch { error => {
+            let reason = "$error"
+            std.Log.warn("Could not remove a stale food database workbook", [.Str("error", reason), .Str("file", entry.name)])
+        } }
+    }
+}

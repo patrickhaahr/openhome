@@ -1,0 +1,100 @@
+namespace prices
+
+priv fn on(text: str) -> calendar.Day { calendar.Day.parse(text) ?? calendar.Day.of(std.time.civil_from_days(0)) }
+
+priv fn micros(text: str) -> Option<i64> { Rate.parse(text).map({ move rate => rate.micros() }) }
+
+priv fn rates(days: Vec<(str, str, str)>) -> Rates fails { NotFound } {
+    let parsed: Vec<DailyRates> = []
+    for day in days {
+        parsed.push(DailyRates { date: on(day.0), usd: Rate.parse(day.1) ?? fail NotFound {}, dkk: Rate.parse(day.2) ?? fail NotFound {} })
+    }
+    Rates.new(parsed)
+}
+
+priv fn cents(dollars: f64) -> Cents { Cents.from_dollars(dollars) ?? Cents.from_whole_cents(999_999_999) }
+
+test "a price uses the rates of its own day" {
+    let rates = rates([("2026-11-11", "1.1000", "7.4000"), ("2026-11-12", "1.1081", "7.4754")])?
+    let value = convert(cents(2.25), on("2026-11-12"), rates).get()?
+    assert value.rate_date == on("2026-11-12")
+    assert value.usd == cents(2.25)
+    assert value.eur == cents(2.03)
+    assert value.dkk == cents(15.18)
+    let earlier = convert(cents(2.25), on("2026-11-11"), rates).get()?
+    assert earlier.rate_date == on("2026-11-11")
+    assert earlier.eur == cents(2.05)
+    assert earlier.dkk == cents(15.14)
+}
+
+test "a day without rates falls back to the latest earlier day and never a later one" {
+    let rates = rates([("2026-11-06", "1.1000", "7.4000"), ("2026-11-09", "1.2000", "7.5000")])?
+    for (observed, used) in [
+        ("2026-11-07", "2026-11-06")
+        ("2026-11-08", "2026-11-06")
+        ("2026-11-10", "2026-11-09")
+        ("2027-01-01", "2026-11-09")
+    ] {
+        assert convert(cents(1.0), on(observed), rates).get()?.rate_date == on(used)
+    }
+    assert convert(cents(1.0), on("2026-11-05"), rates) is .None
+    assert convert(cents(1.0), on("2026-11-06"), Rates.new([])) is .None
+}
+
+test "amounts round to cents half away from zero without float error" {
+    let two = rates([("2026-11-12", "2", "3")])?
+    for (price, eur, dkk) in [(0.01f64, 0.01f64, 0.02f64), (0.03, 0.02, 0.05), (0.02, 0.01, 0.03)] {
+        let value = convert(cents(price), on("2026-11-12"), two).get()?
+        assert value.eur == cents(eur)
+        assert value.dkk == cents(dkk)
+    }
+    let exact = rates([("2026-11-12", "1.1", "7.5")])?
+    let value = convert(cents(1.10), on("2026-11-12"), exact).get()?
+    assert value.eur == cents(1.0)
+    assert value.dkk == cents(7.5)
+    assert cents(568.01) == Cents.from_whole_cents(56801)
+    assert cents(0.29) == Cents.from_whole_cents(29)
+}
+
+test "rates are plain decimals with up to six fractional digits" {
+    assert micros("1.1081") == .Some(1_108_100)
+    assert micros("7") == .Some(7_000_000)
+    assert micros("0.000001") == .Some(1)
+    for text in ["", ".5", "1.", "-1", "+1", "1e3", "0", "0.0", "1.0000001", "1234567", "1,5", " 1", "NaN"] {
+        assert micros(text) == .None
+    }
+}
+
+test "a price is stale only after thirty whole days" {
+    let today = on("2026-11-13")
+    assert !is_stale(on("2026-10-14"), today)
+    assert is_stale(on("2026-10-13"), today)
+    assert !is_stale(on("2026-11-14"), today)
+}
+
+test "a valuation says why it has no card value" {
+    let valuer = Valuer { rates: rates([("2026-01-01", "1.1000", "7.4000"), ("2026-11-12", "1.1081", "7.4754")])?, today: on("2026-11-13") }
+    assert valuer.card(.None, .None) == Valuation.unpriced(.NoCataloguePrice)
+    assert valuer.card(.Some(1.0), .Some("2025-12-31")) == Valuation.unpriced(.NoExchangeRates)
+    let priced = valuer.card(.Some(1.0), .Some("2026-09-01"))
+    assert priced.value_unavailable is .None
+    let value = priced.card_value.get()?
+    assert value.stale
+    assert value.rate_date == on("2026-01-01")
+}
+
+test "a binder value sums quantities of priced entries and counts the rest" {
+    let valuer = Valuer { rates: rates([("2026-01-01", "2", "4")])?, today: on("2026-11-13") }
+    let cheap = valuer.card(.Some(1.0), .Some("2026-11-12"))
+    let old = valuer.card(.Some(10.0), .Some("2026-06-09"))
+    let none = valuer.card(.None, .None)
+    let total = BinderValue.total([(3, cheap), (2, old), (5, none.clone()), (1, Valuation.unpriced(.JapanesePrinting))])
+    assert total == BinderValue {
+        usd: cents(23.0)
+        eur: cents(11.5)
+        dkk: cents(46.0)
+        unpriced_entries: 2
+        oldest_observed_on: .Some(on("2026-06-09"))
+    }
+    assert BinderValue.total([(1, none)]) == BinderValue { unpriced_entries: 1 }
+}

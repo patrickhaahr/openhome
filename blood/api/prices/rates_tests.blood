@@ -1,0 +1,226 @@
+namespace prices.rates_tests
+
+priv const RECENT_PATH: str = "/stats/eurofxref/eurofxref-hist-90d.xml"
+priv const HISTORY_PATH: str = "/stats/eurofxref/eurofxref-hist.xml"
+
+priv fn day(days_ago: i64) -> str needs { std.sys.Clock } { binder.fixtures.day(days_ago) }
+
+priv fn cube(date: str, usd: str, dkk: str = "") -> str {
+    let krone = if dkk == "" { "" } else { "<Cube currency=\"DKK\" rate=\"$dkk\"/>" }
+    "<Cube time=\"$date\"><Cube currency=\"USD\" rate=\"$usd\"/><Cube currency=\"JPY\" rate=\"171.30\"/>$krone</Cube>"
+}
+
+priv fn file(cubes: Vec<str>) -> str {
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">
+      <gesmes:subject>Reference rates</gesmes:subject>
+      <gesmes:Sender><gesmes:name>European Central Bank</gesmes:name></gesmes:Sender>
+      <Cube>${std.text.join(cubes, "")}</Cube>
+    </gesmes:Envelope>
+    """
+}
+
+priv fn yesterday() -> str needs { std.sys.Clock } { file([cube(day(1), "1.1081", "7.4754")]) }
+
+priv fn history() -> str needs { std.sys.Clock } {
+    file([
+        cube(day(1), "1.1081", "7.4754")
+        cube(day(20), "1.2000", "7.5000")
+        cube(day(100), "1.1000", "7.4000")
+        cube(day(122), "1.0700")
+        cube(day(125), "1.0500", "7.4400")
+    ])
+}
+
+priv fn serve(path: str, mock: app.Mock) needs { app.Upstream } { app.Upstream.mount(app.Mock { path: .Some(path.clone()), ..mock.clone() }) }
+priv fn serve_recent(body: str) needs { app.Upstream } { serve(RECENT_PATH, app.Mock { body: body.clone() }) }
+priv fn serve_history(body: str) needs { app.Upstream } { serve(HISTORY_PATH, app.Mock { body: body.clone() }) }
+
+priv fn refresh() -> prices.RatesPass needs { sql.Db, http.Client, std.sys.Clock, std.Log } fails { web.Failure } {
+    prices.refresh_rates(prices.Ecb { recent: "${app.UPSTREAM}$RECENT_PATH", history: "${app.UPSTREAM}$HISTORY_PATH" })?
+}
+
+priv fn stored_days() -> str needs { sql.Db } fails { sql.Error } {
+    std.text.join(sql.column<str>(sql"SELECT rate_date FROM exchange_rates ORDER BY rate_date")?, " ")
+}
+
+priv fn ada_with(cards: Vec<str>) -> app.Reply needs { http.App } {
+    let ada = app.owner("Ada")
+    for card in cards { assert binder.fixtures.add(ada, card, card).status == 201 }
+    binder.fixtures.list()
+}
+
+priv fn yesterdays_value() -> str needs { std.sys.Clock } {
+    app.json("{\"usd\":2.25,\"eur\":2.03,\"dkk\":15.18,\"observed_on\":\"${day(1)}\",\"rate_date\":\"${day(1)}\",\"stale\":false}")
+}
+
+priv fn old_value() -> str needs { std.sys.Clock } {
+    app.json("{\"usd\":4.0,\"eur\":3.81,\"dkk\":28.34,\"observed_on\":\"${day(120)}\",\"rate_date\":\"${day(125)}\",\"stale\":true}")
+}
+
+test "a refresh stores the files day and prices convert at it" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.store_day(day(3), "1.2000", "7.5000")?
+        serve_recent(yesterday())
+        binder.fixtures.mount_catalogue()
+        assert ada_with(["OP01-001"]).text("entries/0/card/card_value/rate_date") == day(3)
+
+        assert refresh()? == .Recent(1)
+        let entries = binder.fixtures.list()
+        assert entries.json("entries/0/card/card_value") == yesterdays_value()
+
+        let _ = refresh()?
+        assert binder.fixtures.list().json("entries") == entries.json("entries")
+    }
+}
+
+test "each day the ecb publishes is kept beside the earlier ones" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.store_day(day(40), "1.1000", "7.4000")?
+        provide { app.Upstream.Mock } {
+            serve_recent(file([cube(day(20), "1.2000", "7.5000")]))
+            let _ = refresh()?
+        }
+        provide { app.Upstream.Mock } {
+            serve_recent(yesterday())
+            let _ = refresh()?
+        }
+        binder.fixtures.mount_catalogue()
+        let entries = ada_with(["OP01-001", "OP01-010"])
+        assert entries.num("entries/0/card/card_value/eur") == 2.03
+        assert entries.text("entries/0/card/card_value/rate_date") == day(1)
+        assert entries.num("entries/1/card/card_value/eur") == 1.88
+        assert entries.num("entries/1/card/card_value/dkk") == 14.06
+        assert entries.text("entries/1/card/card_value/rate_date") == day(20)
+    }
+}
+
+test "a failed read keeps the previous rates and writes nothing" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.store_day(day(30), "1.1000", "7.4000")?
+        binder.fixtures.store_day(day(1), "1.1081", "7.4754")?
+        binder.fixtures.mount_catalogue()
+        let before = ada_with(["OP01-001", "OP01-010"])
+        assert before.num("entries/0/card/card_value/eur") == 2.03
+        assert before.text("entries/1/card/card_value/rate_date") == day(30)
+
+        let other_day = file([cube(day(20), "1.2000", "7.5000")])
+        for (name, mock) in [
+            ("outage", app.Mock { status: 503, body: other_day.clone() })
+            ("not found", app.Mock { status: 404, body: other_day.clone() })
+            ("not XML", app.Mock { body: "<html>maintenance" })
+            ("no DKK", app.Mock { body: file([cube(day(20), "1.2000")]) })
+            ("bad rate", app.Mock { body: std.text.replace(other_day, "7.5000", "free") })
+            ("oversized", app.Mock { body: "$other_day${std.text.repeat(" ", 1024 * 1024)}" })
+            ("redirect", app.Mock { status: 302, reply_headers: [("location", "/elsewhere")] })
+            ("slow", app.Mock { body: other_day.clone(), delay_ms: 8000 })
+        ] {
+            provide { app.Upstream.Mock } {
+                serve(RECENT_PATH, mock)
+                serve("/elsewhere", app.Mock { body: other_day.clone() })
+                let refused = (try refresh()) is .Err(_)
+                assert "$name $refused" == "$name true"
+                assert binder.fixtures.requests_to(RECENT_PATH) == 1
+            }
+            assert binder.fixtures.list().json("entries") == before.json("entries")
+        }
+    }
+}
+
+test "a first deployment backfills history and old prices count as stale value" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        serve_recent(yesterday())
+        serve_history(history())
+        binder.fixtures.mount_catalogue()
+        let before = ada_with(["OP02-001"])
+        assert before.text("entries/0/card/value_unavailable") == "no_exchange_rates"
+        assert before.int("binder_values/0/unpriced_entries") == 1
+
+        assert refresh()? == .History(4)
+        assert stored_days()? == "${day(125)} ${day(100)} ${day(20)} ${day(1)}"
+        let after = binder.fixtures.list()
+        assert after.json("entries/0/card/card_value") == old_value()
+        assert after.num("binder_values/0/usd") == 4.0
+        assert after.num("binder_values/0/eur") == 3.81
+        assert after.num("binder_values/0/dkk") == 28.34
+        assert after.int("binder_values/0/unpriced_entries") == 0
+        assert after.text("binder_values/0/oldest_observed_on") == day(120)
+
+        assert refresh()? is .Recent(_)
+        assert binder.fixtures.requests_to(HISTORY_PATH) == 1
+        assert binder.fixtures.requests_to(RECENT_PATH) == 1
+        assert binder.fixtures.list().json("") == after.json("")
+    }
+}
+
+test "rates that start after the oldest price are backfilled too" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.store_day(day(3), "1.2000", "7.5000")?
+        serve_recent(yesterday())
+        serve_history(history())
+        binder.fixtures.mount_catalogue()
+        assert ada_with(["OP02-001"]).int("binder_values/0/unpriced_entries") == 1
+        assert refresh()? is .History(_)
+        assert binder.fixtures.list().json("entries/0/card/card_value") == old_value()
+    }
+}
+
+test "a failed history read writes nothing and does not fall back to the 90 day file" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let before = ada_with(["OP02-001"])
+        let valid = history()
+        for (name, mock) in [
+            ("outage", app.Mock { status: 503, body: valid.clone() })
+            ("not found", app.Mock { status: 404, body: valid.clone() })
+            ("bad rate on the oldest day", app.Mock { body: file([cube(day(1), "1.1081", "7.4754"), cube(day(125), "free", "7.4400")]) })
+            ("truncated", app.Mock { body: std.text.replace(valid, "</gesmes:Envelope>", "") })
+            ("no complete day", app.Mock { body: file([cube(day(1), "1.1081")]) })
+            ("oversized", app.Mock { body: "$valid${std.text.repeat(" ", 16 * 1024 * 1024)}" })
+            ("redirect", app.Mock { status: 302, reply_headers: [("location", "/elsewhere")] })
+        ] {
+            provide { app.Upstream.Mock } {
+                serve_recent(yesterday())
+                serve(HISTORY_PATH, mock)
+                serve("/elsewhere", app.Mock { body: valid.clone() })
+                let refused = (try refresh()) is .Err(_)
+                assert "$name $refused" == "$name true"
+                assert binder.fixtures.requests_to(HISTORY_PATH) == 1
+            }
+            assert stored_days()? == ""
+            assert binder.fixtures.list().json("") == before.json("")
+        }
+    }
+}
+
+test "a day missed during an outage is filled by the next pass" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.store_day(day(40), "1.1000", "7.4000")?
+        binder.fixtures.store_day(day(1), "1.1081", "7.4754")?
+        serve_recent(file([cube(day(1), "1.1081", "7.4754"), cube(day(20), "1.2000", "7.5000"), cube(day(40), "1.1000", "7.4000")]))
+        binder.fixtures.mount_catalogue()
+        let missed = ada_with(["OP01-010"])
+        assert missed.text("entries/0/card/card_value/rate_date") == day(40)
+        assert missed.num("entries/0/card/card_value/eur") == 2.05
+
+        assert refresh()? == .Recent(3)
+        assert stored_days()? == "${day(40)} ${day(20)} ${day(1)}"
+        let filled = binder.fixtures.list()
+        assert filled.text("entries/0/card/card_value/rate_date") == day(20)
+        assert filled.num("entries/0/card/card_value/eur") == 1.88
+        assert filled.num("entries/0/card/card_value/dkk") == 14.06
+        assert binder.fixtures.requests_to(HISTORY_PATH) == 0
+    }
+}
+
+test "an outage longer than the 90 day file reaches is filled from history" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true) } {
+        binder.fixtures.store_day(day(100), "1.1000", "7.4000")?
+        serve_recent(yesterday())
+        serve_history(history())
+        assert refresh()? is .History(_)
+        assert stored_days()? == "${day(125)} ${day(100)} ${day(20)} ${day(1)}"
+        assert binder.fixtures.requests_to(RECENT_PATH) == 0
+    }
+}

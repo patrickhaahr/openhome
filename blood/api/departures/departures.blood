@@ -1,0 +1,98 @@
+namespace departures
+
+priv const MAX_STOPS: u64 = 8
+priv const MAX_BODY_BYTES: u64 = 64 * 1024
+
+priv struct Cache { board: Option<Board>, refresh: weather.RefreshSchedule }
+
+priv fn Cache.refreshed(cache: Cache, fetched: Result<Board, ProviderFailure>, now: calendar.Moment) -> Cache {
+    match fetched {
+        .Ok(board) => {
+            let known = match (board.stop.name, cache.board) {
+                (.None, .Some(previous)) => previous.stop.name.clone()
+                (name, _) => name.clone()
+            }
+            Cache { refresh: .Scheduled(next_refresh(board)), board: .Some(Board { stop: Stop { id: board.stop.id, name: known }, ..board.clone() }) }
+        }
+        .Err(_) => Cache { refresh: .Backoff(now.plus(BACKOFF)), ..cache.clone() }
+    }
+}
+
+priv fn Cache.read(cache: Cache, now: calendar.Moment) -> DeparturesRead {
+    let .Some(held) = cache.board else { return .Unavailable(.ProviderUnavailable) }
+    let board = upcoming(held, now)
+    if board.departures.is_empty() && cache.refresh is .Backoff(_) { return .Unavailable(.ProviderUnavailable) }
+    .Available(board)
+}
+
+priv fn fetch(provider: Provider, stop: StopId, now: calendar.Moment) -> Board needs { http.Client, std.Log } fails { ProviderFailure } {
+    let request = http.ClientRequest.get(board_url(provider, stop)).with_timeout(http.ClientTimeout { total_ms: 5000 }).with_max_response_bytes(MAX_BODY_BYTES)
+    let response = http.Client.execute(request) ?? fail ProviderFailure {}
+    if response.status >= 400 { fail ProviderFailure {} }
+    let board = if response.status == 204 {
+        Board { stop: Stop { id: stop, name: .None }, fetched_at: now, departures: [] }
+    } else {
+        parse_board(response.body, stop, now)?
+    }
+    if board.departures.is_empty() { std.Log.warn("Movia returned no departures for the requested stop", []) }
+    board
+}
+
+priv fn snapshot(held: std.sync.Shared<std.sync.Mutex<Map<StopId, Cache>>>, stop: StopId) -> Cache {
+    std.sync.Shared.with_mutex(held, { mut caches => caches.lookup(stop) ?? Cache { board: .None, refresh: .Unattempted } })
+}
+
+priv fn fetched_at(cache: Cache) -> Option<calendar.Moment> {
+    match cache.board {
+        .Some(board) => .Some(board.fetched_at)
+        .None => .None
+    }
+}
+
+priv fn store(mut caches: Map<StopId, Cache>, stop: StopId, cache: Cache) {
+    if !caches.contains(stop) && caches.len() >= MAX_STOPS {
+        let oldest = caches.keys_view()[0]
+        for candidate in caches.keys_view() {
+            if fetched_at(caches.lookup(candidate) ?? continue) < fetched_at(caches.lookup(oldest) ?? continue) { oldest = candidate }
+        }
+        let _ = caches.remove(oldest)
+    }
+    caches.insert(stop, cache.clone())
+}
+
+priv fn refresh(provider: Provider, stop: StopId, held: std.sync.Shared<std.sync.Mutex<Map<StopId, Cache>>>, refreshes: std.sync.SingleFlight<StopId, Cache, std.tasks.Cancelled>, now: calendar.Moment) -> Cache needs { http.Client, std.Log } fails { std.tasks.Cancelled } {
+    let outcome = refreshes.run_cloned(stop, { =>
+        let latest = snapshot(held, stop)
+        if latest.refresh.is_due(now) {
+            let fetched = try fetch(provider, stop, now)
+            if std.tasks.scope_cancelled() { fail std.tasks.Cancelled {} }
+            latest = latest.refreshed(fetched, now)
+            std.sync.Shared.with_mutex(held, { mut caches => store(mut caches, stop, latest) })
+        }
+        .Ok(latest)
+    })?
+    outcome?
+}
+
+priv fn release(move refreshes: std.sync.SingleFlight<StopId, Cache, std.tasks.Cancelled>) { std.sync.SingleFlight.release(move refreshes) }
+
+pub shareable service Boards {
+    fn read_at(stop: Option<StopId>, now: calendar.Moment) -> DeparturesRead
+    fn held() -> u64
+}
+
+pub layer Boards.Live(provider: Option<Provider>): Boards needs { http.Client, std.Log } {
+    let caches: std.sync.Shared<std.sync.Mutex<Map<StopId, Cache>>> = std.sync.Shared.new_mutex(Map.new<StopId, Cache>())
+    let refreshes: std.sync.SingleFlight<StopId, Cache, std.tasks.Cancelled> = std.sync.SingleFlight.new<StopId, Cache, std.tasks.Cancelled>()
+    defer release(move refreshes)
+
+    fn read_at(stop: Option<StopId>, now: calendar.Moment) -> DeparturesRead {
+        let .Some(movia) = provider else { return .Unavailable(.MissingConfiguration) }
+        let wanted = stop ?? movia.default_stop
+        let cache = snapshot(caches, wanted)
+        if cache.refresh.is_due(now) { cache = refresh(movia, wanted, caches, refreshes, now) ?? cache }
+        cache.read(now)
+    }
+
+    fn held() -> u64 { std.sync.Shared.with_mutex(caches, { mut held => held.len() }) }
+}

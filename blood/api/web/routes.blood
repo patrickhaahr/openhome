@@ -10,7 +10,7 @@ pub layer Unrouted: http.App {
     fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
 
     fn handle(mut req: http.Request) -> http.Response {
-        http.unmatched_response(req) ?? http.Response.status(404)
+        if req.match_status == 405 { http.Response.empty(405).with_header("allow", req.allow) } else { http.Response.empty(404) }
     }
 }
 

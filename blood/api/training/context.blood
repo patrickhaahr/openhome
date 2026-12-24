@@ -1,0 +1,168 @@
+namespace training
+
+priv const MAX_LOGGED_ENTRIES: u64 = 1000
+priv const MAX_RESPONSE_BYTES: u64 = 512 * 1024
+
+@derive(std.Json)
+priv struct TrainingContext { from_day: calendar.Day, to_day: calendar.Day, time_zone: str, noop: ContextSync, days: Vec<ContextDay> }
+
+@derive(std.Json)
+priv struct ContextSync { installation_id: Option<str>, imported_device_id: str, computed_device_id: str, last_push_at: PushWatermarks }
+
+@derive(std.Json)
+priv struct PushWatermarks { recovery: Option<str>, workouts: Option<str> }
+
+@derive(std.Json)
+priv struct ContextDay {
+    day: calendar.Day
+    workouts: Vec<WorkoutSummary>
+    noop_workouts: Vec<NoopWorkoutSummary>
+    body_weight: Measurement<f64>
+    sleep_duration: Measurement<f64>
+    resting_hr: Measurement<f64>
+    hrv_rmssd: Measurement<f64>
+    steps: Measurement<i64>
+    noop: ContextDaySync
+}
+
+@derive(std.Json)
+priv struct WorkoutSummary { id: i64, name: Option<str>, exercises: Vec<ExerciseSummary> }
+
+@derive(std.Json)
+priv struct ExerciseSummary {
+    exercise: str
+    sets: i64
+    best_reps: Option<i64>
+    best_added_weight_kg: Option<f64>
+    best_hold_duration_s: Option<i64>
+    best_rpe: Option<i64>
+    volume_kg: Option<f64>
+}
+
+@derive(std.Json)
+pub struct NoopWorkoutSummary {
+    pub start: str
+    pub end: str
+    pub sport: str
+    pub origin: WorkoutOrigin
+    pub duration_min: Option<f64>
+    pub avg_hr_bpm: Option<f64>
+    pub strain_score: Option<f64>
+    pub steps: Option<i64>
+    pub source: str
+}
+
+@derive(std.Json)
+priv struct ContextDaySync { recovery: DaySync<NoopCoverage>, workouts: DaySync<WorkoutCoverage> }
+
+@derive(sql.Row)
+priv struct EntryRow {
+    date: str
+    workout_id: i64
+    workout_name: Option<str>
+    exercise: Option<str>
+    sets: i64
+    best_reps: Option<i64>
+    best_added_weight_kg: Option<f64>
+    best_hold_duration_s: Option<i64>
+    best_rpe: Option<i64>
+    volume_kg: Option<f64>
+}
+
+priv fn training_context(from: calendar.Day, to: calendar.Day) -> str needs { sql.Db, db.Noop, std.sys.Clock } fails { web.Failure } {
+    let logged = summarized_workouts(from, to)?
+    let weights = body_weights(from, to)?
+    let installation = active_installation()?
+    let recovery_sync = SyncRange.load(installation, RECOVERY_STREAMS, from, to)?
+    let workout_sync = SyncRange.load(installation, WORKOUT_STREAMS, from, to)?
+    let metrics = DailyMetrics.load(installation, from, to, true)?
+    let recorded = noop_workout_rows(installation, from, to)?
+    let context_days: Vec<ContextDay> = []
+    for day in days(from, to) {
+        let daily = metrics.resolve(day)
+        let noop_workouts: Vec<NoopWorkoutSummary> = []
+        let same_day: Vec<WorkoutRow> = recorded.take_or_default(day)
+        for row in merge_workouts(same_day) { noop_workouts.push(noop_workout_summary(row)?) }
+        context_days.push(ContextDay {
+            day
+            workouts: logged.take_or_default(day.text())
+            noop_workouts
+            body_weight: measured(weights.lookup(day.text()), KILOGRAMS, BODY_WEIGHT_SOURCE)
+            sleep_duration: daily.total_sleep
+            resting_hr: daily.resting_hr
+            hrv_rmssd: daily.hrv_rmssd
+            steps: daily.steps
+            noop: ContextDaySync { recovery: recovery_day_sync(recovery_sync, day), workouts: workout_day_sync(workout_sync, day) }
+        })
+    }
+    let encoded = std.json.encode(TrainingContext {
+        from_day: from
+        to_day: to
+        time_zone: TIME_ZONE.clone()
+        noop: ContextSync {
+            installation_id: installation_id(installation)
+            imported_device_id: IMPORTED_DEVICE_ID.clone()
+            computed_device_id: COMPUTED_DEVICE_ID.clone()
+            last_push_at: PushWatermarks { recovery: local_text(recovery_sync.last_push_at), workouts: local_text(workout_sync.last_push_at) }
+        }
+        days: context_days
+    })
+    if encoded.len() > MAX_RESPONSE_BYTES {
+        fail .Unprocessable("The Training Context from $from to $to is larger than $MAX_RESPONSE_BYTES bytes; refusing to return a truncated block")
+    }
+    encoded
+}
+
+priv fn summarized_workouts(from: calendar.Day, to: calendar.Day) -> Map<str, Vec<WorkoutSummary>> needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<EntryRow> = db.all(sql"SELECT w.date, w.id AS workout_id, w.name AS workout_name, e.name AS exercise,
+            COUNT(s.id) AS sets, MAX(s.reps) AS best_reps, MAX(s.weight_kg) AS best_added_weight_kg,
+            MAX(s.duration_seconds) AS best_hold_duration_s, MAX(s.rpe) AS best_rpe,
+            CAST(SUM(COALESCE(s.reps, s.duration_seconds) * COALESCE(s.weight_kg, 0.0)) AS REAL) AS volume_kg
+        FROM workouts w
+        LEFT JOIN workout_exercises we ON we.workout_id = w.id
+        LEFT JOIN exercises e ON e.id = we.exercise_id
+        LEFT JOIN sets s ON s.workout_exercise_id = we.id
+        WHERE w.date BETWEEN $from AND $to
+        GROUP BY w.id, we.id
+        ORDER BY w.date, w.id, we.order_index, we.id LIMIT ${MAX_LOGGED_ENTRIES + 1}")?
+    if rows.len() > MAX_LOGGED_ENTRIES {
+        fail .Unprocessable("The Workouts logged from $from to $to have more than $MAX_LOGGED_ENTRIES Exercise entries; refusing to return a truncated Training Context")
+    }
+    let by_day: Map<str, Vec<WorkoutSummary>> = Map.new()
+    let at = 0u64
+    while at < rows.len() {
+        let id = rows[at].workout_id
+        let date = rows[at].date.clone()
+        let workout = WorkoutSummary { id, name: rows[at].workout_name.clone(), exercises: [] }
+        while at < rows.len() && rows[at].workout_id == id {
+            if rows[at].exercise is .Some(exercise) {
+                workout.exercises.push(ExerciseSummary {
+                    exercise: exercise.clone()
+                    sets: rows[at].sets
+                    best_reps: rows[at].best_reps
+                    best_added_weight_kg: rows[at].best_added_weight_kg
+                    best_hold_duration_s: rows[at].best_hold_duration_s
+                    best_rpe: rows[at].best_rpe
+                    volume_kg: rows[at].volume_kg
+                })
+            }
+            at += 1
+        }
+        by_day.push_entry(date, workout)
+    }
+    by_day
+}
+
+pub fn noop_workout_summary(row: WorkoutRow) -> NoopWorkoutSummary fails { web.Failure } {
+    NoopWorkoutSummary {
+        start: noop_moment(row.start_ts)?.local_text()
+        end: noop_moment(row.end_ts)?.local_text()
+        sport: row.sport.clone()
+        origin: row.origin
+        duration_min: row.duration_s.map({ move seconds => seconds / 60.0 })
+        avg_hr_bpm: row.avg_hr
+        strain_score: row.strain
+        steps: row.steps
+        source: row.device_id.clone()
+    }
+}

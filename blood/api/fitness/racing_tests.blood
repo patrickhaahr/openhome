@@ -1,0 +1,35 @@
+namespace fitness.racing_tests
+
+pub service Earlier {
+    fn keep(reply: app.Reply)
+    fn replies() -> Vec<(u16, str)>
+}
+
+pub layer Earlier.Kept: Earlier {
+    let kept: std.sync.Shared<std.sync.Mutex<Vec<(u16, str)>>> = std.sync.Shared.new_mutex<Vec<(u16, str)>>([])
+    fn keep(reply: app.Reply) { std.sync.Shared.with_mutex(kept, { mut replies => replies.push((reply.status, reply.json("id"))) }) }
+    fn replies() -> Vec<(u16, str)> { std.sync.Shared.with_mutex(kept, { mut replies => replies.clone() }) }
+}
+
+priv layer Overtaken(path: str, body: str): sql.Db needs { sql.Db, http.App, Earlier } {
+    let begun: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0)
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        if mode is .Immediate && begun.with({ count => count.fetch_add(1, .Relaxed) }) == 0 { Earlier.keep(app.post(path, body)) }
+        sql.Db.begin(mode)?
+    }
+    ..
+}
+
+pub fn deliver_three_at_once(path: str, body: str) -> Vec<(u16, str)> needs { sql.Db, http.App, std.sys.Clock, std.Log, Earlier } {
+    provide { Overtaken(path, body) } {
+        provide { web.Unrouted, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+            provide { Overtaken(path, body) } {
+                provide { web.Unrouted, fitness.Fitness.Routes, web.RequireKey(app.KEY) } { Earlier.keep(app.post(path, body)) }
+            }
+        }
+    }
+    let replies = Earlier.replies()
+    replies.sort_by({ a, b => a.0.cmp(b.0) })
+    replies
+}

@@ -1,0 +1,131 @@
+namespace weather
+
+priv fn answers(now: calendar.Moment, delay_ms: i64) -> app.Mock {
+    app.Mock { method: .Some(.Get), body: fixture(now), delay_ms, limit: 1, times: .Some(1) }
+}
+
+priv fn refuses(times: u64) -> app.Mock {
+    app.Mock { method: .Some(.Get), status: 503, body: "synthetic-private-error", limit: times, times: .Some(times) }
+}
+
+priv fn read_then_queue(first: calendar.Moment, second: calendar.Moment) -> (WeatherRead, WeatherRead) needs { Forecasts, app.Upstream, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let leader = fork { Forecasts.read_at(first) }
+        while app.Upstream.received().is_empty() { std.sys.Clock.sleep(std.time.millis(1)) }
+        let queued = Forecasts.read_at(second)
+        (leader.join_ok(), queued)
+    }
+}
+
+test "shares refreshes expires at ttl backs off and recovers" {
+    let now = at("2026-10-11T10:00:00Z")?
+    provide { app.Machine, std.tasks.PoolTasks, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+        app.Upstream.mount(answers(now, 0))
+        app.Upstream.mount(refuses(1))
+        app.Upstream.mount(answers(now, 0))
+        let (a, b) = all { Forecasts.read_at(now), Forecasts.read_at(now) }
+        assert a is .Fresh(_)
+        assert b is .Fresh(_)
+        assert Forecasts.read_at(now.plus(TTL - 1)) is .Fresh(_)
+        assert app.Upstream.received().len() == 1
+
+        let stale = read(now.plus(TTL))
+        assert stale.text("state") == "stale"
+        assert stale.text("forecast/fetched_at") == "2026-10-11T10:00:00Z"
+        assert stale.text("forecast/valid_until") == "2026-10-11T10:15:00Z"
+        assert Forecasts.read_at(now.plus(TTL + 59)) is .Stale(_)
+        assert app.Upstream.received().len() == 2
+
+        let fresh = read(now.plus(TTL + RETRY))
+        assert fresh.text("state") == "fresh"
+        assert fresh.text("forecast/fetched_at") == "2026-10-11T10:16:00Z"
+    }
+}
+
+test "stops serving old forecasts after six hours" {
+    let now = at("2026-10-11T10:00:00Z")?
+    provide { app.Machine, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+        app.Upstream.mount(answers(now, 0))
+        app.Upstream.mount(refuses(1))
+        let _ = Forecasts.read_at(now)
+        assert Forecasts.read_at(now.plus(MAX_STALE - 1)) is .Stale(_)
+        assert read(now.plus(MAX_STALE)).json("") == UNAVAILABLE
+        assert app.Upstream.received().len() == 2
+    }
+}
+
+test "serves unavailable after empty cache failures and recovers at the retry deadline" {
+    let now = at("2026-10-11T10:00:00Z")?
+    provide { app.Machine, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+        app.Upstream.mount(refuses(2))
+        app.Upstream.mount(answers(now, 0))
+        for seconds in [0i64, 30, RETRY - 1] {
+            assert read(now.plus(seconds)).json("") == UNAVAILABLE
+            assert app.Upstream.received().len() == 1
+        }
+        assert read(now.plus(RETRY)).json("") == UNAVAILABLE
+        assert app.Upstream.received().len() == 2
+        let fresh = read(now.plus(RETRY + RETRY))
+        assert fresh.text("state") == "fresh"
+        assert fresh.text("forecast/fetched_at") == "2026-10-11T10:02:00Z"
+    }
+}
+
+test "coalesces reads queued behind a delayed failure into one shared backoff" {
+    let now = at("2026-10-11T10:00:00Z")?
+    provide { std.sys.Clock.Live, app.Upstream.Mock, std.tasks.PoolTasks, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+        app.Upstream.mount(app.Mock { delay_ms: 200, ..refuses(1) })
+        app.Upstream.mount(answers(now, 0))
+        let (a, b) = read_then_queue(now, now.plus(30))
+        assert a is .Unavailable(_)
+        assert b is .Unavailable(_)
+        assert app.Upstream.received().len() == 1
+        assert Forecasts.read_at(now.plus(RETRY - 1)) is .Unavailable(_)
+        assert app.Upstream.received().len() == 1
+        let fresh = read(now.plus(RETRY))
+        assert fresh.text("state") == "fresh"
+        assert fresh.text("forecast/fetched_at") == "2026-10-11T10:01:00Z"
+    }
+}
+
+test "serves queued reads from one delayed success until ttl admits a refresh" {
+    let now = at("2026-10-11T10:00:00Z")?
+    provide { std.sys.Clock.Live, app.Upstream.Mock, std.tasks.PoolTasks, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+        app.Upstream.mount(answers(now, 200))
+        app.Upstream.mount(answers(now, 0))
+        let (a, b) = read_then_queue(now, now.plus(300))
+        assert a is .Fresh(_)
+        assert b is .Fresh(_)
+        assert app.Upstream.received().len() == 1
+        let fresh = read(now.plus(TTL))
+        assert fresh.text("state") == "fresh"
+        assert fresh.text("forecast/fetched_at") == "2026-10-11T10:15:00Z"
+    }
+}
+
+test "dropping a timed out read leaves refresh admission and data unchanged" {
+    let now = at("2026-10-11T10:00:00Z")?
+    provide { std.sys.Clock.Live, app.Upstream.Mock, std.tasks.PoolTasks, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+        app.Upstream.mount(answers(now, 500))
+        app.Upstream.mount(answers(now, 500))
+        let attempt = try { with_timeout(std.time.millis(50)) { Forecasts.read_at(now) } }
+        assert attempt.is_err()
+        let fresh = read(now)
+        assert fresh.text("state") == "fresh"
+        assert fresh.text("forecast/fetched_at") == "2026-10-11T10:00:00Z"
+    }
+}
+
+test "abandons a silent provider after five seconds into shared backoff" {
+    let now = at("2026-10-11T10:00:00Z")?
+    provide { app.Machine, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+        app.Upstream.mount(answers(now, 6000))
+        let started = std.sys.Clock.now()
+        let reply = read(now)
+        let elapsed = std.sys.Clock.now() - started
+        assert elapsed > 4_800_000_000
+        assert elapsed < 5_600_000_000
+        assert reply.json("") == UNAVAILABLE
+        assert Forecasts.read_at(now.plus(30)) is .Unavailable(_)
+    }
+}

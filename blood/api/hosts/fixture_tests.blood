@@ -1,0 +1,52 @@
+namespace hosts.routes_tests
+
+pub const REFUSES_COMMANDS: u64 = 3
+
+pub shareable service Remote {
+    fn boot() -> u64
+    fn set_boot(boot: u64)
+}
+
+pub layer Remote.Memory: Remote {
+    let state: Shared<std.sync.Atomic<u64>> = Shared.new_atomic<u64>(0)
+    fn boot() -> u64 { state.with({ boot => boot.load(.SeqCst) }) }
+    fn set_boot(boot: u64) { state.with({ value => value.store(boot, .SeqCst) }) }
+}
+
+priv fn exited(code: u8, stdout: str, stderr: str) -> std.sys.Output {
+    std.sys.Output { status: .Code(code), stdout: stdout.clone(), stderr: stderr.clone() }
+}
+
+pub layer Remote.Ssh: std.sys.Process needs { Remote, std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let boot = Remote.boot()
+        match (cmd.args[cmd.args.len() - 1].clone(), boot) {
+            ("status", 1) => exited(255, "", "ssh: connect to host 192.0.2.1 port 22: No route to host\r\n")
+            ("status", 2) => exited(255, "", "Host key verification failed.\r\n")
+            ("status", _) => exited(0, "00000000-0000-0000-0000-${std.text.fmt_hex_u64(boot + 1, 12)}\n", "")
+            ("shutdown" | "reboot", REFUSES_COMMANDS) => exited(1, "", "")
+            ("shutdown" | "reboot", _) => exited(0, "", "")
+            _ => exited(127, "", "unknown command")
+        }
+    }
+    ..
+}
+
+pub layer Remote.Lan: broadcast.Lan needs { Remote } {
+    fn send(_address: std.sys.SocketAddr, payload: [u8]) -> u64 fails { std.sys.IoError } {
+        if Remote.boot() == REFUSES_COMMANDS { 0 } else { payload.len() }
+    }
+}
+
+pub bundle House = { std.sys.Process.Test, Remote.Memory, Remote.Ssh, Remote.Lan }
+
+pub fn machine(name: str, wake: Option<hosts.WakeTarget>) -> hosts.Machine {
+    hosts.Machine { name: name.clone(), wake: wake.clone(), ssh: "power@192.0.2.1", identity: "/keys/power", known_hosts: "/keys/known_hosts" }
+}
+
+pub fn household() -> Vec<hosts.Machine> {
+    [
+        machine("nika", .Some(hosts.WakeTarget { address: std.sys.Ipv4Addr.from_octets([192, 0, 2, 255]), mac: [1, 2, 3, 4, 5, 6] }))
+        machine("vivi", .None)
+    ]
+}

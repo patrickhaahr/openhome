@@ -1,0 +1,17 @@
+namespace openhome
+
+priv fn dotenv_entries() -> Vec<config.dotenv.Entry> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(".env") ?? return []
+    config.dotenv.parse(std.text.from_utf8_lossy(bytes), ".env") ?? []
+}
+
+pub layer DotEnv: std.sys.Env needs { std.sys.Env, std.sys.Fs } {
+    let entries: Vec<config.dotenv.Entry> = dotenv_entries()
+
+    fn var(name: str) -> Option<str> {
+        if std.sys.Env.var(name) is .Some(value) { return .Some(value) }
+        for entry in entries { if entry.key == name { return .Some(entry.value.clone()) } }
+        .None
+    }
+    ..
+}

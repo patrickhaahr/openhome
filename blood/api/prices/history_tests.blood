@@ -1,0 +1,155 @@
+namespace prices.history_tests
+
+priv fn day(days_ago: i64) -> str needs { std.sys.Clock } { binder.fixtures.day(days_ago) }
+
+priv fn own(owner: str, card: str) needs { http.App } { assert binder.fixtures.add(owner, card, "$owner-$card").status == 201 }
+
+priv fn search(code: str) -> app.Reply needs { http.App } { app.get("/api/binder/cards?card_code=$code") }
+
+priv fn history(card: str, query: str = "") -> app.Reply needs { http.App } { app.get("/api/binder/cards/$card/prices$query") }
+
+priv fn points(card: str) -> str needs { http.App } {
+    let reply = history(card)
+    assert reply.status == 200
+    std.text.join(Vec.from_fn(reply.len("prices"), { index => "${reply.text("prices/$index/observed_on")} ${reply.num("prices/$index/usd")}" }), ", ")
+}
+
+test "a stored card records its first price point and an unpriced one records none" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        own(ada, "OP01-001")
+        own(ada, "OP01-002")
+        let _ = search("OP10-001")
+        assert points("OP01-001") == "${day(1)} 2.25"
+        assert points("OP01-001_p1") == "${day(1)} 2.25"
+        assert points("OP10-001") == "${day(30)} 7.1"
+        assert points("OP01-002") == ""
+    }
+}
+
+test "the refresh asks once per owned code and appends only newer observations" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        binder.fixtures.store_rates()?
+        let ada = app.owner("Ada")
+        own(ada, "OP01-001")
+        own(app.owner("Bo"), "OP01-001")
+        own(ada, "OP01-010")
+        let _ = search("OP10-001")
+
+        let asked = binder.fixtures.card_requests()
+        assert prices.refresh(app.UPSTREAM)? == prices.Pass { codes: 2, appended: 0, failed: 0 }
+        assert binder.fixtures.card_requests() - asked == 2
+        assert points("OP01-001") == "${day(1)} 2.25"
+
+        provide { app.Upstream.Mock } {
+            binder.fixtures.mount_catalogue(1)
+            assert prices.refresh(app.UPSTREAM)? == prices.Pass { codes: 2, appended: 2, failed: 0 }
+            assert points("OP01-001") == "${day(1)} 2.25, ${day(0)} 2.3"
+            assert points("OP01-001_p1") == "${day(1)} 2.25"
+            assert points("OP10-001") == "${day(30)} 7.1"
+            let entries = binder.fixtures.list()
+            assert entries.text("entries/0/card/id") == "OP01-001"
+            assert entries.num("entries/0/card/card_value/usd") == 2.3
+            assert entries.text("entries/0/card/card_value/observed_on") == day(0)
+
+            assert prices.refresh(app.UPSTREAM)? == prices.Pass { codes: 2, appended: 0, failed: 0 }
+            assert history("OP01-001").len("prices") == 2
+        }
+    }
+}
+
+test "simultaneous runs append each new observation once" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY), std.tasks.PoolTasks } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        own(ada, "OP01-001")
+        own(ada, "OP01-010")
+        provide { app.Upstream.Mock } {
+            binder.fixtures.mount_catalogue(2)
+            let (first, second) = all { prices.refresh(app.UPSTREAM)?, prices.refresh(app.UPSTREAM)? }
+            assert first.appended + second.appended == 2
+        }
+        assert history("OP01-001").len("prices") == 2
+        assert history("OP01-010").len("prices") == 2
+    }
+}
+
+test "a catalogue failure for one code writes nothing and the run goes on" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        for card in ["OP01-001", "OP01-010", "OP10-001"] { own(ada, card) }
+        provide { app.Upstream.Mock } {
+            app.Upstream.mount(app.Mock { path: .Some("/api/sets/card/OP01-010/"), status: 503 })
+            binder.fixtures.mount_catalogue(1)
+            assert prices.refresh(app.UPSTREAM)? == prices.Pass { codes: 3, appended: 2, failed: 1 }
+        }
+        assert points("OP01-010") == "${day(20)} 2.25"
+        assert history("OP01-001").len("prices") == 2
+        assert history("OP10-001").len("prices") == 2
+    }
+}
+
+test "a card nobody owns any more keeps its details image and history" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        own(ada, "OP01-001")
+        let entry = binder.fixtures.list().text("entries/0/id")
+        assert app.delete("/api/household-users/$ada/binder/entries/$entry").status == 204
+        provide { app.Upstream.Mock } {
+            binder.fixtures.mount_catalogue(1)
+            assert prices.refresh(app.UPSTREAM)? == prices.Pass { codes: 0, appended: 0, failed: 0 }
+            assert binder.fixtures.card_requests() == 0
+        }
+        assert points("OP01-001") == "${day(1)} 2.25"
+        assert binder.fixtures.image_of("OP01-001").status == 200
+        assert search("OP01-001").text("cards/0/name") == "Invented OP01-001"
+    }
+}
+
+test "history converts each point at its own date within the requested range" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        binder.fixtures.store_rates()?
+        binder.fixtures.store_day(day(10), "1.1000", "7.4000")?
+        own(app.owner("Ada"), "OP01-010")
+        provide { app.Upstream.Mock } {
+            binder.fixtures.mount_catalogue(10)
+            let _ = prices.refresh(app.UPSTREAM)?
+        }
+        let whole = history("OP01-010")
+        assert whole.status == 200
+        assert whole.json("") == app.json("""
+            {"card_id":"OP01-010","prices":[
+                {"observed_on":"${day(20)}","usd":2.25,"eur":1.88,"dkk":14.06,"rate_date":"${day(20)}"},
+                {"observed_on":"${day(10)}","usd":2.75,"eur":2.5,"dkk":18.5,"rate_date":"${day(10)}"}]}
+            """)
+        let ranged = history("OP01-010", "?from=${day(15)}&to=${day(5)}")
+        assert ranged.len("prices") == 1
+        assert ranged.text("prices/0/observed_on") == day(10)
+        assert history("OP01-010", "?from=${day(2)}").json("prices") == "[]"
+    }
+}
+
+test "a point without rates is still listed with null conversions" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        own(app.owner("Ada"), "OP01-001")
+        assert history("OP01-001").json("prices/0") == app.json("{\"observed_on\":\"${day(1)}\",\"usd\":2.25,\"eur\":null,\"dkk\":null,\"rate_date\":null}")
+    }
+}
+
+test "a bad range or unknown card is an error" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        own(app.owner("Ada"), "OP01-001")
+        for query in ["?from=yesterday", "?to=2026-13-01", "?from=2026-05-02&to=2026-05-01"] {
+            assert history("OP01-001", query).status == 400
+        }
+        assert history("OP01-999").status == 404
+        assert history("bad%2Fid").status == 400
+    }
+}

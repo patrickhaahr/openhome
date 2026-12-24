@@ -1,0 +1,10 @@
+namespace weather.routes_tests
+
+test "authenticates weather and reports absent location without conditions" {
+    provide { app.Machine, weather.Forecasts.Live(app.UPSTREAM, .None), weather.Forecasts.Routes, web.RequireKey(app.KEY) } {
+        assert app.send(http.TestReq.get("/api/weather")).status == 401
+        let reply = app.get("/api/weather")
+        assert reply.status == 200
+        assert reply.json("") == app.json(r#"{"state":"unavailable","reason":"missing-configuration"}"#)
+    }
+}

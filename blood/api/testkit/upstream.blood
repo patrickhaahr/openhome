@@ -22,7 +22,8 @@ pub struct Mock {
 }
 
 priv struct Mounted { mock: Mock, answered: u64 }
-priv struct Exchange { mounted: Vec<Mounted>, received: Vec<http.ClientRequest>, bodies: Vec<Vec<u8>> }
+priv struct Body { bytes: Vec<u8>, read: u64 }
+priv struct Exchange { mounted: Vec<Mounted>, received: Vec<http.ClientRequest>, bodies: Vec<Body> }
 
 pub shareable service Upstream {
     fn mount(mock: Mock)
@@ -130,7 +131,7 @@ pub layer Upstream.Mock: http.Client, Upstream needs { std.sys.Clock } {
         let mock = std.sync.Shared.with_mutex(state, { mut exchange => pick(mut exchange, req) }) ?? Mock { status: 404 }
         let answered = answer(mock, req)?
         let slot = std.sync.Shared.with_mutex(state, { mut exchange =>
-            exchange.bodies.push(answered.body.clone())
+            exchange.bodies.push(Body { bytes: answered.body.clone(), read: 0 })
             exchange.bodies.len() - 1
         })
         http.OpenedResponse.new(answered.status, answered.headers.clone(), http.BodyHandle.mint(issuer, slot.to_u32(), 1))
@@ -140,10 +141,11 @@ pub layer Upstream.Mock: http.Client, Upstream needs { std.sys.Clock } {
         let .Some((slot, _)) = http.BodyHandle.parts(issuer, handle) else { fail http.invalid_body_handle_error(.Get, "", "foreign body") }
         std.sync.Shared.with_mutex(state, { mut exchange =>
             let index = slot.to_u64()
-            let left = exchange.bodies[index].len()
+            let from = exchange.bodies[index].read
+            let left = exchange.bodies[index].bytes.len() - from
             let take = if max_bytes < left { max_bytes } else { left }
-            let data = exchange.bodies[index].slice(0, take)
-            exchange.bodies[index].drop_front(take)
+            let data = exchange.bodies[index].bytes.slice(from, from + take)
+            exchange.bodies[index].read = from + take
             http.ClientBodyChunk { data, done: take == left }
         })
     }

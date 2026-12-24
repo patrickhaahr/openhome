@@ -1,0 +1,22 @@
+namespace weather
+
+pub struct Location { priv latitude: f64, priv longitude: f64 }
+
+pub struct InvalidLocation { pub message: str }
+
+priv fn degrees(text: str, limit: f64, name: str) -> f64 fails { InvalidLocation } {
+    let value = std.num.parse_f64(text) ?? std.f64.NAN
+    if !(value >= -limit && value <= limit) { fail InvalidLocation { message: "Invalid $name" } }
+    value
+}
+
+pub fn Location.parse(latitude: Option<str>, longitude: Option<str>) -> Option<Location> fails { InvalidLocation } {
+    match (latitude, longitude) {
+        (.None, .None) => .None
+        (.Some(north), .Some(east)) => .Some(Location {
+            latitude: degrees(north, 90.0, "WEATHER_LATITUDE")?
+            longitude: degrees(east, 180.0, "WEATHER_LONGITUDE")?
+        })
+        _ => fail InvalidLocation { message: "Set both WEATHER_LATITUDE and WEATHER_LONGITUDE" }
+    }
+}

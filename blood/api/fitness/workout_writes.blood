@@ -1,0 +1,106 @@
+namespace fitness
+
+@derive(std.Json)
+priv struct NewSet {
+    set_number: i64
+    @std.Json(omit_empty: true) reps: Option<i64>
+    @std.Json(omit_empty: true) weight_kg: Option<f64>
+    @std.Json(omit_empty: true) duration_seconds: Option<i64>
+    @std.Json(omit_empty: true) rpe: Option<i64>
+    @std.Json(omit_empty: true) notes: Option<str>
+}
+
+@derive(std.Json)
+priv struct NewEntry {
+    exercise_id: i64
+    order_index: i64
+    @std.Json(omit_empty: true) notes: Option<str>
+    sets: Vec<NewSet>
+}
+
+@derive(std.Json)
+priv struct NewWorkout {
+    @std.Json(omit_empty: true) request_id: Option<str>
+    date: str
+    @std.Json(omit_empty: true) name: Option<str>
+    @std.Json(omit_empty: true) notes: Option<str>
+    exercises: Vec<NewEntry>
+}
+
+@derive(std.Json)
+priv struct WorkoutEdit {
+    client_revision: Option<i64>
+    date: Option<str>
+    name: std.FieldPatch<str> = .Unchanged
+    notes: std.FieldPatch<str> = .Unchanged
+    exercises: Option<Vec<NewEntry>>
+}
+
+priv fn require_valid_sets(entries: Vec<NewEntry>) fails { web.Failure } {
+    for entry in entries {
+        for logged in entry.sets {
+            if logged.reps is .None && logged.duration_seconds is .None {
+                fail .Validation("Set ${logged.set_number} must have 'reps' or 'duration_seconds'")
+            }
+            if logged.rpe is .Some(rpe) && (rpe < 1 || rpe > 10) {
+                fail .Validation("Set ${logged.set_number} RPE $rpe is out of range (1-10)")
+            }
+        }
+    }
+}
+
+priv fn insert_entries(workout_id: i64, entries: Vec<NewEntry>) needs { sql.Db } fails { web.Failure } {
+    for entry in entries {
+        let entry_id = insert(sql"INSERT INTO workout_exercises (workout_id, exercise_id, order_index, notes)
+            VALUES ($workout_id, ${entry.exercise_id}, ${entry.order_index}, ${entry.notes}) RETURNING id") catch {
+            web.Failure.Database(.ForeignKeyViolation) => fail .Unprocessable("Exercise with id ${entry.exercise_id} not found")
+            failure => fail failure
+        }
+        for logged in entry.sets {
+            let _ = db.run(sql"INSERT INTO sets (workout_exercise_id, set_number, reps, weight_kg, duration_seconds, rpe, notes)
+                VALUES ($entry_id, ${logged.set_number}, ${logged.reps}, ${logged.weight_kg}, ${logged.duration_seconds}, ${logged.rpe}, ${logged.notes})")?
+        }
+    }
+}
+
+priv fn create_workout(move created: NewWorkout) -> http.Response needs { sql.Db } fails { web.Failure } {
+    created.date = logged_day(created.date)?.text()
+    require_valid_sets(created.exercises)?
+    let request_id = created.request_id.take()
+    let creation = create_once(request_id, .Workout(created))?
+    web.created(creation.replayed, workout(creation.id)?)
+}
+
+priv fn insert_workout(new: NewWorkout) -> i64 needs { sql.Db } fails { web.Failure } {
+    let id = insert(sql"INSERT INTO workouts (date, name, notes) VALUES (${new.date}, ${new.name}, ${new.notes}) RETURNING id")?
+    insert_entries(id, new.exercises)?
+    id
+}
+
+priv fn edit_workout(id: i64, edit: WorkoutEdit) -> Workout needs { sql.Db } fails { web.Failure } {
+    let date: Option<str> = match edit.date {
+        .Some(text) => .Some(logged_day(text)?.text())
+        .None => .None
+    }
+    if edit.exercises is .Some(entries) { require_valid_sets(entries)? }
+    let revision = client_revision(edit.client_revision)?
+    db.write({ tx =>
+        provide { sql.InTx(tx) } {
+            let updated = db.run(sql"UPDATE workouts SET date = COALESCE($date, date),
+                name = CASE WHEN ${edit.name.is_unchanged()} THEN name ELSE ${stated(edit.name)} END,
+                notes = CASE WHEN ${edit.notes.is_unchanged()} THEN notes ELSE ${stated(edit.notes)} END,
+                client_revision = COALESCE($revision, client_revision),
+                updated_at = CURRENT_TIMESTAMP
+                WHERE id = $id AND ($revision IS NULL OR client_revision IS NULL OR client_revision < $revision)")?
+            if updated > 0 && edit.exercises is .Some(entries) {
+                let _ = db.run(sql"DELETE FROM workout_exercises WHERE workout_id = $id")?
+                insert_entries(id, entries)?
+            }
+        }
+    })?
+    workout(id)?
+}
+
+priv fn delete_workout(id: i64) needs { sql.Db } fails { web.Failure } {
+    if db.run(sql"DELETE FROM workouts WHERE id = $id")? == 0 { fail unknown_workout(id) }
+}

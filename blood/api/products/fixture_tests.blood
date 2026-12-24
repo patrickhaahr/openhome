@@ -1,0 +1,63 @@
+namespace products.fixture
+
+pub const SKYR: str = "2001234567893"
+pub const JUICE: str = "2009876543213"
+pub const UNKNOWN: str = "2005550001116"
+priv const PATH: str = "/api/v2/product/"
+
+pub const SKYR_LABEL: str = r#"{
+    "code":"2001234567893",
+    "product_name":"Vanilla Skyr",
+    "brands":"Synthetic Dairy, Synthetic Group",
+    "generic_name":"Skyr",
+    "categories_tags":["en:dairies","en:fermented-milk-products"],
+    "nova_group":3,
+    "nutriments":{
+        "energy-kcal_100g":80,"energy-kcal_unit":"kcal",
+        "proteins_100g":10,"proteins_serving":15,
+        "carbohydrates_100g":8,"sugars_100g":7.5,
+        "fat_100g":0.5,"saturated-fat_100g":0.3,
+        "salt_100g":0.1,"sodium_100g":0.04,
+        "vitamin-d_100g":0.0000015,"calcium_100g":0.12
+    }
+}"#
+
+pub fn found(product: str) -> app.Mock {
+    app.Mock { body: "{\"product\":$product,\"status\":1,\"status_verbose\":\"product found\"}" }
+}
+
+pub fn provide_label(barcode: str, answer: app.Mock, reads: u64) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("$PATH$barcode"), times: .Some(reads), ..answer.clone() })
+}
+
+priv fn identified_and_limited(req: http.ClientRequest) -> bool {
+    let agent = req.headers.get("user-agent") ?? ""
+    let fields = ""
+    for pair in app.sent_query(req) { if pair.0 == "fields" { fields = pair.1.clone() } }
+    let names = std.text.split(fields, ",")
+    agent.starts_with("OpenHome/")
+        && agent.ends_with(" (+https://github.com/patrickhaahr/openhome)")
+        && !req.url.contains("@")
+        && req.headers.entries().all({ header => !header.value.contains(64) })
+        && names.contains("nutriments")
+        && names.contains("nova_group")
+        && !fields.contains("*")
+}
+
+pub fn provider_reads() -> u64 needs { app.Upstream } {
+    let reads = 0u64
+    for req in app.Upstream.received() {
+        if !app.sent_path(req).starts_with(PATH) { continue }
+        assert identified_and_limited(req)
+        reads += 1
+    }
+    reads
+}
+
+pub fn lookup(barcode: str) -> app.Reply needs { http.App } { app.get("/api/nutrition/products/$barcode") }
+
+pub fn link(barcode: str, food_id: i64, request_id: str) -> app.Reply needs { http.App } {
+    app.post("/api/nutrition/products", """
+        {"barcode":"$barcode","food_id":$food_id,"request_id":"$request_id"}
+        """)
+}

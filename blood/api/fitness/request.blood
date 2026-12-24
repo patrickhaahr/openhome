@@ -1,0 +1,57 @@
+namespace fitness
+
+@derive(http.Query)
+pub struct HistoryQuery { pub from: Option<str>, pub to: Option<str>, pub limit: Option<i64> }
+
+pub struct History { pub from: Option<str>, pub to: Option<str>, pub limit: i64 }
+
+pub const ALL: History = History { from: .None, to: .None, limit: -1 }
+
+pub fn HistoryQuery.page(query: HistoryQuery) -> History {
+    History { from: query.from.clone(), to: query.to.clone(), limit: std.num.clamp(query.limit ?? 100, 1, 500) }
+}
+
+priv fn record_id(req: http.Request) -> i64 fails { web.Failure } {
+    let text = web.param(req, 0)?
+    std.num.parse_i64(text) ?? fail .Rejected { status: 400, message: "Invalid URL: Cannot parse `$text` to a `i64`" }
+}
+
+priv fn logged_day(text: str) -> calendar.Day fails { web.Failure } {
+    unpadded_day(text) ?? fail .Validation("Invalid date '$text': must be YYYY-MM-DD")
+}
+
+priv fn unpadded_day(text: str) -> Option<calendar.Day> {
+    let parts = std.text.split(text, "-")
+    if parts.len() != 3 { return .None }
+    let written = std.text.trim_start(parts[0])
+    let year = (if written.starts_with("+") { digits(written[1..], std.u64.MAX) } else { digits(written, 4) }) ?? return .None
+    if year > 9999 { return .None }
+    let month = digits(std.text.trim_start(parts[1]), 2) ?? return .None
+    let day = digits(std.text.trim_start(parts[2]), 2) ?? return .None
+    calendar.Day.from_ymd(year.to_i32(), month.to_u8(), day.to_u8())
+}
+
+priv fn digits(text: str, width: u64) -> Option<u64> {
+    if text.len() > width || text.starts_with("+") { return .None }
+    .Some(std.num.parse_u64(text) ?? return .None)
+}
+
+priv fn client_revision(revision: Option<i64>) -> Option<i64> fails { web.Failure } {
+    if revision is .Some(number) && number < 1 { fail .Validation("client_revision must be 1 or greater") }
+    revision
+}
+
+priv fn stated<T: std.Clone>(patch: std.FieldPatch<T>) -> Option<T> {
+    match patch {
+        .Set(value) => .Some(value.clone())
+        _ => .None
+    }
+}
+
+priv fn reading<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { web.Failure, E } {
+    let tx = sql.Db.begin(.ReadOnly) catch { error => fail .Database(error) }
+    errdefer { sql.Db.rollback(tx) ?? () }
+    let value = body(tx)?
+    sql.Db.commit(tx) catch { error => fail .Database(error) }
+    value
+}

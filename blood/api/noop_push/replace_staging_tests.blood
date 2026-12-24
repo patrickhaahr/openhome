@@ -1,0 +1,94 @@
+namespace noop_push.routes_tests
+
+priv fn staged_part(part: u32, records: [str]) -> str {
+    replace_part("dailyMetric", id(10 + part.to_u64()), day_window(id(101), 2, 9, part, 3), records)
+}
+
+test "out of order parts apply atomically once the last part arrives" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let seed = Vec.from_fn(9, { index => daily(index.to_i64() + 1, 10.0) })
+        assert post(replace_part("dailyMetric", id(1), day_window(id(100), 1, 10, 1, 1), seed), true)?.status == 200
+        let part_1 = staged_part(1, [daily(2, 20.0), daily(3, 20.0)])
+        let part_2 = staged_part(2, [daily(4, 20.0), daily(6, 20.0)])
+        let part_3 = staged_part(3, [daily(7, 20.0), daily(8, 20.0)])
+        let untouched = recovery_rows(Vec.from_fn(9, { index => (index.to_i64() + 1, 10.0) }))
+
+        assert_ok(post(part_3, true)?, replace_ack("dailyMetric", id(13), 2))
+        assert daily_recoveries()? == untouched
+        assert_ok(post(part_1, false)?, replace_ack("dailyMetric", id(11), 2))
+        assert daily_recoveries()? == untouched
+        assert staged()? == 2
+
+        assert_ok(post(part_2, true)?, replace_ack("dailyMetric", id(12), 2))
+        assert daily_recoveries()?
+            == recovery_rows([(1, 10.0), (2, 20.0), (3, 20.0), (4, 20.0), (6, 20.0), (7, 20.0), (8, 20.0), (9, 10.0)])
+        assert staged()? == 0
+        assert count("SELECT count(*) FROM batch_ledger")? == 4
+
+        change("UPDATE daily_metric SET recovery = 99.0 WHERE day = '2026-08-02'")?
+        assert_ok(post(part_1, true)?, replace_ack("dailyMetric", id(11), 2))
+        assert count("SELECT CAST(recovery AS INTEGER) FROM daily_metric WHERE day = '2026-08-02'")? == 99
+    }
+}
+
+test "replacement accepts more than 64 parts" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        for index in 0..65 {
+            let part = 65 - index
+            let entity = replace_part("journal", id(part), day_window(id(100), 1, 2, part.to_u32(), 65), [journal(1, "question-$part", true)])
+            assert_ok(post(entity, true)?, replace_ack("journal", id(part), 1))
+            assert count("SELECT count(*) FROM journal")? == (if part == 1 { 65 } else { 0 })
+        }
+    }
+}
+
+test "staged parts survive reconnect and failed apply remains retryable" {
+    let first = replace_part("dailyMetric", id(2), day_window(id(101), 1, 10, 2, 2), [daily(4, 20.0)])
+    provide { app.Machine } {
+        let accepted = provide { sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            let seed = replace_part("dailyMetric", id(1), day_window(id(100), 1, 10, 1, 1), [daily(2, 10.0), daily(5, 10.0)])
+            assert post(seed, true)?.status == 200
+            let accepted = post(first, true)?
+            assert_ok(accepted, replace_ack("dailyMetric", id(2), 1))
+            accepted.raw.body.clone()
+        }
+        provide { sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+            noop_push.initialize()?
+            assert post(first, false)?.raw.body == accepted
+            change("CREATE TRIGGER fail_replacement_delete BEFORE DELETE ON daily_metric BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END")?
+            let completing = replace_part("dailyMetric", id(3), day_window(id(101), 1, 10, 1, 2), [daily(2, 20.0)])
+            assert_error("failed delete", post(completing, true)?, 500, "storage_unavailable")
+            assert daily_recoveries()? == recovery_rows([(2, 10.0), (5, 10.0)])
+            assert count("SELECT count(*) FROM batch_ledger")? == 2
+            assert staged()? == 1
+
+            change("DROP TRIGGER fail_replacement_delete")?
+            assert_ok(post(completing, true)?, replace_ack("dailyMetric", id(3), 1))
+            assert daily_recoveries()? == recovery_rows([(2, 20.0), (4, 20.0)])
+        }
+    }
+}
+
+test "byte identical part retries replay the ack across encodings" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let single = replace_part("sleepSession", BATCH_1, ts_window(id(100), 1, 10, 1, 1), [sleep(2, 100)])
+        let first = post(single, true)?
+        assert_ok(first, replace_ack("sleepSession", BATCH_1, 1))
+        change("UPDATE sleep_session SET end_ts = 0")?
+        let retry = post(single, false)?
+        assert retry.status == 200
+        assert retry.raw.body == first.raw.body
+        assert count("SELECT end_ts FROM sleep_session")? == 0
+
+        let pending = replace_part("sleepSession", BATCH_2, ts_window(id(101), 1, 10, 1, 2), [sleep(3, 100)])
+        let first = post(pending, true)?
+        assert_ok(first, replace_ack("sleepSession", BATCH_2, 1))
+        let before = replace_state()?
+        assert post(pending, false)?.raw.body == first.raw.body
+        assert replace_state()? == before
+    }
+}

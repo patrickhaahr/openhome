@@ -1,0 +1,96 @@
+namespace foods
+
+pub type NovaClass = u8 where self >= 1 && self <= 4
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ClassifyFood { nova_class: i64 }
+
+@derive(std.Json)
+pub struct ClassifiedFood {
+    pub food_id: i64
+    pub name_da: str
+    pub name_en: str
+    pub nova_class: NovaClass
+    pub classified_portions: i64
+}
+
+@derive(sql.Row)
+priv struct ClassRow { food_id: i64, nova_class: i64 }
+
+@derive(Copy)
+pub struct NovaEnergy { priv nova_1_kcal: f64 = 0.0, priv classified_kcal: f64 = 0.0, priv unclassified_portions: u64 = 0 }
+
+@derive(std.Json)
+pub struct NovaShare { pub nova_1_share: Option<f64>, pub nova_1_kcal: f64, pub classified_kcal: f64, pub unclassified_portions: u64 }
+
+pub fn nova_class(value: i64) -> Option<NovaClass> { if value >= 1 && value <= 4 { NovaClass.check(value.to_u8()) } else { .None } }
+
+pub fn class_number(class: Option<NovaClass>) -> Option<u8> { if class is .Some(known) { .Some(known) } else { .None } }
+
+pub fn rounded(value: f64) -> f64 { (value * 10_000.0).round() / 10_000.0 }
+
+priv fn classify_food(food_id: i64, request: ClassifyFood) -> ClassifiedFood needs { sql.Db, db.Food, Catalog } fails { web.Failure } {
+    let class = nova_class(request.nova_class) ?? fail .Validation("nova_class must be 1 (unprocessed or minimally processed), 2 (processed culinary ingredient), 3 (processed) or 4 (ultra-processed)")
+    let food = snapshot(food_id)?
+    let classified_portions = db.write({ tx => provide { sql.InTx(tx) } {
+        let _ = db.run(sql"INSERT INTO food_nova_classes (food_id, dataset_version, nova_class) VALUES ($food_id, ${food.dataset_version}, ${request.nova_class})
+            ON CONFLICT (food_id) DO UPDATE SET dataset_version = excluded.dataset_version,
+                nova_class = excluded.nova_class, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")?
+        db.run(sql"UPDATE meal_log_portions SET nova_class = ${request.nova_class}
+            WHERE food_id = $food_id AND dataset_version = ${food.dataset_version} AND product_barcode IS NULL AND nova_class IS NULL")?
+    } })?
+    ClassifiedFood { food_id, name_da: food.name_da.clone(), name_en: food.name_en.clone(), nova_class: class, classified_portions }
+}
+
+pub fn food_classes(dataset_version: str, food_ids: [i64]) -> Map<i64, NovaClass> needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<ClassRow> = db.all(sql"SELECT food_id, nova_class FROM food_nova_classes
+        WHERE ${sql.in_list(sql"food_id", food_ids)} AND dataset_version = $dataset_version")?
+    let classes: Map<i64, NovaClass> = Map.new()
+    for row in rows { if nova_class(row.nova_class) is .Some(class) { classes.insert(row.food_id, class) } }
+    classes
+}
+
+pub fn classify_summaries(dataset_version: str, mut summaries: Vec<FoodSummary>) needs { sql.Db } fails { web.Failure } {
+    let classes = food_classes(dataset_version, summaries.map({ food => food.food_id }))?
+    for food in mut summaries { food.nova_class = class_number(classes.get_cloned(food.food_id)) }
+}
+
+priv fn search_foods(query: str, limit: u64) -> FoodSearch needs { sql.Db, db.Food, Catalog } fails { web.Failure } {
+    let found = search(query, limit)?
+    classify_summaries(found.source.version, mut found.foods)?
+    found
+}
+
+priv fn food(food_id: i64) -> Food needs { sql.Db, db.Food, Catalog } fails { web.Failure } {
+    let food = read_food(food_id)?
+    food.nova_class = class_number(food_classes(food.source.version, [food_id])?.get_cloned(food_id))
+    food
+}
+
+pub fn NovaEnergy.of(class: Option<NovaClass>, energy_kcal: Option<f64>) -> NovaEnergy {
+    let .Some(known) = class else { return NovaEnergy { unclassified_portions: 1 } }
+    let kcal = energy_kcal ?? 0.0
+    NovaEnergy { nova_1_kcal: if known == 1 { kcal } else { 0.0 }, classified_kcal: kcal }
+}
+
+pub fn NovaEnergy.plus(a: NovaEnergy, b: NovaEnergy) -> NovaEnergy {
+    NovaEnergy {
+        nova_1_kcal: a.nova_1_kcal + b.nova_1_kcal
+        classified_kcal: a.classified_kcal + b.classified_kcal
+        unclassified_portions: a.unclassified_portions + b.unclassified_portions
+    }
+}
+
+pub fn NovaEnergy.share(energy: NovaEnergy) -> Option<f64> {
+    if energy.classified_kcal > 0.0 { .Some(rounded(energy.nova_1_kcal / energy.classified_kcal)) } else { .None }
+}
+
+pub fn NovaEnergy.summary(energy: NovaEnergy) -> NovaShare {
+    NovaShare {
+        nova_1_share: energy.share()
+        nova_1_kcal: rounded(energy.nova_1_kcal)
+        classified_kcal: rounded(energy.classified_kcal)
+        unclassified_portions: energy.unclassified_portions
+    }
+}

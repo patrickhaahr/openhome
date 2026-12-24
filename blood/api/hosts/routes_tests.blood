@@ -1,0 +1,119 @@
+namespace hosts.routes_tests
+
+priv const PROBE_SECONDS: u64 = 3
+
+priv fn call(path: str, key: str, status: u16) -> app.Reply needs { http.App } {
+    let method: http.Method = if path.ends_with("status") { .Get } else { .Post }
+    let reply = app.send(http.TestReq.new(method, "/api/hosts/$path").bearer(key))
+    assert "$path ${reply.status}" == "$path $status"
+    assert reply.body.is_object()
+    reply
+}
+
+priv fn elapse(seconds: u64) needs { hosts.Hosts, broadcast.Lan, std.sys.Process, std.sys.Clock, std.Log } {
+    for _ in 0..seconds / PROBE_SECONDS {
+        std.sys.Clock.sleep(std.time.seconds(PROBE_SECONDS.to_i64()))
+        assert hosts.observe() == PROBE_SECONDS * 1_000_000_000
+    }
+    std.sys.Clock.sleep(std.time.seconds((seconds % PROBE_SECONDS).to_i64()))
+}
+
+test "fixed authenticated targets and commands" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), House } {
+        provide { hosts.Hosts.Live(hosts.restored(household())?), hosts.Hosts.Routes, web.RequireKey(app.KEY) } {
+            let _ = call("nika/reboot", "bad", 401)
+            let _ = call("other/status", app.KEY, 404)
+            let _ = call("zaza/status", app.KEY, 503)
+            let _ = call("nika/shell", app.KEY, 404)
+            assert call("nika/status", app.KEY, 200).text("status") == "online"
+            let _ = call("nika/wake", app.KEY, 409)
+        }
+    }
+}
+
+test "reboot requires new boot and rejects repeated actions" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), House } {
+        provide { hosts.Hosts.Live(hosts.restored(household())?), hosts.Hosts.Routes, web.RequireKey(app.KEY) } {
+            assert call("nika/reboot", app.KEY, 202).text("phase") == "pending"
+            let _ = call("nika/reboot", app.KEY, 409)
+            let _ = call("nika/shutdown", app.KEY, 409)
+            elapse(5)
+            assert call("nika/status", app.KEY, 200).text("phase") == "pending"
+            Remote.set_boot(4)
+            elapse(5)
+            assert call("nika/status", app.KEY, 200).text("phase") == "completed"
+            let _ = call("nika/shutdown", app.KEY, 429)
+        }
+    }
+}
+
+test "unknown dispatch failure and timeout" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), House } {
+        provide { hosts.Hosts.Live(hosts.restored(household())?), hosts.Hosts.Routes, web.RequireKey(app.KEY) } {
+            Remote.set_boot(2)
+            assert call("nika/status", app.KEY, 200).text("status") == "unknown"
+            let _ = call("nika/shutdown", app.KEY, 409)
+            Remote.set_boot(REFUSES_COMMANDS)
+            let _ = call("nika/reboot", app.KEY, 502)
+            Remote.set_boot(1)
+            elapse(60)
+            let _ = call("nika/wake", app.KEY, 202)
+            elapse(125)
+            assert call("nika/status", app.KEY, 200).text("phase") == "timed_out"
+        }
+    }
+}
+
+test "shutdown needs two offline probes and preserves operation id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), House } {
+        provide { hosts.Hosts.Live(hosts.restored(household())?), hosts.Hosts.Routes, web.RequireKey(app.KEY) } {
+            let first = call("nika/shutdown", app.KEY, 202)
+            assert std.Uuid.parse(first.text("operation_id"))?.version() == 4
+            Remote.set_boot(1)
+            elapse(5)
+            assert call("nika/status", app.KEY, 200).text("phase") == "pending"
+            elapse(5)
+            let result = call("nika/status", app.KEY, 200)
+            assert result.text("phase") == "completed"
+            assert first.text("operation_id") == result.text("operation_id")
+            elapse(31)
+            let second = call("nika/wake", app.KEY, 202)
+            assert first.text("operation_id") != second.text("operation_id")
+            Remote.set_boot(5)
+            elapse(5)
+            assert call("nika/status", app.KEY, 200).text("phase") == "completed"
+        }
+    }
+}
+
+test "vivi can reboot and shut down but has no wake path" {
+    for action in ["reboot", "shutdown"] {
+        provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), House } {
+            provide { hosts.Hosts.Live(hosts.restored(household())?), hosts.Hosts.Routes, web.RequireKey(app.KEY) } {
+                let _ = call("vivi/status", "bad", 401)
+                assert call("vivi/status", app.KEY, 200).text("host") == "vivi"
+                let _ = call("vivi/wake", app.KEY, 404)
+                assert call("vivi/$action", app.KEY, 202).text("action") == action
+            }
+        }
+    }
+}
+
+test "lili reboot survives restart but never replays dispatch" {
+    let lili: Vec<hosts.Machine> = [machine("lili", .None)]
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), House } {
+        let receipt = provide { hosts.Hosts.Live(hosts.restored(lili)?), hosts.Hosts.Routes, web.RequireKey(app.KEY) } {
+            let _ = call("lili/wake", app.KEY, 404)
+            call("lili/reboot", app.KEY, 202)
+        }
+        provide { hosts.Hosts.Live(hosts.restored(lili)?), hosts.Hosts.Routes, web.RequireKey(app.KEY) } {
+            assert call("lili/status", app.KEY, 200).text("phase") == "pending"
+        }
+        Remote.set_boot(8)
+        provide { hosts.Hosts.Live(hosts.restored(lili)?), hosts.Hosts.Routes, web.RequireKey(app.KEY) } {
+            let result = call("lili/status", app.KEY, 200)
+            assert result.text("phase") == "completed"
+            assert result.text("operation_id") == receipt.text("operation_id")
+        }
+    }
+}

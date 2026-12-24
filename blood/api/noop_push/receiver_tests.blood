@@ -1,0 +1,65 @@
+namespace noop_push
+
+test "reading history does not block an incoming batch" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let reader = sql.Db.begin(.Deferred)?
+        provide { sql.InTx(reader) } { assert sql.scalar<i64>("SELECT count(*) FROM gravity_sample", [])? == 0 }
+        provide { sql.sqlite.Open(app.NOOP, trusted: true, busy_ms: 100) } {
+            let written = sql.exec("INSERT INTO gravity_sample(source_id,device_id,ts,x,y,z) VALUES('source','my-whoop',1,0,0,0)", [])?
+            assert written == 1
+        }
+        sql.Db.commit(reader)?
+    }
+}
+
+test "negotiates first supported version in sender order" {
+    assert negotiate_version(["2.0, 1.0"]) == .Some("1.0")
+    assert negotiate_version(["1.0"]) == .Some("1.0")
+    assert negotiate_version(["3.1", " 1.0 "]) == .Some("1.0")
+}
+
+test "negotiation fails without a common exact version" {
+    assert negotiate_version([]) is .None
+    assert negotiate_version([""]) is .None
+    assert negotiate_version(["1"]) is .None
+    assert negotiate_version(["1.1, 2.0"]) is .None
+    assert negotiate_version(["1.0.0"]) is .None
+}
+
+test "derives sibling noop db from database url" {
+    for (url, expected) in [
+        ("sqlite:./data/app.db", "sqlite:./data/noop.db")
+        ("sqlite:/srv/api/data/app.db", "sqlite:/srv/api/data/noop.db")
+        ("sqlite:///app/data/app.db", "sqlite:///app/data/noop.db")
+        ("sqlite://data/app.db?mode=rwc", "sqlite://data/noop.db?mode=rwc")
+        ("sqlite:app.db", "sqlite:noop.db")
+    ] {
+        assert resolve_db_url(url, .None)? == expected
+    }
+}
+
+test "noop db url override wins" {
+    assert resolve_db_url("sqlite:./data/app.db", .Some("sqlite:/elsewhere/push.db"))? == "sqlite:/elsewhere/push.db"
+    assert resolve_db_url("sqlite:./data/app.db", .Some("  "))? == "sqlite:./data/noop.db"
+}
+
+test "refuses to derive from unusable database urls" {
+    for url in ["sqlite::memory:", "sqlite:./data/", "sqlite:./data/noop.db", "postgres://x/y"] {
+        assert (try resolve_db_url(url, .None)) is .Err(.UnderivableDbUrl)
+    }
+}
+
+test "padded token is rejected" {
+    for token in ["abc ", " abc", "abc\n", "\tabc"] {
+        assert (try Token.new(token)) is .Err(.TokenWhitespace)
+    }
+    assert (try Token.new("a b")) is .Ok(_)
+}
+
+test "blank token is rejected and token is redacted" {
+    assert (try Token.new("  ")) is .Err(.BlankToken)
+    let token = Token.new("secret")?
+    assert token.matches("secret")
+    assert !token.matches("secret2")
+    assert !"$token".contains("secret")
+}

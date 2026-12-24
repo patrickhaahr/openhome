@@ -1,0 +1,45 @@
+namespace binder
+
+@derive(http.Query)
+priv struct EntriesQuery { owner_id: Option<str> }
+
+priv fn respond(req: http.Request, catalogue: str) -> Option<http.Response>
+    needs { cards.Lookup, std.sys.Random } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/binder/entries") => {
+            let query: EntriesQuery = web.strict_query(req)?
+            .Some(http.Response.json(200, list(query.owner_id)?))
+        }
+        (.Post, "/api/binder/entries") => {
+            let addition = add(catalogue, web.body(req)?)?
+            .Some(web.created(addition.replayed, addition))
+        }
+        (.Get, "/api/household-users/{owner_id}/binder/entries/{id}") => .Some(http.Response.json(200, read(web.param(req, 0)?, web.param(req, 1)?)?))
+        (.Patch, "/api/household-users/{owner_id}/binder/entries/{id}") => .Some(http.Response.json(200, edit(web.param(req, 0)?, web.param(req, 1)?, web.body(req)?)?))
+        (.Delete, "/api/household-users/{owner_id}/binder/entries/{id}") => {
+            remove(web.param(req, 0)?, web.param(req, 1)?)?
+            .Some(http.Response.no_content())
+        }
+        _ => .None
+    }
+}
+
+pub service Binder {}
+
+pub layer Binder.Routes(catalogue: str): http.App needs { http.App, cards.Lookup, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/binder/entries")
+            (.Post, "/api/binder/entries")
+            (.Get, "/api/household-users/{owner_id}/binder/entries/{id}")
+            (.Patch, "/api/household-users/{owner_id}/binder/entries/{id}")
+            (.Delete, "/api/household-users/{owner_id}/binder/entries/{id}")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req, catalogue) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

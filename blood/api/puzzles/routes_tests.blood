@@ -1,0 +1,98 @@
+namespace puzzles.routes_tests
+
+priv const FULL_LINE: str = r#"["d1h5","g8f6","h5f7"]"#
+
+priv fn provided(pgn: str, themes: str, solution: str) -> str {
+    "{\"game\":{\"pgn\":\"$pgn\"},\"puzzle\":{\"id\":\"prime\",\"rating\":1000,\"themes\":$themes,\"solution\":$solution}}"
+}
+
+priv fn guess(id: str, moves: str) -> app.Reply needs { http.App } {
+    app.post("/api/puzzles/$id/guess", "{\"moves\":$moves}")
+}
+
+priv fn lichess(token: Option<str>, rated: bool) -> puzzles.Lichess { puzzles.Lichess.new(app.UPSTREAM, token, rated) }
+
+test "authenticated puzzles keep the solution server side and validate the line" {
+    provide { app.Machine, puzzles.Puzzles.Live, puzzles.Puzzles.Routes(lichess(.None, false)), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { path: .Some("/daily"), body: provided("e4 e5 Bc4 Nc6", r#"["mateIn2"]"#, FULL_LINE), times: .Some(1) })
+        assert app.send(http.TestReq.get("/api/puzzles/daily")).status == 401
+        let puzzle = app.get("/api/puzzles/daily")
+        assert puzzle.status == 200
+        assert puzzle.text("id") == "prime"
+        assert !puzzle.json("").contains("h5")
+        assert app.get("/api/puzzles/daily").json("") == puzzle.json("")
+        assert guess("prime", r#"["a2a3"]"#).text("fen") == puzzle.text("fen")
+        let first = guess("prime", r#"["d1h5"]"#)
+        assert first.text("reply") == "g8f6"
+        assert first.text("fen") != puzzle.text("fen")
+        assert guess("prime", r#"["a2a3","g8f6","h5f7"]"#).status == 400
+        assert guess("prime", FULL_LINE).flag("solved")
+        assert app.get("/api/puzzles/prime/solution").json("moves") == FULL_LINE
+    }
+}
+
+test "invalid games and rate limits are recoverable" {
+    provide { app.Machine, puzzles.Puzzles.Live, puzzles.Puzzles.Routes(lichess(.None, false)), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { path: .Some("/daily"), body: provided("e5", "[]", r#"["e7e5"]"#), times: .Some(1) })
+        app.Upstream.mount(app.Mock { path: .Some("/next"), status: 429, times: .Some(1) })
+        for (route, status) in [("daily", 503u16), ("next", 429), ("next", 429), ("daily", 429)] {
+            assert app.get("/api/puzzles/$route").status == status
+        }
+    }
+}
+
+test "lichess token is only sent for personalized puzzles" {
+    provide { app.Machine, puzzles.Puzzles.Live, puzzles.Puzzles.Routes(lichess(.Some("private-test-token"), false)), web.RequireKey(app.KEY) } {
+        let payload = provided("e4 e5 Bc4 Nc6", "[]", r#"["d1h5"]"#)
+        app.Upstream.mount(app.Mock { path: .Some("/daily"), body: payload.clone(), times: .Some(1) })
+        app.Upstream.mount(app.Mock { path: .Some("/next"), headers: [("Authorization", "Bearer private-test-token")], body: payload.clone(), limit: 1, times: .Some(1) })
+        app.Upstream.mount(app.Mock { path: .Some("/next"), status: 401, times: .Some(1) })
+        for (kind, personalized) in [("daily", false), ("next", true)] {
+            let reply = app.get("/api/puzzles/$kind")
+            assert reply.status == 200
+            assert reply.flag("personalized") == personalized
+            assert !reply.json("").contains("private-test-token")
+        }
+        assert app.get("/api/puzzles/next").status == 424
+        for request in app.Upstream.received() {
+            assert request.headers.contains("Authorization") == (app.sent_path(request) == "/next")
+        }
+    }
+}
+
+test "rated attempts submit once only after a decisive legal move or reveal" {
+    for (action, status, expected) in [
+        ("win", 200u16, "won")
+        ("miss", 200, "lost")
+        ("reveal", 200, "lost")
+        ("win", 500, "unknown")
+        ("win", 429, "unsent")
+    ] {
+        provide { app.Machine, puzzles.Puzzles.Live, puzzles.Puzzles.Routes(lichess(.Some("test-token"), true)), web.RequireKey(app.KEY) } {
+            let bearer = "Bearer test-token"
+            let win = action == "win"
+            app.Upstream.mount(app.Mock { path: .Some("/next"), headers: [("Authorization", bearer.clone())], body: provided("e4 e5 Bc4 Nc6", "[]", FULL_LINE), times: .Some(1) })
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Post), path: .Some("/batch/mix"), query: [("nb", "0")], headers: [("Authorization", bearer.clone())]
+                json: .Some("{\"solutions\":[{\"id\":\"prime\",\"win\":$win,\"rated\":true}]}")
+                status, body: "{\"rounds\":[{\"id\":\"prime\",\"win\":$win}]}", times: .Some(1)
+            })
+            let id = app.post("/api/puzzles/rated", "{}").text("id")
+            assert id != "prime"
+            let solution = "/api/puzzles/$id/solution"
+            assert app.get(solution).status == 400
+            assert guess(id, FULL_LINE).status == 400
+            assert guess(id, r#"["a2a7"]"#).flag("illegal")
+            assert guess(id, r#"["d1h5"]"#).text("reply") == "g8f6"
+            assert app.Upstream.received().len() == 1
+            let outcome = match action {
+                "miss" => guess(id, r#"["d1h5","g8f6","a2a3"]"#)
+                "reveal" => app.post(solution, "{}")
+                _ => guess(id, FULL_LINE)
+            }
+            assert outcome.text("rating") == expected
+            assert guess(id, FULL_LINE).text("rating") == expected
+            assert app.post(solution, "{}").text("rating") == expected
+        }
+    }
+}

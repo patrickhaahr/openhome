@@ -1,0 +1,44 @@
+namespace departures
+
+priv struct ProviderFailure {}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ProviderDeparture {
+    planned_time: str
+    time: str
+    line: str
+    destination: str
+    stop_name: Option<str>
+}
+
+priv fn parse_local(text: str) -> Option<calendar.Moment> {
+    for hours in [2i64, 1] {
+        if calendar.Moment.parse("$text+0$hours:00") is .Some(moment) && calendar.copenhagen_offset(moment.unix()) == hours * 3600 {
+            return .Some(moment)
+        }
+    }
+    .None
+}
+
+priv fn departure(row: ProviderDeparture) -> Option<Departure> {
+    let line = web.trim(row.line)
+    let destination = web.trim(row.destination)
+    if line == "" || destination == "" { return .None }
+    .Some(Departure { line, destination, planned_at: parse_local(row.planned_time)?, expected_at: parse_local(row.time)? })
+}
+
+priv fn parse_board(body: [u8], stop: StopId, fetched_at: calendar.Moment) -> Board fails { ProviderFailure } {
+    let rows = std.json.decode_bytes<Vec<std.json.Value>>(body) ?? fail ProviderFailure {}
+    let name: Option<str> = .None
+    let departures: Vec<Departure> = []
+    for value in rows {
+        let row = std.json.decode<ProviderDeparture>(value.encode()) ?? continue
+        let .Some(parsed) = departure(row) else { continue }
+        if name is .None { name = row.stop_name.map({ move stop_name => web.trim(stop_name) }).filter({ trimmed => trimmed != "" }) }
+        departures.push(parsed)
+    }
+    if !rows.is_empty() && departures.is_empty() { fail ProviderFailure {} }
+    departures.sort_by({ a, b => a.expected_at.cmp(b.expected_at) })
+    Board { stop: Stop { id: stop, name }, fetched_at, departures }
+}

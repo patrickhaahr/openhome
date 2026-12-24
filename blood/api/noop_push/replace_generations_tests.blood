@@ -1,0 +1,124 @@
+namespace noop_push.routes_tests
+
+priv fn journal_part(batch: u64, window: str, records: [str]) -> str { replace_part("journal", id(batch), window, records) }
+priv fn daily_part(batch: u64, window: str, records: [str]) -> str { replace_part("dailyMetric", id(batch), window, records) }
+
+test "conflicting reuse is 409 without data change" {
+    let staged = day_window(id(100), 1, 10, 1, 2)
+    let applied = day_window(id(101), 1, 10, 1, 1)
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        assert post(journal_part(1, staged, [journal(2, "coffee", true)]), true)?.status == 200
+        assert post(daily_part(2, applied, [daily(2, 30.0)]), true)?.status == 200
+        let before = replace_state()?
+        for (name, entity, code) in [
+            ("batchId reused with different bytes", journal_part(1, staged, [journal(3, "coffee", true)]), "batch_conflict")
+            ("batchId of an applied part reused with different bytes", daily_part(2, applied, [daily(2, 31.0)]), "batch_conflict")
+            ("replacementId reused with a different window",
+                journal_part(3, day_window(id(100), 1, 9, 2, 2), [journal(4, "coffee", true)]), "replacement_conflict")
+            ("replacementId reused with a different part count",
+                journal_part(3, day_window(id(100), 1, 10, 2, 3), [journal(4, "coffee", true)]), "replacement_conflict")
+            ("replacementId reused for another stream",
+                daily_part(3, day_window(id(100), 1, 10, 2, 2), [daily(4, 1.0)]), "replacement_conflict")
+            ("part number reused with a different batch", journal_part(3, staged, [journal(3, "coffee", true)]), "replacement_conflict")
+            ("part number of an applied replacement reused", daily_part(3, applied, [daily(2, 31.0)]), "replacement_conflict")
+        ] {
+            assert_error(name, post(entity, true)?, 409, code)
+            assert "$name ${replace_state()?}" == "$name $before"
+        }
+        assert daily_recoveries()? == recovery_rows([(2, 30.0)])
+    }
+}
+
+test "a new generation supersedes an incomplete one and late parts are 409" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let old_part_1 = daily_part(1, day_window(id(100), 1, 10, 1, 2), [daily(2, 10.0)])
+        let old_part_2 = daily_part(2, day_window(id(100), 1, 10, 2, 2), [daily(3, 10.0)])
+        assert post(old_part_1, true)?.status == 200
+        assert_ok(post(daily_part(3, day_window(id(101), 2, 8, 1, 1), [daily(4, 20.0)]), true)?, replace_ack("dailyMetric", id(3), 1))
+        for (name, entity) in [("late part", old_part_2), ("retried part", old_part_1)] {
+            assert_error(name, post(entity, true)?, 409, "replacement_superseded")
+            assert daily_recoveries()? == recovery_rows([(4, 20.0)])
+        }
+        assert staged()? == 0
+
+        assert post(journal_part(4, day_window(id(102), 1, 10, 1, 2), [journal(2, "coffee", true)]), true)?.status == 200
+        let other_device = set(replace_header("journal", id(5), 1, day_window(id(103), 1, 10, 1, 2)), "deviceId", "\"other-strap\"")
+        assert post(ndjson(other_device, [journal(2, "tea", true)]), true)?.status == 200
+        assert post(journal_part(6, day_window(id(102), 1, 10, 2, 2), [journal(3, "coffee", true)]), true)?.status == 200
+        assert count("SELECT count(*) FROM journal WHERE device_id = '$DEVICE'")? == 2
+    }
+}
+
+priv fn workouts() -> i64 needs { sql.Db } fails { sql.Error } { count("SELECT count(*) FROM workout")? }
+
+test "retrying an earlier applied replacement preserves newer generations" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let populated = replace_part("workout", id(1), ts_window(id(100), 3, 4, 1, 1), [workout(3, "run", 60)])
+        let emptied = replace_part("workout", id(2), ts_window(id(101), 3, 4, 1, 1), [])
+        let first_ack = post(populated, true)?
+        assert workouts()? == 1
+        let first_empty_ack = post(emptied, true)?
+        assert workouts()? == 0
+
+        assert post(populated, true)?.raw.body == first_ack.raw.body
+        assert workouts()? == 0
+        assert post(emptied, false)?.raw.body == first_empty_ack.raw.body
+        assert workouts()? == 0
+        assert count("SELECT count(*) FROM batch_ledger")? == 2
+
+        let pending = replace_part("workout", id(3), ts_window(id(102), 3, 4, 2, 2), [workout(3, "walk", 120)])
+        assert post(pending, true)?.status == 200
+        assert post(populated, false)?.raw.body == first_ack.raw.body
+        assert workouts()? == 0
+        let completing = replace_part("workout", id(4), ts_window(id(102), 3, 4, 1, 2), [workout(3, "run", 180)])
+        assert_ok(post(completing, true)?, replace_ack("workout", id(4), 1))
+        assert workouts()? == 2
+    }
+}
+
+priv fn metadata_counts() -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let counts: Vec<i64> = []
+    for table in ["batch_ledger", "replacement", "replacement_scope", "replacement_part"] {
+        counts.push(count("SELECT count(*) FROM $table")?)
+    }
+    counts
+}
+
+test "rotating receiver state id discards staging and generation fences" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        assert post(journal_part(4, day_window(id(102), 1, 15, 1, 1), [journal(12, "coffee", true)]), true)?.status == 200
+        assert post(hr_batch(BATCH_1, [hr(1, 61)]), true)?.status == 200
+        let old_part_1 = journal_part(1, day_window(id(100), 1, 10, 1, 2), [journal(2, "coffee", true)])
+        let old_part_2 = journal_part(2, day_window(id(100), 1, 10, 2, 2), [journal(3, "coffee", true)])
+        assert post(old_part_1, true)?.status == 200
+        assert post(journal_part(3, day_window(id(101), 1, 10, 1, 1), []), true)?.status == 200
+        assert post(old_part_2, true)?.status == 409
+        assert post(journal_part(5, day_window(id(103), 1, 10, 1, 2), [journal(4, "coffee", true)]), true)?.status == 200
+        let before_rotation = replace_state()?
+        change("UPDATE receiver_state SET receiver_state_id = receiver_state_id WHERE id = 1")?
+        assert replace_state()? == before_rotation
+
+        let rotation = "UPDATE receiver_state SET receiver_state_id = '${web.new_id()?}' WHERE id = 1"
+        let tx = sql.Db.begin(.Immediate)?
+        provide { sql.InTx(tx) } {
+            change(rotation)?
+            assert metadata_counts()? == [0, 0, 0, 0]
+        }
+        sql.Db.rollback(tx)?
+        assert replace_state()? == before_rotation
+
+        change(rotation)?
+        assert metadata_counts()? == [0, 0, 0, 0]
+        assert count("SELECT count(*) FROM journal")? == 1
+        assert count("SELECT bpm FROM hr_sample WHERE ts = 1")? == 61
+
+        assert post(old_part_2, true)?.status == 200
+        assert count("SELECT count(*) FROM journal")? == 1
+        assert post(old_part_1, true)?.status == 200
+        assert count("SELECT count(*) FROM journal")? == 3
+    }
+}

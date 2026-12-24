@@ -1,0 +1,113 @@
+namespace fitness
+
+@derive(std.Json, sql.Row)
+pub struct WorkoutHeader {
+    pub id: i64
+    pub date: str
+    pub name: Option<str>
+    pub notes: Option<str>
+    @std.Json(omit_empty: true) pub client_revision: Option<i64>
+}
+
+@derive(std.Json)
+pub struct Workout {
+    @std.Json(flatten: true) pub header: WorkoutHeader
+    pub exercises: Vec<Entry>
+}
+
+@derive(std.Json)
+pub struct Entry {
+    pub id: i64
+    pub order_index: i64
+    pub notes: Option<str>
+    pub exercise: ExerciseRef
+    pub sets: Vec<LoggedSet>
+}
+
+@derive(std.Json, sql.Row)
+pub struct ExerciseRef { pub id: i64, pub name: str, pub category: str }
+
+@derive(std.Json)
+pub struct LoggedSet {
+    pub id: i64
+    pub set_number: i64
+    pub reps: Option<i64>
+    pub weight_kg: Option<f64>
+    pub duration_seconds: Option<i64>
+    pub rpe: Option<i64>
+    pub notes: Option<str>
+}
+
+@derive(sql.Row)
+priv struct EntryRow {
+    id: i64
+    workout_id: i64
+    order_index: i64
+    notes: Option<str>
+    exercise_id: i64
+    name: str
+    category: str
+}
+
+@derive(sql.Row)
+priv struct SetRow {
+    entry_id: i64
+    id: i64
+    set_number: i64
+    reps: Option<i64>
+    weight_kg: Option<f64>
+    duration_seconds: Option<i64>
+    rpe: Option<i64>
+    notes: Option<str>
+}
+
+pub fn workouts(history: History) -> Vec<Workout> needs { sql.Db } fails { web.Failure } {
+    complete(sql"SELECT id FROM workouts WHERE (${history.from} IS NULL OR date >= ${history.from}) AND (${history.to} IS NULL OR date <= ${history.to})
+        ORDER BY date DESC, id DESC LIMIT ${history.limit}")?
+}
+
+pub fn workout(id: i64) -> Workout needs { sql.Db } fails { web.Failure } {
+    let found = reading({ tx => provide { sql.InTx(tx) } { complete(sql"SELECT $id")? } })?
+    found.pop() ?? fail unknown_workout(id)
+}
+
+priv fn unknown_workout(id: i64) -> web.Failure { .NotFound("Workout with id $id not found") }
+
+priv fn complete(ids: sql.Query) -> Vec<Workout> needs { sql.Db } fails { web.Failure } {
+    let headers = db.all<WorkoutHeader>(sql"SELECT id, date, name, notes, client_revision FROM workouts WHERE id IN ($ids) ORDER BY date DESC, id DESC")?
+    let entries = entries(ids)?
+    let workouts: Vec<Workout> = Vec.with_capacity(headers.len())
+    for header in move headers {
+        let exercises = entries.take_or(header.id, [])
+        workouts.push(Workout { header, exercises })
+    }
+    workouts
+}
+
+priv fn entries(workout_ids: sql.Query) -> Map<i64, Vec<Entry>> needs { sql.Db } fails { web.Failure } {
+    let sets: Map<i64, Vec<LoggedSet>> = Map.new()
+    for row in db.all<SetRow>(sql"SELECT s.workout_exercise_id AS entry_id, s.id, s.set_number, s.reps, s.weight_kg, s.duration_seconds, s.rpe, s.notes
+        FROM workout_exercises we JOIN sets s ON s.workout_exercise_id = we.id WHERE we.workout_id IN ($workout_ids) ORDER BY s.set_number, s.id")? {
+        sets.push_entry(row.entry_id, LoggedSet {
+            id: row.id
+            set_number: row.set_number
+            reps: row.reps
+            weight_kg: row.weight_kg
+            duration_seconds: row.duration_seconds
+            rpe: row.rpe
+            notes: row.notes.clone()
+        })
+    }
+    let entries: Map<i64, Vec<Entry>> = Map.new()
+    for row in db.all<EntryRow>(sql"SELECT we.id, we.workout_id, we.order_index, we.notes, e.id AS exercise_id, e.name, e.category
+        FROM workout_exercises we JOIN exercises e ON e.id = we.exercise_id WHERE we.workout_id IN ($workout_ids) ORDER BY we.order_index, we.id")? {
+        entries.push_entry(row.workout_id, Entry {
+            id: row.id
+            order_index: row.order_index
+            notes: row.notes.clone()
+            exercise: ExerciseRef { id: row.exercise_id, name: row.name.clone(), category: row.category.clone() }
+            sets: sets.take_or(row.id, [])
+        })
+    }
+    entries
+}

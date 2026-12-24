@@ -1,0 +1,205 @@
+namespace fitness.exercises_tests
+
+priv fn create(body: str) -> app.Reply needs { http.App } { app.post("/api/exercises", body) }
+
+priv fn list(query: str) -> app.Reply needs { http.App } {
+    let reply = app.get("/api/exercises$query")
+    assert reply.status == 200
+    reply
+}
+
+priv fn up(version: i64) needs { sql.Db } fails { NotFound, sql.Error } {
+    let at = db.MAIN.find_index({ migration => migration.version == version }).get()?
+    sql.exec_script(db.MAIN[at].up)?
+}
+
+@derive(sql.Row)
+priv struct Column { name: str }
+
+test "test workout weight migration preserves logged workouts" {
+    provide { app.Machine, sql.sqlite.Memory, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        up(3)?
+        let _ = sql"INSERT INTO workouts (id, date, name, body_weight_kg) VALUES (1, '2026-09-01', 'Legacy', 74.5)".exec()?
+        let _ = sql"INSERT INTO workout_exercises (workout_id, exercise_id, order_index) VALUES (1, 11, 0)".exec()?
+        up(4)?
+        assert sql"SELECT name FROM workouts WHERE id = 1".scalar<str>()? == "Legacy"
+        assert sql"SELECT COUNT(*) FROM workouts w JOIN workout_exercises we ON we.workout_id = w.id WHERE w.id = 1".scalar<i64>()? == 1
+        let columns = db.all<Column>(sql"PRAGMA table_info(workouts)")?
+        assert columns.any({ column => column.name == "date" })
+        assert !columns.any({ column => column.name == "body_weight_kg" })
+        up(28)?
+
+        let reply = app.get("/api/workouts/1")
+        assert reply.status == 200
+        assert reply.text("name") == "Legacy"
+        assert reply.text("exercises/0/exercise/name") == "Pull-up"
+        assert reply.body.get_view("body_weight_kg") is .None
+    }
+}
+
+test "test list exercises returns seeded catalog" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let listed = list("")
+        assert listed.len("") >= 12
+        let names: Vec<str> = Vec.from_fn(listed.len(""), { index => listed.text("$index/name") })
+        for name in [
+            "Planche Hold", "Planche Push-up", "Planche Press", "Front Lever Hold", "Front Lever Pull-up", "Front Lever Raise"
+            "Front Lever Touch", "Handstand Push-up", "Handstand (timed)", "Ring Dip", "Pull-up", "Dip", "Converging Chest Press"
+            "Seal Row", "T-bar Row", "Lat Pull-down", "Preacher Biceps Machine", "Side Delt Raise Cable", "Rear Delt Machine"
+            "Triceps Pushdown", "Glute Bridge Machine"
+        ] {
+            assert "$name ${names.contains(name)}" == "$name true"
+        }
+        let planche = names.index_of("Planche Hold")?
+        assert listed.text("$planche/category") == "calisthenics"
+        assert listed.at("$planche/muscle_group").is_str()
+        assert listed.at("$planche/equipment").is_str()
+        for index in 0..listed.len("") {
+            if listed.text("$index/category") != "gym" { continue }
+            let group = listed.text("$index/muscle_group")
+            assert ["chest", "shoulders", "biceps", "triceps", "back", "glutes"].any({ known => known == group })
+        }
+    }
+}
+
+test "test list exercises filter by category" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let listed = list("?category=gym")
+        assert listed.len("") > 0
+        for index in 0..listed.len("") {
+            assert listed.text("$index/category") == "gym"
+            assert listed.text("$index/name") != "Pull-up"
+        }
+    }
+}
+
+test "test list exercises filter by muscle group" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let listed = list("?muscle_group=back")
+        assert listed.len("") > 0
+        for index in 0..listed.len("") { assert listed.text("$index/muscle_group") == "back" }
+    }
+}
+
+test "test list exercises filter combined" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let listed = list("?category=gym&muscle_group=chest")
+        for index in 0..listed.len("") {
+            assert listed.text("$index/category") == "gym"
+            assert listed.text("$index/muscle_group") == "chest"
+        }
+    }
+}
+
+test "test get exercise by id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = list("").int("0/id")
+        let reply = app.get("/api/exercises/$id")
+        assert reply.status == 200
+        assert reply.int("id") == id
+        assert reply.at("name").is_str()
+        assert reply.at("category").is_str()
+    }
+}
+
+test "test get exercise 404 for unknown id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.get("/api/exercises/99999").status == 404
+    }
+}
+
+test "test create exercise returns 201" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let created = create(r#"{"name":"Incline Dumbbell Press","category":"gym","muscle_group":"chest","equipment":"dumbbell"}"#)
+        assert created.status == 201
+        assert created.text("name") == "Incline Dumbbell Press"
+        assert created.text("category") == "gym"
+        assert created.text("muscle_group") == "chest"
+        assert created.text("equipment") == "dumbbell"
+        assert created.at("id").is_number()
+    }
+}
+
+test "test create exercise allows optional fields null" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let created = create(r#"{"name":"Mystery Movement","category":"gym"}"#)
+        assert created.status == 201
+        assert created.json("muscle_group") == "null"
+        assert created.json("equipment") == "null"
+    }
+}
+
+test "test create exercise rejects unknown category" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let refused = create(r#"{"name":"Bad Category Move","category":"yoga"}"#)
+        assert refused.status == 400
+        assert refused.text("error").contains("category")
+    }
+}
+
+test "test create exercise conflict on duplicate name" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let refused = create(r#"{"name":"Pull-up","category":"calisthenics"}"#)
+        assert refused.status == 409
+        assert refused.text("error").contains("Pull-up")
+    }
+}
+
+test "test patch exercise updates fields" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create(r#"{"name":"Temp Exercise","category":"gym","muscle_group":"chest","equipment":"machine"}"#).int("id")
+        let edited = app.patch("/api/exercises/$id", r#"{"muscle_group":"shoulders","equipment":"cable"}"#)
+        assert edited.status == 200
+        assert edited.text("name") == "Temp Exercise"
+        assert edited.text("muscle_group") == "shoulders"
+        assert edited.text("equipment") == "cable"
+        assert app.get("/api/exercises/$id").text("muscle_group") == "shoulders"
+    }
+}
+
+test "test patch exercise null clears optional fields absent keeps" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create(r#"{"name":"Clearable Move","category":"gym","muscle_group":"chest","equipment":"machine"}"#).int("id")
+        let cleared = app.patch("/api/exercises/$id", r#"{"muscle_group":null}"#)
+        assert cleared.status == 200
+        assert cleared.json("muscle_group") == "null"
+        assert cleared.text("equipment") == "machine"
+        let renamed = app.patch("/api/exercises/$id", r#"{"name":"Clearable Move II"}"#)
+        assert renamed.status == 200
+        assert renamed.text("name") == "Clearable Move II"
+        assert renamed.json("muscle_group") == "null"
+    }
+}
+
+test "test patch exercise 404 for unknown id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.patch("/api/exercises/99999", r#"{"muscle_group":"back"}"#).status == 404
+    }
+}
+
+test "test patch exercise conflict on duplicate name" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create(r#"{"name":"Patch Conflict A","category":"gym"}"#).int("id")
+        assert app.patch("/api/exercises/$id", r#"{"name":"Pull-up"}"#).status == 409
+    }
+}
+
+test "test delete exercise" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create(r#"{"name":"Delete Me Press","category":"gym"}"#).int("id")
+        assert app.delete("/api/exercises/$id").status == 204
+        assert app.get("/api/exercises/$id").status == 404
+    }
+}
+
+test "test delete exercise 404 for unknown id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.delete("/api/exercises/99999").status == 404
+    }
+}
+
+test "test exercises require auth" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.send(http.TestReq.get("/api/exercises")).status == 401
+    }
+}

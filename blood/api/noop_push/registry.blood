@@ -1,0 +1,122 @@
+namespace noop_push
+
+priv const GRAVITY: str = "gravitySample"
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Integer, Real, Text, Boolean }
+
+@derive(Copy, Eq, Show)
+pub enum Selector { Day, StartTs }
+
+pub fn Selector.wire_name(selector: Selector) -> str {
+    match selector {
+        .Day => "day"
+        .StartTs => "startTs"
+    }
+}
+
+pub struct Column { pub name: str, pub kind: Kind, pub nullable: bool }
+
+pub struct Stream { pub name: str, pub selector: Option<Selector>, pub key: Vec<Column>, pub data: Vec<Column> }
+
+priv fn int(name: str) -> Column { Column { name: name.clone(), kind: .Integer, nullable: false } }
+priv fn real(name: str) -> Column { Column { name: name.clone(), kind: .Real, nullable: false } }
+priv fn text(name: str) -> Column { Column { name: name.clone(), kind: .Text, nullable: false } }
+priv fn flag(name: str) -> Column { Column { name: name.clone(), kind: .Boolean, nullable: false } }
+
+priv fn Column.opt(column: Column) -> Column { Column { name: column.name.clone(), kind: column.kind, nullable: true } }
+
+priv fn appended(name: str, key: Vec<Column>, data: Vec<Column>) -> Stream {
+    Stream { name: name.clone(), selector: .None, key: key.clone(), data: data.clone() }
+}
+
+priv fn replaced(name: str, selector: Selector, key: Vec<Column>, data: Vec<Column>) -> Stream {
+    Stream { name: name.clone(), selector: .Some(selector), key: key.clone(), data: data.clone() }
+}
+
+pub fn streams() -> Vec<Stream> {
+    [
+        appended("hrSample", [int("ts")], [int("bpm")])
+        appended("rrInterval", [int("ts"), int("rrMs"), int("seq")], [int("ord").opt(), int("srcChannel").opt(), int("tsSuspect").opt()])
+        appended("event", [int("ts"), text("kind")], [text("payloadJSON")])
+        appended("battery", [int("ts")], [real("soc").opt(), int("mv").opt(), flag("charging").opt()])
+        appended("spo2Sample", [int("ts")], [int("red"), int("ir")])
+        appended("skinTempSample", [int("ts")], [int("raw"), real("aux1Raw").opt(), real("aux2Raw").opt()])
+        appended("respSample", [int("ts")], [int("raw")])
+        appended(GRAVITY, [int("ts")], [real("x"), real("y"), real("z"), real("dynAccel").opt()])
+        replaced("dailyMetric", .Day, [text("day")], [
+            real("totalSleepMin").opt(), real("efficiency").opt(), real("deepMin").opt(), real("remMin").opt()
+            real("lightMin").opt(), int("disturbances").opt(), real("restingHr").opt(), real("avgHrv").opt()
+            real("recovery").opt(), real("strain").opt(), int("exerciseCount").opt(), real("spo2Pct").opt()
+            real("skinTempDevC").opt(), real("respRateBpm").opt(), int("steps").opt(), real("activeKcalEst").opt()
+            real("spo2Red").opt(), real("spo2Ir").opt()
+        ])
+        replaced("sleepSession", .StartTs, [int("startTs")], [
+            int("endTs"), real("efficiency").opt(), real("restingHr").opt(), real("avgHrv").opt(), text("stagesJSON").opt()
+            flag("userEdited"), int("startTsAdjusted").opt(), text("motionJSON").opt(), text("sleepStateJSON").opt()
+            flag("stagingSparse").opt()
+        ])
+        replaced("workout", .StartTs, [int("startTs"), text("sport")], [
+            int("endTs"), text("source"), real("durationS").opt(), real("energyKcal").opt(), real("avgHr").opt()
+            real("maxHr").opt(), real("strain").opt(), real("distanceM").opt(), text("zonesJSON").opt(), text("notes").opt()
+            text("routePolyline").opt(), int("steps").opt()
+        ])
+        replaced("journal", .Day, [text("day"), text("question")], [flag("answeredYes"), text("notes").opt(), real("numericValue").opt()])
+    ]
+}
+
+pub fn stream(name: str) -> Option<Stream> {
+    for known in streams() {
+        if known.name == name { return .Some(known.clone()) }
+    }
+    .None
+}
+
+priv fn snake(name: str) -> str {
+    let out = ""
+    let after_upper = false
+    for char in std.text.chars(name) {
+        let upper = char >= 'A' && char <= 'Z'
+        if upper && !after_upper { out.push("_") }
+        out.push(std.text.from_scalar(char).lower())
+        after_upper = upper
+    }
+    out
+}
+
+priv fn joined(columns: [Column], before: str, after: str, separator: str) -> str {
+    let out = ""
+    for column in columns {
+        if out != "" { out.push(separator) }
+        out.push("$before${snake(column.name)}$after")
+    }
+    out
+}
+
+pub fn Stream.window_keys_sql(stream: Stream) -> str {
+    let columns = joined(stream.key, "", "", ", ")
+    let selector = snake(stream.key[0].name)
+    "SELECT $columns FROM ${snake(stream.name)} WHERE source_id = ? AND device_id = ? AND $selector >= ? AND $selector < ?"
+}
+
+pub fn Stream.delete_sql(stream: Stream) -> str {
+    "DELETE FROM ${snake(stream.name)} WHERE source_id = ? AND device_id = ? AND ${joined(stream.key, "", " = ?", " AND ")}"
+}
+
+fn Stream.width(stream: Stream) -> u64 { 2 + stream.key.len() + stream.data.len() }
+
+fn Stream.upsert_sql(stream: Stream, rows: u64) -> str {
+    let row = "(?${std.text.repeat(", ?", stream.width() - 1)})"
+    let key = joined(stream.key, "", "", ", ")
+    let data = joined(stream.data, "", "", ", ")
+    let updates = ""
+    for column in stream.data {
+        if updates != "" { updates.push(", ") }
+        updates.push("${snake(column.name)} = excluded.${snake(column.name)}")
+    }
+    let values = "$row${std.text.repeat(", $row", rows - 1)}"
+    """
+        INSERT INTO ${snake(stream.name)} (source_id, device_id, $key, $data) VALUES $values
+        ON CONFLICT (source_id, device_id, $key) DO UPDATE SET $updates
+        """
+}

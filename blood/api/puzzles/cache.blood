@@ -1,0 +1,92 @@
+namespace puzzles
+
+priv const KEPT: u64 = 32
+priv const RETRY_NS: u64 = 60_000_000_000
+
+priv struct Cache { daily: Option<calendar.Day>, daily_then_recent: Vec<Puzzle>, retry_at: u64 }
+
+pub shareable service Puzzles {
+    fn daily(day: calendar.Day) -> Option<Position>
+    fn keep_daily(day: calendar.Day, puzzle: Puzzle)
+    fn keep(puzzle: Puzzle)
+    fn is_limited() -> bool
+    fn limit()
+    fn guess(id: str, moves: Vec<str>) -> Feedback fails { web.Failure }
+    fn solution(id: str) -> Solution fails { web.Failure }
+    fn line(id: str) -> Vec<str> fails { web.Failure }
+    fn claim(id: str) -> Attempt fails { web.Failure }
+    fn settle(id: str, rating: Rating)
+}
+
+priv fn Cache.recent_from(cache: Cache) -> u64 { if cache.daily.is_some() { 1 } else { 0 } }
+
+priv fn Cache.find(cache: Cache, id: str) -> u64 fails { web.Failure } {
+    cache.daily_then_recent.find_index({ puzzle => puzzle.start.id == id }) ?? fail .NotFound("Puzzle expired. Load another puzzle.")
+}
+
+priv fn keep_daily(mut cache: Cache, day: calendar.Day, puzzle: Puzzle) {
+    cache.daily_then_recent.drop_front(cache.recent_from())
+    cache.daily_then_recent.insert(0, puzzle.clone()) ?? ()
+    cache.daily = .Some(day)
+}
+
+priv fn keep(mut cache: Cache, puzzle: Puzzle) {
+    let first = cache.recent_from()
+    cache.daily_then_recent.insert(first, puzzle.clone()) ?? ()
+    cache.daily_then_recent.truncate(first + KEPT)
+}
+
+priv fn guess(mut cache: Cache, id: str, moves: Vec<str>) -> Feedback fails { web.Failure } {
+    let index = cache.find(id)?
+    cache.daily_then_recent[index].guess(moves)?
+}
+
+priv fn claim(mut cache: Cache, id: str) -> Attempt fails { web.Failure } {
+    let index = cache.find(id)?
+    let before = cache.daily_then_recent[index].attempt.clone()
+    if before is .Active { .. } { cache.daily_then_recent[index].attempt = .Finished { rating: .Unknown } }
+    before
+}
+
+priv fn settle(mut cache: Cache, id: str, rating: Rating) {
+    let index = cache.find(id) ?? return
+    cache.daily_then_recent[index].attempt = .Finished { rating }
+}
+
+pub layer Puzzles.Live: Puzzles needs { std.sys.Clock } {
+    let cache: Shared<Mutex<Cache>> = Shared.new_mutex(Cache { daily: .None, daily_then_recent: [], retry_at: 0 })
+
+    fn daily(day: calendar.Day) -> Option<Position> {
+        Shared.with_mutex(cache, { mut cache =>
+            if cache.daily == .Some(day) { Option.Some(cache.daily_then_recent[0].start.clone()) } else { Option.None }
+        })
+    }
+
+    fn keep_daily(day: calendar.Day, puzzle: Puzzle) { Shared.with_mutex(cache, { mut cache => keep_daily(mut cache, day, puzzle) }) }
+    fn keep(puzzle: Puzzle) { Shared.with_mutex(cache, { mut cache => keep(mut cache, puzzle) }) }
+
+    fn is_limited() -> bool {
+        let now = std.sys.Clock.now()
+        Shared.with_mutex(cache, { mut cache => cache.retry_at > now })
+    }
+
+    fn limit() {
+        let until = std.sys.Clock.now() + RETRY_NS
+        Shared.with_mutex(cache, { mut cache => cache.retry_at = until })
+    }
+
+    fn guess(id: str, moves: Vec<str>) -> Feedback fails { web.Failure } {
+        Shared.with_mutex(cache, { mut cache => guess(mut cache, id, moves)? })
+    }
+
+    fn solution(id: str) -> Solution fails { web.Failure } {
+        Shared.with_mutex(cache, { mut cache => cache.daily_then_recent[cache.find(id)?].solution()? })
+    }
+
+    fn line(id: str) -> Vec<str> fails { web.Failure } {
+        Shared.with_mutex(cache, { mut cache => cache.daily_then_recent[cache.find(id)?].line.clone() })
+    }
+
+    fn claim(id: str) -> Attempt fails { web.Failure } { Shared.with_mutex(cache, { mut cache => claim(mut cache, id)? }) }
+    fn settle(id: str, rating: Rating) { Shared.with_mutex(cache, { mut cache => settle(mut cache, id, rating) }) }
+}

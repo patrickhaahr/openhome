@@ -1,0 +1,98 @@
+namespace training
+
+priv const PASS_INTERVAL_NS: i64 = 300 * 1_000_000_000
+
+pub struct Estimator { priv coefficient: f64, priv indexed_sources: Vec<str> }
+
+@derive(sql.Row)
+priv struct PendingDay { day: str, revision: i64 }
+
+@derive(sql.Row)
+priv struct Gravity { x: f64, y: f64, z: f64 }
+
+pub fn Estimator.new(coefficient: f64) -> Option<Estimator> {
+    if !coefficient.is_finite() || coefficient <= 0.0 { return .None }
+    .Some(Estimator { coefficient, indexed_sources: [] })
+}
+
+pub fn Estimator.configured(coefficient: Option<str>) -> Option<Estimator> needs { db.Noop } fails { web.Failure } {
+    provide { db.OnNoop } {
+        let .Some(text) = coefficient else {
+            let _ = db.run(sql"DELETE FROM step_estimate")?
+            return .None
+        }
+        let parsed = std.num.parse_f64(web.trim(text)) ?? fail .Internal("Invalid NOOP_STEPS_PER_MOTION")
+        let estimator = Estimator.new(parsed) ?? fail .Internal("Invalid NOOP_STEPS_PER_MOTION")
+        let _ = db.run(sql"DELETE FROM step_estimate WHERE coefficient IS NOT $parsed")?
+        .Some(estimator)
+    }
+}
+
+pub fn Estimator.pass(mut estimator: Estimator) -> i64 needs { db.Noop, std.sys.Clock, std.Log } {
+    let days = estimator.refresh() catch {
+        failure => {
+            let detail = "$failure"
+            std.Log.warn("Cannot refresh motion step estimates", [.Str("error", detail)])
+            0
+        }
+    }
+    if days > 0 { std.Log.info("Refreshed motion step estimates", [.Uint("days", days)]) }
+    PASS_INTERVAL_NS
+}
+
+pub fn Estimator.refresh(mut estimator: Estimator) -> u64 needs { db.Noop, std.sys.Clock } fails { web.Failure } {
+    let installation = active_installation()? ?? return 0
+    let sources: Vec<str> = [installation.source_id.clone()]
+    if installation.previous_steps is .Some(previous) { sources.push(previous.clone()) }
+    let changed = 0u64
+    provide { db.OnNoop } {
+        for source in sources {
+            if !estimator.indexed_sources.contains(source) { index_history(source)? }
+            changed += refresh_source(source, estimator.coefficient)?
+        }
+    }
+    estimator.indexed_sources = sources
+    changed
+}
+
+priv fn refresh_source(source: str, coefficient: f64) -> u64 needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let pending: Vec<PendingDay> = db.all(sql"SELECT day, revision FROM step_estimate
+        WHERE source_id = $source AND coefficient IS NOT $coefficient AND day <= ${calendar.today()} ORDER BY day DESC")?
+    let changed = 0u64
+    for entry in pending {
+        let day = calendar.Day.parse(entry.day) ?? continue
+        let (steps, valid_until) = day_steps(source, day, coefficient)?
+        let written = db.run(sql"UPDATE step_estimate SET coefficient = $coefficient, steps = $steps, valid_until = $valid_until
+            WHERE source_id = $source AND day = $day AND revision = ${entry.revision}")?
+        if written != 0 { changed += 1 }
+    }
+    changed
+}
+
+priv fn index_history(source: str) needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let before = calendar.today().plus(1).start().unix()
+    loop {
+        let ts = db.scalar_opt<i64>(sql"SELECT ts FROM gravity_sample WHERE source_id = $source AND device_id = $IMPORTED_DEVICE_ID
+            AND ts >= 0 AND ts < $before ORDER BY ts DESC LIMIT 1")? ?? return
+        let day = noop_moment(ts)?.day()
+        before = day.start().unix()
+        let _ = db.run(sql"INSERT INTO step_estimate(source_id, day) VALUES($source, $day) ON CONFLICT DO NOTHING")?
+    }
+}
+
+priv fn day_steps(source: str, day: calendar.Day, coefficient: f64) -> (Option<i64>, Option<i64>) needs { sql.Db } fails { web.Failure } {
+    let start = day.start().unix()
+    let end = day.plus(1).start().unix()
+    let motion = Motion {}
+    let count = 0i64
+    let hour = start
+    while hour < end {
+        let samples: Vec<Gravity> = db.all(sql"SELECT x, y, z FROM gravity_sample WHERE source_id = $source AND device_id = $IMPORTED_DEVICE_ID
+            AND ts >= $hour AND ts < ${hour + 3600} ORDER BY ts")?
+        for sample in samples { motion.push(sample.x, sample.y, sample.z) }
+        count += samples.len().to_i64()
+        hour += 3600
+    }
+    let covered_until = start + count * 4 / 3
+    (estimate(motion.total(), coefficient), if covered_until < end { .Some(covered_until) } else { .None })
+}

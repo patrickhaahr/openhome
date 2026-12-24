@@ -1,0 +1,71 @@
+namespace training
+
+priv fn motion_of(samples: [(f64, f64, f64)]) -> f64 {
+    let motion = Motion {}
+    for (x, y, z) in samples { motion.push(x, y, z) }
+    motion.total()
+}
+
+test "empty motion is zero" { assert motion_of([]).to_bits() == 0.0f64.to_bits() }
+
+test "single sample has zero motion" { assert motion_of([(1.0, 2.0, 3.0)]).to_bits() == 0.0f64.to_bits() }
+
+test "accumulates euclidean deltas between consecutive samples" {
+    assert (motion_of([(0.0, 0.0, 0.0), (3.0, 4.0, 0.0), (3.0, 4.0, 12.0), (1.0, 2.0, 11.0)]) - 20.0).abs() < 0.000000000001
+}
+
+test "ignores nonfinite samples without breaking sequence" {
+    let nan = std.f64.NAN
+    let up = std.f64.INFINITY
+    let down = std.f64.NEG_INFINITY
+    assert motion_of([(nan, 0.0, 0.0), (0.0, up, 0.0), (0.0, 0.0, down)]).to_bits() == 0.0f64.to_bits()
+    let total = motion_of([
+        (nan, 0.0, 0.0), (0.0, up, 0.0), (0.0, 0.0, down)
+        (0.0, 0.0, 0.0), (nan, 1.0, 2.0), (1.0, up, 2.0), (1.0, 2.0, down), (3.0, 4.0, 0.0)
+    ])
+    assert (total - 5.0).abs() < 0.000000000001
+}
+
+test "ignores delta overflow from extreme finite samples" {
+    let total = motion_of([(std.f64.MAX, 0.0, 0.0), (-std.f64.MAX, 0.0, 0.0)])
+    assert total.is_finite()
+    assert total.to_bits() == 0.0f64.to_bits()
+}
+
+test "estimate returns none below minimum motion" {
+    for motion in [0.0f64, 0.999999, -5.0] { assert estimate(motion, 100.0) == .None }
+}
+
+test "estimate accepts exact minimum motion" { assert estimate(1.0, 100.0) == .Some(100) }
+
+test "estimate returns none for nonpositive coefficient" {
+    assert estimate(10.0, 0.0) == .None
+    assert estimate(10.0, -2.5) == .None
+}
+
+test "estimate rejects nonfinite inputs" {
+    for bad in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY] {
+        assert estimate(bad, 100.0) == .None
+        assert estimate(10.0, bad) == .None
+        assert estimate(bad, bad) == .None
+    }
+}
+
+test "estimate rounds half away from zero" {
+    assert estimate(1.0, 10.4) == .Some(10)
+    assert estimate(1.0, 10.5) == .Some(11)
+    assert estimate(1.0, 11.5) == .Some(12)
+    assert estimate(2.0, 10.25) == .Some(21)
+}
+
+test "estimate caps at noop max daily steps" {
+    assert estimate(1000.0, 100.0) == .Some(60000)
+    assert estimate(1.0, 60000.0) == .Some(60000)
+    assert estimate(1.0, 60000.4) == .Some(60000)
+    assert estimate(1.0, 60000.6) == .Some(60000)
+    assert estimate(std.f64.MAX, 2.0) == .Some(60000)
+}
+
+test "motion total feeds estimate" {
+    assert estimate(motion_of([(0.0, 0.0, 0.0), (6.0, 8.0, 0.0)]), 850.5) == .Some(8505)
+}

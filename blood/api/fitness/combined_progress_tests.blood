@@ -1,0 +1,242 @@
+namespace fitness.combined_progress_tests
+
+priv const SEPTEMBER: str = "from=2026-09-01&to=2026-09-30"
+
+priv fn exercise(name: str) -> i64 needs { http.App } {
+    let created = app.post("/api/exercises", "{\"name\":\"$name\",\"category\":\"calisthenics\"}")
+    assert created.status == 201
+    created.int("id")
+}
+
+priv fn log(date: str, entries: [(i64, str)]) needs { http.App } {
+    let exercises: Vec<str> = Vec.from_fn(entries.len(), { at => "{\"exercise_id\":${entries[at].0},\"order_index\":$at,\"sets\":${entries[at].1}}" })
+    assert app.post("/api/workouts", "{\"date\":\"$date\",\"exercises\":[${std.text.join(exercises, ",")}]}").status == 201
+}
+
+priv fn sets(kind: str, values: [i64]) -> str {
+    let written: Vec<str> = Vec.from_fn(values.len(), { at => "{\"set_number\":${at + 1},\"$kind\":${values[at]}}" })
+    "[${std.text.join(written, ",")}]"
+}
+
+priv fn reps(values: [i64]) -> str { sets("reps", values) }
+priv fn holds(seconds: [i64]) -> str { sets("duration_seconds", seconds) }
+
+priv fn progress(query: str) -> app.Reply needs { http.App } { app.get("/api/exercises/progress?$query") }
+
+priv fn line(reply: app.Reply, name: str) -> str {
+    for index in 0..reply.len("exercises") {
+        if reply.text("exercises/$index/exercise/name") == name { return "exercises/$index" }
+    }
+    "no line for $name"
+}
+
+priv fn samples(reply: app.Reply, line: str) -> Vec<(str, i64, f64)> {
+    Vec.from_fn(reply.len("$line/samples"), { at => (
+        reply.text("$line/samples/$at/date"),
+        reply.int("$line/samples/$at/value"),
+        (reply.num("$line/samples/$at/index") * 100.0).round() / 100.0
+    ) })
+}
+
+priv fn close(actual: f64, expected: f64) -> bool { (actual - expected).abs() < 1e-8 }
+
+test "bodyweight reps index best set to first day keeping gaps and declines" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let pull_up = exercise("Synthetic Pull-up")
+        log("2026-09-01", [(pull_up, reps([8, 6, 5]))])
+        log("2026-09-03", [(pull_up, reps([10, 7]))])
+        log("2026-09-12", [(pull_up, reps([6]))])
+        let reply = progress("$SEPTEMBER&exercise_ids=$pull_up")
+        assert reply.status == 200
+        assert reply.text("from") == "2026-09-01"
+        assert reply.text("to") == "2026-09-30"
+        let line = line(reply, "Synthetic Pull-up")
+        assert reply.text("$line/status") == "charted"
+        assert reply.text("$line/metric") == "repetitions"
+        assert reply.text("$line/unit") == "reps"
+        assert reply.json("$line/baseline") == app.json(r#"{"date":"2026-09-01","value":8}"#)
+        assert samples(reply, line) == [("2026-09-01", 8, 100.0), ("2026-09-03", 10, 125.0), ("2026-09-12", 6, 75.0)]
+    }
+}
+
+test "timed holds index longest hold and show plateaus" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let hold = exercise("Synthetic L-sit")
+        log("2026-09-02", [(hold, holds([20, 12]))])
+        log("2026-09-04", [(hold, holds([15, 30]))])
+        log("2026-09-06", [(hold, holds([30]))])
+        let reply = progress("$SEPTEMBER&exercise_ids=$hold")
+        assert reply.status == 200
+        let line = line(reply, "Synthetic L-sit")
+        assert reply.text("$line/metric") == "hold_seconds"
+        assert reply.text("$line/unit") == "s"
+        assert reply.json("$line/baseline") == app.json(r#"{"date":"2026-09-02","value":20}"#)
+        assert samples(reply, line) == [("2026-09-02", 20, 100.0), ("2026-09-04", 30, 150.0), ("2026-09-06", 30, 150.0)]
+    }
+}
+
+test "baseline is first positive day and earlier zero stays observed" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let dip = exercise("Synthetic Dip")
+        log("2026-09-01", [(dip, reps([0]))])
+        log("2026-09-02", [(dip, reps([4]))])
+        log("2026-09-05", [(dip, reps([5]))])
+        let zero = exercise("Synthetic Muscle-up")
+        log("2026-09-03", [(zero, reps([0, 0]))])
+        let reply = progress("$SEPTEMBER&exercise_ids=$dip,$zero")
+        let dip_line = line(reply, "Synthetic Dip")
+        assert reply.json("$dip_line/baseline") == app.json(r#"{"date":"2026-09-02","value":4}"#)
+        assert samples(reply, dip_line) == [("2026-09-01", 0, 0.0), ("2026-09-02", 4, 100.0), ("2026-09-05", 5, 125.0)]
+        let zero_line = line(reply, "Synthetic Muscle-up")
+        assert reply.text("$zero_line/status") == "unsupported"
+        assert reply.text("$zero_line/reason") == "no_positive_value"
+        assert reply.at(zero_line).get_view("samples") is .None
+    }
+}
+
+test "weighted mixed missing and never logged exercises have explicit outcomes" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let weighted = exercise("Synthetic Weighted Dip")
+        let mixed = exercise("Synthetic Handstand")
+        let earlier = exercise("Synthetic Pistol Squat")
+        let never = exercise("Synthetic Dragon Flag")
+        let zero_weight = exercise("Synthetic Chin-up")
+        log("2026-09-02", [
+            (weighted, r#"[{"set_number":1,"reps":12},{"set_number":2,"reps":5,"weight_kg":10.0}]"#)
+            (mixed, holds([30]))
+            (zero_weight, r#"[{"set_number":1,"reps":7,"weight_kg":0.0}]"#)
+        ])
+        log("2026-09-04", [(mixed, reps([3]))])
+        log("2026-08-01", [(earlier, reps([9]))])
+        let reply = progress("$SEPTEMBER&exercise_ids=$never,$weighted,$mixed,$earlier,$zero_weight")
+        assert reply.status == 200
+        let expected: Vec<(str, str, str)> = [
+            ("Synthetic Dragon Flag", "\"never_logged\"", "null")
+            ("Synthetic Weighted Dip", "\"charted\"", "null")
+            ("Synthetic Handstand", "\"unsupported\"", "\"mixed_set_kinds\"")
+            ("Synthetic Pistol Squat", "\"not_logged_in_range\"", "null")
+            ("Synthetic Chin-up", "\"charted\"", "null")
+        ]
+        assert Vec.from_fn(reply.len("exercises"), { at => (
+            reply.text("exercises/$at/exercise/name"), reply.json("exercises/$at/status"), reply.json("exercises/$at/reason")
+        ) }) == expected
+        assert reply.text("${line(reply, "Synthetic Chin-up")}/metric") == "repetitions"
+        assert reply.int("logged_exercise_count") == 3
+    }
+}
+
+test "weighted estimates select valid sets preserve declines and leave old progress unchanged" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let lift = exercise("Synthetic Press")
+        log("2026-09-01", [(lift, r#"[{"set_number":1,"reps":20}]"#)])
+        log("2026-09-02", [(lift, r#"[
+            {"set_number":1,"reps":10,"weight_kg":60},{"set_number":2,"reps":5,"weight_kg":70},
+            {"set_number":3,"reps":11,"weight_kg":100},{"set_number":4,"reps":0,"weight_kg":200}
+        ]"#)])
+        log("2026-09-03", [(lift, r#"[{"set_number":1,"reps":1,"weight_kg":90}]"#)])
+        log("2026-09-04", [(lift, r#"[{"set_number":1,"reps":20,"weight_kg":100}]"#)])
+        log("2026-09-22", [(lift, r#"[{"set_number":1,"reps":10,"weight_kg":45}]"#)])
+        let reply = progress("$SEPTEMBER&exercise_ids=$lift")
+        assert reply.status == 200
+        let line = line(reply, "Synthetic Press")
+        assert reply.text("$line/metric") == "estimated_1rm"
+        assert reply.text("$line/unit") == "kg"
+        assert reply.json("$line/omitted_dates") == r#"["2026-09-01","2026-09-04"]"#
+        assert reply.len("$line/samples") == 3
+        assert close(reply.num("$line/baseline/value"), 81.6666666666667)
+        for (at, date, value, index) in [
+            (0u64, "2026-09-02", 81.6666666666667f64, 100.0f64)
+            (1, "2026-09-03", 90.0, 110.204081633)
+            (2, "2026-09-22", 60.0, 73.469387755)
+        ] {
+            assert reply.text("$line/samples/$at/date") == date
+            assert close(reply.num("$line/samples/$at/value"), value)
+            assert close(reply.num("$line/samples/$at/index"), index)
+        }
+        let old = app.get("/api/exercises/$lift/progress")
+        assert close(old.num("data/1/estimated_1rm_kg"), 200.0)
+        assert close(old.num("data/2/estimated_1rm_kg"), 93.0)
+    }
+}
+
+test "overflowing estimates do not hide valid sets on the same day" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let lift = exercise("Synthetic Overflow Press")
+        log("2026-09-02", [(lift, r#"[{"set_number":1,"reps":5,"weight_kg":70},{"set_number":2,"reps":10,"weight_kg":1.7e308}]"#)])
+        log("2026-09-03", [(lift, r#"[{"set_number":1,"reps":10,"weight_kg":1.7e308}]"#)])
+        let reply = progress("$SEPTEMBER&exercise_ids=$lift")
+        assert reply.status == 200
+        let line = line(reply, "Synthetic Overflow Press")
+        assert reply.text("$line/status") == "charted"
+        assert close(reply.num("$line/baseline/value"), 81.6666666666667)
+        assert reply.len("$line/samples") == 1
+        assert reply.json("$line/omitted_dates") == r#"["2026-09-03"]"#
+    }
+}
+
+test "weighted holds mixed kinds and out of range estimates are unsupported" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        for (name, logged, reason) in [
+            ("Synthetic Loaded Hold", r#"[{"set_number":1,"duration_seconds":30,"weight_kg":10}]"#, "weighted_holds")
+            ("Synthetic Mixed Lift", r#"[{"set_number":1,"reps":5,"weight_kg":40},{"set_number":2,"duration_seconds":30}]"#, "mixed_set_kinds")
+            ("Synthetic High Reps", r#"[{"set_number":1,"reps":0,"weight_kg":40},{"set_number":2,"reps":11,"weight_kg":40}]"#, "no_valid_estimate")
+        ] {
+            let id = exercise(name)
+            log("2026-09-02", [(id, logged.clone())])
+            let reply = progress("$SEPTEMBER&exercise_ids=$id")
+            let line = line(reply, name)
+            assert reply.text("$line/reason") == reason
+            assert reply.at(line).get_view("samples") is .None
+        }
+    }
+}
+
+test "default selection is the most recently logged exercises up to the bound" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let older: Vec<(i64, str)> = []
+        for n in 0..24 { older.push((exercise("Synthetic Move ${if n < 10 { "0" } else { "" }}$n"), reps([5]))) }
+        let newest = exercise("Synthetic Move 24")
+        log("2026-09-01", older)
+        log("2026-09-03", [(newest, reps([5]))])
+        let outside = exercise("Synthetic Outside")
+        log("2026-10-02", [(outside, reps([5]))])
+        let reply = progress(SEPTEMBER)
+        assert reply.status == 200
+        assert reply.int("logged_exercise_count") == 25
+        assert reply.len("exercises") == 24
+        assert reply.text("exercises/0/exercise/name") == "Synthetic Move 24"
+        assert reply.text("exercises/1/exercise/name") == "Synthetic Move 00"
+        assert reply.text("exercises/23/exercise/name") == "Synthetic Move 22"
+        for index in 0..24 { assert reply.text("exercises/$index/status") == "charted" }
+    }
+}
+
+test "batch bounds are enforced" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        for (query, expected) in [
+            ("to=2026-09-30", 400u16)
+            ("from=2026-09-30&to=2026-09-01", 400)
+            ("from=2025-09-29&to=2026-09-30", 400)
+            ("from=2025-09-30&to=2026-09-30", 200)
+            ("from=2026-9-01&to=2026-09-30", 400)
+            ("from=2026-09-01&to=2026-09-30&exercise_ids=", 400)
+            ("from=2026-09-01&to=2026-09-30&exercise_ids=1,1", 400)
+            ("from=2026-09-01&to=2026-09-30&exercise_ids=1,x", 400)
+            ("from=2026-09-01&to=2026-09-30&exercise_ids=99999", 404)
+        ] {
+            assert "$query ${progress(query).status}" == "$query $expected"
+        }
+        let ids: Vec<str> = Vec.from_fn(24, { at => "${at + 1}" })
+        let bounded = progress("$SEPTEMBER&exercise_ids=${std.text.join(ids, ",")}")
+        assert bounded.status == 200
+        assert bounded.len("exercises") == 24
+        ids.push("25")
+        assert progress("$SEPTEMBER&exercise_ids=${std.text.join(ids, ",")}").status == 400
+    }
+}
+
+test "combined progress requires auth" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.send(http.TestReq.get("/api/exercises/progress?$SEPTEMBER")).status == 401
+    }
+}

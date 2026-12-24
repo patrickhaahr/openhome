@@ -1,0 +1,35 @@
+namespace training
+
+pub const MAX_ROUTE_POINTS: u64 = 300
+
+pub fn decode_route(encoded: str) -> Vec<(f64, f64)> {
+    let fixes: Vec<(f64, f64)> = []
+    let at = 0u64
+    let lat = 0i64
+    let lon = 0i64
+    loop {
+        lat += signed(encoded, mut at) ?? return fixes
+        lon += signed(encoded, mut at) ?? return fixes
+        let fix = (lat.to_f64() / 100000.0, lon.to_f64() / 100000.0)
+        if fix.0.abs() <= 90.0 && fix.1.abs() <= 180.0 { fixes.push(fix) }
+    }
+}
+
+priv fn signed(encoded: str, mut at: u64) -> Option<i64> {
+    let result = 0i64
+    let shift = 0i64
+    loop {
+        if at >= encoded.len() || encoded.byte(at) < 63 || shift > 30 { return .None }
+        let byte = encoded.byte(at).to_i64() - 63
+        at += 1
+        result = result | ((byte & 31) << shift)
+        shift += 5
+        if byte < 32 { break }
+    }
+    .Some(if result & 1 == 1 { -(result >> 1) - 1 } else { result >> 1 })
+}
+
+pub fn downsample(fixes: [(f64, f64)], limit: u64) -> Vec<(f64, f64)> {
+    if fixes.len() <= limit || limit < 2 { return Vec.from_fn(fixes.len(), { index => fixes[index] }) }
+    Vec.from_fn(limit, { index => fixes[index * (fixes.len() - 1) / (limit - 1)] })
+}

@@ -1,5 +1,5 @@
 Workspace {
-    members: ["api", "avif"]
+    members: ["api", "broadcast", "photo"]
     toolchain: "0.0.22"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

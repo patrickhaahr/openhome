@@ -1,0 +1,186 @@
+namespace cards
+
+pub const CATALOGUE: str = "https://optcgapi.com"
+priv const MAX_CARD_BYTES: u64 = 256 * 1024
+priv const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024
+priv const MAX_VARIANTS: u64 = 20
+priv const MAX_PRICE_USD: f64 = 1_000_000.0
+priv const TIMEOUT_MS: u64 = 5000
+priv const TRANSPORT: str = "transport"
+
+@derive(Eq, Show)
+priv enum Reason {
+    BadUrl
+    RequestFailed
+    OversizedBody
+    Refused
+    NotFoundNotFromCatalogue
+    NotJson
+    TooManyVariants
+    DuplicateVariants
+    UnexpectedFieldType
+    UnacceptableText
+    UnacceptablePrice
+    NoUsableVariantId
+    VariantOfAnotherCode
+    NoImageOnOrigin
+    PriceWithoutDate
+    NoName
+}
+
+@derive(std.Json, sql.Row)
+pub struct Printing {
+    pub id: str
+    pub card_code: str
+    pub name: str
+    pub set_id: Option<str>
+    pub set_name: Option<str>
+    pub rarity: Option<str>
+    pub color: Option<str>
+    pub card_type: Option<str>
+    pub life: Option<str>
+    pub cost: Option<str>
+    pub power: Option<str>
+    pub counter_amount: Option<str>
+    pub attribute: Option<str>
+    pub sub_types: Option<str>
+    pub text: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct Price { pub usd: f64, pub observed_on: calendar.Day }
+
+pub struct CatalogueCard { pub printing: Printing, pub price: Option<Price>, priv image_url: str }
+
+@derive(std.Json)
+priv struct Raw {
+    card_name: Option<std.json.Value>
+    set_id: Option<std.json.Value>
+    set_name: Option<std.json.Value>
+    rarity: Option<std.json.Value>
+    card_set_id: Option<std.json.Value>
+    card_color: Option<std.json.Value>
+    card_type: Option<std.json.Value>
+    life: Option<std.json.Value>
+    card_cost: Option<std.json.Value>
+    card_power: Option<std.json.Value>
+    counter_amount: Option<std.json.Value>
+    attribute: Option<std.json.Value>
+    sub_types: Option<std.json.Value>
+    card_text: Option<std.json.Value>
+    market_price: Option<std.json.Value>
+    date_scraped: Option<std.json.Value>
+    card_image_id: Option<std.json.Value>
+    card_image: Option<std.json.Value>
+}
+
+@derive(std.Json)
+priv struct NotFoundBody { error: str }
+
+priv fn no_card_data() -> web.Failure {
+    web.coded(503, "card_data_unavailable", "The card catalogue is unavailable; try again later")
+}
+
+priv fn unavailable(reason: Reason, subject: str) -> web.Failure needs { std.Log } {
+    let named = "$reason"
+    std.Log.warn("OPTCG catalogue read failed", [.Str("reason", named), .Str("subject", subject)])
+    no_card_data()
+}
+
+priv fn download(url: str, max_bytes: u64) -> http.ClientResponse needs { http.Client, std.Log } fails { web.Failure } {
+    let request = http.ClientRequest.get(url).with_header("user-agent", web.USER_AGENT) catch { _ => fail unavailable(.BadUrl, TRANSPORT) }
+    let timeout = http.ClientTimeout { connect_ms: TIMEOUT_MS, headers_ms: TIMEOUT_MS, total_ms: TIMEOUT_MS, idle_ms: TIMEOUT_MS }
+    http.Client.execute(request.with_timeout(timeout).with_max_response_bytes(max_bytes)) catch {
+        http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => fail unavailable(.OversizedBody, TRANSPORT)
+        _ => fail unavailable(.RequestFailed, TRANSPORT)
+    }
+}
+
+priv fn is_success(status: u16) -> bool { status >= 200 && status < 300 }
+
+priv fn image_at(url: str) -> Vec<u8> needs { http.Client, std.Log } fails { web.Failure } {
+    let reply = download(url, MAX_IMAGE_BYTES)?
+    if !is_success(reply.status) { fail unavailable(.Refused, TRANSPORT) }
+    reply.body.clone()
+}
+
+pub fn listing(catalogue: str, code: Code) -> Vec<CatalogueCard> needs { http.Client, std.Log } fails { web.Failure } {
+    let reply = download("$catalogue/api/sets/card/${code.text}/", MAX_CARD_BYTES)?
+    if reply.status == 404 {
+        let missing = std.json.decode_bytes<NotFoundBody>(reply.body) ?? NotFoundBody { error: "" }
+        if missing.error != "Card not found." { fail unavailable(.NotFoundNotFromCatalogue, TRANSPORT) }
+        return []
+    }
+    if !is_success(reply.status) { fail unavailable(.Refused, code.text) }
+    let raw = std.json.decode_bytes<Vec<Raw>>(reply.body) catch { _ => fail unavailable(.NotJson, code.text) }
+    if raw.len() > MAX_VARIANTS { fail unavailable(.TooManyVariants, code.text) }
+    let cards: Vec<CatalogueCard> = []
+    for entry in raw {
+        let card = validated(entry, code, catalogue)?
+        if cards.any({ earlier => earlier.printing.id == card.printing.id }) { fail unavailable(.DuplicateVariants, code.text) }
+        cards.push(move card)
+    }
+    cards
+}
+
+priv fn text_of(value: Option<std.json.Value>, field: str, max: u64 = 200) -> Option<str> needs { std.Log } fails { web.Failure } {
+    let text = match value {
+        .None | .Some(.Null) => return .None
+        .Some(.Str { value }) => web.trim(value)
+        .Some(.Number { value }) => value.text.clone()
+        .Some(_) => fail unavailable(.UnexpectedFieldType, field)
+    }
+    if text == "" { return .None }
+    if text.char_count() > max || web.has_control(std.text.replace(text, "\n", "")) { fail unavailable(.UnacceptableText, field) }
+    .Some(text)
+}
+
+priv fn price_of(value: Option<std.json.Value>) -> Option<f64> needs { std.Log } fails { web.Failure } {
+    let usd = match value {
+        .None | .Some(.Null) => return .None
+        .Some(.Str { value }) => std.num.parse_f64(web.trim(value)) ?? -1.0
+        .Some(number) => number.as_f64() ?? -1.0
+    }
+    if !(usd >= 0.0 && usd <= MAX_PRICE_USD) { fail unavailable(.UnacceptablePrice, "market_price") }
+    .Some(usd)
+}
+
+priv fn same_origin(url: str, catalogue: str) -> bool {
+    let (theirs, ours) = (http.parse_url(url) ?? return false, http.parse_url(catalogue) ?? return false)
+    theirs.scheme == ours.scheme && theirs.host == ours.host && theirs.port == ours.port
+}
+
+priv fn validated(raw: Raw, code: Code, catalogue: str) -> CatalogueCard needs { std.Log } fails { web.Failure } {
+    let listed_code = text_of(raw.card_set_id, "card_set_id")?
+    let id = Id.parse(text_of(raw.card_image_id, "card_image_id")? ?? "") catch { _ => fail unavailable(.NoUsableVariantId, code.text) }
+    if listed_code != .Some(code.text.clone()) { fail unavailable(.VariantOfAnotherCode, code.text) }
+    let image_url = std.text.replace(text_of(raw.card_image, "card_image")? ?? "", " ", "%20")
+    if !same_origin(image_url, catalogue) { fail unavailable(.NoImageOnOrigin, code.text) }
+    let usd = price_of(raw.market_price)?
+    let observed_on = calendar.Day.parse(text_of(raw.date_scraped, "date_scraped")? ?? "")
+    let price: Option<Price> = match usd {
+        .Some(usd) => .Some(Price { usd, observed_on: observed_on ?? fail unavailable(.PriceWithoutDate, code.text) })
+        .None => .None
+    }
+    CatalogueCard {
+        printing: Printing {
+            id: id.text
+            card_code: code.text.clone()
+            name: text_of(raw.card_name, "card_name")? ?? fail unavailable(.NoName, code.text)
+            set_id: text_of(raw.set_id, "set_id")?
+            set_name: text_of(raw.set_name, "set_name")?
+            rarity: text_of(raw.rarity, "rarity")?
+            color: text_of(raw.card_color, "card_color")?
+            card_type: text_of(raw.card_type, "card_type")?
+            life: text_of(raw.life, "life")?
+            cost: text_of(raw.card_cost, "card_cost")?
+            power: text_of(raw.card_power, "card_power")?
+            counter_amount: text_of(raw.counter_amount, "counter_amount")?
+            attribute: text_of(raw.attribute, "attribute")?
+            sub_types: text_of(raw.sub_types, "sub_types")?
+            text: text_of(raw.card_text, "card_text", 4000)?
+        }
+        price
+        image_url
+    }
+}

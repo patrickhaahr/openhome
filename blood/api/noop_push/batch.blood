@@ -1,0 +1,242 @@
+namespace noop_push
+
+priv const MAX_RECORDS: u32 = 5000
+
+@derive(Eq, Show)
+priv enum Rejection { Malformed(str), TooLarge, Unprocessable(str), Conflict(str), Internal(str) }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Cursor { row_id: i64, key_sha256: str }
+
+priv struct Window { replacement_id: str, start: sql.Val, end: sql.Val, part: u32, parts: u32 }
+
+priv enum Delivery { Append(Cursor), Replace(Window) }
+
+priv struct Record { key: Vec<sql.Val>, data: Vec<sql.Val> }
+
+struct Batch {
+    batch_id: str
+    source_id: str
+    device_id: str
+    stream: Stream
+    delivery: Delivery
+    records: Vec<Record>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct VersionProbe { protocol_version: Option<std.json.Value> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Header {
+    @std.Json(rename: "type") kind: str
+    protocol_version: str
+    batch_id: str
+    source_id: str
+    device_id: str
+    stream: str
+    delivery: str
+    record_count: u32
+    start_cursor: std.FieldPatch<Cursor>
+    end_cursor: std.FieldPatch<Cursor>
+    window: std.FieldPatch<std.json.Value> = .Unchanged
+}
+
+@derive(std.Json)
+priv struct RawRecord {
+    @std.Json(rename: "type") kind: str
+    key: std.json.Value
+    data: std.json.Value
+}
+
+priv fn object_line(entity: [u8], mut at: u64) -> [u8] from { entity } fails { Rejection } {
+    let end = std.bytes.find_byte(entity, at, entity.len(), '\n')
+    let line = entity[at..end]
+    at = end + 1
+    if line.len() == 0 || line[0] != '{' || line[line.len() - 1] != '}' { fail .Malformed("malformed_ndjson") }
+    line
+}
+
+priv fn decoded<T: std.Json>(line: [u8], invalid: str) -> T fails { Rejection } {
+    let value = std.json.decode_bytes<T>(line) catch {
+        _ => {
+            let syntax = std.json.ParseOptions { max_depth: line.len() }
+            let _ = std.json.Doc.parse_with(std.text.from_utf8_lossy(line), syntax) catch { _ => fail .Malformed("malformed_ndjson") }
+            fail .Unprocessable(invalid.clone())
+        }
+    }
+    let _ = std.json.Doc.parse_bytes_with(line, std.json.ParseOptions { surrogates: .Reject }) catch { _ => fail .Unprocessable(invalid.clone()) }
+    value
+}
+
+priv fn parse_batch(entity: [u8]) -> Batch needs { std.sys.Random } fails { Rejection } {
+    if entity.len() == 0 || entity[entity.len() - 1] != '\n' { fail .Malformed("malformed_ndjson") }
+    let at = 0u64
+    let (header, stream, delivery) = parse_header(object_line(entity, mut at)?)?
+    let records: Vec<Record> = []
+    let seen = KeySet.new()?
+    while at < entity.len() {
+        let line = object_line(entity, mut at)?
+        if records.len() == header.record_count.to_u64() { fail .Malformed("record_count_mismatch") }
+        let record = parse_record(stream, line)?
+        if delivery is .Replace(window) {
+            if record.key[0] is .Text(day) && !is_day(day) { fail .Unprocessable("invalid_record") }
+            if !window.contains(record.key[0]) { fail .Unprocessable("record_outside_window") }
+        }
+        seen.add(record.key)?
+        records.push(record)
+    }
+    if records.len() != header.record_count.to_u64() { fail .Malformed("record_count_mismatch") }
+    Batch { batch_id: header.batch_id, source_id: header.source_id, device_id: header.device_id, stream, delivery, records }
+}
+
+priv fn parse_header(line: [u8]) -> (Header, Stream, Delivery) fails { Rejection } {
+    let probe = decoded<VersionProbe>(line, "invalid_header")?
+    let version = (probe.protocol_version ?? .Null).as_str() ?? ""
+    if version != CURRENT_VERSION { fail .Unprocessable("unsupported_protocol_version") }
+    let header = decoded<Header>(line, "invalid_header")?
+    if header.kind != "batch" { fail .Unprocessable("invalid_header") }
+    let stream = stream(header.stream) ?? fail .Unprocessable("unsupported_stream")
+    let expected = if stream.selector is .None { "append" } else { "replace_window" }
+    if header.delivery != expected || (stream.selector is .None && !(header.window is .Unchanged)) { fail .Unprocessable("invalid_header") }
+    if !is_canonical_uuid(header.batch_id) || !is_canonical_uuid(header.source_id) || header.device_id == "" || header.record_count > MAX_RECORDS {
+        fail .Unprocessable("invalid_header")
+    }
+    let delivery = match stream.selector {
+        .None => Delivery.Append(append_cursor(header)?)
+        .Some(selector) => {
+            if header.start_cursor is .Set { .. } || header.end_cursor is .Set { .. } { fail .Unprocessable("invalid_cursor") }
+            let window = parse_window(selector, header.window) ?? fail .Unprocessable("invalid_window")
+            if header.record_count == 0 && window.parts != 1 { fail .Unprocessable("empty_batch") }
+            Delivery.Replace(window)
+        }
+    }
+    (header, stream, delivery)
+}
+
+priv fn append_cursor(header: Header) -> Cursor fails { Rejection } {
+    if header.record_count == 0 { fail .Unprocessable("empty_batch") }
+    let .Set { value: end } = header.end_cursor else { fail .Unprocessable("invalid_cursor") }
+    let floor = 0i64
+    if header.start_cursor is .Set { value: start } {
+        if !start.is_well_formed() { fail .Unprocessable("invalid_cursor") }
+        floor = start.row_id
+    }
+    if !end.is_well_formed() || end.row_id - floor < header.record_count.to_i64() { fail .Unprocessable("invalid_cursor") }
+    end.clone()
+}
+
+priv fn Cursor.is_well_formed(cursor: Cursor) -> bool {
+    let sha: [u8] = cursor.key_sha256
+    cursor.row_id > 0 && sha.len() == 64 && sha.all({ byte => (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') })
+}
+
+priv fn parse_window(selector: Selector, window: std.FieldPatch<std.json.Value>) -> Option<Window> {
+    let .Set { value } = window else { return .None }
+    let replacement_id = member(value, "replacementId").as_str() ?? return .None
+    let part = member(value, "part").as_u64() ?? return .None
+    let parts = member(value, "parts").as_u64() ?? return .None
+    if !is_canonical_uuid(replacement_id) || member(value, "selector").as_str() != .Some(selector.wire_name()) { return .None }
+    if part < 1 || part > parts || parts > std.u32.MAX.to_u64() { return .None }
+    let start = window_bound(selector, member(value, "startInclusive")) ?? return .None
+    let end = window_bound(selector, member(value, "endExclusive")) ?? return .None
+    let window = Window { replacement_id, start: start.clone(), end, part: part.to_u32(), parts: parts.to_u32() }
+    if precedes(start, window.end) { .Some(window) } else { .None }
+}
+
+priv fn window_bound(selector: Selector, value: std.json.Value) -> Option<sql.Val> {
+    match selector {
+        .Day => {
+            let day = value.as_str() ?? return .None
+            if is_day(day) { .Some(.Text(day)) } else { .None }
+        }
+        .StartTs => .Some(.Int(whole(value) ?? return .None))
+    }
+}
+
+priv fn precedes(left: sql.Val, right: sql.Val) -> bool {
+    match (left, right) {
+        (.Int(left), .Int(right)) => left < right
+        (.Text(left), .Text(right)) => left < right
+        _ => false
+    }
+}
+
+priv fn Window.contains(window: Window, key: sql.Val) -> bool { !precedes(key, window.start) && precedes(key, window.end) }
+
+priv fn member(object: std.json.Value, name: str) -> std.json.Value { (object.get_view(name) ?? return .Null).to_owned() }
+
+priv fn whole(value: std.json.Value) -> Option<i64> { if value is .Number { value: number } && number.text == "-0" { .None } else { value.as_i64() } }
+
+priv fn is_day(value: str) -> bool { calendar.Day.parse(value) is .Some(_) }
+
+priv fn is_canonical_uuid(value: str) -> bool { (std.Uuid.parse(value) ?? return false).text() == value }
+
+priv fn parse_record(stream: Stream, line: [u8]) -> Record fails { Rejection } {
+    let raw = decoded<RawRecord>(line, "invalid_record")?
+    if raw.kind != "record" || !has_distinct_members(raw.key) || !has_distinct_members(raw.data) || raw.key.len() != stream.key.len() {
+        fail .Unprocessable("invalid_record")
+    }
+    Record {
+        key: column_values(stream.key, raw.key) ?? fail .Unprocessable("invalid_record")
+        data: column_values(stream.data, raw.data) ?? fail .Unprocessable("invalid_record")
+    }
+}
+
+priv fn has_distinct_members(value: std.json.Value) -> bool {
+    let .Object { keys, .. } = value else { return false }
+    let names: Vec<str> = Vec.from_fn(keys.len(), { index => keys[index].clone() })
+    names.sort()
+    for index in 1..names.len() {
+        if names[index] == names[index - 1] { return false }
+    }
+    true
+}
+
+priv fn column_values(columns: [Column], object: std.json.Value) -> Option<Vec<sql.Val>> {
+    let values: Vec<sql.Val> = []
+    for column in columns {
+        let value = object.get_view(column.name) ?? return .None
+        values.push(match column.kind {
+            _ if value.is_null() && column.nullable => .Null
+            .Integer => .Int(whole(value) ?? return .None)
+            .Real => .Real(value.as_f64() ?? return .None)
+            .Text => .Text(value.as_str() ?? return .None)
+            .Boolean => .Bool(value.as_bool() ?? return .None)
+        })
+    }
+    .Some(values)
+}
+
+struct KeySet { keys: std.SecureMap<str, ()> }
+
+fn KeySet.new() -> KeySet needs { std.sys.Random } fails { Rejection } {
+    KeySet { keys: std.SecureMap.new<str, ()>() catch { _ => fail .Internal("no_random_bytes") } }
+}
+
+priv fn key_text(key: [sql.Val]) -> str {
+    let out = ""
+    for value in key {
+        out.push(plain(value))
+        out.push("\n")
+    }
+    out
+}
+
+priv fn plain(value: sql.Val) -> str {
+    match value {
+        .Text(text) => text.clone()
+        .Int(number) => "$number"
+        other => "$other"
+    }
+}
+
+fn KeySet.contains(set: KeySet, key: [sql.Val]) -> bool { set.keys.contains(key_text(key)) }
+
+fn KeySet.add(mut set: KeySet, key: [sql.Val]) fails { Rejection } {
+    let text = key_text(key)
+    if set.keys.contains(text) { fail .Unprocessable("duplicate_key") }
+    set.keys.insert(text, ())
+}

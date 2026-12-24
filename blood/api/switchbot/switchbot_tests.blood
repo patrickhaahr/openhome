@@ -1,0 +1,38 @@
+namespace switchbot
+
+priv fn lights(url: str) -> Option<Lights> fails { std.Malformed } { .Some(Lights.at(url)?) }
+
+test "both commands require authentication post and a configured device" {
+    provide { app.Machine, Lights.Routes(.None), web.RequireKey(app.KEY) } {
+        for path in ["/api/lights/on", "/api/lights/off"] {
+            assert app.send(http.TestReq.post(path)).status == 401
+            assert app.get(path).status == 405
+            let reply = app.post(path, "")
+            assert reply.status == 503
+            assert reply.text("error") == "SwitchBot service is not configured"
+        }
+    }
+}
+
+test "commands reach the matching switchbot endpoint once" {
+    provide { app.Machine, Lights.Routes(lights("${app.UPSTREAM}/")?), web.RequireKey(app.KEY) } {
+        for command in ["on", "off"] {
+            let message = "{\"message\":\"Light switched $command\"}"
+            app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/lights/$command"), body: message.clone(), times: .Some(1) })
+            let reply = app.post("/api/lights/$command", "")
+            assert reply.status == 200
+            assert reply.json("") == app.json(message)
+        }
+    }
+}
+
+test "only availability errors are forwarded from the bridge" {
+    for (upstream, expected) in [(502u16, 503u16), (503, 503), (504, 503), (400, 500), (404, 500)] {
+        provide { app.Machine, Lights.Routes(lights(app.UPSTREAM)?), web.RequireKey(app.KEY) } {
+            app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/lights/on"), status: upstream, body: r#"{"error":"SwitchBot unavailable"}"# })
+            let reply = app.post("/api/lights/on", "")
+            assert reply.status == expected
+            assert reply.text("error") == (if expected == 503 { "SwitchBot unavailable" } else { "An internal error occurred" })
+        }
+    }
+}

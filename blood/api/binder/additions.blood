@@ -1,0 +1,108 @@
+namespace binder
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AddEntry {
+    owner_id: Option<str>
+    card_id: str
+    quantity: Option<i64>
+    language: Option<Language>
+    note: Option<str>
+    request_id: str
+}
+
+@derive(std.Json)
+priv struct Addition { @std.Json(raw: true) entry: str, replayed: bool }
+
+@derive(std.Json)
+priv struct DestinationRequired { code: str, error: str, question: str, choices: Vec<household.User>, status: u16 }
+
+priv struct Checked { owner_id: Option<str>, card_id: cards.Id, quantity: i64, language: Language, note: Option<str>, request_id: str }
+
+@derive(sql.Row)
+priv struct Receipt {
+    entry_id: str
+    owner_id: str
+    card_id: str
+    language: Language
+    quantity: i64
+    note: Option<str>
+    result: str
+}
+
+@derive(sql.Row)
+priv struct Merged { id: str, quantity: i64, note: Option<str>, date_added: str }
+
+priv fn checked(request: AddEntry) -> Checked fails { web.Failure } {
+    Checked {
+        owner_id: request.owner_id.clone()
+        card_id: cards.Id.parse(request.card_id)?
+        quantity: checked_quantity(request.quantity ?? 1)?
+        language: request.language ?? .En
+        note: if request.note is .Some(note) { .Some(web.text(note, "note", 500)?) } else { .None }
+        request_id: web.request_id(request.request_id)?
+    }
+}
+
+priv fn previous(request_id: str) -> Option<Receipt> needs { sql.Db } fails { web.Failure } {
+    db.opt(sql"SELECT entry_id, owner_id, card_id, language, quantity, note, result FROM binder_addition_receipts WHERE request_id = $request_id")?
+}
+
+priv fn replay(receipt: Receipt, request: Checked) -> Addition needs { sql.Db } fails { web.Failure } {
+    let same = request.owner_id == .Some(receipt.owner_id.clone()) && request.card_id.text() == receipt.card_id
+        && request.language == receipt.language && request.quantity == receipt.quantity && request.note == receipt.note
+    if !same { fail .Conflict("request_id was already used for a different addition; use a new ID for a new request") }
+    if db.scalar_opt<i64>(sql"SELECT 1 FROM binder_entries WHERE id = ${receipt.entry_id} AND owner_id = ${receipt.owner_id}")? is .None {
+        fail .Conflict("The retried entry was removed; use a new request_id to add it again")
+    }
+    Addition { entry: receipt.result.clone(), replayed: true }
+}
+
+priv fn destination_required() -> web.Failure needs { sql.Db } fails { web.Failure } {
+    .Answer {
+        status: 409
+        body: std.json.encode(DestinationRequired {
+            code: "binder_destination_required"
+            error: "Choose a Household User before adding a Binder Entry"
+            question: "Which household owner's Binder should receive this card?"
+            choices: household.users()?
+            status: 409
+        })
+    }
+}
+
+priv fn add(catalogue: str, asked: AddEntry) -> Addition
+    needs { cards.Lookup, std.sys.Random } fails { web.Failure } {
+    let request = checked(asked)?
+    if previous(request.request_id)? is .Some(receipt) { return replay(receipt, request)? }
+    let owner_id = request.owner_id ?? fail destination_required()?
+    household.require_user(owner_id)?
+    let card = cards.listed(catalogue, request.card_id)?
+        ?? fail web.coded(404, "card_not_listed", "The catalogue does not list this card; search_cards its Card Code to see its variants")
+    let id = web.new_id()?
+    let claimed = db.write({ tx => provide { sql.InTx(tx) } { merge(id, owner_id, card, request)? } })?
+    if claimed is .Some(entry) { return Addition { entry: entry.clone(), replayed: false } }
+    replay(previous(request.request_id)? ?? fail .Conflict("Retry receipt unavailable; refresh before trying again"), request)?
+}
+
+priv fn merge(id: str, owner_id: str, card: cards.Card, request: Checked) -> Option<str> needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    if previous(request.request_id)?.is_some() { return .None }
+    let card_id = request.card_id.text()
+    let merged = db.returning<Merged>(sql"INSERT INTO binder_entries (id, owner_id, card_id, language, quantity, note, date_added)
+        VALUES ($id, $owner_id, $card_id, ${request.language}, ${request.quantity}, ${request.note}, ${calendar.today()})
+        ON CONFLICT (owner_id, card_id, language) DO UPDATE
+        SET quantity = quantity + excluded.quantity, note = COALESCE(excluded.note, note)
+        RETURNING id, quantity, note, date_added")? ?? fail .Internal("an added Binder Entry was not returned")
+    let entry = std.json.encode(BinderEntry {
+        id: merged.id.clone()
+        owner_id: owner_id.clone()
+        card: priced_for(card, request.language)
+        language: request.language
+        quantity: merged.quantity
+        note: merged.note.clone()
+        date_added: merged.date_added.clone()
+    })
+    let _ = db.run(sql"INSERT INTO binder_addition_receipts (request_id, entry_id, owner_id, card_id, language, quantity, note, result)
+        VALUES (${request.request_id}, ${merged.id}, $owner_id, $card_id, ${request.language}, ${request.quantity}, ${request.note}, $entry)")?
+    .Some(entry)
+}

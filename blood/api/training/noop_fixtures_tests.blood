@@ -1,0 +1,195 @@
+namespace training.routes_tests
+
+pub const SOURCE: str = "81906e30-187d-4546-8f8a-9949b82d62fa"
+pub const IMPORTED: str = "my-whoop"
+pub const COMPUTED: str = "my-whoop-noop"
+priv const RECEIVER: str = "synthetic-receiver"
+
+@derive(sql.Table)
+@sql.Table(name: "daily_metric")
+pub struct DailyMetric {
+    pub source_id: str = ""
+    pub device_id: str = ""
+    @sql.Table(pk: true) pub day: str
+    pub total_sleep_min: Option<f64> = .None
+    pub efficiency: Option<f64> = .None
+    pub deep_min: Option<f64> = .None
+    pub rem_min: Option<f64> = .None
+    pub light_min: Option<f64> = .None
+    pub disturbances: Option<i64> = .None
+    pub resting_hr: Option<f64> = .None
+    pub avg_hrv: Option<f64> = .None
+    pub recovery: Option<f64> = .None
+    pub strain: Option<f64> = .None
+    pub exercise_count: Option<i64> = .None
+    pub spo2_pct: Option<f64> = .None
+    pub skin_temp_dev_c: Option<f64> = .None
+    pub resp_rate_bpm: Option<f64> = .None
+    pub steps: Option<i64> = .None
+    pub active_kcal_est: Option<f64> = .None
+}
+
+@derive(sql.Table)
+@sql.Table(name: "sleep_session")
+pub struct SleepSession {
+    pub source_id: str = ""
+    pub device_id: str = ""
+    @sql.Table(pk: true) pub start_ts: i64
+    pub end_ts: i64
+    pub efficiency: Option<f64> = .None
+    pub resting_hr: Option<f64> = .None
+    pub avg_hrv: Option<f64> = .None
+    pub stages_json: Option<str> = .None
+    pub user_edited: bool = false
+    pub start_ts_adjusted: Option<i64> = .None
+    pub staging_sparse: Option<bool> = .None
+}
+
+@derive(sql.Table)
+@sql.Table(name: "workout")
+pub struct NoopActivity {
+    pub source_id: str = ""
+    pub device_id: str = ""
+    @sql.Table(pk: true) pub start_ts: i64
+    pub end_ts: i64
+    pub sport: str
+    pub source: str = "manual"
+    pub duration_s: Option<f64> = .None
+    pub energy_kcal: Option<f64> = .None
+    pub avg_hr: Option<f64> = .None
+    pub max_hr: Option<f64> = .None
+    pub strain: Option<f64> = .None
+    pub distance_m: Option<f64> = .None
+    pub zones_json: Option<str> = .None
+    pub notes: Option<str> = .None
+    pub route_polyline: Option<str> = .None
+    pub steps: Option<i64> = .None
+}
+
+@derive(sql.Table)
+@sql.Table(name: "journal")
+pub struct JournalAnswer {
+    pub source_id: str = ""
+    pub device_id: str = ""
+    @sql.Table(pk: true) pub day: str
+    pub question: str
+    pub answered_yes: bool
+    pub notes: Option<str> = .None
+    pub numeric_value: Option<f64> = .None
+}
+
+priv fn accept_batch(source: str, device: str, stream: str, accepted_at: str) -> str needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let batch = web.new_id()?
+    let _ = db.run(sql"INSERT INTO receiver_state(id, receiver_state_id) VALUES(1, $RECEIVER) ON CONFLICT(id) DO NOTHING")?
+    let _ = db.run(sql"INSERT INTO batch_ledger(receiver_state_id, source_id, device_id, batch_id, stream, body_sha256, ack, accepted_at)
+        SELECT receiver_state_id, $source, $device, $batch, $stream, x'00', '{}', $accepted_at FROM receiver_state")?
+    batch
+}
+
+priv fn replace_window(source: str, device: str, stream: str, selector: str, start: str, end: str, parts: i64, accepted_at: str) -> bool needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let batch = accept_batch(source, device, stream, accepted_at)?
+    let replacement = web.new_id()?
+    let state = if parts == 1 { "applied" } else { "staging" }
+    let _ = db.run(sql"UPDATE replacement SET state = 'superseded' WHERE source_id = $source AND device_id = $device AND stream = $stream AND state = 'staging'")?
+    let _ = db.run(sql"INSERT INTO replacement(receiver_state_id, source_id, device_id, replacement_id, stream, selector, start_inclusive, end_exclusive, parts, state)
+        SELECT receiver_state_id, $source, $device, $replacement, $stream, $selector, $start, $end, $parts, $state FROM receiver_state")?
+    let _ = db.run(sql"INSERT INTO replacement_part(receiver_state_id, source_id, device_id, replacement_id, part, batch_id)
+        SELECT receiver_state_id, $source, $device, $replacement, 1, $batch FROM receiver_state")?
+    parts == 1
+}
+
+pub fn push_days(device: str, start: str, end: str, rows: [DailyMetric], accepted_at: str, source: str = SOURCE, parts: i64 = 1) needs { db.Noop, std.sys.Random } fails { web.Failure, sql.Error } {
+    provide { db.OnNoop } {
+        if replace_window(source, device, "dailyMetric", "day", start, end, parts, accepted_at)? {
+            let _ = db.run(sql"DELETE FROM daily_metric WHERE source_id = $source AND device_id = $device AND day >= $start AND day < $end")?
+            for row in rows {
+                let stored = row.clone()
+                stored.source_id = source.clone()
+                stored.device_id = device.clone()
+                let _ = DailyMetric.insert(stored)?
+            }
+        }
+    }
+}
+
+pub fn push_nights(device: str, start: i64, end: i64, rows: [SleepSession], accepted_at: str, source: str = SOURCE, parts: i64 = 1) needs { db.Noop, std.sys.Random } fails { web.Failure, sql.Error } {
+    provide { db.OnNoop } {
+        if replace_window(source, device, "sleepSession", "startTs", "$start", "$end", parts, accepted_at)? {
+            let _ = db.run(sql"DELETE FROM sleep_session WHERE source_id = $source AND device_id = $device AND start_ts >= $start AND start_ts < $end")?
+            for row in rows {
+                let stored = row.clone()
+                stored.source_id = source.clone()
+                stored.device_id = device.clone()
+                let _ = SleepSession.insert(stored)?
+            }
+        }
+    }
+}
+
+pub fn push_workouts(device: str, start: i64, end: i64, rows: [NoopActivity], accepted_at: str, source: str = SOURCE, parts: i64 = 1) needs { db.Noop, std.sys.Random } fails { web.Failure, sql.Error } {
+    provide { db.OnNoop } {
+        if replace_window(source, device, "workout", "startTs", "$start", "$end", parts, accepted_at)? {
+            let _ = db.run(sql"DELETE FROM workout WHERE source_id = $source AND device_id = $device AND start_ts >= $start AND start_ts < $end")?
+            for row in rows {
+                let stored = row.clone()
+                stored.source_id = source.clone()
+                stored.device_id = device.clone()
+                let _ = NoopActivity.insert(stored)?
+            }
+        }
+    }
+}
+
+pub fn push_journal(device: str, start: str, end: str, rows: [JournalAnswer], accepted_at: str, source: str = SOURCE, parts: i64 = 1) needs { db.Noop, std.sys.Random } fails { web.Failure, sql.Error } {
+    provide { db.OnNoop } {
+        if replace_window(source, device, "journal", "day", start, end, parts, accepted_at)? {
+            let _ = db.run(sql"DELETE FROM journal WHERE source_id = $source AND device_id = $device AND day >= $start AND day < $end")?
+            for row in rows {
+                let stored = row.clone()
+                stored.source_id = source.clone()
+                stored.device_id = device.clone()
+                let _ = JournalAnswer.insert(stored)?
+            }
+        }
+    }
+}
+
+pub fn push_heart_rate(device: str, samples: [(i64, i64)], accepted_at: str, source: str = SOURCE) needs { db.Noop, std.sys.Random } fails { web.Failure } {
+    provide { db.OnNoop } {
+        let _ = accept_batch(source, device, "hrSample", accepted_at)?
+        for (ts, bpm) in samples {
+            let _ = db.run(sql"INSERT INTO hr_sample(source_id, device_id, ts, bpm) VALUES($source, $device, $ts, $bpm)")?
+        }
+    }
+}
+
+pub fn push_gravity(device: str, samples: [(i64, f64, f64, f64)], accepted_at: str, source: str = SOURCE) needs { db.Noop, std.sys.Random } fails { web.Failure } {
+    provide { db.OnNoop } {
+        let _ = accept_batch(source, device, "gravitySample", accepted_at)?
+        let touched: Set<str> = Set.new()
+        for (ts, x, y, z) in samples {
+            if calendar.Moment.from_unix(ts) is .Some(moment) { let _ = touched.insert(moment.day().text()) }
+            let _ = db.run(sql"INSERT INTO gravity_sample(source_id, device_id, ts, x, y, z) VALUES($source, $device, $ts, $x, $y, $z)
+                ON CONFLICT(source_id, device_id, ts) DO UPDATE SET x = excluded.x, y = excluded.y, z = excluded.z")?
+        }
+        if device != IMPORTED { return }
+        for day in touched.items_view() {
+            let _ = db.run(sql"INSERT INTO step_estimate(source_id, day, revision) VALUES($source, $day, 1)
+                ON CONFLICT(source_id, day) DO UPDATE SET revision = revision + 1, coefficient = NULL")?
+        }
+    }
+}
+
+pub fn start_of(day: str) -> i64 {
+    let parsed = calendar.Day.parse(day)
+    assert parsed.is_some()
+    (parsed ?? calendar.Day.of(std.time.civil_from_days(0))).start().unix()
+}
+
+pub fn mirror(from: str, to: str, imported: [DailyMetric], computed: [DailyMetric], workouts: [NoopActivity], accepted_at: str) needs { db.Noop, std.sys.Random } fails { web.Failure, sql.Error } {
+    push_days(IMPORTED, from, to, imported, accepted_at)?
+    push_days(COMPUTED, from, to, computed, accepted_at)?
+    push_workouts(IMPORTED, start_of(from), start_of(to), workouts, accepted_at)?
+    push_workouts(COMPUTED, start_of(from), start_of(to), [], accepted_at)?
+    for device in [IMPORTED, COMPUTED] { push_nights(device, start_of(from), start_of(to), [], accepted_at)? }
+}

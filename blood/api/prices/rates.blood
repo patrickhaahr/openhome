@@ -1,0 +1,68 @@
+namespace prices
+
+priv const RECENT_REACH_DAYS: i64 = 80
+priv const DAY_NS: u64 = 24 * 60 * 60 * 1_000_000_000
+priv const RETRY_NS: u64 = 15 * 60 * 1_000_000_000
+
+@derive(Eq, Show)
+pub enum RatesPass { Recent(u64), History(u64) }
+
+@derive(sql.Row)
+priv struct RateRow { rate_date: calendar.Day, usd_micros: i64, dkk_micros: i64 }
+
+@derive(sql.Row)
+priv struct Coverage { earliest_rate: Option<calendar.Day>, latest_rate: Option<calendar.Day>, oldest_price: Option<calendar.Day> }
+
+pub fn valuer() -> Valuer needs { sql.Db, std.sys.Clock } fails { web.Failure } { Valuer { rates: stored_rates()?, today: calendar.today() } }
+
+priv fn stored_rates() -> Rates needs { sql.Db } fails { web.Failure } {
+    let days: Vec<DailyRates> = []
+    for row in db.all<RateRow>(sql"SELECT rate_date, usd_micros, dkk_micros FROM exchange_rates")? {
+        days.push(DailyRates {
+            date: row.rate_date
+            usd: Rate.from_micros(row.usd_micros) ?? fail .Internal("stored USD rate is invalid")
+            dkk: Rate.from_micros(row.dkk_micros) ?? fail .Internal("stored DKK rate is invalid")
+        })
+    }
+    Rates.new(days)
+}
+
+pub fn store_rates(days: Vec<DailyRates>) needs { sql.Db } fails { web.Failure } {
+    db.write({ tx => provide { sql.InTx(tx) } {
+        for day in days {
+            let _ = db.run(sql"INSERT INTO exchange_rates (rate_date, usd_micros, dkk_micros)
+                VALUES (${day.date}, ${day.usd.micros()}, ${day.dkk.micros()})
+                ON CONFLICT(rate_date) DO UPDATE SET usd_micros = excluded.usd_micros, dkk_micros = excluded.dkk_micros")?
+        }
+    } })?
+}
+
+priv fn needs_history() -> bool needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let covered: Coverage = db.one(sql"SELECT (SELECT MIN(rate_date) FROM exchange_rates) AS earliest_rate,
+        (SELECT MAX(rate_date) FROM exchange_rates) AS latest_rate, (SELECT MIN(observed_on) FROM price_points) AS oldest_price")?
+    let earliest = covered.earliest_rate ?? return true
+    let latest = covered.latest_rate ?? return true
+    latest < calendar.today().plus(-RECENT_REACH_DAYS) || earliest > (covered.oldest_price ?? earliest)
+}
+
+pub fn refresh_rates(ecb: Ecb) -> RatesPass needs { sql.Db, http.Client, std.sys.Clock, std.Log } fails { web.Failure } {
+    let history = needs_history()?
+    let days = if history { fetch_days(ecb.history, 60_000, 16 * 1024 * 1024)? } else { fetch_days(ecb.recent, 5000, 1024 * 1024)? }
+    store_rates(days)?
+    if history { .History(days.len()) } else { .Recent(days.len()) }
+}
+
+pub fn rates_pass(ecb: Ecb) -> u64 needs { sql.Db, http.Client, std.sys.Clock, std.Log } {
+    let pass = refresh_rates(ecb) catch {
+        error => {
+            let detail = "$error"
+            std.Log.warn("ECB rate refresh failed; keeping the previous rates", [.Str("error", detail)])
+            return RETRY_NS
+        }
+    }
+    match pass {
+        .Recent(days) => std.Log.info("Stored ECB reference rates of the last 90 days", [.Uint("days", days)])
+        .History(days) => std.Log.info("Stored ECB reference rate history", [.Uint("days", days)])
+    }
+    DAY_NS
+}

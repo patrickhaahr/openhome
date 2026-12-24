@@ -1,0 +1,17 @@
+namespace binder
+
+@derive(Eq, Ord)
+priv struct Place { prefix: str, set: u32, number: u32, variant: u8, position: i64 }
+
+priv fn place_of(code: str, id: str, position: i64) -> Place {
+    let hyphen = code.find("-") ?? code.len()
+    let set = code[0..hyphen]
+    let letters = std.bytes.of_str(set).view_of().find_index({ byte => byte < 'A' }) ?? set.len()
+    Place {
+        prefix: set[0..letters].clone()
+        set: std.num.parse_u32(set[letters..set.len()]) ?? 0
+        number: if hyphen < code.len() { std.num.parse_u32(code[hyphen + 1..code.len()]) ?? 0 } else { 0 }
+        variant: if id == code { 0 } else { 1 }
+        position
+    }
+}

@@ -1,0 +1,62 @@
+namespace prices
+
+@derive(std.Json)
+priv struct PricePoint {
+    observed_on: calendar.Day
+    usd: Cents
+    eur: Option<Cents>
+    dkk: Option<Cents>
+    rate_date: Option<calendar.Day>
+}
+
+@derive(std.Json)
+pub struct PriceHistory { priv card_id: str, priv prices: Vec<PricePoint> }
+
+@derive(sql.Row)
+priv struct PointRow { observed_on: calendar.Day, price_usd_cents: i64 }
+
+pub fn record_first(card_id: str, price: cards.Price) needs { sql.Db } fails { web.Failure } {
+    let cents = Cents.from_dollars(price.usd) ?? fail .Internal("price is not an amount")
+    let _ = db.run(sql"INSERT INTO price_points (card_id, observed_on, price_usd_cents)
+        VALUES ($card_id, ${price.observed_on}, ${cents.whole_cents()}) ON CONFLICT DO NOTHING")?
+}
+
+priv fn record_newer(card_id: str, price: cards.Price) -> bool needs { sql.Db } fails { web.Failure } {
+    db.write({ tx => provide { sql.InTx(tx) } {
+        let updated = db.run(sql"UPDATE cards SET price_usd = ${price.usd}, price_observed_on = ${price.observed_on}
+            WHERE id = $card_id AND (price_observed_on IS NULL OR price_observed_on < ${price.observed_on})
+                AND EXISTS (SELECT 1 FROM binder_entries WHERE card_id = cards.id)")?
+        if updated > 0 { record_first(card_id, price)? }
+        updated > 0
+    } })?
+}
+
+priv fn bound(name: str, text: Option<str>) -> Option<calendar.Day> fails { web.Failure } {
+    .Some(calendar.Day.parse(text ?? return .None) ?? fail .Validation("$name must be a YYYY-MM-DD date"))
+}
+
+pub fn history(id: cards.Id, from: Option<str>, to: Option<str>) -> PriceHistory needs { sql.Db } fails { web.Failure } {
+    let first = bound("from", from)?
+    let last = bound("to", to)?
+    if first is .Some(first) && last is .Some(last) && first > last { fail .Validation("from must not be after to") }
+    let card_id = id.text()
+    if db.scalar_opt<i64>(sql"SELECT 1 FROM cards WHERE id = $card_id")? is .None { fail .NotFound("Card not found") }
+    let points = db.all<PointRow>(sql"SELECT observed_on, price_usd_cents FROM price_points
+        WHERE card_id = $card_id AND ($first IS NULL OR observed_on >= $first) AND ($last IS NULL OR observed_on <= $last)
+        ORDER BY observed_on")?
+    let rates = stored_rates()?
+    PriceHistory {
+        card_id
+        prices: points.map({ point =>
+            let usd = Cents.from_whole_cents(point.price_usd_cents)
+            let converted = convert(usd, point.observed_on, rates)
+            PricePoint {
+                observed_on: point.observed_on
+                usd
+                eur: converted.map({ move value => value.eur })
+                dkk: converted.map({ move value => value.dkk })
+                rate_date: converted.map({ move value => value.rate_date })
+            }
+        })
+    }
+}

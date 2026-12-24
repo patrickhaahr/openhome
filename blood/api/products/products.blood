@@ -1,0 +1,232 @@
+namespace products
+
+priv const SUGGESTED_FOODS: u64 = 5
+priv const MIN_NAME_WORD_CHARS: u64 = 4
+
+@derive(std.Json)
+pub struct LabelSource { pub name: str, pub url: str, pub credit: str, pub licence: str }
+
+pub const LABEL_SOURCE: LabelSource = LabelSource {
+    name: "Open Food Facts"
+    url: "https://world.openfoodfacts.org"
+    credit: "Product data © Open Food Facts contributors"
+    licence: "ODbL"
+}
+
+@derive(std.Json)
+pub struct LinkedFood { pub food_id: i64, pub name_da: str, pub name_en: str }
+
+@derive(std.Json)
+pub struct Product {
+    pub barcode: str
+    pub name: Option<str>
+    pub brand: Option<str>
+    pub nova_class: Option<u8>
+    pub label_per_100g: Vec<LabelAmount>
+    pub food: Option<LinkedFood>
+}
+
+@derive(std.Json)
+pub struct ProductLookup { pub linked: bool, pub product: Product, pub suggested_foods: Vec<foods.FoodSummary>, pub source: LabelSource }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct LinkProduct { barcode: str, food_id: i64, request_id: str }
+
+@derive(std.Json)
+priv struct Linked { product: Product, replayed: bool, source: LabelSource }
+
+pub struct StoredProduct {
+    pub barcode: str
+    pub name: Option<str>
+    pub brand: Option<str>
+    pub nova_class: Option<foods.NovaClass>
+    pub food_id: i64
+    pub food_name_da: str
+    pub food_name_en: str
+    pub label: Vec<LabelAmount>
+}
+
+@derive(sql.Row)
+priv struct ProductRow {
+    name: Option<str>
+    brand: Option<str>
+    nova_class: Option<i64>
+    food_id: i64
+    food_name_da: str
+    food_name_en: str
+}
+
+@derive(sql.Row)
+priv struct Receipt { barcode: str, food_id: i64, result: Option<str> }
+
+pub fn StoredProduct.links(product: StoredProduct, food: foods.FoodSnapshot) -> bool {
+    food.food_id == product.food_id && (food.name_da == product.food_name_da || food.name_en == product.food_name_en)
+}
+
+priv fn StoredProduct.product(stored: StoredProduct) -> Product {
+    Product {
+        barcode: stored.barcode.clone()
+        name: stored.name.clone()
+        brand: stored.brand.clone()
+        nova_class: foods.class_number(stored.nova_class)
+        label_per_100g: stored.label.clone()
+        food: .Some(LinkedFood { food_id: stored.food_id, name_da: stored.food_name_da.clone(), name_en: stored.food_name_en.clone() })
+    }
+}
+
+priv fn vocabulary_position(key: str) -> u64 { foods.PARAMETERS.find_index({ parameter => parameter.key == key }) ?? foods.PARAMETERS.len() }
+
+priv fn find(barcode: Barcode) -> Option<StoredProduct> needs { sql.Db } fails { web.Failure } {
+    let code = barcode.text()
+    let found: Option<ProductRow> = db.opt(sql"SELECT name, brand, nova_class, food_id, food_name_da, food_name_en FROM products WHERE barcode = $code")?
+    let .Some(row) = found else { return .None }
+    let label: Vec<LabelAmount> = db.all(sql"SELECT key, value, unit FROM product_label_values WHERE barcode = $code")?
+    label.sort_by_key({ value => vocabulary_position(value.key) })
+    .Some(StoredProduct {
+        barcode: code
+        name: row.name.clone()
+        brand: row.brand.clone()
+        nova_class: if row.nova_class is .Some(class) { foods.nova_class(class) } else { .None }
+        food_id: row.food_id
+        food_name_da: row.food_name_da.clone()
+        food_name_en: row.food_name_en.clone()
+        label
+    })
+}
+
+pub fn stored(barcodes: [Barcode]) -> Map<str, StoredProduct> needs { sql.Db } fails { web.Failure } {
+    let products: Map<str, StoredProduct> = Map.new()
+    for barcode in barcodes { if find(barcode)? is .Some(product) { products.insert(barcode.text(), product) } }
+    products
+}
+
+priv fn lookup(base_url: str, text: str) -> ProductLookup needs { sql.Db, db.Food, foods.Catalog, http.Client, std.Log } fails { web.Failure } {
+    let barcode = Barcode.parse(text)?
+    if find(barcode)? is .Some(product) {
+        return ProductLookup { linked: true, product: product.product(), suggested_foods: [], source: LABEL_SOURCE.clone() }
+    }
+    let version = foods.Catalog.version()?
+    let label = fetch(base_url, barcode)?
+    let suggested_foods = suggest(label)?
+    foods.classify_summaries(version, mut suggested_foods)?
+    let product = Product {
+        barcode: barcode.text()
+        name: label.name.clone()
+        brand: label.brand.clone()
+        nova_class: foods.class_number(label.nova_class)
+        label_per_100g: label.label.clone()
+        food: .None
+    }
+    ProductLookup { linked: false, product, suggested_foods, source: LABEL_SOURCE.clone() }
+}
+
+priv fn name_words(name: str, brand: str) -> Vec<str> {
+    let branded = std.text.lower(brand)
+    let separated = ""
+    for char in std.text.chars(name) { separated.push(if std.text.is_alphanumeric(char) { std.text.from_scalar(char) } else { " " }) }
+    std.text.split_whitespace(separated).filter({ word => word.char_count() >= MIN_NAME_WORD_CHARS && !branded.contains(std.text.lower(word)) })
+}
+
+priv fn suggest(label: LabelProduct) -> Vec<foods.FoodSummary> needs { db.Food, foods.Catalog } fails { web.Failure } {
+    let terms: Vec<str> = []
+    if label.generic_name is .Some(name) { terms.push(name.clone()) }
+    if label.name is .Some(name) { terms.push(name.clone()) }
+    for category in label.categories { terms.push(category.clone()) }
+    if label.name is .Some(name) { for word in name_words(name, label.brand ?? "") { terms.push(word.clone()) } }
+    let suggested: Vec<foods.FoodSummary> = []
+    for term in terms {
+        if suggested.len() == SUGGESTED_FOODS { break }
+        let found = foods.search(term, SUGGESTED_FOODS) catch {
+            web.Failure.Validation(_) => continue
+            failure => fail failure
+        }
+        for food in found.foods {
+            if suggested.len() < SUGGESTED_FOODS && !suggested.any({ known => known.food_id == food.food_id }) { suggested.push(food.clone()) }
+        }
+    }
+    suggested
+}
+
+priv fn replay(request_id: str, barcode: Barcode, food_id: i64) -> Option<Product> needs { sql.Db } fails { web.Failure } {
+    let found: Option<Receipt> = db.opt(sql"SELECT barcode, food_id, result FROM product_link_receipts WHERE request_id = $request_id")?
+    let .Some(receipt) = found else { return .None }
+    if receipt.barcode != barcode.text() || receipt.food_id != food_id {
+        fail .Conflict("request_id was already used to link another barcode or Food; use a new ID")
+    }
+    if find(barcode)? is .None { fail .Conflict("The linked Product is no longer stored; link it again") }
+    let result = receipt.result ?? fail .Conflict("This legacy receipt has no original result; look the Product up before retrying")
+    .Some(std.json.decode<Product>(result) catch { error => fail .Internal("a Product link receipt is unreadable: $error") })
+}
+
+priv fn link(base_url: str, request: LinkProduct) -> http.Response needs { sql.Db, db.Food, foods.Catalog, http.Client, std.Log } fails { web.Failure } {
+    let barcode = Barcode.parse(request.barcode)?
+    if request.food_id <= 0 { fail .Validation("food_id must be a positive whole number from search_foods or suggested_foods") }
+    let request_id = web.request_id(request.request_id)?
+    if replay(request_id, barcode, request.food_id)? is .Some(product) { return linked(product, true, false) }
+    let food = foods.snapshot(request.food_id)?
+    let label: Option<LabelProduct> = if find(barcode)? is .Some(_) { .None } else { .Some(fetch(base_url, barcode)?) }
+    let written = db.write({ tx => provide { sql.InTx(tx) } { store(request_id, barcode, food, label)? } })?
+    if written is .Some((product, created)) { return linked(product, false, created) }
+    let product = replay(request_id, barcode, request.food_id)? ?? fail .Conflict("Retry receipt unavailable; look the barcode up")
+    linked(product, true, false)
+}
+
+priv fn linked(product: Product, replayed: bool, created: bool) -> http.Response {
+    web.created(!created, Linked { product: product.clone(), replayed, source: LABEL_SOURCE.clone() })
+}
+
+priv fn store(request_id: str, barcode: Barcode, food: foods.FoodSnapshot, label: Option<LabelProduct>) -> Option<(Product, bool)> needs { sql.Db } fails { web.Failure } {
+    let code = barcode.text()
+    if db.run(sql"INSERT INTO product_link_receipts (request_id, barcode, food_id) VALUES ($request_id, $code, ${food.food_id}) ON CONFLICT (request_id) DO NOTHING")? == 0 {
+        return .None
+    }
+    let created = if label is .Some(known) { insert(code, food, known)? } else { false }
+    if !created {
+        let _ = db.run(sql"UPDATE products SET food_id = ${food.food_id}, food_name_da = ${food.name_da}, food_name_en = ${food.name_en},
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE barcode = $code")?
+    }
+    let product = (find(barcode)? ?? fail .Conflict("The Product was removed while linking")).product()
+    let _ = db.run(sql"UPDATE product_link_receipts SET result = ${std.json.encode(product)} WHERE request_id = $request_id")?
+    .Some((product, created))
+}
+
+priv fn insert(code: str, food: foods.FoodSnapshot, label: LabelProduct) -> bool needs { sql.Db } fails { web.Failure } {
+    let class: Option<i64> = if label.nova_class is .Some(known) { .Some(known.to_i64()) } else { .None }
+    if db.run(sql"INSERT INTO products (barcode, name, brand, nova_class, food_id, food_name_da, food_name_en)
+        VALUES ($code, ${label.name}, ${label.brand}, $class, ${food.food_id}, ${food.name_da}, ${food.name_en}) ON CONFLICT (barcode) DO NOTHING")? == 0 {
+        return false
+    }
+    for value in label.label {
+        let _ = db.run(sql"INSERT INTO product_label_values (barcode, key, value, unit) VALUES ($code, ${value.key}, ${value.value}, ${value.unit})")?
+    }
+    true
+}
+
+priv fn is_unroutable_barcode(req: http.Request) -> bool {
+    let segment = std.text.strip_prefix(std.text.from_utf8_slice(req.path()) ?? return false, "/api/nutrition/products/") ?? return false
+    req.method() is .Get && segment != "" && !segment.contains("/")
+}
+
+priv fn respond(base_url: str, req: http.Request) -> Option<http.Response> needs { sql.Db, db.Food, foods.Catalog, http.Client, std.Log } fails { web.Failure } {
+    let .Some(pattern) = req.route_pattern() else { if is_unroutable_barcode(req) { fail invalid_barcode() } else { return .None } }
+    match (req.method(), pattern) {
+        (.Post, "/api/nutrition/products") => .Some(link(base_url, foods.body(req)?)?)
+        (.Get, "/api/nutrition/products/{barcode}") => .Some(http.Response.json(200, lookup(base_url, web.param(req, 0)?)?))
+        _ => .None
+    }
+}
+
+pub service Products {}
+
+pub layer Products.Routes(base_url: str): http.App needs { http.App, sql.Db, db.Food, foods.Catalog, http.Client, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Post, "/api/nutrition/products"), (.Get, "/api/nutrition/products/{barcode}")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(base_url, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

@@ -1,0 +1,121 @@
+namespace fitness.workout_edits_tests
+
+priv fn create() -> i64 needs { http.App } {
+    let created = app.post("/api/workouts", r#"{"date":"2026-10-30","name":"Logged","notes":"As logged","exercises":[
+        {"exercise_id":1,"order_index":0,"sets":[{"set_number":1,"reps":5}]}
+    ]}"#)
+    assert created.status == 201
+    created.int("id")
+}
+
+priv fn edit(id: i64, revision: i64, reps: i64, exercise: i64 = 1) -> app.Reply needs { http.App } {
+    patch(id, """
+        {"client_revision":$revision,"date":"2026-10-${10 + revision}","name":"Revision $revision","notes":null,"exercises":[
+            {"exercise_id":$exercise,"order_index":0,"notes":"Kept","sets":[{"set_number":1,"reps":$reps,"notes":"Also kept"}]}
+        ]}
+        """)
+}
+
+priv fn patch(id: i64, body: str) -> app.Reply needs { http.App } { app.patch("/api/workouts/$id", body) }
+
+priv fn read(id: i64) -> app.Reply needs { http.App } {
+    let reply = app.get("/api/workouts/$id")
+    assert reply.status == 200
+    reply
+}
+
+test "a late older revision cannot roll the workout back even after an api restart" {
+    provide { app.Machine } {
+        let (id, newest) = provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+            let id = create()
+            assert edit(id, 1, 6).status == 200
+            let newest = edit(id, 3, 8)
+            assert newest.status == 200
+            (id, newest.json(""))
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+            let answered = edit(id, 2, 7)
+            assert answered.status == 200
+            let current = read(id)
+            assert answered.json("") == current.json("")
+            assert current.json("") == newest
+            assert current.text("date") == "2026-10-13"
+            assert current.int("exercises/0/sets/0/reps") == 8
+        }
+    }
+}
+
+test "retrying an edit after a lost response is acknowledged with nothing rewritten" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create()
+        let first = edit(id, 1, 6)
+        let retried = edit(id, 1, 7)
+        assert retried.status == 200
+        assert retried.json("") == first.json("")
+        assert read(id).json("") == first.json("")
+    }
+}
+
+test "a correction replaces everything it states and keeps nested notes" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create()
+        let edited = edit(id, 1, 6)
+        assert edited.status == 200
+        assert edited.int("id") == id
+        assert edited.text("name") == "Revision 1"
+        assert edited.json("notes") == "null"
+        assert edited.text("exercises/0/notes") == "Kept"
+        assert edited.text("exercises/0/sets/0/notes") == "Also kept"
+    }
+}
+
+test "a refused edit uses up no revision" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create()
+        assert edit(id, 1, 6, 424242).status == 422
+        let untouched = read(id)
+        assert untouched.text("name") == "Logged"
+        assert untouched.body.get_view("client_revision") is .None
+        let edited = edit(id, 1, 6)
+        assert edited.status == 200
+        assert edited.text("name") == "Revision 1"
+    }
+}
+
+test "an unusable revision is rejected and an unknown workout stays not found" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create()
+        assert edit(id, 0, 6).status == 400
+        assert read(id).text("name") == "Logged"
+        assert edit(424242, 1, 6).status == 404
+    }
+}
+
+test "a new client continues from the revision it downloads" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create()
+        let _ = edit(id, 4, 6)
+        let downloaded = read(id).int("client_revision")
+        assert downloaded == 4
+        let edited = edit(id, downloaded + 1, 9)
+        assert edited.int("client_revision") == 5
+        assert edited.int("exercises/0/sets/0/reps") == 9
+    }
+}
+
+test "edits without a revision apply as before and keep partial semantics" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = create()
+        let renamed = patch(id, r#"{"name":"Renamed"}"#)
+        assert renamed.status == 200
+        assert renamed.text("name") == "Renamed"
+        assert renamed.text("notes") == "As logged"
+        assert renamed.int("exercises/0/sets/0/reps") == 5
+        assert renamed.body.get_view("client_revision") is .None
+        let _ = edit(id, 2, 6)
+        let dashboard = patch(id, r#"{"name":"Dashboard"}"#)
+        assert dashboard.text("name") == "Dashboard"
+        assert dashboard.int("client_revision") == 2
+        assert edit(id, 1, 7).text("name") == "Dashboard"
+    }
+}

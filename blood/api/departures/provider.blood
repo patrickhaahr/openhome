@@ -1,0 +1,26 @@
+namespace departures
+
+pub struct Provider { priv prefix: str, priv query: str, priv default_stop: StopId }
+
+pub struct InvalidProvider { pub message: str }
+
+priv fn board_url(provider: Provider, stop: StopId) -> str { "${provider.prefix}/api/departures/stop/${stop.number}${provider.query}" }
+
+pub fn Provider.parse(base: Option<str>, stop: Option<str>) -> Option<Provider> fails { InvalidProvider } {
+    let (address, number) = match (base, stop) {
+        (.None, .None) => return .None
+        (.Some(address), .Some(number)) => (address.clone(), number.clone())
+        _ => fail InvalidProvider { message: "Set both MOVIA_API_URL and MOVIA_STOP_ID" }
+    }
+    let url = std.url.parse(address) ?? fail InvalidProvider { message: "Invalid MOVIA_API_URL" }
+    if url.scheme != "http" && url.scheme != "https" { fail InvalidProvider { message: "Invalid MOVIA_API_URL" } }
+    let path = if url.path.ends_with("/") { url.path[0..url.path.len() - 1].clone() } else { url.path.clone() }
+    .Some(Provider {
+        prefix: "${url.origin()}$path"
+        query: match url.query {
+            .Some(query) => "?$query"
+            .None => ""
+        }
+        default_stop: StopId { number: std.num.parse_u32(web.trim(number)) ?? fail InvalidProvider { message: "Invalid MOVIA_STOP_ID" } }
+    })
+}

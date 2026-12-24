@@ -1,0 +1,119 @@
+namespace hosts
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Completed, Failed, TimedOut }
+
+@derive(Copy, Eq, Show)
+pub struct Request { pub id: std.Uuid, pub action: Action }
+
+@derive(Copy, Eq, Show)
+pub struct Finish { pub request: Request, pub outcome: Outcome, pub at: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Operation {
+    Idle
+    Dispatching { before: Option<Finish> }
+    Pending { request: Request, initial: Probe, deadline: u64 }
+    Finished(Finish)
+}
+
+@derive(Copy, Eq, Show)
+pub struct State { pub operation: Operation, pub last: Probe, pub checked: Option<u64> }
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Claimed
+    Refused { probe: Probe }
+    Failed { request: Request, probe: Probe }
+    Sent { request: Request, probe: Probe }
+    Probed { probe: Probe }
+    Expired
+}
+
+@derive(std.Json)
+pub struct Status {
+    pub host: str
+    pub status: str
+    pub action: Option<Action>
+    pub phase: str
+    pub operation_id: Option<str>
+}
+
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const COOLDOWN_NS: u64 = 30 * SECOND_NS
+priv const OBSERVED_NS: u64 = 120 * SECOND_NS
+priv const FRESH_NS: u64 = 3 * SECOND_NS
+
+pub fn State.new() -> State { State { operation: .Idle, last: .Unknown, checked: .None } }
+
+priv fn is_done(action: Action, initial: Probe, previous: Probe, current: Probe) -> bool {
+    match (action, current) {
+        (.Wake, .Online(_)) => true
+        (.Shutdown, .Offline) => previous == .Offline
+        (.Reboot, .Online(boot)) => initial is .Online(old) && old != boot
+        _ => false
+    }
+}
+
+priv fn claimed(operation: Operation, now: u64) -> Operation fails { web.Failure } {
+    match operation {
+        .Idle => .Dispatching { before: .None }
+        .Finished(finish) => {
+            if now < finish.at + COOLDOWN_NS { fail .TooManyRequests("Wait 30 seconds before another power action") }
+            .Dispatching { before: .Some(finish) }
+        }
+        _ => fail conflict()
+    }
+}
+
+priv fn conflict() -> web.Failure { .Conflict("Host state does not allow this action") }
+
+pub fn State.after(state: State, event: Event, now: u64) -> State fails { web.Failure } {
+    match (state.operation, event) {
+        (operation, .Claimed) => State { operation: claimed(operation, now)?, ..state }
+        (.Dispatching { before }, .Refused { probe }) => {
+            let operation: Operation = if before is .Some(finish) { .Finished(finish) } else { .Idle }
+            State { operation, last: probe, checked: .Some(now) }
+        }
+        (.Dispatching { .. }, .Failed { request, probe }) =>
+            State { operation: .Finished(Finish { request, outcome: .Failed, at: now }), last: probe, checked: .Some(now) }
+        (.Dispatching { .. }, .Sent { request, probe }) =>
+            State { operation: .Pending { request, initial: probe, deadline: now + OBSERVED_NS }, last: probe, checked: .Some(now) }
+        (.Pending { request, initial, .. }, .Probed { probe }) => {
+            let done = is_done(request.action, initial, state.last, probe)
+            let operation: Operation = if done { .Finished(Finish { request, outcome: .Completed, at: now }) } else { state.operation }
+            State { operation, last: probe, checked: .Some(now) }
+        }
+        (.Pending { request, .. }, .Expired) => State { operation: .Finished(Finish { request, outcome: .TimedOut, at: now }), ..state }
+        (.Idle | .Finished(_), .Probed { probe }) => State { operation: state.operation, last: probe, checked: .Some(now) }
+        _ => state
+    }
+}
+
+pub fn State.is_stale(state: State, now: u64) -> bool {
+    match state.operation {
+        .Idle | .Finished(_) => if state.checked is .Some(at) { now >= at + FRESH_NS } else { true }
+        _ => false
+    }
+}
+
+pub fn State.status(state: State, host: str) -> Status {
+    let finished: Option<Finish> = match state.operation {
+        .Finished(finish) => .Some(finish)
+        .Dispatching { before } => before
+        _ => .None
+    }
+    let request: Option<Request> = if state.operation is .Pending { request, .. } { .Some(request) } else { finished.map({ move finish => finish.request }) }
+    let phase = match (state.operation, finished) {
+        (.Pending { .. }, _) => "pending"
+        (_, .Some(finish)) => match finish.outcome { .Completed => "completed", .Failed => "failed", .TimedOut => "timed_out" }
+        _ => "idle"
+    }
+    Status {
+        host: host.clone()
+        status: match state.last { .Online(_) => "online", .Offline => "offline", .Unknown => "unknown" }
+        action: request.map({ move request => request.action })
+        phase
+        operation_id: request.map({ move request => request.id.text() })
+    }
+}

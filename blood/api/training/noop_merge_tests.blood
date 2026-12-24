@@ -1,0 +1,102 @@
+namespace training
+
+priv fn session(device: Device, start_ts: i64, stages_json: Option<str>) -> SessionRow {
+    SessionRow { device, start_ts, end_ts: start_ts + 100, stages_json: stages_json.clone() }
+}
+
+priv fn selected(sessions: [SessionRow]) -> Vec<Device> { merge_sleep_sessions(sessions).map({ session => session.device }) }
+
+test "richer computed sessions replace imported ones" {
+    let full: Option<str> = .Some(r#"[{"start":0,"end":100,"stage":"deep"}]"#)
+    let partial: Option<str> = .Some(r#"[{"start":0,"end":50,"stage":"deep"}]"#)
+    assert selected([session(.Imported, 0, .None), session(.Computed, 0, partial)]) == [Device.Computed]
+    assert selected([session(.Imported, 0, partial), session(.Computed, 0, full)]) == [Device.Computed]
+    assert selected([session(.Imported, 0, full), session(.Imported, 200, .None), session(.Computed, 0, full)]) == [Device.Imported, .Imported]
+    assert selected([session(.Computed, 0, .Some("[]"))]) == [Device.Computed]
+}
+
+test "richness follows noop staging coverage" {
+    for (stages, expected) in [
+        (Option<str>.None, 0u8)
+        (.Some("  "), 0)
+        (.Some("[]"), 0)
+        (.Some(r#"[{"start":0,"end":94,"stage":"deep"}]"#), 1)
+        (.Some(r#"[{"start":0,"end":95,"stage":"deep"}]"#), 2)
+        (.Some(r#"{"deep":30}"#), 2)
+        (.Some(r#"[{"start":0,"end":50,"stage":"deep"},1]"#), 2)
+    ] {
+        assert session(.Computed, 0, stages).richness() == expected
+    }
+}
+
+test "stage segments are ordered clamped and named like stage minutes" {
+    let segments = r#"[{"start":600,"end":900,"stage":"wake"},{"start":0,"end":600,"stage":"deep"},
+        {"start":900,"end":900,"stage":"rem"},{"start":900,"end":2000,"stage":"light"},
+        {"start":10,"end":20,"stage":"mystery"},"noise"]"#
+    assert stage_segments(segments, 100, 1000) == .Some([
+        StageSegment { start: 100, end: 600, stage: .Deep }
+        StageSegment { start: 600, end: 900, stage: .Awake }
+        StageSegment { start: 900, end: 1000, stage: .Light }
+    ])
+    assert stage_segments(segments, 5000, 6000) == .None
+    assert stage_segments(r#"[{"stage":"light","min":12.5}]"#, 0, 100) == .None
+    assert stage_segments(r#"{"awake":1,"light":2,"deep":3,"rem":4}"#, 0, 100) == .None
+    assert stage_segments("not json", 0, 100) == .None
+}
+
+test "stage minutes reads every noop shape" {
+    let segments = r#"[{"start":0,"end":600,"stage":"deep"},{"start":600,"end":900,"stage":"wake"},
+        {"start":900,"end":900,"stage":"rem"},{"start":900,"end":1020,"stage":"rem"},"noise"]"#
+    assert stage_minutes(segments) == .Some(StageMinutes { awake: 5.0, deep: 10.0, rem: 2.0 })
+    assert stage_minutes(r#"[{"stage":"light","min":12.5},{"stage":"awake","min":-1}]"#) == .Some(StageMinutes { light: 12.5 })
+    assert stage_minutes(r#"{"awake":1,"light":2,"deep":3,"rem":4}"#) == .Some(StageMinutes { awake: 1.0, light: 2.0, deep: 3.0, rem: 4.0 })
+    assert stage_minutes("[]") == .None
+    assert stage_minutes("not json") == .None
+}
+
+priv fn activity(device: Device, start_ts: i64, end_ts: i64, sport: str, source: str) -> WorkoutRow {
+    WorkoutRow {
+        device_id: device.id(), start_ts, end_ts, sport: sport.clone()
+        origin: WorkoutOrigin.classify(source), duration_s: .Some((end_ts - start_ts).to_f64())
+    }
+}
+
+test "workout origin follows noop classification" {
+    for (source, origin) in [
+        ("my-whoop-noop", WorkoutOrigin.Detected)
+        ("manual", .Manual)
+        ("whoop", .Whoop)
+        ("lifting", .Lifting)
+        ("activity-file", .ActivityFile)
+        ("apple_health", .HealthImport)
+        ("health-connect", .HealthImport)
+    ] {
+        assert WorkoutOrigin.classify(source) == origin
+    }
+}
+
+test "distinct workouts stay distinct" {
+    assert merge_workouts([
+        activity(.Imported, 1000, 2000, "Calisthenics", "manual")
+        activity(.Imported, 2000, 3000, "Calisthenics", "manual")
+        activity(.Imported, 1000, 2000, "Running", "manual")
+        activity(.Imported, 2500, 3500, "Calisthenics", "manual")
+    ]).len() == 4
+}
+
+test "one activity recorded twice keeps the richer row" {
+    let thin = activity(.Imported, 1000, 5000, "Traditional Strength Training", "health-connect")
+    let rich = activity(.Imported, 1100, 4900, "TraditionalStrengthTraining", "manual")
+    rich.avg_hr = .Some(81.0)
+    rich.max_hr = .Some(134.0)
+    assert merge_workouts([thin.clone(), rich.clone()]) == [rich.clone()]
+    assert merge_workouts([rich.clone(), thin.clone()]) == [rich.clone()]
+
+    let manual = activity(.Imported, 1100, 4900, "Traditional Strength Training", "manual")
+    assert merge_workouts([thin.clone(), manual.clone()]) == [manual.clone()]
+    let longer = activity(.Computed, 1000, 5000, "Traditional Strength Training", "manual")
+    assert merge_workouts([manual.clone(), longer.clone()]) == [longer.clone()]
+    let copy = manual.clone()
+    copy.device_id = COMPUTED_DEVICE_ID.clone()
+    assert merge_workouts([manual.clone(), copy.clone()]) == [manual.clone()]
+}

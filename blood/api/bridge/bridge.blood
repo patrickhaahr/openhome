@@ -1,0 +1,53 @@
+namespace bridge
+
+@derive(Copy, Eq, Show)
+pub enum Bridge { Infrared, Switchbot }
+
+@derive(std.Json)
+pub struct Message { pub message: str }
+
+@derive(std.Json)
+priv struct Refused { error: str }
+
+@derive(std.Json)
+priv struct Answer { error: str, status: u16 }
+
+priv const TIMEOUT_MS: u64 = 10_000
+
+pub fn refusal(status: u16, error: str) -> web.Failure {
+    .Answer { status, body: std.json.encode(Answer { error: error.clone(), status }) }
+}
+
+pub fn base_url(url: str) -> str fails { std.Malformed } {
+    let base = std.text.trim_matches(url, "/")
+    let _ = std.url.parse(base)?
+    base
+}
+
+priv fn Bridge.name(bridge: Bridge) -> str { match bridge { .Infrared => "IR device", .Switchbot => "SwitchBot" } }
+
+priv fn Bridge.unreachable(bridge: Bridge, error: http.ClientError) -> web.Failure {
+    match error {
+        .Request { url, kind: .Connect { .. } | .Dns { .. } | .Tls { .. } | .Timeout { .. }, .. } =>
+            .ServiceUnavailable("error sending request for url ($url)")
+        .Request { url, .. } => .ServiceUnavailable("Failed to contact ${bridge.name()}: error sending request for url ($url)")
+        .Response { .. } => .ServiceUnavailable("Failed to contact ${bridge.name()}: error decoding response body")
+    }
+}
+
+pub fn Bridge.send<T: std.Json>(bridge: Bridge, move request: http.ClientRequest) -> T needs { http.Client } fails { web.Failure } {
+    let timed = (move request).with_timeout(http.ClientTimeout { connect_ms: TIMEOUT_MS, headers_ms: TIMEOUT_MS, total_ms: TIMEOUT_MS, idle_ms: TIMEOUT_MS })
+    let response = http.Client.execute(timed) catch { error => fail bridge.unreachable(error) }
+    if response.status >= 200 && response.status <= 299 {
+        return response.json<T>() catch { error => fail bridge.unreachable(error) }
+    }
+    let body = std.text.from_utf8_lossy(response.body)
+    let refused: Option<Refused> = try std.json.decode<Refused>(body)
+    let message = if refused is .Some(refused) { refused.error.clone() } else { body }
+    match (bridge, response.status) {
+        (.Infrared, 400) => fail .Validation(message)
+        (.Infrared, 404) => fail .NotFound(message)
+        (_, 502 | 503 | 504) => fail .ServiceUnavailable(message)
+        (_, status) => fail .Internal("${bridge.name()} returned status $status")
+    }
+}

@@ -1,0 +1,125 @@
+namespace binder.retries_tests
+
+test "an identical retry replays the original result without adding again" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let two = r#","quantity":2"#
+        let first = binder.fixtures.add(ada, "OP01-001", "r1", two)
+        let retry = binder.fixtures.add(ada, "OP01-001", "r1", two)
+        assert retry.status == 200
+        assert retry.flag("replayed")
+        assert retry.json("entry") == first.json("entry")
+        assert binder.fixtures.listed(binder.fixtures.list()) == "OP01-001 en 2"
+
+        assert binder.fixtures.add(ada, "OP01-001", "r2").int("entry/quantity") == 3
+        let later = binder.fixtures.add(ada, "OP01-001", "r1", two)
+        assert later.status == 200
+        assert later.int("entry/quantity") == 2
+        assert binder.fixtures.listed(binder.fixtures.list()) == "OP01-001 en 3"
+    }
+}
+
+test "a used request id with changed arguments conflicts and changes nothing" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let bo = app.owner("Bo")
+        let _ = binder.fixtures.add(ada, "OP01-001", "r1", r#","quantity":1"#)
+        for (owner, card, extra) in [
+            (ada.clone(), "OP01-001", r#","quantity":2"#)
+            (ada.clone(), "OP01-001", r#","quantity":1,"language":"ja""#)
+            (ada.clone(), "OP01-001", r#","quantity":1,"note":"new""#)
+            (ada.clone(), "OP01-002", r#","quantity":1"#)
+            (bo.clone(), "OP01-001", r#","quantity":1"#)
+        ] {
+            assert "$owner $card $extra ${binder.fixtures.add(owner, card, "r1", extra).status}" == "$owner $card $extra 409"
+        }
+        assert binder.fixtures.listed(binder.fixtures.list()) == "OP01-001 en 1"
+    }
+}
+
+test "receipts outlive the entry and its owner so old retries never recreate it" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let bo = app.owner("Bo")
+        let _ = binder.fixtures.add(ada, "OP01-001", "r1")
+        let _ = binder.fixtures.add(bo, "OP01-001", "r2")
+        let _ = sql"DELETE FROM binder_entries WHERE owner_id = $ada".exec()?
+        assert binder.fixtures.add(ada, "OP01-001", "r1").status == 409
+        assert app.delete("/api/household-users/$bo").status == 204
+        assert binder.fixtures.list().json("entries") == "[]"
+        assert binder.fixtures.add(bo, "OP01-001", "r2").status == 409
+        assert binder.fixtures.list().json("entries") == "[]"
+    }
+}
+
+priv fn add_on_a_lane(owner: str) -> app.Reply needs { cards.Lookup, std.sys.Random } {
+    provide { web.Unrouted, binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.add(owner, "OP01-001", "same", r#","quantity":2"#)
+    }
+}
+
+test "concurrent additions claim one request id" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY), std.tasks.PoolTasks } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let (first, second) = all { add_on_a_lane(ada), add_on_a_lane(ada) }
+        assert (first.status, second.status) == (200, 201) || (first.status, second.status) == (201, 200)
+        assert first.flag("replayed") != second.flag("replayed")
+        assert first.text("entry/id") == second.text("entry/id")
+        assert binder.fixtures.listed(binder.fixtures.list()) == "OP01-001 en 2"
+    }
+}
+
+priv fn receipt_result(request: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT result FROM binder_addition_receipts WHERE request_id = $request".scalar<str>()?
+}
+
+test "a retry of an addition accepted before card value replays it as recorded" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        binder.fixtures.store_rates()?
+        let ada = app.owner("Ada")
+        for (request, card, language, value) in [
+            ("r1", "OP01-001", "en", "{\"usd\":1.95,\"observed_on\":\"${binder.fixtures.day(3)}\"}")
+            ("r2", "OP01-001", "ja", "null")
+            ("r3", "OP01-002", "en", "null")
+        ] {
+            let extra = ",\"language\":\"$language\",\"quantity\":2"
+            let first = binder.fixtures.add(ada, card, request, extra)
+            let entry_id = first.text("entry/id")
+            let legacy = """
+                {"id":"$entry_id","owner_id":"$ada","card":{"id":"$card","card_code":"$card","card_value":$value,"inventory_price_usd":1.95},"language":"$language","quantity":2}
+                """
+            assert app.json(legacy) != first.json("entry")
+            let _ = sql"UPDATE binder_addition_receipts SET result = $legacy WHERE request_id = $request".exec()?
+            for _ in 0..2 {
+                let retry = binder.fixtures.add(ada, card, request, extra)
+                assert retry.status == 200
+                assert retry.flag("replayed")
+                assert retry.json("entry") == app.json(legacy)
+                binder.fixtures.store_day(binder.fixtures.day(0), "1.5000", "7.0000")?
+            }
+            assert receipt_result(request)? == legacy
+        }
+    }
+}
+
+test "a retry returns the original unavailable value after rates arrive" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let first = binder.fixtures.add(ada, "OP01-001", "r1")
+        assert first.text("entry/card/value_unavailable") == "no_exchange_rates"
+        let stored = receipt_result("r1")?
+        binder.fixtures.store_rates()?
+        let retry = binder.fixtures.add(ada, "OP01-001", "r1")
+        assert retry.status == 200
+        assert retry.flag("replayed")
+        assert retry.json("entry") == first.json("entry")
+        assert receipt_result("r1")? == stored
+        assert binder.fixtures.list().at("entries/0/card/card_value").is_object()
+    }
+}

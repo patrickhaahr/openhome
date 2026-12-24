@@ -1,0 +1,74 @@
+namespace weather
+
+@derive(std.Json)
+priv struct Hours {
+    time: Vec<i64>
+    temperature_2m: Vec<Option<f64>>
+    wind_speed_10m: Vec<Option<f64>>
+    precipitation: Vec<Option<f64>>
+    precipitation_probability: Vec<Option<f64>>
+}
+
+@derive(std.Json)
+priv struct Body {
+    timezone: str = "Europe/Copenhagen"
+    utc_offset_seconds: i64
+    @std.Json(raw: true) current_units: str = r#"{"time":"unixtime","interval":"seconds","temperature_2m":"°C","apparent_temperature":"°C","weather_code":"wmo code","wind_speed_10m":"m/s"}"#
+    @std.Json(raw: true) current: str
+    @std.Json(raw: true, omit_empty: true) hourly_units: str = r#"{"temperature_2m":"°C","wind_speed_10m":"m/s","precipitation":"mm","precipitation_probability":"%"}"#
+    @std.Json(raw: true, omit_empty: true) hourly: str
+    @std.Json(raw: true) daily_units: str = r#"{"time":"unixtime","weather_code":"wmo code","temperature_2m_max":"°C","temperature_2m_min":"°C","precipitation_sum":"mm","wind_speed_10m_max":"m/s"}"#
+    @std.Json(raw: true) daily: str
+}
+
+priv fn hours(now: calendar.Moment) -> Hours {
+    let start = now.unix() / 3600 * 3600
+    Hours {
+        time: Vec.from_fn(36, { index => start + index.to_i64() * 3600 })
+        temperature_2m: Vec.from_fn(36, { _ => .Some(12.5) })
+        wind_speed_10m: Vec.from_fn(36, { _ => .Some(4.2) })
+        precipitation: Vec.from_fn(36, { _ => .Some(0.3) })
+        precipitation_probability: Vec.from_fn(36, { _ => .Some(25.0) })
+    }
+}
+
+priv fn daily(now: calendar.Moment, precipitation: str) -> str {
+    let offset = calendar.copenhagen_offset(now.unix())
+    let midnight = now.day().since_epoch() * 86400 - offset
+    let time: Vec<i64> = Vec.from_fn(7, { index => midnight + index.to_i64() * 86400 })
+    """
+    {"time":${std.json.encode(time)},"weather_code":[53,51,63,3,3,51,51],"temperature_2m_max":[13.0,12.6,13.0,14.1,14.2,15.3,12.5],"temperature_2m_min":[9.1,7.2,6.8,10.5,10.2,12.5,11.3],"precipitation_sum":$precipitation,"wind_speed_10m_max":[4.9,4.8,9.3,7.2,5.19,5.95,5.27]}
+    """
+}
+
+priv fn current(now: calendar.Moment, temperature: str) -> str {
+    """
+    {"time":${now.unix()},"interval":900,"temperature_2m":$temperature,"apparent_temperature":6.6,"weather_code":3,"wind_speed_10m":3.3}
+    """
+}
+
+priv fn body(now: calendar.Moment) -> Body {
+    Body {
+        utc_offset_seconds: calendar.copenhagen_offset(now.unix())
+        current: current(now, "9.3")
+        hourly: std.json.encode(hours(now))
+        daily: daily(now, "[0.9,0.2,4.9,0.0,0.0,0.9,0.9]")
+    }
+}
+
+priv fn fixture(now: calendar.Moment) -> str { std.json.encode(body(now)) }
+
+priv fn at(text: str) -> calendar.Moment fails { NotFound } { calendar.Moment.parse(text).get()? }
+
+priv fn copenhagen() -> Option<Location> { Location.parse(.Some("55.67"), .Some("12.57")) ?? .None }
+
+priv fn read(now: calendar.Moment) -> app.Reply needs { Forecasts } {
+    let text = std.json.encode(Forecasts.read_at(now))
+    app.Reply {
+        status: 200
+        body: std.json.Value.parse(text) ?? .Null
+        raw: http.TestRes { status: 200, headers: [], body: std.bytes.of_str(text), saw_continue: false, closed: false, error: .None }
+    }
+}
+
+priv const UNAVAILABLE: str = r#"{"reason":"provider-unavailable","state":"unavailable"}"#

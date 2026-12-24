@@ -1,0 +1,89 @@
+namespace fitness.progress_tests
+
+priv const DAY_A: str = "2026-09-01"
+priv const DAY_B: str = "2026-09-03"
+
+@derive(Copy)
+priv struct WeightedSet { reps: i64, weight_kg: f64, rpe: i64 }
+
+priv const DAY_A_SETS: [WeightedSet; 2] = [
+    WeightedSet { reps: 10, weight_kg: 60.0, rpe: 7 }
+    WeightedSet { reps: 8, weight_kg: 65.0, rpe: 8 }
+]
+
+priv fn one_rep_max(set: WeightedSet) -> f64 { set.weight_kg * (1.0 + set.reps.to_f64() / 30.0) }
+
+priv fn fixture() -> i64 needs { http.App } {
+    let exercise = app.post("/api/exercises", r#"{"name":"Progress Bench","category":"gym"}"#)
+    assert exercise.status == 201
+    let id = exercise.int("id")
+    let sets: Vec<str> = []
+    for index in 0..DAY_A_SETS.len() {
+        let set = DAY_A_SETS[index]
+        sets.push("{\"set_number\":${index + 1},\"reps\":${set.reps},\"weight_kg\":${set.weight_kg},\"rpe\":${set.rpe}}")
+    }
+    for (date, logged) in [
+        (DAY_A, std.text.join(sets, ","))
+        (DAY_B, r#"{"set_number":1,"reps":12,"weight_kg":null,"rpe":9},{"set_number":1,"duration_seconds":30,"weight_kg":2.5}"#)
+    ] {
+        assert app.post("/api/workouts", "{\"date\":\"$date\",\"exercises\":[{\"exercise_id\":$id,\"order_index\":0,\"sets\":[$logged]}]}").status == 201
+    }
+    id
+}
+
+priv fn near(actual: f64, expected: f64) -> bool { (actual - expected).abs() < 0.01 }
+
+test "test progress returns per date aggregates with epley" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = fixture()
+        let reply = app.get("/api/exercises/$id/progress")
+        assert reply.status == 200
+        assert reply.int("exercise/id") == id
+        assert reply.text("exercise/name") == "Progress Bench"
+        assert reply.len("data") == 2
+        assert reply.text("data/0/date") == DAY_A
+        assert reply.text("data/1/date") == DAY_B
+
+        let (heavy, light) = (DAY_A_SETS[1], DAY_A_SETS[0])
+        assert reply.int("data/0/best_reps") == light.reps
+        assert near(reply.num("data/0/best_weight_kg"), heavy.weight_kg)
+        assert near(reply.num("data/0/total_volume_kg"), light.reps.to_f64() * light.weight_kg + heavy.reps.to_f64() * heavy.weight_kg)
+        assert reply.int("data/0/best_rpe") == heavy.rpe
+        assert near(reply.num("data/0/estimated_1rm_kg"), std.f64.max(one_rep_max(light), one_rep_max(heavy)))
+
+        assert reply.int("data/1/best_reps") == 12
+        assert near(reply.num("data/1/best_weight_kg"), 2.5)
+        assert near(reply.num("data/1/total_volume_kg"), 75.0)
+        assert reply.int("data/1/best_rpe") == 9
+        assert reply.json("data/1/estimated_1rm_kg") == "null"
+    }
+}
+
+test "test progress from to filters bound series" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = fixture()
+        let between = app.get("/api/exercises/$id/progress?from=2026-09-02&to=2026-09-02")
+        assert between.status == 200
+        assert between.json("data") == "[]"
+        let after = app.get("/api/exercises/$id/progress?from=2026-09-02")
+        assert after.status == 200
+        assert after.len("data") == 1
+        assert after.text("data/0/date") == DAY_B
+    }
+}
+
+test "test progress empty for never performed exercise" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let _ = fixture()
+        let id = sql"SELECT id FROM exercises WHERE name = 'Pull-up'".scalar<i64>()?
+        let reply = app.get("/api/exercises/$id/progress")
+        assert reply.status == 200
+        assert reply.json("data") == "[]"
+    }
+}
+
+test "test progress 404 for unknown exercise" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.get("/api/exercises/99999/progress").status == 404
+    }
+}

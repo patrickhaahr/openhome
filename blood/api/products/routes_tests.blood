@@ -1,0 +1,185 @@
+namespace products.routes_tests
+
+test "a lookup previews normalised label values with suggested foods and stores nothing" {
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), products.Products.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", foods.fixture.first_dataset()?)?
+            products.fixture.provide_label(products.fixture.SKYR, products.fixture.found(products.fixture.SKYR_LABEL), 2)
+
+            let preview = products.fixture.lookup(products.fixture.SKYR)
+
+            assert preview.status == 200
+            assert !preview.flag("linked")
+            assert preview.json("product") == app.json(r#"{
+                "barcode":"2001234567893",
+                "name":"Vanilla Skyr",
+                "brand":"Synthetic Dairy",
+                "nova_class":3,
+                "label_per_100g":[
+                    {"key":"energy_kj","value":334.72,"unit":"kJ"},
+                    {"key":"energy_kcal","value":80.0,"unit":"kcal"},
+                    {"key":"protein","value":10.0,"unit":"g"},
+                    {"key":"available_carbohydrate","value":8.0,"unit":"g"},
+                    {"key":"fat","value":0.5,"unit":"g"},
+                    {"key":"salt_labelling","value":0.1,"unit":"g"},
+                    {"key":"vitamin_d","value":1.5,"unit":"µg"},
+                    {"key":"sodium","value":40.0,"unit":"mg"},
+                    {"key":"calcium","value":120.0,"unit":"mg"},
+                    {"key":"sugars","value":7.5,"unit":"g"},
+                    {"key":"saturated_fat","value":0.3,"unit":"g"}
+                ],
+                "food":null
+            }"#)
+            assert preview.int("suggested_foods/0/food_id") == 1693
+            assert preview.json("source") == app.json(r#"{
+                "name":"Open Food Facts",
+                "url":"https://world.openfoodfacts.org",
+                "credit":"Product data © Open Food Facts contributors",
+                "licence":"ODbL"
+            }"#)
+            assert !products.fixture.lookup(products.fixture.SKYR).flag("linked")
+            assert products.fixture.provider_reads() == 2
+        }
+    }
+}
+
+test "linking stores the product once and a linked barcode skips open food facts" {
+    let skyr = products.fixture.SKYR
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), products.Products.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", foods.fixture.first_dataset()?)?
+            products.fixture.provide_label(skyr, products.fixture.found(products.fixture.SKYR_LABEL), 2)
+            let preview = products.fixture.lookup(skyr)
+
+            let linked = products.fixture.link(skyr, 1693, "link-skyr")
+
+            assert linked.status == 201
+            assert !linked.flag("replayed")
+            let product = std.text.replace(preview.json("product"), r#""food":null"#, "\"food\":${app.json(r#"{"food_id":1693,"name_da":"Skyr, 0.2 % fedt","name_en":"Skyr, 0.2 % fat"}"#)}")
+            assert linked.json("product") == product
+            let lookup = products.fixture.lookup(skyr)
+            assert lookup.status == 200
+            assert lookup.flag("linked")
+            assert lookup.json("product") == product
+            assert lookup.json("suggested_foods") == "[]"
+
+            let replay = products.fixture.link(skyr, 1693, "link-skyr")
+            assert replay.status == 200
+            assert replay.flag("replayed")
+            assert replay.json("product") == product
+            assert products.fixture.link(skyr, 907, "link-skyr").status == 409
+
+            let relinked = products.fixture.link(skyr, 907, "relink-skyr")
+            assert relinked.status == 200
+            assert !relinked.flag("replayed")
+            assert relinked.int("product/food/food_id") == 907
+            assert relinked.json("product/label_per_100g") == linked.json("product/label_per_100g")
+            assert products.fixture.lookup(skyr).json("product") == relinked.json("product")
+            let replayed = products.fixture.link(skyr, 1693, "link-skyr")
+            assert replayed.status == 200
+            assert replayed.json("product") == product
+            assert products.fixture.lookup(skyr).json("product") == relinked.json("product")
+            assert products.fixture.provider_reads() == 2
+        }
+    }
+}
+
+test "a legacy receipt directs the client to look the product up first" {
+    let skyr = products.fixture.SKYR
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), products.Products.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", foods.fixture.first_dataset()?)?
+            products.fixture.provide_label(skyr, products.fixture.found(products.fixture.SKYR_LABEL), 1)
+            assert products.fixture.link(skyr, 1693, "link-skyr").status == 201
+            let _ = db.run(sql"UPDATE product_link_receipts SET result = NULL WHERE request_id = 'link-skyr'")?
+
+            let refused = products.fixture.link(skyr, 1693, "link-skyr")
+            assert refused.status == 409
+            assert refused.text("error").contains("no original result")
+            let lookup = products.fixture.lookup(skyr)
+            assert lookup.status == 200
+            assert lookup.flag("linked")
+        }
+    }
+}
+
+test "energy salt and alcohol are normalised from whatever the label gives" {
+    let juice = products.fixture.JUICE
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), products.Products.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", foods.fixture.first_dataset()?)?
+            products.fixture.provide_label(juice, products.fixture.found(r#"{
+                "code":"2009876543213",
+                "product_name":"Sparkling Apple",
+                "nova_group":"4",
+                "nutriments":{
+                    "energy_100g":1000,"sodium_100g":0.2,"alcohol_100g":5,
+                    "fiber_100g":"1.2","iron_100g":0.0021,"vitamin-a_100g":0.00006,
+                    "sugars_100g":140,"fat_100g":-1,"proteins_100g":"n/a"
+                }
+            }"#), 1)
+
+            let preview = products.fixture.lookup(juice)
+
+            assert preview.status == 200
+            assert preview.json("product/brand") == "null"
+            assert preview.int("product/nova_class") == 4
+            assert preview.json("product/label_per_100g") == app.json(r#"[
+                {"key":"energy_kj","value":1000.0,"unit":"kJ"},
+                {"key":"energy_kcal","value":239.006,"unit":"kcal"},
+                {"key":"dietary_fibre","value":1.2,"unit":"g"},
+                {"key":"alcohol","value":3.945,"unit":"g"},
+                {"key":"salt_labelling","value":0.5,"unit":"g"},
+                {"key":"vitamin_a","value":60.0,"unit":"µg RE"},
+                {"key":"sodium","value":200.0,"unit":"mg"},
+                {"key":"iron","value":2.1,"unit":"mg"}
+            ]"#)
+        }
+    }
+}
+
+test "unknown barcodes are not found and malformed barcodes never reach open food facts" {
+    let unknown = products.fixture.UNKNOWN
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), products.Products.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", foods.fixture.first_dataset()?)?
+            products.fixture.provide_label(unknown, app.Mock { status: 404, body: r#"{"code":"2005550001116","status":0,"status_verbose":"product not found"}"# }, 2)
+            products.fixture.provide_label("0012345678905", app.Mock { body: r#"{"code":"0012345678905","status":0}"# }, 1)
+
+            for barcode in [unknown.clone(), "012345678905"] {
+                let reply = products.fixture.lookup(barcode)
+                assert "$barcode ${reply.status}" == "$barcode 404"
+                assert reply.text("code") == "product_not_found"
+                assert reply.text("error").contains("closest Food")
+            }
+            assert products.fixture.link(unknown, 1693, "link-unknown").status == 404
+
+            for barcode in ["12345", "2001234567890", "200123456789a", "20012345678931", "%20"] {
+                assert "$barcode ${products.fixture.lookup(barcode).status}" == "$barcode 400"
+            }
+            assert products.fixture.link("2001234567890", 1693, "link-bad-digit").status == 400
+            assert products.fixture.provider_reads() == 3
+        }
+    }
+}
+
+test "rate limits and failures are unavailable once without upstream text" {
+    let barcodes = ["2000000000015", "2001111111119", "2002222222220", "2003333333331"]
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), products.Products.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", foods.fixture.first_dataset()?)?
+            products.fixture.provide_label(barcodes[0], app.Mock { status: 429, body: "upstream detail: slow down" }, 2)
+            products.fixture.provide_label(barcodes[1], app.Mock { status: 500, body: "upstream detail: stack trace" }, 1)
+            products.fixture.provide_label(barcodes[2], app.Mock { body: "upstream detail: <html>" }, 1)
+            products.fixture.provide_label(barcodes[3], products.fixture.found("{\"code\":\"${barcodes[3]}\",\"product_name\":\"${std.text.repeat("x", 300 * 1024)}\"}"), 1)
+
+            for barcode in barcodes {
+                let reply = products.fixture.lookup(barcode)
+                assert "$barcode ${reply.status}" == "$barcode 503"
+                assert reply.text("code") == "open_food_facts_unavailable"
+                assert !reply.json("").contains("upstream")
+            }
+            assert products.fixture.link(barcodes[0], 1693, "link-limited").status == 503
+        }
+    }
+}

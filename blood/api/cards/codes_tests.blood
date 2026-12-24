@@ -1,0 +1,45 @@
+namespace cards
+
+test "card codes are normalised and malformed ones rejected" {
+    for (text, code) in [
+        ("OP01-001", "OP01-001")
+        (" op01-001 ", "OP01-001")
+        ("ST10-012", "ST10-012")
+        ("EB01-061", "EB01-061")
+        ("PRB01-001", "PRB01-001")
+        ("P-001", "P-001")
+    ] {
+        assert Code.parse(text)?.text == code
+    }
+    for text in [
+        "", "OP01", "OP01-1", "OP01-0001", "OP001-001", "OPTCG1-001", "-001", "01-001"
+        "OP01_001", "OP01-001_p1", "OP01-001/..", "OP01-00A"
+    ] {
+        assert (try Code.parse(text)) is .Err(_)
+    }
+}
+
+test "card codes are found inside ids in order" {
+    for (id, codes) in [
+        ("OP01-001", "OP01-001 P01-001")
+        ("OP04-016_P1", "OP04-016 P04-016")
+        ("OP09-078-r1", "OP09-078 P09-078")
+        ("EB03_OP09-034_p1", "OP09-034 P09-034")
+        ("SPECIAL_BUGGY_BALL", "")
+        ("OP01-01_p1", "")
+    ] {
+        assert std.text.join(codes_in(Id.parse(id)?).map({ code => code.text.clone() }), " ") == codes
+    }
+}
+
+test "card ids are opaque url safe catalogue identifiers" {
+    for text in ["OP01-001", "OP04-016_P1", "OP09-078-r1", "EB03_OP09-034_p1", "SPECIAL_BUGGY_BALL", std.text.repeat("a", 64)] {
+        assert Id.parse(text)?.text == text
+    }
+    for text in [
+        "", "-OP01-001", "_p1", "OP01-001/..", "OP01-001.jpg", "OP01-001?x=1", "OP01 001", "OP01-001\n", "ÖP01-001"
+        std.text.repeat("a", 65)
+    ] {
+        assert (try Id.parse(text)) is .Err(_)
+    }
+}

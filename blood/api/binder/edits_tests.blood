@@ -1,0 +1,146 @@
+namespace binder.edits_tests
+
+priv fn addition(owner: str, card: str, language: str) -> app.Reply needs { http.App } {
+    binder.fixtures.add(owner, card, "$owner-$card-$language", ",\"language\":\"$language\",\"quantity\":2,\"note\":\"sleeved\"")
+}
+
+priv fn entry_of(owner: str, card: str, language: str) -> std.json.Value needs { http.App } {
+    let added = addition(owner, card, language)
+    assert added.status == 201
+    added.at("entry")
+}
+
+priv fn path(owner: str, entry: std.json.Value) -> str {
+    let id = (entry.get_view("id") ?? return "").as_str() ?? ""
+    "/api/household-users/$owner/binder/entries/$id"
+}
+
+test "a partial update changes only what it names and reads back the stored entry" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let added = addition(ada, "OP01-001", "en")
+        let uri = path(ada, added.at("entry"))
+
+        let updated = app.patch(uri, r#"{"quantity":5}"#)
+        assert updated.status == 200
+        assert updated.int("quantity") == 5
+        assert updated.text("note") == "sleeved"
+        assert updated.text("language") == "en"
+        assert updated.json("card") == added.json("entry/card")
+        assert updated.text("date_added") == added.text("entry/date_added")
+
+        let noted = app.patch(uri, r#"{"note":" in binder 2 "}"#)
+        assert noted.text("note") == "in binder 2"
+        assert noted.int("quantity") == 5
+        let cleared = app.patch(uri, r#"{"note":null}"#)
+        assert cleared.json("note") == "null"
+        assert cleared.int("quantity") == 5
+        assert app.patch(uri, "{}").json("") == cleared.json("")
+
+        let japanese = app.patch(uri, r#"{"language":"ja"}"#)
+        assert japanese.status == 200
+        assert japanese.text("language") == "ja"
+        assert japanese.json("card/card_value") == "null"
+        assert japanese.text("card/value_unavailable") == "japanese_printing"
+
+        let read = app.get(uri)
+        assert read.status == 200
+        assert read.json("") == japanese.json("")
+        assert binder.fixtures.list("?owner_id=$ada").json("entries") == "[${japanese.json("")}]"
+    }
+}
+
+test "an invalid update is rejected and changes nothing" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let entry = entry_of(ada, "OP01-001", "en")
+        let before = "[${app.json_of(entry)}]"
+        for body in [
+            r#"{"quantity":0}"#
+            r#"{"quantity":-3}"#
+            r#"{"quantity":4294967296}"#
+            r#"{"quantity":1.5}"#
+            r#"{"quantity":null}"#
+            r#"{"language":null}"#
+            r#"{"language":"fr"}"#
+            r#"{"note":"  "}"#
+            "{\"note\":\"${std.text.repeat("x", 501)}\"}"
+            r#"{"note":"bad\ncontrol"}"#
+            r#"{"owner_id":"someone-else"}"#
+            r#"{"quantity":9,"note":""}"#
+        ] {
+            let status = app.patch(path(ada, entry), body).status
+            assert "$body ${status == 400 || status == 422}" == "$body true"
+            assert binder.fixtures.list().json("entries") == before
+        }
+    }
+}
+
+test "a language change that would duplicate an entry conflicts and changes nothing" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let bo = app.owner("Bo")
+        let english = entry_of(ada, "OP01-001", "en")
+        let _ = entry_of(ada, "OP01-001", "ja")
+        let _ = entry_of(bo, "OP01-001", "en")
+        let before = binder.fixtures.list().json("entries")
+
+        assert app.patch(path(ada, english), r#"{"language":"ja","quantity":9,"note":null}"#).status == 409
+        assert binder.fixtures.list().json("entries") == before
+        let same = app.patch(path(ada, english), r#"{"language":"en"}"#)
+        assert same.status == 200
+        assert same.json("") == app.json_of(english)
+    }
+}
+
+test "a wrong owner or entry is not found and changes nothing" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let bo = app.owner("Bo")
+        let entry = entry_of(ada, "OP01-001", "en")
+        let before = binder.fixtures.list().json("entries")
+        for uri in [path(bo, entry), "/api/household-users/$ada/binder/entries/missing", path("missing", entry)] {
+            assert app.patch(uri, r#"{"quantity":7}"#).status == 404
+            assert app.get(uri).status == 404
+            assert app.delete(uri).status == 404
+            assert binder.fixtures.list().json("entries") == before
+        }
+    }
+}
+
+test "deletion is final so a repeat is not found and receipts stay retired" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let uri = path(ada, entry_of(ada, "OP01-001", "en"))
+        let kept = entry_of(ada, "OP01-002", "en")
+        assert app.delete(uri).status == 204
+        assert binder.fixtures.list().json("entries") == "[${app.json_of(kept)}]"
+        for _ in 0..2 { assert app.delete(uri).status == 404 }
+        assert app.patch(uri, r#"{"quantity":3}"#).status == 404
+        assert addition(ada, "OP01-001", "en").status == 409
+    }
+}
+
+test "removing a household user removes their entries and keeps the cards" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let bo = app.owner("Bo")
+        let _ = entry_of(ada, "OP01-001", "en")
+        let _ = entry_of(ada, "OP01-001", "ja")
+        let bos = entry_of(bo, "OP01-001", "en")
+        let asked = binder.fixtures.requests()
+        assert app.delete("/api/household-users/$ada").status == 204
+        assert binder.fixtures.list("?owner_id=$ada").json("entries") == "[]"
+        assert binder.fixtures.list().json("entries") == "[${app.json_of(bos)}]"
+        assert binder.fixtures.image_of("OP01-001").status == 200
+        assert app.delete("/api/household-users/$bo").status == 204
+        assert binder.fixtures.image_of("OP01-001").status == 200
+        assert binder.fixtures.requests() == asked
+    }
+}

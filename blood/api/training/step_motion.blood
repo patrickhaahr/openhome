@@ -1,0 +1,27 @@
+namespace training
+
+priv const MIN_MOTION_FOR_FIT: f64 = 1.0
+priv const MAX_DAILY_STEPS: f64 = 60000.0
+
+@derive(Copy)
+pub struct Motion { priv previous: Option<(f64, f64, f64)> = .None, priv total: f64 = 0.0 }
+
+pub fn Motion.push(mut motion: Motion, x: f64, y: f64, z: f64) {
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() { return }
+    if motion.previous is .Some(last) {
+        let dx = last.0 - x
+        let dy = last.1 - y
+        let dz = last.2 - z
+        let total = motion.total + (dx * dx + dy * dy + dz * dz).sqrt()
+        if !total.is_finite() { return }
+        motion.total = total
+    }
+    motion.previous = .Some((x, y, z))
+}
+
+pub fn Motion.total(motion: Motion) -> f64 { motion.total }
+
+pub fn estimate(motion: f64, coefficient: f64) -> Option<i64> {
+    if !motion.is_finite() || !coefficient.is_finite() || motion < MIN_MOTION_FOR_FIT || coefficient <= 0.0 { return .None }
+    .Some((motion * coefficient).round().min(MAX_DAILY_STEPS).to_i64())
+}

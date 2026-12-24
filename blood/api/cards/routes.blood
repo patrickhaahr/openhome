@@ -1,0 +1,49 @@
+namespace cards
+
+@derive(http.Query)
+priv struct SearchQuery { card_code: str }
+
+@derive(http.Query)
+priv struct PricesQuery { from: Option<str>, to: Option<str> }
+
+priv fn image_response(id: Id) -> http.Response needs { sql.Db } fails { web.Failure } {
+    let avif = db.scalar_opt<Vec<u8>>(sql"SELECT image_avif FROM cards WHERE id = ${id.text}")? ?? fail .NotFound("Card not found")
+    http.Response.bytes(200, move avif).with_content_type("image/avif")
+        .with_header("cache-control", "private, max-age=86400")
+        .with_header("x-content-type-options", "nosniff")
+}
+
+priv fn respond(req: http.Request, catalogue: str) -> Option<http.Response>
+    needs { Lookup } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/binder/cards") => {
+            let query: SearchQuery = web.strict_query(req)?
+            let code = Code.parse(query.card_code)?
+            .Some(http.Response.json(200, Search { card_code: code.text.clone(), cards: cards_of(catalogue, code, .None)? }))
+        }
+        (.Get, "/api/binder/cards/{id}/image") => .Some(image_response(Id.parse(web.param(req, 0)?)?)?)
+        (.Get, "/api/binder/cards/{id}/prices") => {
+            let range: PricesQuery = web.strict_query(req)?
+            .Some(http.Response.json(200, prices.history(Id.parse(web.param(req, 0)?)?, range.from, range.to)?))
+        }
+        _ => .None
+    }
+}
+
+pub service Cards {}
+
+pub layer Cards.Routes(catalogue: str): http.App needs { http.App, Lookup } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/binder/cards")
+            (.Get, "/api/binder/cards/{id}/image")
+            (.Get, "/api/binder/cards/{id}/prices")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req, catalogue) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

@@ -1,0 +1,219 @@
+namespace binder.entries_tests
+
+priv fn receipts() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT COUNT(*) FROM binder_addition_receipts".scalar<i64>()? }
+
+priv fn has_no_english_price(reply: app.Reply, entry: str) -> bool {
+    reply.json("$entry/card/card_value") == "null" && reply.text("$entry/card/value_unavailable") == "japanese_printing"
+}
+
+test "an addition stores the card itself and returns the entry with its card" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        binder.fixtures.store_rates()?
+        let ada = app.owner("Ada")
+        let added = binder.fixtures.add(ada, "OP01-001", "r1", r#","note":" from a trade ""#)
+        assert added.status == 201
+        assert !added.flag("replayed")
+        assert added.text("entry/owner_id") == ada
+        assert added.text("entry/language") == "en"
+        assert added.int("entry/quantity") == 1
+        assert added.text("entry/note") == "from a trade"
+        assert added.text("entry/date_added") == "2026-12-24"
+        assert added.text("entry/card/id") == "OP01-001"
+        assert added.text("entry/card/card_code") == "OP01-001"
+        assert added.text("entry/card/name") == "Invented OP01-001"
+        let yesterday = binder.fixtures.day(1)
+        assert added.json("entry/card/card_value") == app.json("""
+            {"usd":2.25,"eur":2.03,"dkk":15.18,"observed_on":"$yesterday","rate_date":"$yesterday","stale":false}
+            """)
+        assert added.json("entry/card/value_unavailable") == "null"
+        assert added.at("entry/card").get_view("inventory_price_usd").is_none()
+        assert added.text("entry/card/image_path") == "/api/binder/cards/OP01-001/image"
+
+        assert binder.fixtures.list("?owner_id=$ada").json("entries") == "[${added.json("entry")}]"
+        let searched = app.get("/api/binder/cards?card_code=OP01-001")
+        assert searched.status == 200
+        assert searched.text("cards/0/id") == "OP01-001"
+        assert binder.fixtures.requests() == 3
+    }
+}
+
+test "a missing owner asks which household user and writes nothing" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let bo = app.owner("Bo")
+        let question = app.post("/api/binder/entries", r#"{"card_id":"OP01-001","request_id":"r1"}"#)
+        assert question.status == 409
+        assert question.json("") == app.json("""
+            {"code":"binder_destination_required","error":"Choose a Household User before adding a Binder Entry",
+             "question":"Which household owner's Binder should receive this card?",
+             "choices":[{"id":"$ada","name":"Ada"},{"id":"$bo","name":"Bo"}],"status":409}
+            """)
+        assert binder.fixtures.list().json("entries") == "[]"
+        assert binder.fixtures.requests() == 0
+        assert receipts()? == 0
+        assert binder.fixtures.add("nobody", "OP01-001", "r2").status == 404
+        assert binder.fixtures.list().json("entries") == "[]"
+    }
+}
+
+test "the same card and language merges while another language is its own entry" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        binder.fixtures.store_rates()?
+        let ada = app.owner("Ada")
+        let bo = app.owner("Bo")
+        let _ = binder.fixtures.add(ada, "OP01-001", "r1", r#","quantity":2,"note":"sleeved""#)
+        let merged = binder.fixtures.add(ada, "OP01-001", "r2", r#","quantity":3"#)
+        assert merged.status == 201
+        assert merged.int("entry/quantity") == 5
+        assert merged.text("entry/note") == "sleeved"
+        let renoted = binder.fixtures.add(ada, "OP01-001", "r3", r#","note":"binder 2""#)
+        assert renoted.int("entry/quantity") == 6
+        assert renoted.text("entry/note") == "binder 2"
+
+        let japanese = binder.fixtures.add(ada, "OP01-001", "r4", r#","language":"ja""#)
+        assert japanese.text("entry/language") == "ja"
+        assert japanese.int("entry/quantity") == 1
+        assert has_no_english_price(japanese, "entry")
+        let replayed = binder.fixtures.add(ada, "OP01-001", "r4", r#","language":"ja""#)
+        assert replayed.status == 200
+        assert replayed.flag("replayed")
+        assert has_no_english_price(replayed, "entry")
+        let _ = binder.fixtures.add(bo, "OP01-001", "r5")
+
+        let adas = binder.fixtures.list("?owner_id=$ada")
+        assert binder.fixtures.listed(adas) == "OP01-001 en 6, OP01-001 ja 1"
+        assert adas.num("entries/0/card/card_value/usd") == 2.25
+        assert has_no_english_price(adas, "entries/1")
+        assert binder.fixtures.listed(binder.fixtures.list("?owner_id=$bo")) == "OP01-001 en 1"
+    }
+}
+
+test "a card the catalogue does not list is rejected and writes nothing" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        for (card, request) in [
+            ("OP05-777", "unlisted")
+            ("OP05-777_p1", "unlisted-parallel")
+            ("OP01-001_p9", "unknown-variant")
+            ("op01-001", "lower-case")
+            ("SPECIAL_BUGGY_BALL", "no-code")
+            ("EB03_OP05-777_p1", "unlisted-code-in-id")
+        ] {
+            let refused = binder.fixtures.add(ada, card, request)
+            assert "$card ${refused.status}" == "$card 404"
+            assert refused.text("code") == "card_not_listed"
+        }
+        assert binder.fixtures.list().json("entries") == "[]"
+        assert receipts()? == 0
+        assert binder.fixtures.requests_below("/media/static/Card_Images") == 0
+        assert binder.fixtures.add(ada, "OP01-001", "unlisted").status == 201
+    }
+}
+
+test "a catalogue outage is the existing 503 and writes nothing" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        for (card, request) in [("OP77-503", "r1"), ("OP77-503_p1", "r2"), ("EB03_OP77-503_p1", "r3")] {
+            let refused = binder.fixtures.add(ada, card, request)
+            assert "$card ${refused.status}" == "$card 503"
+            assert refused.text("code") == "card_data_unavailable"
+        }
+        assert binder.fixtures.list().json("entries") == "[]"
+    }
+}
+
+test "a parallel nobody searched for is added and its card stored" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        for (card, code) in [("OP01-001_p1", "OP01-001"), ("EB03_OP09-034_p1", "OP09-034")] {
+            let added = binder.fixtures.add(ada, card, card)
+            assert added.status == 201
+            assert added.text("entry/card/id") == card
+            assert added.text("entry/card/card_code") == code
+        }
+        assert binder.fixtures.listed(binder.fixtures.list()) == "OP01-001_p1 en 1, EB03_OP09-034_p1 en 1"
+        let asked = binder.fixtures.requests()
+        assert app.get("/api/binder/cards?card_code=OP01-001").len("cards") == 2
+        assert binder.fixtures.requests() == asked
+    }
+}
+
+test "quantity has no upper bound below what a sum of additions can hold" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        for request in ["a", "b"] {
+            assert binder.fixtures.add(ada, "OP01-001", request, ",\"quantity\":${std.u32.MAX}").status == 201
+        }
+        assert binder.fixtures.listed(binder.fixtures.list()) == "OP01-001 en 8589934590"
+    }
+}
+
+test "a card found by search is added by its parallel id without asking the catalogue again" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let _ = app.get("/api/binder/cards?card_code=OP09-034")
+        let asked = binder.fixtures.requests()
+        let added = binder.fixtures.add(ada, "EB03_OP09-034_p1", "r1")
+        assert added.status == 201
+        assert added.text("entry/card/id") == "EB03_OP09-034_p1"
+        assert added.text("entry/card/card_code") == "OP09-034"
+        assert binder.fixtures.requests() == asked
+    }
+}
+
+test "invalid additions are rejected before anything is written" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        for (card, request, extra) in [
+            ("OP01-001", "r1", r#","quantity":0"#)
+            ("OP01-001", "r1", r#","quantity":-1"#)
+            ("OP01-001", "r1", r#","quantity":4294967296"#)
+            ("OP01-001", "r1", r#","note":"  ""#)
+            ("OP01-001", "r1", ",\"note\":\"${std.text.repeat("a", 501)}\"")
+            ("OP01-001/../x", "r1", "")
+            ("OP01-001", "", "")
+        ] {
+            assert "$card $request $extra ${binder.fixtures.add(ada, card, request, extra).status}" == "$card $request $extra 400"
+        }
+        assert binder.fixtures.list().json("entries") == "[]"
+        assert binder.fixtures.requests() == 0
+    }
+}
+
+test "lists come back in card code order with the normal print before its parallels" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        let bo = app.owner("Bo")
+        for code in ["OP01-010", "OP09-034"] { let _ = app.get("/api/binder/cards?card_code=$code") }
+        for (owner, card, language) in [
+            (ada.clone(), "ST01-001", "en")
+            (ada.clone(), "OP10-001", "en")
+            (ada.clone(), "OP01-010_p1", "en")
+            (ada.clone(), "OP09-034", "en")
+            (ada.clone(), "EB03_OP09-034_p1", "en")
+            (ada.clone(), "OP01-010", "ja")
+            (ada.clone(), "OP01-010", "en")
+            (ada.clone(), "OP01-002", "en")
+            (bo.clone(), "OP01-001", "en")
+        ] {
+            assert binder.fixtures.add(owner, card, "$owner-$card-$language", ",\"language\":\"$language\"").status == 201
+        }
+        assert binder.fixtures.listed(binder.fixtures.list("?owner_id=$ada"))
+            == "OP01-002 en 1, OP01-010 en 1, OP01-010 ja 1, OP01-010_p1 en 1, OP09-034 en 1, EB03_OP09-034_p1 en 1, OP10-001 en 1, ST01-001 en 1"
+        let everyone = binder.fixtures.list()
+        assert everyone.len("entries") == 9
+        assert everyone.text("entries/0/owner_id") == ada
+        assert everyone.text("entries/8/owner_id") == bo
+        assert binder.fixtures.list("?owner_id=nobody").json("entries") == "[]"
+    }
+}

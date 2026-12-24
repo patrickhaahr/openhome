@@ -1,0 +1,181 @@
+namespace training
+
+@derive(Copy, Eq, Show)
+pub enum Stream { DailyMetric, SleepSession, Workout, Journal }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Freshness { Confirmed, Partial, Unconfirmed, Unknown }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Coverage { Covered, Unknown }
+
+@derive(std.Json)
+pub struct DaySync<C> { pub freshness: Freshness, pub coverage: C }
+
+@derive(std.Json)
+pub struct NoopSync<C> {
+    pub installation_id: Option<str>
+    pub imported_device_id: str
+    pub computed_device_id: str
+    pub last_push_at: Option<str>
+    pub freshness: Freshness
+    pub coverage: C
+}
+
+pub struct SyncRange { pub last_push_at: Option<calendar.Moment>, priv streams: Vec<StreamWindows> }
+
+priv struct StreamWindows { stream: Stream, last_push_at: Option<calendar.Moment>, devices: Vec<Vec<Window>> }
+
+priv struct Window { start: i64, end: i64, accepted: calendar.Moment }
+
+@derive(sql.Row)
+priv struct Replacement {
+    device_id: str
+    @sql.Row(column: "start") start: Option<str>
+    @sql.Row(column: "end") end: Option<str>
+    accepted: str
+}
+
+pub fn installation_id(installation: Option<Installation>) -> Option<str> {
+    match installation { .Some(current) => .Some(current.source_id.clone()), .None => .None }
+}
+
+pub fn local_text(moment: Option<calendar.Moment>) -> Option<str> { moment.map({ move at => at.local_text() }) }
+
+pub fn NoopSync.new<C>(installation: Option<Installation>, last_push_at: Option<calendar.Moment>, move day: DaySync<C>) -> NoopSync<C> {
+    NoopSync {
+        installation_id: installation_id(installation)
+        imported_device_id: IMPORTED_DEVICE_ID.clone()
+        computed_device_id: COMPUTED_DEVICE_ID.clone()
+        last_push_at: local_text(last_push_at)
+        freshness: day.freshness
+        coverage: move day.coverage
+    }
+}
+
+priv fn Stream.name(stream: Stream) -> str {
+    match stream { .DailyMetric => "dailyMetric", .SleepSession => "sleepSession", .Workout => "workout", .Journal => "journal" }
+}
+
+priv fn Stream.selector(stream: Stream) -> str {
+    match stream { .DailyMetric | .Journal => "day", .SleepSession | .Workout => "startTs" }
+}
+
+priv fn Stream.start(stream: Stream, day: calendar.Day) -> i64 {
+    (if stream == .SleepSession { day.plus(-1) } else { day }).start().unix()
+}
+
+priv fn Stream.boundary(stream: Stream, value: str) -> i64 fails { web.Failure } {
+    match stream {
+        .DailyMetric | .Journal => (calendar.Day.parse(value) ?? fail .Internal("Invalid NOOP day boundary: $value")).start().unix()
+        .SleepSession | .Workout => std.num.parse_i64(value) ?? fail .Internal("Invalid NOOP time boundary: $value")
+    }
+}
+
+priv fn stream_devices(installation: Installation, stream: Stream) -> Vec<str> needs { sql.Db } fails { web.Failure } {
+    let source = installation.source_id
+    let receiver = installation.receiver_state_id
+    match stream {
+        .DailyMetric | .SleepSession => [IMPORTED_DEVICE_ID.clone(), COMPUTED_DEVICE_ID.clone()]
+        .Workout => db.column<str>(sql"SELECT $IMPORTED_DEVICE_ID AS device_id UNION SELECT $COMPUTED_DEVICE_ID
+            UNION SELECT device_id FROM workout WHERE source_id = $source
+            UNION SELECT device_id FROM replacement WHERE receiver_state_id = $receiver AND source_id = $source AND stream = 'workout'")?
+        .Journal => db.column<str>(sql"SELECT device_id FROM journal WHERE source_id = $source
+            UNION SELECT device_id FROM replacement WHERE receiver_state_id = $receiver AND source_id = $source AND stream = 'journal'")?
+    }
+}
+
+priv fn replacements(installation: Installation, stream: Stream, from: calendar.Day, to: calendar.Day) -> Vec<Replacement> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"WITH applied AS (
+            SELECT r.device_id, r.start_inclusive, r.end_exclusive, l.accepted_at,
+                r.selector = ${stream.selector()} AND CASE r.selector
+                    WHEN 'day' THEN r.start_inclusive <= $to AND r.end_exclusive > $from
+                    WHEN 'startTs' THEN CAST(r.start_inclusive AS INTEGER) < ${to.plus(1).start().unix()}
+                        AND CAST(r.end_exclusive AS INTEGER) > ${stream.start(from)}
+                END AS overlaps_range
+            FROM replacement r
+            CROSS JOIN replacement_part p USING (receiver_state_id, source_id, device_id, replacement_id)
+            CROSS JOIN batch_ledger l USING (receiver_state_id, source_id, device_id, batch_id)
+            WHERE r.receiver_state_id = ${installation.receiver_state_id} AND r.source_id = ${installation.source_id}
+                AND r.stream = ${stream.name()} AND r.state = 'applied'
+        )
+        SELECT device_id, CASE WHEN overlaps_range THEN start_inclusive END AS start,
+            CASE WHEN overlaps_range THEN end_exclusive END AS end, MAX(accepted_at) AS accepted
+        FROM applied GROUP BY 1, 2, 3")?
+}
+
+priv fn stream_windows(installation: Installation, stream: Stream, from: calendar.Day, to: calendar.Day) -> StreamWindows needs { sql.Db } fails { web.Failure } {
+    let devices: Vec<Vec<Window>> = []
+    let pushes: Vec<Option<calendar.Moment>> = []
+    let applied = replacements(installation, stream, from, to)?
+    for device in stream_devices(installation, stream)? {
+        let windows: Vec<Window> = []
+        let latest: Option<calendar.Moment> = .None
+        for replacement in applied {
+            if replacement.device_id != device { continue }
+            let accepted = calendar.Moment.parse(replacement.accepted) ?? fail .Internal("Invalid NOOP acceptance time: ${replacement.accepted}")
+            if latest is .Some(at) && at >= accepted {} else { latest = .Some(accepted) }
+            if replacement.start is .Some(start) && replacement.end is .Some(end) {
+                windows.push(Window { start: stream.boundary(start)?, end: stream.boundary(end)?, accepted })
+            }
+        }
+        windows.sort_by_key { window => window.start }
+        devices.push(windows)
+        pushes.push(latest)
+    }
+    StreamWindows { stream, last_push_at: if stream == .Journal { .None } else { oldest(pushes) }, devices }
+}
+
+priv fn oldest(pushes: [Option<calendar.Moment>]) -> Option<calendar.Moment> {
+    let first: Option<calendar.Moment> = .None
+    for push in pushes {
+        let .Some(at) = push else { return .None }
+        if first is .Some(earliest) && earliest <= at { continue }
+        first = .Some(at)
+    }
+    first
+}
+
+priv fn reaches(windows: [Window], from: i64, to: i64, since: Option<calendar.Moment>) -> bool {
+    let reached = from
+    for window in windows {
+        if window.start > reached { return false }
+        if since is .Some(cutoff) && window.accepted < cutoff { continue }
+        reached = std.num.max(reached, window.end)
+        if reached >= to { return true }
+    }
+    false
+}
+
+priv fn StreamWindows.covers(windows: StreamWindows, day: calendar.Day, since: Option<calendar.Moment>) -> bool {
+    let from = windows.stream.start(day)
+    let to = day.plus(1).start().unix()
+    !windows.devices.is_empty() && windows.devices.all({ device => reaches(device, from, to, since) })
+}
+
+pub fn SyncRange.load(installation: Option<Installation>, streams: [Stream], from: calendar.Day, to: calendar.Day) -> SyncRange needs { db.Noop } fails { web.Failure } {
+    let .Some(current) = installation else { return SyncRange { last_push_at: .None, streams: [] } }
+    let loaded: Vec<StreamWindows> = []
+    provide { db.OnNoop } { for stream in streams { loaded.push(stream_windows(current, stream, from, to)?) } }
+    SyncRange { last_push_at: oldest(loaded.map({ stream => stream.last_push_at })), streams: loaded }
+}
+
+pub fn SyncRange.coverage(sync: SyncRange, stream: Stream, day: calendar.Day) -> Coverage {
+    if sync.streams.any({ windows => windows.stream == stream && windows.covers(day, .None) }) { .Covered } else { .Unknown }
+}
+
+pub fn SyncRange.day(sync: SyncRange, day: calendar.Day) -> DaySync<Coverage> {
+    if !sync.streams.is_empty() {
+        for (since, freshness) in [
+            (Option<calendar.Moment>.Some(day.plus(1).start()), Freshness.Confirmed)
+            (.Some(day.start()), .Partial)
+            (.None, .Unconfirmed)
+        ] {
+            if sync.streams.all({ windows => windows.covers(day, since) }) { return DaySync { freshness, coverage: .Covered } }
+        }
+    }
+    let stale = if sync.last_push_at is .Some(at) { at < day.start() } else { false }
+    DaySync { freshness: if stale { .Unconfirmed } else { .Unknown }, coverage: .Unknown }
+}

@@ -1,0 +1,25 @@
+namespace binder
+
+test "card code order reads prefix then set then card with parallels after the normal print" {
+    let in_order: Vec<(str, str, i64)> = [
+        ("EB01-061", "EB01-061", 0)
+        ("EB03-002", "EB03-002", 0)
+        ("OP01-002", "OP01-002", 0)
+        ("OP01-010", "OP01-010", 0)
+        ("OP01-010", "OP01-010_p1", 1)
+        ("OP01-010", "OP01-010_p2", 2)
+        ("OP02-001", "OP02-001", 0)
+        ("OP09-034", "OP09-034", 1)
+        ("OP09-034", "EB03_OP09-034_p1", 0)
+        ("OP10-001", "OP10-001", 0)
+        ("P-001", "P-001", 0)
+        ("P-010", "P-010", 0)
+        ("PRB01-001", "PRB01-001", 0)
+        ("ST01-001", "ST01-001", 0)
+        ("ST10-002", "ST10-002", 0)
+    ]
+    let shuffled = in_order.clone()
+    shuffled.reverse()
+    shuffled.sort_by({ a, b => place_of(a.0, a.1, a.2).cmp(place_of(b.0, b.1, b.2)) })
+    assert shuffled.map({ card => card.1.clone() }) == in_order.map({ card => card.1.clone() })
+}

@@ -1,0 +1,11 @@
+namespace foods
+
+test "vocabulary ids and keys are unique" {
+    let ids: Set<i64> = Set.new()
+    let keys: Set<str> = Set.new()
+    for parameter in PARAMETERS {
+        let _ = ids.insert(parameter.id)
+        let _ = keys.insert(parameter.key.clone())
+    }
+    assert (ids.len(), keys.len()) == (PARAMETERS.len(), PARAMETERS.len())
+}

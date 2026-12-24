@@ -1,0 +1,188 @@
+namespace foods
+
+priv const PARAMETER_SHEET: str = "Parameter"
+priv const FOOD_SHEET: str = "Food"
+priv const DATA_SHEET: str = "Data_Table"
+priv const DATA_MARKER: str = "FoodID/ParameterID"
+
+pub struct Workbook { pub parameters: Vec<WorkbookParameter>, pub foods: Vec<WorkbookFood>, pub values: Vec<WorkbookValue> }
+
+pub struct WorkbookParameter {
+    pub id: i64
+    pub name_da: str
+    pub name_en: str
+    pub unit: str
+    pub sort_key: i64
+    pub group_da: str
+    pub group_en: str
+}
+
+pub struct WorkbookFood {
+    pub id: i64
+    pub name_da: str
+    pub name_en: str
+    pub group_id: Option<i64>
+    pub group_da: Option<str>
+    pub group_en: Option<str>
+}
+
+@derive(Copy)
+pub struct WorkbookValue { pub food_id: i64, pub parameter_id: i64, pub value: f64 }
+
+priv struct Header { at: u64, columns: Vec<u64> }
+
+pub fn Workbook.read(bytes: [u8]) -> Workbook fails { Unimportable } {
+    let book = Spreadsheet.open(bytes)?
+    let parameters = read_parameters(book.rows(PARAMETER_SHEET)?)?
+    let foods = read_foods(book.rows(FOOD_SHEET)?)?
+    let values = read_values(book.rows(DATA_SHEET)?, parameters, foods)?
+    Workbook { parameters, foods, values }
+}
+
+priv fn invalid(sheet: str, row: u64, problem: str) -> Unimportable { Unimportable { reason: "the $sheet sheet, row $row: $problem" } }
+priv fn missing_column(sheet: str, column: str) -> Unimportable { Unimportable { reason: "the $sheet sheet has no $column column" } }
+
+priv fn read_parameters(rows: [SheetRow]) -> Vec<WorkbookParameter> fails { Unimportable } {
+    let sheet = PARAMETER_SHEET
+    let Header { at, columns } = header(rows, sheet, ["ParameterID", "ParameterNavn", "ParameterName", "Unit", "SortKey", "ParameterGruppeNavn", "ParameterGroupName"])?
+    let seen: Set<i64> = Set.new()
+    let parameters: Vec<WorkbookParameter> = []
+    for row in rows[at + 1..] {
+        let .Some(id) = optional_integer(row, columns[0], sheet)? else { continue }
+        if !seen.insert(id) { fail invalid(sheet, row.number, "ParameterID $id is repeated") }
+        parameters.push(WorkbookParameter {
+            id
+            name_da: required_text(row, columns[1], sheet, "ParameterNavn")?
+            name_en: required_text(row, columns[2], sheet, "ParameterName")?
+            unit: required_text(row, columns[3], sheet, "Unit")?
+            sort_key: optional_integer(row, columns[4], sheet)? ?? fail invalid(sheet, row.number, "SortKey is empty")
+            group_da: required_text(row, columns[5], sheet, "ParameterGruppeNavn")?
+            group_en: required_text(row, columns[6], sheet, "ParameterGroupName")?
+        })
+    }
+    parameters
+}
+
+priv fn read_foods(rows: [SheetRow]) -> Vec<WorkbookFood> fails { Unimportable } {
+    let sheet = FOOD_SHEET
+    let Header { at, columns } = header(rows, sheet, ["FoodID", "FødevareNavn", "FoodName", "FoodGroupID", "FødevareGruppe", "FoodGroup"])?
+    let seen: Set<i64> = Set.new()
+    let foods: Vec<WorkbookFood> = []
+    for row in rows[at + 1..] {
+        let .Some(id) = optional_integer(row, columns[0], sheet)? else { continue }
+        if !seen.insert(id) { fail invalid(sheet, row.number, "FoodID $id is repeated") }
+        foods.push(WorkbookFood {
+            id
+            name_da: required_text(row, columns[1], sheet, "FødevareNavn")?
+            name_en: required_text(row, columns[2], sheet, "FoodName")?
+            group_id: optional_integer(row, columns[3], sheet)?
+            group_da: optional_text(row, columns[4])
+            group_en: optional_text(row, columns[5])
+        })
+    }
+    if foods.is_empty() { fail invalid(sheet, rows[at].number, "the sheet lists no Foods") }
+    foods
+}
+
+priv fn is_marker(cell: Cell) -> bool {
+    cell is .Text(value) && web.trim(std.text.replace(std.text.replace(value, "↓", ""), "→", "")) == DATA_MARKER
+}
+
+priv fn data_header(rows: [SheetRow]) -> (u64, u64) fails { Unimportable } {
+    for at in 0..rows.len() {
+        if rows[at].cells.find_index({ cell => is_marker(cell) }) is .Some(column) { return (at, column) }
+    }
+    fail missing_column(DATA_SHEET, DATA_MARKER)
+}
+
+priv fn read_values(rows: [SheetRow], parameters: [WorkbookParameter], foods: [WorkbookFood]) -> Vec<WorkbookValue> fails { Unimportable } {
+    let sheet = DATA_SHEET
+    let (at, food_column) = data_header(rows)?
+    let defined: Set<i64> = Set.new()
+    for parameter in parameters { let _ = defined.insert(parameter.id) }
+    let known: Set<i64> = Set.new()
+    for food in foods { let _ = known.insert(food.id) }
+    let columns: Vec<i64> = []
+    for cell in rows[at].cells[food_column + 1..] {
+        let .Some(id) = integer(cell) else { break }
+        if !defined.contains(id) { fail invalid(sheet, rows[at].number, "ParameterID $id is not on the Parameter sheet") }
+        columns.push(id)
+    }
+    if columns.is_empty() { fail invalid(sheet, rows[at].number, "no ParameterID columns") }
+    let seen: Set<i64> = Set.new()
+    let values: Vec<WorkbookValue> = []
+    for row in rows[at + 1..] {
+        let .Some(food_id) = optional_integer(row, food_column, sheet)? else { continue }
+        if !known.contains(food_id) { fail invalid(sheet, row.number, "FoodID $food_id is not on the Food sheet") }
+        if !seen.insert(food_id) { fail invalid(sheet, row.number, "FoodID $food_id is repeated") }
+        for index in 0..columns.len() {
+            if number(row, food_column + 1 + index, sheet)? is .Some(value) {
+                values.push(WorkbookValue { food_id, parameter_id: columns[index], value })
+            }
+        }
+    }
+    values
+}
+
+priv fn header(rows: [SheetRow], sheet: str, names: [str]) -> Header fails { Unimportable } {
+    let first_missing = names[0].clone()
+    for at in 0..rows.len() {
+        let positions: Map<str, u64> = Map.new()
+        for column in 0..rows[at].cells.len() {
+            if rows[at].cells[column] is .Text(value) { positions.insert(web.trim(value), column) }
+        }
+        let columns: Vec<u64> = []
+        for name in names {
+            let .Some(column) = positions.get_cloned(name) else {
+                if !positions.is_empty() { first_missing = name.clone() }
+                break
+            }
+            columns.push(column)
+        }
+        if columns.len() == names.len() { return Header { at, columns } }
+    }
+    fail missing_column(sheet, first_missing)
+}
+
+priv fn is_blank(cell: Cell) -> bool {
+    match cell {
+        .Blank => true
+        .Text(value) => web.trim(value) is "" | "NULL"
+        _ => false
+    }
+}
+
+priv fn integer(cell: Cell) -> Option<i64> {
+    match cell {
+        .Number(value) if value.is_finite() && value.fract() == 0.0 => .Some(value.to_i64())
+        .Text(value) => { let parsed: Option<i64> = try std.num.parse_i64(web.trim(value)); parsed }
+        _ => .None
+    }
+}
+
+priv fn optional_text(row: SheetRow, column: u64) -> Option<str> {
+    let cell = row.cells.get_view(column)?
+    if cell is .Text(value) && !is_blank(cell) { .Some(web.trim(value)) } else { .None }
+}
+
+priv fn required_text(row: SheetRow, column: u64, sheet: str, name: str) -> str fails { Unimportable } {
+    optional_text(row, column) ?? fail invalid(sheet, row.number, "$name is empty")
+}
+
+priv fn optional_integer(row: SheetRow, column: u64, sheet: str) -> Option<i64> fails { Unimportable } {
+    let .Some(cell) = row.cells.get_view(column) else { return .None }
+    if is_blank(cell) { return .None }
+    .Some(integer(cell) ?? fail invalid(sheet, row.number, "$cell is not a whole number"))
+}
+
+priv fn number(row: SheetRow, column: u64, sheet: str) -> Option<f64> fails { Unimportable } {
+    let .Some(cell) = row.cells.get_view(column) else { return .None }
+    if is_blank(cell) { return .None }
+    let value = match cell {
+        .Number(value) => value
+        .Text(value) => std.num.parse_f64(web.trim(value)) ?? fail invalid(sheet, row.number, "$cell is not a number")
+        _ => fail invalid(sheet, row.number, "$cell is not a number")
+    }
+    if !value.is_finite() { fail invalid(sheet, row.number, "$value is not a finite number") }
+    .Some(value)
+}

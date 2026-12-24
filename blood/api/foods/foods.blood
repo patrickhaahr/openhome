@@ -1,0 +1,217 @@
+namespace foods
+
+pub const DEFAULT_SEARCH_LIMIT: u64 = 20
+pub const MAX_SEARCH_LIMIT: u64 = 50
+priv const MAX_QUERY_CHARS: u64 = 100
+priv const SOURCE_NAME: str = "The Danish Food Composition Database"
+
+pub enum Dataset { Importing, Failed, Ready { version: str, index: SearchIndex } }
+
+pub struct Found { pub version: str, pub foods: Vec<FoodIdentity> }
+
+pub shareable service Catalog {
+    fn publish(move dataset: Dataset)
+    fn version() -> str fails { web.Failure }
+    fn find(query: str, limit: u64) -> Found fails { web.Failure }
+}
+
+pub layer Catalog.Live: Catalog {
+    let state: std.sync.Shared<std.sync.Mutex<Dataset>> = std.sync.Shared.new_mutex<Dataset>(.Importing)
+
+    fn publish(move dataset: Dataset) { std.sync.Shared.with_mutex(state, { mut current => current = move dataset }) }
+
+    fn version() -> str fails { web.Failure } {
+        std.sync.Shared.with_mutex(state, { mut current => if current is .Ready { version, .. } { version.clone() } else { fail unavailable(current) } })
+    }
+
+    fn find(query: str, limit: u64) -> Found fails { web.Failure } {
+        std.sync.Shared.with_mutex(state, { mut current =>
+            if current is .Ready { version, index } { Found { version: version.clone(), foods: index.search(query, limit) } } else { fail unavailable(current) }
+        })
+    }
+}
+
+@derive(std.Json)
+priv struct UnavailableBody { code: str, error: str, state: str, status: u16 }
+
+@derive(std.Json)
+pub struct Source { pub name: str, pub version: str, pub credit: str, pub licence: str }
+
+@derive(std.Json)
+pub struct Amount { pub value: Option<f64>, pub unit: Option<str> }
+
+@derive(std.Json)
+pub struct KeyValues {
+    pub energy_kcal: Amount
+    pub energy_kj: Amount
+    pub protein: Amount
+    pub fat: Amount
+    pub available_carbohydrate: Amount
+    pub sugars: Amount
+    pub dietary_fibre: Amount
+    pub alcohol: Amount
+}
+
+@derive(std.Json)
+pub struct FoodSummary {
+    pub food_id: i64
+    pub name_da: str
+    pub name_en: str
+    pub food_group: Option<FoodGroup>
+    pub per_100g: KeyValues
+    pub density: Amount
+    pub waste: Amount
+    pub nova_class: Option<u8>
+}
+
+@derive(std.Json)
+pub struct FoodSearch { pub query: str, pub foods: Vec<FoodSummary>, pub source: Source }
+
+@derive(std.Json)
+pub struct ParameterGroup { pub name_da: str, pub name_en: str }
+
+@derive(std.Json)
+pub struct ParameterValue {
+    pub key: str
+    pub parameter_id: i64
+    pub name_da: str
+    pub name_en: str
+    pub group: ParameterGroup
+    pub unit: Option<str>
+    pub per_100g: bool
+    pub value: Option<f64>
+}
+
+@derive(std.Json)
+pub struct Food {
+    pub food_id: i64
+    pub name_da: str
+    pub name_en: str
+    pub food_group: Option<FoodGroup>
+    pub density: Amount
+    pub waste: Amount
+    pub nova_class: Option<u8>
+    pub parameters: Vec<ParameterValue>
+    pub source: Source
+}
+
+@derive(sql.Row)
+pub struct FoodRow {
+    food_id: i64
+    name_da: str
+    name_en: str
+    food_group_id: Option<i64>
+    food_group_da: Option<str>
+    food_group_en: Option<str>
+}
+
+@derive(sql.Row)
+priv struct ParameterRow {
+    parameter_id: i64
+    key: str
+    name_da: str
+    name_en: str
+    group_da: str
+    group_en: str
+    unit: Option<str>
+    per_100g: bool
+    value: Option<f64>
+}
+
+@derive(sql.Row)
+priv struct ValueRow { key: str, value: f64 }
+
+pub fn FoodRow.identity(row: FoodRow) -> FoodIdentity {
+    let grouped = row.food_group_id.is_some() || row.food_group_da.is_some() || row.food_group_en.is_some()
+    let group = FoodGroup { id: row.food_group_id, name_da: row.food_group_da.clone(), name_en: row.food_group_en.clone() }
+    FoodIdentity { food_id: row.food_id, name_da: row.name_da.clone(), name_en: row.name_en.clone(), food_group: if grouped { .Some(group) } else { .None } }
+}
+
+priv fn unavailable(dataset: Dataset) -> web.Failure {
+    let (state, error) = if dataset is .Importing {
+        ("importing", "The food database is being imported; try again in a few minutes")
+    } else {
+        ("failed", "The food database could not be imported; it is retried when the API restarts")
+    }
+    .Answer { status: 503, body: std.json.encode(UnavailableBody { code: "food_database_unavailable", error, state, status: 503 }) }
+}
+
+pub fn not_found(food_id: i64) -> web.Failure { .NotFound("Food $food_id was not found") }
+
+pub fn source(version: str) -> Source {
+    Source { name: SOURCE_NAME, version: version.clone(), credit: "© $SOURCE_NAME, version $version", licence: "CC BY 4.0" }
+}
+
+priv fn amount(key: str, value: Option<f64>) -> Amount {
+    Amount { value, unit: if by_key(key) is .Some(parameter) { parameter.unit.symbol() } else { .None } }
+}
+
+priv fn summary(food: FoodIdentity) -> FoodSummary needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<ValueRow> = db.all(sql"SELECT p.key, v.value FROM food_value v JOIN parameter p ON p.parameter_id = v.parameter_id WHERE v.food_id = ${food.food_id}")?
+    let measured: Map<str, f64> = Map.new()
+    for row in rows { measured.insert(row.key.clone(), row.value) }
+    FoodSummary {
+        food_id: food.food_id
+        name_da: food.name_da.clone()
+        name_en: food.name_en.clone()
+        food_group: food.food_group.clone()
+        per_100g: KeyValues {
+            energy_kcal: amount(ENERGY_KCAL, measured.get_cloned(ENERGY_KCAL))
+            energy_kj: amount(ENERGY_KJ, measured.get_cloned(ENERGY_KJ))
+            protein: amount(PROTEIN, measured.get_cloned(PROTEIN))
+            fat: amount(FAT, measured.get_cloned(FAT))
+            available_carbohydrate: amount(AVAILABLE_CARBOHYDRATE, measured.get_cloned(AVAILABLE_CARBOHYDRATE))
+            sugars: amount(SUGARS, measured.get_cloned(SUGARS))
+            dietary_fibre: amount(DIETARY_FIBRE, measured.get_cloned(DIETARY_FIBRE))
+            alcohol: amount(ALCOHOL, measured.get_cloned(ALCOHOL))
+        }
+        density: amount(DENSITY, measured.get_cloned(DENSITY))
+        waste: amount(WASTE, measured.get_cloned(WASTE))
+        nova_class: .None
+    }
+}
+
+pub fn search(query: str, limit: u64) -> FoodSearch needs { db.Food, Catalog } fails { web.Failure } {
+    let wanted = web.trim(query)
+    if normalize(wanted) == "" { fail .Validation("query must contain a letter or digit") }
+    if wanted.char_count() > MAX_QUERY_CHARS { fail .Validation("query must be at most $MAX_QUERY_CHARS characters") }
+    if limit < 1 || limit > MAX_SEARCH_LIMIT { fail .Validation("limit must be between 1 and $MAX_SEARCH_LIMIT") }
+    let found = Catalog.find(wanted, limit)?
+    let summaries: Vec<FoodSummary> = []
+    provide { db.OnFood } { for food in found.foods { summaries.push(summary(food)?) } }
+    FoodSearch { query: wanted, foods: summaries, source: source(found.version) }
+}
+
+priv fn read_food(food_id: i64) -> Food needs { db.Food, Catalog } fails { web.Failure } {
+    let version = Catalog.version()?
+    let (found, rows): (Option<FoodRow>, Vec<ParameterRow>) = provide { db.OnFood } {
+        (
+            db.opt(sql"SELECT food_id, name_da, name_en, food_group_id, food_group_da, food_group_en FROM food WHERE food_id = $food_id")?,
+            db.all(sql"SELECT p.parameter_id, p.key, p.name_da, p.name_en, p.group_da, p.group_en, p.unit, p.per_100g, v.value FROM parameter p
+                LEFT JOIN food_value v ON v.parameter_id = p.parameter_id AND v.food_id = $food_id ORDER BY p.sort_key, p.parameter_id")?
+        )
+    }
+    let FoodIdentity { name_da, name_en, food_group, .. } = (found ?? fail not_found(food_id)).identity()
+    let recorded: Map<str, f64> = Map.new()
+    for row in rows { if row.value is .Some(value) { recorded.insert(row.key.clone(), value) } }
+    Food {
+        food_id
+        name_da
+        name_en
+        food_group
+        density: amount(DENSITY, recorded.get_cloned(DENSITY))
+        waste: amount(WASTE, recorded.get_cloned(WASTE))
+        nova_class: .None
+        parameters: rows.map({ row => ParameterValue {
+            key: row.key.clone()
+            parameter_id: row.parameter_id
+            name_da: row.name_da.clone()
+            name_en: row.name_en.clone()
+            group: ParameterGroup { name_da: row.group_da.clone(), name_en: row.group_en.clone() }
+            unit: row.unit.clone()
+            per_100g: row.per_100g
+            value: row.value
+        } })
+        source: source(version)
+    }
+}

@@ -1,0 +1,107 @@
+namespace noop_push
+
+priv const IMPORTED_DEVICE_ID: str = "my-whoop"
+priv const MAX_SQL_VALUES: u64 = 999
+
+priv struct Accepted { ack: str, stream: str, records: u64, replayed: bool }
+
+@derive(sql.Row)
+priv struct LedgerEntry { body_sha256: Vec<u8>, ack: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AckCursor { key_sha256: str, row_id: i64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Ack {
+    accepted_rows: u64
+    batch_id: str
+    device_id: str
+    end_cursor: Option<AckCursor>
+    protocol_version: str
+    status: str
+    stream: str
+}
+
+fn Batch.ack(batch: Batch) -> str {
+    std.json.encode(Ack {
+        accepted_rows: batch.records.len()
+        batch_id: batch.batch_id.clone()
+        device_id: batch.device_id.clone()
+        end_cursor: match batch.delivery {
+            .Append(cursor) => .Some(AckCursor { key_sha256: cursor.key_sha256.clone(), row_id: cursor.row_id })
+            .Replace(_) => .None
+        }
+        protocol_version: CURRENT_VERSION
+        status: "accepted"
+        stream: batch.stream.name.clone()
+    })
+}
+
+struct Scope { state_id: str, source_id: str, device_id: str }
+
+fn Scope.matches(scope: Scope) -> sql.Query {
+    sql"receiver_state_id = ${scope.state_id} AND source_id = ${scope.source_id} AND device_id = ${scope.device_id}"
+}
+
+priv fn ingest(entity: [u8]) -> Accepted needs { sql.Db, std.sys.Random, std.Log } fails { Rejection, sql.Error } {
+    let batch = parse_batch(entity)?
+    sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } { record_batch(batch, entity)? } })?
+}
+
+priv fn record_batch(batch: Batch, entity: [u8]) -> Accepted needs { sql.Db, std.sys.Random, std.Log } fails { Rejection, sql.Error } {
+    let state_id = sql"SELECT receiver_state_id FROM receiver_state WHERE id = 1".scalar<str>()?
+    let scope = Scope { state_id, source_id: batch.source_id.clone(), device_id: batch.device_id.clone() }
+    let body_sha256 = std.crypto.sha256(entity).to_vec()
+    let known = sql"SELECT body_sha256, ack FROM batch_ledger WHERE ${scope.matches()} AND batch_id = ${batch.batch_id}".query_opt<LedgerEntry>()?
+    if known is .Some(entry) && entry.body_sha256 != body_sha256 { fail .Conflict("batch_conflict") }
+    if batch.delivery is .Replace(window) { check_replacement(scope, batch, window, known is .Some(_))? }
+    if known is .Some(entry) {
+        return Accepted { ack: entry.ack.clone(), stream: batch.stream.name.clone(), records: batch.records.len(), replayed: true }
+    }
+    match batch.delivery {
+        .Append(_) => upsert(batch)?
+        .Replace(window) => accept_part(scope, batch, window, entity)?
+    }
+    let ack = batch.ack()
+    let _ = sql"""
+        INSERT INTO batch_ledger (receiver_state_id, source_id, device_id, batch_id, stream, body_sha256, ack)
+        VALUES (${scope.state_id}, ${scope.source_id}, ${scope.device_id}, ${batch.batch_id}, ${batch.stream.name}, $body_sha256, $ack)
+        """.exec()?
+    Accepted { ack, stream: batch.stream.name.clone(), records: batch.records.len(), replayed: false }
+}
+
+priv fn upsert(batch: Batch) needs { sql.Db } fails { sql.Error } {
+    if batch.stream.name == GRAVITY && batch.device_id == IMPORTED_DEVICE_ID { mark_steps_stale(batch)? }
+    let per_query = MAX_SQL_VALUES / batch.stream.width()
+    let from = 0u64
+    while from < batch.records.len() {
+        let to = std.num.min<u64>(from + per_query, batch.records.len())
+        let values: Vec<sql.Val> = []
+        for record in batch.records[from..to] {
+            values.push(.Text(batch.source_id.clone()))
+            values.push(.Text(batch.device_id.clone()))
+            for value in record.key { values.push(value.clone()) }
+            for value in record.data { values.push(value.clone()) }
+        }
+        let _ = sql.exec(batch.stream.upsert_sql(to - from), values)?
+        from = to
+    }
+}
+
+priv fn mark_steps_stale(batch: Batch) needs { sql.Db } fails { sql.Error } {
+    let days: Vec<calendar.Day> = []
+    for record in batch.records {
+        let .Int(ts) = record.key[0] else { continue }
+        days.push((calendar.Moment.from_unix(ts) ?? continue).day())
+    }
+    days.sort()
+    for index in 0..days.len() {
+        if index > 0 && days[index] == days[index - 1] { continue }
+        let _ = sql"""
+            INSERT INTO step_estimate(source_id, day, revision) VALUES (${batch.source_id}, ${days[index]}, 1)
+            ON CONFLICT(source_id, day) DO UPDATE SET revision = revision + 1, coefficient = NULL
+            """.exec()?
+    }
+}

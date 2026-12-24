@@ -1,0 +1,280 @@
+namespace fitness.workouts_tests
+
+priv const PULL_UPS: str = r#"[{"set_number":1,"reps":10,"weight_kg":null,"rpe":8},{"set_number":2,"reps":8,"weight_kg":5.0,"rpe":9}]"#
+
+priv fn exercises(pull_ups: str = PULL_UPS, hold: i64 = 1) -> str {
+    "[{\"exercise_id\":11,\"order_index\":0,\"notes\":\"grip gave out\",\"sets\":$pull_ups},{\"exercise_id\":$hold,\"order_index\":1,\"sets\":[{\"set_number\":1,\"duration_seconds\":12,\"weight_kg\":null,\"rpe\":7}]}]"
+}
+
+priv fn workout(date: str, name: str, logged: str) -> str {
+    "{\"date\":\"$date\",\"name\":\"$name\",\"notes\":\"Felt strong\",\"exercises\":$logged}"
+}
+
+priv fn sample() -> str { workout("2026-08-23", "Pull day", exercises()) }
+priv fn sample_with(logged: str) -> str { workout("2026-08-23", "Pull day", logged) }
+
+priv fn post(body: str) -> app.Reply needs { http.App } { app.post("/api/workouts", body) }
+
+priv fn created(body: str) -> app.Reply needs { http.App } {
+    let reply = post(body)
+    assert reply.status == 201
+    reply
+}
+
+priv fn get(path: str) -> app.Reply needs { http.App } {
+    let reply = app.get(path)
+    assert reply.status == 200
+    reply
+}
+
+priv fn log_past_the_page_limits(start: calendar.Day) needs { sql.Db } fails { sql.Error } {
+    let later: Vec<i64> = Vec.from_fn(619, { at => at.to_i64() + 2 })
+    let _ = sql.insert_many("workouts", ["id", "date"], later, { id, mut row =>
+        row.push(sql.Val.Int(id))
+        row.push(sql.text("2026-08-23"))
+    })?
+    let days: Vec<i64> = Vec.from_fn(540, { at => at.to_i64() })
+    let _ = sql.insert_many("body_weight", ["date", "weight_kg"], days, { day, mut row =>
+        row.push(sql.text(start.plus(day).text()))
+        row.push(sql.Val.Real(70.0 + day.to_f64() / 100.0))
+    })?
+}
+
+test "test create workout with nested exercises and sets" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let reply = created(sample())
+        assert reply.at("id").is_number()
+        assert reply.text("date") == "2026-08-23"
+        assert reply.text("name") == "Pull day"
+        assert reply.len("exercises") == 2
+        assert reply.text("exercises/0/exercise/name") == "Pull-up"
+        assert reply.len("exercises/0/sets") == 2
+    }
+}
+
+test "test get workout embeds exercises and sets in order" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let id = created(sample()).int("id")
+        let reply = get("/api/workouts/$id")
+        assert reply.int("id") == id
+        assert reply.text("date") == "2026-08-23"
+        assert reply.text("name") == "Pull day"
+        assert reply.text("notes") == "Felt strong"
+        assert reply.body.get_view("body_weight_kg") is .None
+        assert reply.len("exercises") == 2
+        assert reply.text("exercises/0/exercise/name") == "Pull-up"
+        assert reply.text("exercises/0/exercise/category") == "calisthenics"
+        assert reply.int("exercises/0/order_index") == 0
+        assert reply.text("exercises/0/notes") == "grip gave out"
+        assert reply.text("exercises/1/exercise/name") == "Planche Hold"
+        assert reply.len("exercises/0/sets") == 2
+        assert reply.int("exercises/0/sets/0/set_number") == 1
+        assert reply.int("exercises/0/sets/0/reps") == 10
+        assert reply.json("exercises/0/sets/0/weight_kg") == "null"
+        assert reply.int("exercises/0/sets/0/rpe") == 8
+        assert reply.num("exercises/0/sets/1/weight_kg") == 5.0
+        assert reply.int("exercises/1/sets/0/duration_seconds") == 12
+        assert reply.json("exercises/1/sets/0/reps") == "null"
+    }
+}
+
+test "repeated entries keep separate sets and stable order when indices tie" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let first = created(r#"{"date":"2026-10-25","exercises":[
+            {"exercise_id":11,"order_index":1,"notes":"last","sets":[]},
+            {"exercise_id":11,"order_index":0,"notes":"first","sets":[
+                {"set_number":2,"reps":11},{"set_number":1,"reps":12},{"set_number":1,"reps":8}
+            ]},
+            {"exercise_id":11,"order_index":0,"notes":"second","sets":[{"set_number":1,"reps":5}]}
+        ]}"#)
+        let reply = get("/api/workouts/${first.int("id")}")
+        assert reply.json("") == first.json("")
+        assert reply.len("exercises") == 3
+        assert reply.text("exercises/0/notes") == "first"
+        assert Vec.from_fn(reply.len("exercises/0/sets"), { at => reply.int("exercises/0/sets/$at/reps") }) == [12, 8, 11]
+        assert reply.text("exercises/1/notes") == "second"
+        assert reply.int("exercises/1/sets/0/reps") == 5
+        assert reply.text("exercises/2/notes") == "last"
+        assert reply.json("exercises/2/sets") == "[]"
+    }
+}
+
+test "test get workout 404 for unknown id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.get("/api/workouts/99999").status == 404
+    }
+}
+
+test "test list workouts newest first with filters" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        for (date, name) in [("2026-08-01", "Week 1"), ("2026-08-15", "Week 3"), ("2026-08-23", "Week 4")] {
+            let _ = created(workout(date, name, exercises()))
+        }
+        let list = get("/api/workouts")
+        assert list.len("") == 3
+        assert list.text("0/name") == "Week 4"
+        assert list.text("2/name") == "Week 1"
+        assert list.at("0/id").is_number()
+        assert list.at("0/date").is_str()
+        assert list.num("0/exercises/0/sets/1/weight_kg") == 5.0
+        let filtered = get("/api/workouts?from=2026-08-10&to=2026-08-20")
+        assert filtered.len("") == 1
+        assert filtered.text("0/name") == "Week 3"
+        let limited = get("/api/workouts?limit=2")
+        assert limited.len("") == 2
+        assert limited.text("0/name") == "Week 4"
+        assert limited.text("1/name") == "Week 3"
+    }
+}
+
+test "test patch workout updates fields and replaces sets" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let path = "/api/workouts/${created(sample()).int("id")}"
+        let edited = app.patch(path, r#"{"name":"Pull day (revised)","notes":" shortened rest ","exercises":[
+            {"exercise_id":11,"order_index":0,"sets":[{"set_number":1,"reps":12,"weight_kg":2.5,"rpe":9}]}
+        ]}"#)
+        assert edited.status == 200
+        assert edited.text("name") == "Pull day (revised)"
+        assert edited.body.get_view("body_weight_kg") is .None
+        let fetched = get(path)
+        assert fetched.len("exercises") == 1
+        assert fetched.len("exercises/0/sets") == 1
+        assert fetched.int("exercises/0/sets/0/reps") == 12
+        assert fetched.num("exercises/0/sets/0/weight_kg") == 2.5
+    }
+}
+
+test "test patch workout null clears optional fields absent keeps" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let path = "/api/workouts/${created(sample()).int("id")}"
+        let cleared = app.patch(path, r#"{"name":null}"#)
+        assert cleared.status == 200
+        assert cleared.json("name") == "null"
+        assert cleared.text("notes") == "Felt strong"
+        assert cleared.body.get_view("body_weight_kg") is .None
+        let noted = app.patch(path, r#"{"notes":"updated"}"#)
+        assert noted.status == 200
+        assert noted.text("notes") == "updated"
+        assert noted.json("name") == "null"
+        assert get(path).json("name") == "null"
+    }
+}
+
+test "test delete workout removes children" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let path = "/api/workouts/${created(sample()).int("id")}"
+        assert app.delete(path).status == 204
+        assert app.get(path).status == 404
+    }
+}
+
+test "test create workout rolls back on bad exercise reference" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert post(sample_with(exercises(PULL_UPS, 99999))).status == 422
+        assert get("/api/workouts").json("") == "[]"
+    }
+}
+
+test "test create workout rejects set without reps or duration" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let refused = post(sample_with(exercises(r#"[{"set_number":1,"weight_kg":5.0},{"set_number":2,"reps":8,"weight_kg":5.0,"rpe":9}]"#)))
+        assert refused.status == 400
+        assert refused.text("error").contains("reps")
+    }
+}
+
+test "test create workout rejects rpe out of range" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        for rpe in [0i64, 11] {
+            let sets = "[{\"set_number\":1,\"reps\":10,\"weight_kg\":null,\"rpe\":$rpe},{\"set_number\":2,\"reps\":8,\"weight_kg\":5.0,\"rpe\":9}]"
+            assert "$rpe ${post(sample_with(exercises(sets))).status}" == "$rpe 400"
+        }
+    }
+}
+
+test "test create workout rejects missing date" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert post("{\"name\":\"Pull day\",\"notes\":\"Felt strong\",\"exercises\":${exercises()}}").status == 422
+    }
+}
+
+test "test create workout rejects non iso date" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let refused = post(workout("08/23/2026", "Pull day", exercises()))
+        assert refused.status == 400
+        assert refused.text("error").contains("YYYY-MM-DD")
+    }
+}
+
+test "test create workout normalizes unpadded date" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert created(workout("2026-8-3", "Pull day", exercises())).text("date") == "2026-08-03"
+    }
+}
+
+test "test delete exercise conflict when logged in workout" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let _ = created(sample())
+        let id = sql"SELECT id FROM exercises WHERE name = 'Pull-up'".scalar<i64>()?
+        let refused = app.delete("/api/exercises/$id")
+        assert refused.status == 409
+        assert refused.at("error").is_str()
+    }
+}
+
+test "test workouts require auth" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.send(http.TestReq.get("/api/workouts")).status == 401
+    }
+}
+
+test "list and snapshot include complete workouts in the same order" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let sets = r#"[{"set_number":1,"reps":10,"weight_kg":null,"rpe":8},{"set_number":2,"reps":8,"weight_kg":5.0,"rpe":9},{"set_number":3,"reps":6,"weight_kg":1.0000000000000002}]"#
+        let path = "/api/workouts/${created(sample_with(exercises(sets))).int("id")}"
+        let second = created(sample_with("[]")).json("")
+        assert app.patch(path, r#"{"notes":"corrected","client_revision":5}"#).status == 200
+        let read = get(path)
+        assert read.num("exercises/0/sets/2/weight_kg") == 1.0000000000000002
+        let first = read.json("")
+
+        let snapshot = get("/api/fitness/snapshot")
+        assert snapshot.json("workouts") == "[$second,$first]"
+        assert snapshot.int("workouts/1/client_revision") == 5
+        assert snapshot.text("workouts/1/notes") == "corrected"
+        assert snapshot.num("workouts/1/exercises/0/sets/2/weight_kg") == 1.0000000000000002
+        for (field, listing) in [("exercises", "/api/exercises"), ("profile", "/api/profile"), ("body_weight", "/api/body_weight")] {
+            assert snapshot.json(field) == get(listing).json("")
+        }
+        for (query, expected) in [
+            ("", "[$second,$first]")
+            ("?limit=1", "[$second]")
+            ("?from=2026-08-24", "[]")
+            ("?to=2026-08-23", "[$second,$first]")
+        ] {
+            assert get("/api/workouts$query").json("") == expected
+        }
+        assert get("/api/workouts").num("1/exercises/0/sets/2/weight_kg") == 1.0000000000000002
+    }
+}
+
+test "authenticated snapshot includes history beyond both page limits" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let path = "/api/fitness/snapshot"
+        assert app.send(http.TestReq.get(path)).status == 401
+        let first = created(sample())
+        log_past_the_page_limits(calendar.Day.parse("2024-01-01").get()?)?
+        let profile = app.patch("/api/profile", r#"{"height_cm":178.5,"client_revision":4}"#)
+        assert profile.status == 200
+        let snapshot = get(path)
+        let workouts = snapshot.at("workouts")
+        assert workouts.len() == 620
+        for index in 0..620 { assert workouts.at_view(index).get()?.get_view("id").get()?.as_i64() == .Some(620 - index.to_i64()) }
+        assert snapshot.json("workouts/619") == first.json("")
+        assert snapshot.len("body_weight") == 540
+        assert snapshot.text("body_weight/0/date") == "2024-01-01"
+        assert snapshot.num("body_weight/539/weight_kg") == 75.39
+        assert snapshot.json("profile") == profile.json("")
+        for listing in ["/api/workouts?limit=999", "/api/body_weight?limit=999"] { assert get(listing).len("") == 500 }
+    }
+}

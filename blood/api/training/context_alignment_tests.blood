@@ -1,0 +1,204 @@
+namespace training.routes_tests
+
+priv fn context(from: str, to: str) -> app.Reply needs { http.App } {
+    let reply = app.get("/api/training/context/$from/$to")
+    assert reply.status == 200
+    reply
+}
+
+priv fn measured(value: str, unit: str, source: str) -> str { "{\"value\":$value,\"unit\":\"$unit\",\"source\":\"$source\"}" }
+priv fn unmeasured(unit: str) -> str { "{\"value\":null,\"unit\":\"$unit\",\"source\":null}" }
+
+priv fn synced(recovery: str, workouts: str, coverage: str) -> str {
+    app.json("""
+        {
+            "recovery":{"freshness":"$recovery","coverage":{"daily_metrics":"$coverage","sleep_sessions":"$coverage"}},
+            "workouts":{"freshness":"$workouts","coverage":{"workouts":"$coverage"}}
+        }
+        """)
+}
+
+priv fn day_without_recovery(day: str, workouts: str, body_weight: str) -> str {
+    """
+    {
+        "day":"$day","workouts":$workouts,"noop_workouts":[],"body_weight":$body_weight,
+        "sleep_duration":${unmeasured("min")},"resting_hr":${unmeasured("beats/min")},
+        "steps":${unmeasured("count")},"hrv_rmssd":${unmeasured("ms")},
+        "noop":${synced("confirmed", "confirmed", "covered")}
+    }
+    """
+}
+
+test "aligns logged training body weight and recovery by day" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let overnight = start_of("2026-09-30") + 30 * 60
+        mirror("2026-09-27", "2026-10-02", [
+            DailyMetric { day: "2026-09-28", total_sleep_min: .Some(420.0), resting_hr: .Some(50.0), steps: .Some(7321) }
+            DailyMetric { day: "2026-09-30", total_sleep_min: .Some(300.0) }
+        ], [
+            DailyMetric { day: "2026-09-28", total_sleep_min: .Some(410.0), resting_hr: .Some(47.0), avg_hrv: .Some(62.0) }
+            DailyMetric { day: "2026-09-30", total_sleep_min: .Some(330.0), efficiency: .Some(0.9), steps: .Some(0) }
+        ], [NoopActivity {
+            start_ts: overnight, end_ts: overnight + 3600, sport: "Calisthenics", duration_s: .Some(3600.0), avg_hr: .Some(90.0)
+            max_hr: .Some(140.0), strain: .Some(12.0), energy_kcal: .Some(300.0), zones_json: .Some("[1,2,3,4,5]"), route_polyline: .Some("abc")
+        }], "2026-10-02T02:00:00.000Z")?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let _ = db.run(sql"INSERT INTO body_weight(date, weight_kg) VALUES('2026-09-28', 80.0), ('2026-10-01', 79.5)")?
+            let pull = log_workout("2026-09-28", .Some("Pull"), .Some("long notes stay in the day read"), [
+                Entry { exercise_id: PLANCHE_HOLD, order_index: 1, sets: [
+                    Performed { duration_seconds: .Some(15) }
+                    Performed { set_number: 2, duration_seconds: .Some(12), rpe: .Some(9) }
+                ] }
+                Entry { exercise_id: PULL_UP, sets: [
+                    Performed { reps: .Some(5), weight_kg: .Some(12.5), rpe: .Some(9) }
+                    Performed { set_number: 2, reps: .Some(4), weight_kg: .Some(12.5), rpe: .Some(10) }
+                ] }
+            ])?
+            let mobility = log_workout("2026-09-28", .Some("Mobility"), .None, [])?
+            let push = log_workout("2026-09-29", .Some("Push"), .None, [
+                Entry { exercise_id: RING_DIP, sets: [Performed { reps: .Some(8), weight_kg: .Some(20.0), rpe: .Some(8) }] }
+            ])?
+
+            let body = context("2026-09-28", "2026-10-01")
+            let covered = synced("confirmed", "confirmed", "covered")
+            let first = """
+                {
+                    "day":"2026-09-28",
+                    "workouts":[
+                        {"id":$pull,"name":"Pull","exercises":[
+                            {"exercise":"Pull-up","sets":2,"best_reps":5,"best_added_weight_kg":12.5,"best_hold_duration_s":null,"best_rpe":10,"volume_kg":112.5},
+                            {"exercise":"Planche Hold","sets":2,"best_reps":null,"best_added_weight_kg":null,"best_hold_duration_s":15,"best_rpe":9,"volume_kg":0.0}
+                        ]},
+                        {"id":$mobility,"name":"Mobility","exercises":[]}
+                    ],
+                    "noop_workouts":[],
+                    "body_weight":${measured("80.0", "kg", "body_weight")},
+                    "sleep_duration":${measured("420.0", "min", IMPORTED)},
+                    "resting_hr":${measured("50.0", "beats/min", IMPORTED)},
+                    "steps":${measured("7321", "count", IMPORTED)},
+                    "hrv_rmssd":${measured("62.0", "ms", COMPUTED)},
+                    "noop":$covered
+                }
+                """
+            let second = day_without_recovery("2026-09-29", """
+                [{"id":$push,"name":"Push","exercises":[
+                    {"exercise":"Ring Dip","sets":1,"best_reps":8,"best_added_weight_kg":20.0,"best_hold_duration_s":null,"best_rpe":8,"volume_kg":160.0}
+                ]}]
+                """, unmeasured("kg"))
+            let third = """
+                {
+                    "day":"2026-09-30","workouts":[],
+                    "noop_workouts":[{
+                        "start":"2026-09-30T00:30:00+02:00","end":"2026-09-30T01:30:00+02:00","sport":"Calisthenics","origin":"manual",
+                        "duration_min":60.0,"avg_hr_bpm":90.0,"strain_score":12.0,"steps":null,"source":"$IMPORTED"
+                    }],
+                    "body_weight":${unmeasured("kg")},
+                    "sleep_duration":${measured("330.0", "min", COMPUTED)},
+                    "resting_hr":${unmeasured("beats/min")},
+                    "steps":${measured("0", "count", COMPUTED)},
+                    "hrv_rmssd":${unmeasured("ms")},
+                    "noop":$covered
+                }
+                """
+            let fourth = day_without_recovery("2026-10-01", "[]", measured("79.5", "kg", "body_weight"))
+            assert body.json("") == app.json("""
+                {
+                    "from_day":"2026-09-28","to_day":"2026-10-01","time_zone":"Europe/Copenhagen",
+                    "noop":{
+                        "installation_id":"$SOURCE","imported_device_id":"$IMPORTED","computed_device_id":"$COMPUTED",
+                        "last_push_at":{"recovery":"2026-10-02T04:00:00+02:00","workouts":"2026-10-02T04:00:00+02:00"}
+                    },
+                    "days":[$first,$second,$third,$fourth]
+                }
+                """)
+        }
+    }
+}
+
+test "keeps logged training when noop has never pushed" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let workout = log_workout("2026-09-29", .Some("Legs"), .None, [])?
+            let body = context("2026-09-28", "2026-09-29")
+            assert body.json("noop") == app.json("""
+                {
+                    "installation_id":null,"imported_device_id":"$IMPORTED","computed_device_id":"$COMPUTED",
+                    "last_push_at":{"recovery":null,"workouts":null}
+                }
+                """)
+            assert body.len("days") == 2
+            assert body.json("days/0/workouts") == "[]"
+            assert body.json("days/1/workouts") == app.json("[{\"id\":$workout,\"name\":\"Legs\",\"exercises\":[]}]")
+            for index in 0..2u64 {
+                assert body.json("days/$index/noop_workouts") == "[]"
+                assert body.json("days/$index/sleep_duration/value") == "null"
+                assert body.json("days/$index/hrv_rmssd/source") == "null"
+                assert body.json("days/$index/noop") == synced("unknown", "unknown", "unknown")
+            }
+        }
+    }
+}
+
+test "reports recovery and workout freshness separately" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        for device in [IMPORTED, COMPUTED] {
+            push_workouts(device, start_of("2026-09-28"), start_of("2026-09-30"), [], "2026-09-29T10:00:00.000Z")?
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let body = context("2026-09-28", "2026-09-29")
+            assert body.text("noop/installation_id") == SOURCE
+            assert body.json("noop/last_push_at") == app.json(r#"{"recovery":null,"workouts":"2026-09-29T12:00:00+02:00"}"#)
+            for (index, workouts) in [(0u64, "confirmed"), (1, "partial")] {
+                assert body.json("days/$index/noop") == app.json("""
+                    {
+                        "recovery":{"freshness":"unknown","coverage":{"daily_metrics":"unknown","sleep_sessions":"unknown"}},
+                        "workouts":{"freshness":"$workouts","coverage":{"workouts":"covered"}}
+                    }
+                    """)
+            }
+        }
+    }
+}
+
+test "edited sleep selects the computed night" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let pushed = "2026-09-17T02:00:00.000Z"
+        mirror("2026-09-14", "2026-09-17",
+            [DailyMetric { day: "2026-09-15", total_sleep_min: .Some(400.0), efficiency: .Some(0.8) }],
+            [DailyMetric { day: "2026-09-15", total_sleep_min: .Some(102.25), efficiency: .Some(0.22) }],
+            [], pushed)?
+        let start = start_of("2026-09-15") + 83 * 60
+        push_nights(COMPUTED, start_of("2026-09-14"), start_of("2026-09-17"), [
+            SleepSession { start_ts: start, end_ts: start + 7 * 3600, user_edited: true }
+        ], pushed)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            assert context("2026-09-15", "2026-09-15").json("days/0/sleep_duration") == app.json(measured("102.25", "min", COMPUTED))
+        }
+    }
+}
+
+test "each day requires unbroken coverage at its own cutoff" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let first = start_of("2026-10-25")
+        let second = start_of("2026-10-26")
+        let third = start_of("2026-10-27")
+        let split = first + 3600
+        for (device, gap) in [(IMPORTED, 0i64), (COMPUTED, 1)] {
+            for (start, end, accepted) in [
+                (first, split, "2026-10-25T18:00:00.000Z")
+                (split, second, "2026-10-26T09:00:00.000Z")
+                (second + gap, third, "2026-10-27T09:00:00.000Z")
+                (third, start_of("2026-10-28"), "2026-10-28T09:00:00.000Z")
+            ] {
+                push_workouts(device, start, end, [], accepted)?
+            }
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let body = context("2026-10-25", "2026-10-26")
+            assert body.text("noop/last_push_at/workouts") == "2026-10-28T10:00:00+01:00"
+            for (index, freshness, coverage) in [(0u64, "partial", "covered"), (1, "unknown", "unknown")] {
+                assert body.json("days/$index/noop/workouts") == app.json("{\"freshness\":\"$freshness\",\"coverage\":{\"workouts\":\"$coverage\"}}")
+            }
+        }
+    }
+}

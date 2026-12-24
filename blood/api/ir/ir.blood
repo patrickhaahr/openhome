@@ -1,0 +1,57 @@
+namespace ir
+
+pub struct Remote { priv base_url: str }
+
+@derive(std.Json)
+priv struct Commands { edifier: Vec<str>, lgtv: Vec<str> }
+
+@derive(std.Json)
+priv struct Status { message: str = "IR remote ready", remotes: Commands }
+
+@derive(std.Json)
+priv struct SendCommand { command: Option<str> }
+
+pub fn Remote.at(url: str) -> Remote fails { std.Malformed } { Remote { base_url: bridge.base_url(url)? } }
+
+priv fn configured(remote: Option<Remote>) -> view Remote fails { web.Failure } {
+    match remote {
+        .Some(value) => value
+        .None => fail .ServiceUnavailable("IR service is not configured")
+    }
+}
+
+priv fn status(remote: Remote) -> Status needs { http.Client } fails { web.Failure } {
+    bridge.Bridge.Infrared.send<Status>(http.ClientRequest.get("${remote.base_url}/remotes"))?
+}
+
+priv fn send(remote: Option<Remote>, name: str, request: SendCommand) -> bridge.Message needs { http.Client } fails { web.Failure } {
+    let command = web.trim(request.command ?? "")
+    if command == "" { fail .Validation("command is required") }
+    let form = "command="
+    std.url.encode_form(mut form, command)
+    let post = http.ClientRequest.post("${configured(remote)?.base_url}/remotes/$name").with_text_body(form)
+    let typed = post.with_header("Content-Type", "application/x-www-form-urlencoded") ?? fail .Internal("IR command cannot form a request")
+    bridge.Bridge.Infrared.send<bridge.Message>(typed)?
+}
+
+priv fn respond(remote: Option<Remote>, req: http.Request) -> Option<http.Response> needs { http.Client } fails { web.Failure } {
+    let pattern = req.route_pattern() ?? return .None
+    match (req.method(), pattern) {
+        (.Get, "/api/ir") => .Some(http.Response.json(200, status(configured(remote)?)?))
+        (.Post, "/api/ir/edifier") => .Some(http.Response.json(200, send(remote, "edifier", web.body<SendCommand>(req)?)?))
+        (.Post, "/api/ir/lgtv") => .Some(http.Response.json(200, send(remote, "lgtv", web.body<SendCommand>(req)?)?))
+        _ => .None
+    }
+}
+
+pub layer Remote.Routes(remote: Option<Remote>): http.App needs { http.App, http.Client, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Get, "/api/ir"), (.Post, "/api/ir/edifier"), (.Post, "/api/ir/lgtv")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(remote, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

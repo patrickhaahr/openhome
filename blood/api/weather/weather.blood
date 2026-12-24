@@ -1,0 +1,85 @@
+namespace weather
+
+pub const OPEN_METEO: str = "https://api.open-meteo.com/v1/forecast"
+
+priv struct Cache { forecast: Option<Forecast>, refresh: RefreshSchedule }
+
+priv fn Cache.refreshed(cache: Cache, fetched: Result<Forecast, ProviderFailure>, now: calendar.Moment) -> Cache {
+    match fetched {
+        .Ok(forecast) => Cache { refresh: .Scheduled(forecast.valid_until), forecast: .Some(forecast.clone()) }
+        .Err(_) => Cache { refresh: .Backoff(now.plus(RETRY)), ..cache.clone() }
+    }
+}
+
+priv fn Cache.read(cache: Cache, now: calendar.Moment) -> WeatherRead {
+    match cache.forecast {
+        .Some(forecast) if now < forecast.valid_until => .Fresh(upcoming(forecast, now))
+        .Some(forecast) if now < forecast.fetched_at.plus(MAX_STALE) => .Stale(upcoming(forecast, now))
+        _ => .Unavailable(.ProviderUnavailable)
+    }
+}
+
+priv fn request_url(endpoint: str, location: Location) -> str {
+    let url = endpoint.clone()
+    for (key, value) in [
+        ("latitude", "${location.latitude}")
+        ("longitude", "${location.longitude}")
+        ("current", "temperature_2m,apparent_temperature,weather_code,wind_speed_10m")
+        ("hourly", "temperature_2m,wind_speed_10m,precipitation,precipitation_probability")
+        ("daily", "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max")
+        ("timezone", "Europe/Copenhagen")
+        ("temperature_unit", "celsius")
+        ("wind_speed_unit", "ms")
+        ("precipitation_unit", "mm")
+        ("timeformat", "unixtime")
+        ("forecast_days", "7")
+    ] {
+        let extended = ""
+        std.url.push_with_query(mut extended, url, key, value)
+        url = extended
+    }
+    url
+}
+
+priv fn fetch(endpoint: str, location: Location, now: calendar.Moment) -> Forecast needs { http.Client } fails { ProviderFailure } {
+    let request = http.ClientRequest.get(request_url(endpoint, location)).with_timeout(http.ClientTimeout { total_ms: 5000 })
+    let response = http.Client.execute(request) ?? fail ProviderFailure {}
+    if response.status >= 400 { fail ProviderFailure {} }
+    let provider = response.json<ProviderForecast>() ?? fail ProviderFailure {}
+    normalize(provider, now)?
+}
+
+priv fn snapshot(held: std.sync.Shared<std.sync.Mutex<Cache>>) -> Cache { std.sync.Shared.with_mutex(held, { mut cache => cache.clone() }) }
+
+priv fn refresh(endpoint: str, location: Location, held: std.sync.Shared<std.sync.Mutex<Cache>>, refreshes: std.sync.SingleFlight<bool, Cache, std.tasks.Cancelled>, now: calendar.Moment) -> Cache needs { http.Client } fails { std.tasks.Cancelled } {
+    let outcome = refreshes.run_cloned(true, { =>
+        let latest = snapshot(held)
+        if latest.refresh.is_due(now) {
+            let fetched = try fetch(endpoint, location, now)
+            if std.tasks.scope_cancelled() { fail std.tasks.Cancelled {} }
+            latest = latest.refreshed(fetched, now)
+            std.sync.Shared.with_mutex(held, { mut cache => cache = latest.clone() })
+        }
+        .Ok(latest)
+    })?
+    outcome?
+}
+
+priv fn release(move refreshes: std.sync.SingleFlight<bool, Cache, std.tasks.Cancelled>) { std.sync.SingleFlight.release(move refreshes) }
+
+pub shareable service Forecasts {
+    fn read_at(now: calendar.Moment) -> WeatherRead
+}
+
+pub layer Forecasts.Live(endpoint: str, location: Option<Location>): Forecasts needs { http.Client } {
+    let held: std.sync.Shared<std.sync.Mutex<Cache>> = std.sync.Shared.new_mutex(Cache { forecast: .None, refresh: .Unattempted })
+    let refreshes: std.sync.SingleFlight<bool, Cache, std.tasks.Cancelled> = std.sync.SingleFlight.new<bool, Cache, std.tasks.Cancelled>()
+    defer release(move refreshes)
+
+    fn read_at(now: calendar.Moment) -> WeatherRead {
+        let .Some(place) = location else { return .Unavailable(.MissingConfiguration) }
+        let cache = snapshot(held)
+        if cache.refresh.is_due(now) { cache = refresh(endpoint, place, held, refreshes, now) ?? cache }
+        cache.read(now)
+    }
+}

@@ -1,0 +1,93 @@
+namespace prices
+
+pub struct Ecb {
+    pub recent: str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml"
+    pub history: str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml"
+}
+
+priv struct PartialDay { date: calendar.Day, usd: Option<Rate>, dkk: Option<Rate> }
+
+priv fn unavailable(what: str, detail: str) -> web.Failure needs { std.Log } {
+    std.Log.warn("ECB reference rates: $what", [.Str("detail", detail)])
+    .ServiceUnavailable("the ECB reference rates are unavailable")
+}
+
+priv fn fetch_days(url: str, timeout_ms: u64, max_bytes: u64) -> Vec<DailyRates> needs { http.Client, std.Log } fails { web.Failure } {
+    let request = http.ClientRequest.get(url).with_header("user-agent", web.USER_AGENT) catch { error => fail unavailable("request failed", "$error") }
+    let timeout = http.ClientTimeout { connect_ms: timeout_ms, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms }
+    let reply = http.Client.execute(request.with_timeout(timeout).with_max_response_bytes(max_bytes)) catch {
+        http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => fail unavailable("oversized body", "$max_bytes")
+        error => fail unavailable("request failed", "$error")
+    }
+    if reply.status < 200 || reply.status >= 300 { fail unavailable("refused", "${reply.status}") }
+    parse_days(reply.body) catch { unusable => fail unavailable(unusable.reason, "${reply.body.len()}") }
+}
+
+@derive(Eq, Show)
+priv struct Unusable { reason: str }
+
+priv fn parse_days(body: [u8]) -> Vec<DailyRates> fails { Unusable } {
+    let complete: Vec<DailyRates> = []
+    for day in partial_days(body)? {
+        if day.usd is .Some(usd) && day.dkk is .Some(dkk) { complete.push(DailyRates { date: day.date, usd, dkk }) }
+    }
+    if complete.is_empty() { fail Unusable { reason: "no complete day of USD and DKK rates" } }
+    complete
+}
+
+priv fn partial_days(body: [u8]) -> Vec<PartialDay> fails { Unusable } {
+    let scanner = xml.Scanner.new()
+    scanner.push(body)
+    scanner.finish()
+    let path: Vec<str> = []
+    let days: Vec<PartialDay> = []
+    loop {
+        let step = scanner.next() catch { _ => fail Unusable { reason: "not well-formed XML" } }
+        let .Token { token } = step else { break }
+        let name = token.qualified(scanner.buffer()).to_str() ?? ""
+        match token.kind {
+            .Declaration => fail Unusable { reason: "a DTD" }
+            .EndTag => if (path.pop() ?? "") != name { fail Unusable { reason: "a mismatched end tag" } }
+            .StartTag => {
+                read_cube(token, scanner.buffer(), path, mut days)?
+                path.push(name)
+            }
+            .EmptyTag => read_cube(token, scanner.buffer(), path, mut days)?
+            _ => {}
+        }
+    }
+    if !path.is_empty() { fail Unusable { reason: "an unclosed element" } }
+    days
+}
+
+priv fn local(name: str) -> str {
+    let colon = name.find(":") ?? return name.clone()
+    name[colon + 1..name.len()].clone()
+}
+
+priv fn read_cube(token: xml.Token, buffer: [u8], path: Vec<str>, mut days: Vec<PartialDay>) fails { Unusable } {
+    if token.local(buffer) != b"Cube" { return }
+    match std.text.join(path.map({ name => local(name) }), "/") {
+        "Envelope/Cube" => {
+            let time = token.attr(buffer, "time") ?? fail Unusable { reason: "a Cube without a time" }
+            let date = calendar.Day.parse(time.value(buffer)) ?? fail Unusable { reason: "an unusable date" }
+            days.push(PartialDay { date, usd: .None, dkk: .None })
+        }
+        "Envelope/Cube/Cube" => {
+            let currency = token.attr(buffer, "currency") ?? return
+            let last = days.len() - 1
+            match currency.value(buffer) {
+                "USD" => days[last].usd = .Some(rate_of(token, buffer, days[last].usd)?)
+                "DKK" => days[last].dkk = .Some(rate_of(token, buffer, days[last].dkk)?)
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn rate_of(token: xml.Token, buffer: [u8], earlier: Option<Rate>) -> Rate fails { Unusable } {
+    if earlier.is_some() { fail Unusable { reason: "a repeated currency" } }
+    let rate = token.attr(buffer, "rate") ?? fail Unusable { reason: "a currency without a rate" }
+    Rate.parse(rate.value(buffer)) ?? fail Unusable { reason: "an unusable rate" }
+}

@@ -1,0 +1,61 @@
+namespace map
+
+priv const DEMO: Origin = Origin { latitude: 55.6869, longitude: 12.5692, source: .Demo }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Source { Private, Demo }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Origin { pub latitude: f64, pub longitude: f64, pub source: Source }
+
+@derive(Eq, Show)
+pub struct InvalidOrigin { pub message: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "kebab-case")
+priv enum Unavailable { MissingConfiguration }
+
+@derive(std.Json)
+@std.Json(tag: "state", rename_all: "kebab-case")
+priv enum Reading {
+    Configured { origin: Origin }
+    Unavailable { reason: Unavailable }
+}
+
+priv fn degrees(text: str, limit: f64, variable: str) -> f64 fails { InvalidOrigin } {
+    let value = std.num.parse_f64(text) ?? std.f64.NAN
+    if value >= -limit && value <= limit { value } else { fail InvalidOrigin { message: "Invalid $variable" } }
+}
+
+pub fn Origin.parse(latitude: Option<str>, longitude: Option<str>, demo: Option<str>) -> Option<Origin> fails { InvalidOrigin } {
+    let demo = match demo {
+        .None | .Some("false") => false
+        .Some("true") => true
+        _ => fail InvalidOrigin { message: "MAP_DEMO_ORIGIN must be true or false" }
+    }
+    match (latitude, longitude, demo) {
+        (.None, .None, false) => .None
+        (.None, .None, true) => .Some(DEMO)
+        (.Some(latitude), .Some(longitude), false) => .Some(Origin {
+            latitude: degrees(latitude, 85.0, "MAP_ORIGIN_LATITUDE")?
+            longitude: degrees(longitude, 180.0, "MAP_ORIGIN_LONGITUDE")?
+            source: .Private
+        })
+        (_, _, true) => fail InvalidOrigin { message: "Set MAP_DEMO_ORIGIN or private MAP_ORIGIN coordinates, not both" }
+        _ => fail InvalidOrigin { message: "Set both MAP_ORIGIN_LATITUDE and MAP_ORIGIN_LONGITUDE" }
+    }
+}
+
+pub layer Origin.Routes(origin: Option<Origin>): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Get, "/api/map")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_pattern() != .Some("/api/map") { return http.App.handle(mut req) }
+        let reading: Reading = if origin is .Some(origin) { .Configured { origin } } else { .Unavailable { reason: .MissingConfiguration } }
+        http.Response.json(200, reading)
+    }
+}

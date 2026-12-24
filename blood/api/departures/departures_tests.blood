@@ -1,0 +1,168 @@
+namespace departures
+
+test "refresh waits until the last departure leaves clamped to ten and sixty minutes" {
+    let now = evening()?
+    let cases: Vec<(Vec<i64>, i64)> = [
+        ([2, 4, 6, 8, 10], 10)
+        ([10, 20, 30, 40, 50], 50)
+        ([30, 90, 150, 200, 300], 60)
+        ([5, 400], 60)
+        ([5], 10)
+        ([40], 40)
+        ([5, 20, 40], 40)
+        ([], 60)
+        ([3, 5, 7, 9, 12], 12)
+    ]
+    for (offsets, expected) in cases {
+        provide { app.Machine, Boards.Live(provider()) } {
+            serve(200, rows(offsets.map({ offset => punctual("34", "Vestamager", now.plus(offset * 60).local_text()[0..19].clone()) })))
+            let due = now.plus(expected * 60)
+            let _ = Boards.read_at(.None, now)
+            let _ = Boards.read_at(.None, due.plus(-1))
+            assert (expected, app.Upstream.received().len()) == (expected, 1)
+            let _ = Boards.read_at(.None, due)
+            assert (expected, app.Upstream.received().len()) == (expected, 2)
+        }
+    }
+}
+
+test "serves one fetch filtered to upcoming departures soonest first" {
+    let now = evening()?
+    provide { app.Machine, Boards.Live(provider()) } {
+        serve(200, evening_rows())
+        assert read(now).json("") == app.json(r#"{
+            "state": "available",
+            "board": {
+                "stop": { "id": 1000, "name": "Amagerhallen" },
+                "fetched_at": "2026-11-30T21:00:00Z",
+                "departures": [
+                    { "line": "34", "destination": "Vestamager", "planned_at": "2026-11-30T21:05:00Z", "expected_at": "2026-11-30T21:05:00Z" },
+                    { "line": "32", "destination": "Lufthavnen", "planned_at": "2026-11-30T21:15:00Z", "expected_at": "2026-11-30T21:20:30.250Z" },
+                    { "line": "34", "destination": "Vestamager", "planned_at": "2026-11-30T21:40:00Z", "expected_at": "2026-11-30T21:40:00Z" }
+                ]
+            }
+        }"#)
+        let later = read(now.plus(600))
+        assert later.len("board/departures") == 2
+        assert later.text("board/departures/0/expected_at") == "2026-11-30T21:20:30.250Z"
+        assert later.text("board/departures/1/expected_at") == "2026-11-30T21:40:00Z"
+        let received = app.Upstream.received()
+        assert received.len() == 1
+        assert app.sent_path(received[0]) == "/api/departures/stop/1000"
+    }
+}
+
+test "the provider address keeps its path and query" {
+    for (base, target) in [
+        ("http://upstream.test/", "/api/departures/stop/1000")
+        ("http://upstream.test/movia/?key=a%20b", "/movia/api/departures/stop/1000?key=a%20b")
+    ] {
+        provide { app.Machine, Boards.Live(Provider.parse(.Some(base.clone()), .Some(" 1000 "))?) } {
+            let _ = Boards.read_at(.None, evening()?)
+            let received = app.Upstream.received()
+            assert app.sent_target(received[0]) == target
+        }
+    }
+}
+
+test "no content is an empty board without a stop name" {
+    provide { app.Machine, Boards.Live(provider()) } {
+        serve(204, "")
+        assert read(evening()?).json("") == app.json(r#"{"state":"available","board":{"stop":{"id":1000,"name":null},"fetched_at":"2026-11-30T21:00:00Z","departures":[]}}"#)
+        assert app.Logs.lines() == ["Level.Warn Movia returned no departures for the requested stop"]
+    }
+}
+
+test "a failed refresh with nothing upcoming is unavailable and backs off five minutes" {
+    let now = evening()?
+    provide { app.Machine, Boards.Live(provider()) } {
+        serve(200, rows([punctual("34", "Vestamager", "2026-11-30T22:05:00"), punctual("34", "Vestamager", "2026-11-30T22:10:00")]), 1)
+        serve(503, "synthetic-private-error", 2)
+        serve(200, evening_rows())
+        let _ = read(now)
+        assert read(now.plus(15 * 60)).json("") == UNAVAILABLE
+        assert app.Upstream.received().len() == 2
+        assert read(now.plus(20 * 60 - 1)).json("") == UNAVAILABLE
+        assert app.Upstream.received().len() == 2
+        let _ = read(now.plus(20 * 60))
+        assert app.Upstream.received().len() == 3
+        assert read(now.plus(25 * 60)).text("state") == "available"
+        assert app.Upstream.received().len() == 4
+    }
+}
+
+test "a failed refresh keeps serving departures that are still upcoming" {
+    let now = evening()?
+    provide { app.Machine, Boards.Live(provider()) } {
+        serve(200, evening_rows(), 1)
+        serve(500, "")
+        let _ = read(now)
+        let reply = read(now.plus(20 * 60))
+        assert reply.text("state") == "available"
+        assert reply.text("board/fetched_at") == "2026-11-30T21:00:00Z"
+        assert reply.len("board/departures") == 2
+    }
+}
+
+test "an empty refresh keeps the last known stop name" {
+    let now = evening()?
+    provide { app.Machine, Boards.Live(provider()) } {
+        serve(200, rows([punctual("34", "Vestamager", "2026-11-30T22:05:00")]), 1)
+        serve(204, "")
+        let _ = read(now)
+        let reply = read(now.plus(3600))
+        assert reply.text("state") == "available"
+        assert reply.text("board/stop/name") == "Amagerhallen"
+        assert reply.json("board/departures") == "[]"
+    }
+}
+
+test "a ninth stop evicts the stop fetched longest ago" {
+    let now = evening()?
+    provide { app.Machine, Boards.Live(provider()) } {
+        serve(200, evening_rows())
+        let _ = Boards.read_at(.None, now)
+        for offset in 1u32..9 {
+            let _ = Boards.read_at(.Some(StopId { number: 1000 + offset }), now.plus(offset.to_i64()))
+        }
+        assert Boards.held() == MAX_STOPS
+        assert app.Upstream.received().len() == 9
+
+        let _ = Boards.read_at(.Some(StopId { number: 1001 }), now.plus(10))
+        assert app.Upstream.received().len() == 9
+
+        let _ = Boards.read_at(.None, now.plus(11))
+        assert app.Upstream.received().len() == 10
+        assert Boards.held() == MAX_STOPS
+    }
+}
+
+test "a stop that never answered is evicted before any fetched stop" {
+    let now = evening()?
+    provide { app.Machine, Boards.Live(provider()) } {
+        app.Upstream.mount(app.Mock { path: .Some("/api/departures/stop/1005"), status: 503 })
+        serve(200, evening_rows())
+        for number in 1000u32..1009 { let _ = Boards.read_at(.Some(StopId { number }), now) }
+        assert Boards.held() == MAX_STOPS
+        assert app.Upstream.received().len() == 9
+        for number in [1000u32, 1001, 1002, 1003, 1004, 1006, 1007, 1008] { let _ = Boards.read_at(.Some(StopId { number }), now) }
+        assert app.Upstream.received().len() == 9
+    }
+}
+
+test "an oversized body is a provider failure" {
+    provide { app.Machine, Boards.Live(provider()) } {
+        serve(200, "[${std.text.repeat(" ", MAX_BODY_BYTES)}]")
+        assert read(evening()?).json("") == UNAVAILABLE
+    }
+}
+
+test "concurrent reads of one stop share one request" {
+    let now = evening()?
+    provide { std.sys.Clock.Live, app.Upstream.Mock, app.Logs.Kept, std.tasks.PoolTasks, Boards.Live(provider()) } {
+        app.Upstream.mount(app.Mock { method: .Some(.Get), body: evening_rows(), delay_ms: 200, times: .Some(1) })
+        let (a, b) = all { Boards.read_at(.None, now), Boards.read_at(.None, now.plus(1)) }
+        assert a is .Available(_)
+        assert b is .Available(_)
+    }
+}

@@ -1,0 +1,96 @@
+namespace puzzles
+
+priv fn board(placement: str, turn: Color, castling: [bool; 4], passant: Option<u64>) -> Board {
+    Board { men: placed(placement), turn, castling, passant, quiet: 0, number: 1 }
+}
+
+test "played moves update every field of the position" {
+    let position = board("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R", .White, [true, true, true, true], .None)
+    for (uci, expected) in [
+        ("f3f5", "r3k2r/p1ppqpb1/bn2pnp1/3PNQ2/1p2P3/2N4p/PPPBBPPP/R3K2R b KQkq - 1 1")
+        ("h3g2", "r3k2r/p1ppqpb1/bn2pnp1/3PNQ2/1p2P3/2N5/PPPBBPpP/R3K2R w KQkq - 0 2")
+        ("e5g6", "r3k2r/p1ppqpb1/bn2pnN1/3P1Q2/1p2P3/2N5/PPPBBPpP/R3K2R b KQkq - 0 2")
+        ("g2h1r", "r3k2r/p1ppqpb1/bn2pnN1/3P1Q2/1p2P3/2N5/PPPBBP1P/R3K2r w Qkq - 0 3")
+        ("e2f1", "r3k2r/p1ppqpb1/bn2pnN1/3P1Q2/1p2P3/2N5/PPPB1P1P/R3KB1r b Qkq - 1 3")
+        ("f7g6", "r3k2r/p1ppq1b1/bn2pnp1/3P1Q2/1p2P3/2N5/PPPB1P1P/R3KB1r w Qkq - 0 4")
+        ("d2h6", "r3k2r/p1ppq1b1/bn2pnpB/3P1Q2/1p2P3/2N5/PPP2P1P/R3KB1r b Qkq - 1 4")
+        ("e7d6", "r3k2r/p1pp2b1/bn1qpnpB/3P1Q2/1p2P3/2N5/PPP2P1P/R3KB1r w Qkq - 2 5")
+        ("f2f4", "r3k2r/p1pp2b1/bn1qpnpB/3P1Q2/1p2PP2/2N5/PPP4P/R3KB1r b Qkq f3 0 5")
+        ("e8a8", "2kr3r/p1pp2b1/bn1qpnpB/3P1Q2/1p2PP2/2N5/PPP4P/R3KB1r w Q - 1 6")
+        ("f5h5", "2kr3r/p1pp2b1/bn1qpnpB/3P3Q/1p2PP2/2N5/PPP4P/R3KB1r b Q - 2 6")
+        ("f6e4", "2kr3r/p1pp2b1/bn1qp1pB/3P3Q/1p2nP2/2N5/PPP4P/R3KB1r w Q - 0 7")
+        ("a2a4", "2kr3r/p1pp2b1/bn1qp1pB/3P3Q/Pp2nP2/2N5/1PP4P/R3KB1r b Q a3 0 7")
+        ("b4a3", "2kr3r/p1pp2b1/bn1qp1pB/3P3Q/4nP2/p1N5/1PP4P/R3KB1r w Q - 0 8")
+        ("c3d1", "2kr3r/p1pp2b1/bn1qp1pB/3P3Q/4nP2/p7/1PP4P/R2NKB1r b Q - 1 8")
+        ("a6b5", "2kr3r/p1pp2b1/1n1qp1pB/1b1P3Q/4nP2/p7/1PP4P/R2NKB1r w Q - 2 9")
+        ("h6g7", "2kr3r/p1pp2B1/1n1qp1p1/1b1P3Q/4nP2/p7/1PP4P/R2NKB1r b Q - 0 9")
+        ("d6d5", "2kr3r/p1pp2B1/1n2p1p1/1b1q3Q/4nP2/p7/1PP4P/R2NKB1r w Q - 0 10")
+        ("b2b4", "2kr3r/p1pp2B1/1n2p1p1/1b1q3Q/1P2nP2/p7/2P4P/R2NKB1r b Q b3 0 10")
+        ("e4d2", "2kr3r/p1pp2B1/1n2p1p1/1b1q3Q/1P3P2/p7/2Pn3P/R2NKB1r w Q - 1 11")
+        ("a1b1", "2kr3r/p1pp2B1/1n2p1p1/1b1q3Q/1P3P2/p7/2Pn3P/1R1NKB1r b - - 2 11")
+        ("h1h2", "2kr3r/p1pp2B1/1n2p1p1/1b1q3Q/1P3P2/p7/2Pn3r/1R1NKB2 w - - 0 12")
+        ("b1c1", "2kr3r/p1pp2B1/1n2p1p1/1b1q3Q/1P3P2/p7/2Pn3r/2RNKB2 b - - 1 12")
+        ("d2b3", "2kr3r/p1pp2B1/1n2p1p1/1b1q3Q/1P3P2/pn6/2P4r/2RNKB2 w - - 2 13")
+        ("d1b2", "2kr3r/p1pp2B1/1n2p1p1/1b1q3Q/1P3P2/pn6/1NP4r/2R1KB2 b - - 3 13")
+        ("c7c6", "2kr3r/p2p2B1/1np1p1p1/1b1q3Q/1P3P2/pn6/1NP4r/2R1KB2 w - - 0 14")
+        ("h5h6", "2kr3r/p2p2B1/1np1p1pQ/1b1q4/1P3P2/pn6/1NP4r/2R1KB2 b - - 1 14")
+        ("d5d6", "2kr3r/p2p2B1/1npqp1pQ/1b6/1P3P2/pn6/1NP4r/2R1KB2 w - - 2 15")
+        ("h6h2", "2kr3r/p2p2B1/1npqp1p1/1b6/1P3P2/pn6/1NP4Q/2R1KB2 b - - 0 15")
+        ("d6d1", "2kr3r/p2p2B1/1np1p1p1/1b6/1P3P2/pn6/1NP4Q/2RqKB2 w - - 1 16")
+        ("e1d1", "2kr3r/p2p2B1/1np1p1p1/1b6/1P3P2/pn6/1NP4Q/2RK1B2 b - - 0 16")
+        ("d7d6", "2kr3r/p5B1/1nppp1p1/1b6/1P3P2/pn6/1NP4Q/2RK1B2 w - - 0 17")
+    ] {
+        position = position.play(position.uci(uci)?)?
+        assert position.fen() == expected
+    }
+}
+
+test "canonical algebraic notation names one legal move" {
+    let position = board("3k2n1/7P/Q3p3/4BPp1/Q1Q4q/8/5B2/R3K2R", .White, [true, true, false, false], .Some(46))
+    for (uci, san) in [
+        ("a6c8", "Qac8+"), ("a6a8", "Qa8+"), ("a6b7", "Qb7"), ("a6a7", "Qa7"), ("a6e6", "Qaxe6"), ("a6d6", "Qd6#")
+        ("a6c6", "Q6c6"), ("a6b6", "Qb6+"), ("a6b5", "Q6b5"), ("a6a5", "Q6a5+"), ("e5h8", "Bh8"), ("e5b8", "Bb8"), ("e5g7", "Bg7")
+        ("e5c7", "Bc7+"), ("e5f6", "Bf6+"), ("e5d6", "Bd6"), ("e5f4", "Bf4"), ("e5d4", "Bd4"), ("e5g3", "Beg3"), ("e5c3", "Bc3")
+        ("e5h2", "Bh2"), ("e5b2", "Bb2"), ("c4c8", "Qcc8+"), ("c4c7", "Qc7#"), ("c4e6", "Qcxe6"), ("c4c6", "Qcc6")
+        ("c4d5", "Qd5+"), ("c4c5", "Qc5"), ("c4b5", "Qcb5"), ("c4h4", "Qxh4"), ("c4g4", "Qg4"), ("c4f4", "Qf4"), ("c4e4", "Qe4")
+        ("c4d4", "Qd4+"), ("c4b4", "Qcb4"), ("c4d3", "Qd3+"), ("c4c3", "Qc3"), ("c4b3", "Qcb3"), ("c4e2", "Qe2"), ("c4c2", "Qcc2")
+        ("c4a2", "Qca2"), ("c4f1", "Qf1"), ("c4c1", "Qc1"), ("a4e8", "Qe8+"), ("a4d7", "Qd7+"), ("a4c6", "Qa4c6")
+        ("a4b5", "Qa4b5"), ("a4a5", "Q4a5+"), ("a4b4", "Qab4"), ("a4b3", "Qab3"), ("a4a3", "Qa3"), ("a4c2", "Qac2")
+        ("a4a2", "Qaa2"), ("a4d1", "Qd1+"), ("f2h4", "Bxh4"), ("f2g3", "Bfg3"), ("h1h4", "Rxh4"), ("h1h3", "Rh3"), ("h1h2", "Rh2")
+        ("h1g1", "Rg1"), ("h1f1", "Rf1"), ("e1e2", "Ke2"), ("e1d2", "Kd2"), ("e1f1", "Kf1"), ("e1d1", "Kd1"), ("a1a3", "Ra3")
+        ("a1a2", "Ra2"), ("a1d1", "Rd1+"), ("a1c1", "Rc1"), ("a1b1", "Rb1"), ("e1h1", "O-O"), ("e1a1", "O-O-O+")
+        ("h7g8q", "hxg8=Q+"), ("h7g8r", "hxg8=R+"), ("h7g8b", "hxg8=B"), ("h7g8n", "hxg8=N"), ("f5e6", "fxe6"), ("h7h8q", "h8=Q")
+        ("h7h8r", "h8=R"), ("h7h8b", "h8=B"), ("h7h8n", "h8=N"), ("f5f6", "f6"), ("f5g6", "fxg6")
+    ] {
+        assert position.san(san)? == position.uci(uci)?
+    }
+}
+
+priv fn replies(board: Board) -> Vec<Board> {
+    let boards: Vec<Board> = []
+    let promotions: Vec<Option<Kind>> = [.None, .Some(.Knight), .Some(.Bishop), .Some(.Rook), .Some(.Queen)]
+    for from in 0u64..64 {
+        for to in 0u64..64 {
+            for promotion in promotions {
+                let reply: Option<Board> = try board.play(Move { from, to, promotion })
+                if reply is .Some(next) { boards.push(next.clone()) }
+            }
+        }
+    }
+    boards
+}
+
+test "only legal moves are accepted" {
+    for (placement, castling, first, second) in [
+        ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R", [true, true, true, true], 48u64, 2039u64)
+        ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8", [false, false, false, false], 14, 191)
+        ("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1", [false, false, true, true], 6, 264)
+        ("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R", [true, true, false, false], 44, 1486)
+    ] {
+        let boards = replies(board(placement, .White, castling, .None))
+        assert boards.len() == first
+        let total = 0u64
+        for next in boards { total += replies(next).len() }
+        assert total == second
+    }
+}

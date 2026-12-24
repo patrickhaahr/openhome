@@ -1,0 +1,10 @@
+Package {
+    name: "photo"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "color", source: .Blood }, Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["openhome_avif_*"]
+        linux: Link { c_sources: ["native.c"], libs: ["avif"] }
+    }
+}

@@ -1,0 +1,45 @@
+namespace cards
+
+@derive(Eq, Show)
+pub struct Code { priv text: str }
+
+@derive(Eq, Show)
+pub struct Id { priv text: str }
+
+pub fn Id.text(id: Id) -> str { id.text.clone() }
+
+priv fn is_digits(text: [u8]) -> bool { text.all({ byte => byte >= '0' && byte <= '9' }) }
+priv fn is_upper(byte: u8) -> bool { byte >= 'A' && byte <= 'Z' }
+priv fn is_alphanumeric(byte: u8) -> bool { is_digits([byte]) || is_upper(byte & 0xDF) }
+
+pub fn Code.parse(text: str) -> Code fails { web.Failure } {
+    let code = web.trim(text).upper()
+    let bytes = std.bytes.of_str(code)
+    let hyphen = bytes.find_index({ byte => byte == '-' }) ?? bytes.len()
+    let letters = bytes.find_index({ byte => !is_upper(byte) }) ?? bytes.len()
+    let well_formed = letters >= 1 && letters <= 4 && hyphen >= letters && hyphen <= letters + 2 && bytes.len() == hyphen + 4
+        && is_digits(bytes[letters..hyphen]) && is_digits(bytes[hyphen + 1..bytes.len()])
+    if !well_formed { fail .Validation("card_code must look like OP01-001: a set prefix, a hyphen and three digits") }
+    Code { text: code }
+}
+
+pub fn Id.parse(text: str) -> Id fails { web.Failure } {
+    let bytes = std.bytes.of_str(text)
+    let well_formed = bytes.len() >= 1 && bytes.len() <= 64 && is_alphanumeric(bytes[0])
+        && bytes.all({ byte => is_alphanumeric(byte) || byte == '_' || byte == '-' })
+    if !well_formed {
+        fail .Validation("card id must be 1 to 64 letters, digits, hyphens or underscores, starting with a letter or digit")
+    }
+    Id { text: text.clone() }
+}
+
+priv fn codes_in(id: Id) -> Vec<Code> {
+    let codes: Vec<Code> = []
+    for start in 0..id.text.len() {
+        let tail = id.text[start..]
+        let hyphen = tail.find("-") ?? break
+        if hyphen + 4 > tail.len() { break }
+        if (try Code.parse(tail[0..hyphen + 4])) is .Ok(code) { codes.push(code.clone()) }
+    }
+    codes
+}

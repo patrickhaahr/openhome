@@ -1,0 +1,46 @@
+namespace prices.refresh_tests
+
+priv const SECRET: str = "upstream-secret"
+
+test "a failing catalogue answer never puts its text in the logs" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        assert binder.fixtures.add(app.owner("Ada"), "OP01-001", "r").status == 201
+        let earlier = app.Logs.lines().len()
+        let today = binder.fixtures.day(0)
+        for answer in [
+            app.Mock { body: binder.fixtures.listing([binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: today.clone(), price: "\"$SECRET\"" }]) }
+            app.Mock { body: binder.fixtures.listing([binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: today.clone(), name: "{\"x\":\"$SECRET\"}" }]) }
+            app.Mock { body: binder.fixtures.listing([binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: today.clone(), name: "\"$SECRET\\u0007\"" }]) }
+            app.Mock { body: binder.fixtures.listing([binder.fixtures.Variant { code: SECRET, id: "OP01-001", observed: today.clone() }]) }
+            app.Mock { body: binder.fixtures.listing([binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: today.clone(), picture: "https://$SECRET.example/x.jpg" }]) }
+            app.Mock { body: binder.fixtures.listing([binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: SECRET }]) }
+            app.Mock { body: SECRET }
+            app.Mock { body: "{\"error\":\"$SECRET\"}" }
+            app.Mock { status: 404, body: "{\"error\":\"$SECRET\"}" }
+            app.Mock { status: 500, body: SECRET }
+        ] {
+            provide { app.Upstream.Mock } {
+                app.Upstream.mount(app.Mock { path: .Some("/api/sets/card/OP01-001/"), ..answer.clone() })
+                assert prices.refresh(app.UPSTREAM)?.failed == 1
+            }
+        }
+        let lines = app.Logs.lines()
+        let logged = std.text.join(lines.slice(earlier, lines.len()), "\n")
+        assert logged.contains("OP01-001")
+        assert !logged.contains(SECRET)
+    }
+}
+
+test "restarts within a day make one round of catalogue requests" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        assert binder.fixtures.add(app.owner("Ada"), "OP01-001", "r").status == 201
+        let asked = binder.fixtures.card_requests()
+        let day_ns = 24u64 * 3600 * 1_000_000_000
+        assert prices.price_pass(app.UPSTREAM) == day_ns
+        assert binder.fixtures.card_requests() - asked == 1
+        for _ in 0..2 { assert prices.price_pass(app.UPSTREAM) == day_ns }
+        assert binder.fixtures.card_requests() - asked == 1
+    }
+}

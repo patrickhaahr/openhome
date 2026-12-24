@@ -1,0 +1,47 @@
+namespace training
+
+pub const IMPORTED_DEVICE_ID: str = "my-whoop"
+pub const COMPUTED_DEVICE_ID: str = "my-whoop-noop"
+pub const TIME_ZONE: str = "Europe/Copenhagen"
+
+@derive(Copy, Eq, Show)
+pub enum Device { Imported, Computed }
+
+pub fn Device.id(device: Device) -> str {
+    match device { .Imported => IMPORTED_DEVICE_ID.clone(), .Computed => COMPUTED_DEVICE_ID.clone() }
+}
+
+impl sql.FromVal for Device {
+    fn from_val(value: sql.Val) -> Device fails { sql.Error } {
+        match value.as_str() ?? fail .Decode {
+            id if id == IMPORTED_DEVICE_ID => .Imported
+            id if id == COMPUTED_DEVICE_ID => .Computed
+            _ => fail .Decode
+        }
+    }
+}
+
+@derive(sql.Row)
+pub struct Installation {
+    priv receiver_state_id: str
+    pub source_id: str
+    pub previous_steps: Option<str>
+}
+
+pub fn active_installation() -> Option<Installation> needs { db.Noop } fails { web.Failure } {
+    provide { db.OnNoop } {
+        db.opt(sql"SELECT l.receiver_state_id, l.source_id, h.previous_source_id AS previous_steps
+            FROM (SELECT b.receiver_state_id, b.source_id FROM batch_ledger b
+                JOIN receiver_state r ON r.id = 1 AND r.receiver_state_id = b.receiver_state_id
+                WHERE b.device_id IN ($IMPORTED_DEVICE_ID, $COMPUTED_DEVICE_ID) ORDER BY b.accepted_at DESC LIMIT 1) l
+            LEFT JOIN step_history h ON h.receiver_state_id = l.receiver_state_id AND h.source_id = l.source_id")?
+    }
+}
+
+pub fn days(from: calendar.Day, to: calendar.Day) -> Vec<calendar.Day> {
+    Vec.from_fn((from.until(to) + 1).to_u64(), { offset => from.plus(offset.to_i64()) })
+}
+
+pub fn noop_moment(seconds: i64) -> calendar.Moment fails { web.Failure } {
+    calendar.Moment.from_unix(seconds) ?? fail .Internal("NOOP timestamp $seconds is out of range")
+}

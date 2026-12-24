@@ -1,0 +1,113 @@
+namespace hosts
+
+@derive(Copy, Eq, Show)
+pub enum Probe { Online(std.Uuid), Offline, Unknown }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Action { Wake, Shutdown, Reboot }
+
+@derive(Eq)
+pub struct WakeTarget { pub address: std.sys.Ipv4Addr, pub mac: Vec<u8> }
+
+@derive(Eq)
+pub struct Machine {
+    pub name: str
+    pub wake: Option<WakeTarget>
+    pub ssh: str
+    pub identity: str
+    pub known_hosts: str
+}
+
+priv const WAKE_PORT: u16 = 9
+priv const PACKET_BYTES: u64 = 102
+priv const PROBE_TIMEOUT_NS: u64 = 5_000_000_000
+priv const SEND_TIMEOUT_NS: u64 = 6_000_000_000
+
+priv fn packet(mac: [u8]) -> Vec<u8> {
+    Vec.from_fn(PACKET_BYTES, { index => if index < 6 { 255 } else { mac[index % 6] } })
+}
+
+priv fn classify(success: bool, stdout: str, stderr: str) -> Probe {
+    if success { return .Online(std.Uuid.parse(web.trim(stdout)) ?? return .Unknown) }
+    let message = web.trim(stderr)
+    let unreachable = message.ends_with("port 22: Connection timed out") || message.ends_with("port 22: No route to host")
+    if stderr.starts_with("ssh: connect to host ") && unreachable { .Offline } else { .Unknown }
+}
+
+priv fn setting(machine: str, key: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var("OPENHOME_${machine.upper()}_$key").filter({ value => web.trim(value) != "" })
+}
+
+priv fn is_user(name: str) -> bool {
+    name != "" && !name.starts_with("-") && std.bytes.of_str(name).all({ byte =>
+        byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '-' || byte == '_'
+    })
+}
+
+priv fn mac(text: str) -> Option<Vec<u8>> {
+    let mac: Vec<u8> = []
+    for part in std.text.split(text, ":") {
+        let value = std.num.parse_u64_radix(part, 16) ?? return .None
+        if value > 255 { return .None }
+        mac.push(value.to_u8())
+    }
+    if mac.len() == 6 { .Some(mac) } else { .None }
+}
+
+priv fn wake_target(name: str) -> Option<WakeTarget> needs { std.sys.Env } {
+    let mac = mac(setting(name, "MAC")?)?
+    let address = std.sys.Ipv4Addr.parse(setting(name, "BROADCAST")?) ?? return .None
+    .Some(WakeTarget { address, mac })
+}
+
+pub fn Machine.configured(name: str) -> Option<Machine> needs { std.sys.Env } {
+    let ssh = setting(name, "SSH")?
+    let login = std.text.split_once(ssh, "@") ?? return .None
+    if !is_user(login.before) || (try std.sys.Ipv4Addr.parse(login.after)).is_err() { return .None }
+    let wake: Option<WakeTarget> = if can_wake(name) { .Some(wake_target(name)?) } else { .None }
+    .Some(Machine { name: name.clone(), wake, ssh, identity: setting(name, "IDENTITY")?, known_hosts: setting(name, "KNOWN_HOSTS")? })
+}
+
+priv fn Machine.ssh(machine: Machine, command: str, timeout_ns: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let ssh = std.sys.command("env")
+    ssh.timeout_ns = timeout_ns
+    ssh.args = [
+        "LC_ALL=C"
+        "ssh"
+        "-F"
+        "/dev/null"
+        "-T"
+        "-oBatchMode=yes"
+        "-oConnectTimeout=3"
+        "-oIdentitiesOnly=yes"
+        "-oIdentityAgent=none"
+        "-oStrictHostKeyChecking=yes"
+        "-oGlobalKnownHostsFile=/dev/null"
+        "-oUserKnownHostsFile=${machine.known_hosts}"
+        "-i"
+        machine.identity.clone()
+        "--"
+        machine.ssh.clone()
+        command.clone()
+    ]
+    std.sys.Process.run_status(ssh)?
+}
+
+pub fn Machine.probe(machine: Machine) -> Probe needs { std.sys.Process } {
+    let output = machine.ssh("status", PROBE_TIMEOUT_NS) ?? return .Unknown
+    classify(output.status == .Code(0), output.stdout, output.stderr)
+}
+
+pub fn Machine.send(machine: Machine, action: Action) -> bool needs { broadcast.Lan, std.sys.Process } {
+    let command = match action {
+        .Shutdown => "shutdown"
+        .Reboot => "reboot"
+        .Wake => {
+            let .Some(target) = machine.wake else { return false }
+            return (broadcast.Lan.send(std.sys.SocketAddr.v4(target.address, WAKE_PORT), packet(target.mac)) ?? 0) == PACKET_BYTES
+        }
+    }
+    let output = machine.ssh(command, SEND_TIMEOUT_NS) ?? return false
+    output.status == .Code(0)
+}

@@ -1,0 +1,195 @@
+namespace training.routes_tests
+
+priv const REAL_PUSH_AT: str = "2026-09-26T01:51:38.318Z"
+priv const REAL_FROM: i64 = 1_789_250_400
+priv const REAL_TO: i64 = 1_790_460_000
+
+priv fn mirror_workouts(imported: [NoopActivity], computed: [NoopActivity], accepted_at: str) needs { db.Noop, std.sys.Random } fails { web.Failure, sql.Error } {
+    push_workouts(IMPORTED, REAL_FROM, REAL_TO, imported, accepted_at)?
+    push_workouts(COMPUTED, REAL_FROM, REAL_TO, computed, accepted_at)?
+}
+
+priv fn real_activity() -> NoopActivity {
+    NoopActivity {
+        start_ts: 1_790_381_558, end_ts: 1_790_386_211, sport: "Calisthenics", duration_s: .Some(4653.247)
+        energy_kcal: .Some(400.8306717632), avg_hr: .Some(81.0), max_hr: .Some(134.0), strain: .Some(24.51)
+    }
+}
+
+priv fn workouts_on(day: str) -> app.Reply needs { http.App } {
+    let reply = app.get("/api/training/days/$day/workouts")
+    assert reply.status == 200
+    reply
+}
+
+priv fn starts(reply: app.Reply) -> Vec<str> {
+    Vec.from_fn(reply.len("noop_workouts"), { index => reply.text("noop_workouts/$index/start") })
+}
+
+test "a late noop sync adds workouts beside the logged ones" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let morning_run = NoopActivity { start_ts: 1_790_398_800, end_ts: 1_790_401_500, sport: "Running" }
+        mirror_workouts([morning_run.clone()], [], "2026-09-26T06:00:00.000Z")?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let logged = log_workout("2026-09-26", .Some("Pull"), .None, [Entry { sets: [Performed { reps: .Some(6) }] }])?
+            let before = workouts_on("2026-09-26")
+            assert starts(before) == ["2026-09-26T07:00:00+02:00"]
+            assert before.text("noop/freshness") == "partial"
+
+            let evening = NoopActivity { start_ts: 1_790_438_400, end_ts: 1_790_442_600, sport: "Calisthenics" }
+            push_workouts(IMPORTED, 1_790_373_600, REAL_TO, [morning_run.clone(), evening.clone()], "2026-09-27T03:00:00.000Z")?
+            push_workouts(COMPUTED, 1_790_373_600, REAL_TO, [], "2026-09-27T03:00:00.000Z")?
+
+            let after = workouts_on("2026-09-26")
+            assert starts(after) == ["2026-09-26T07:00:00+02:00", "2026-09-26T18:00:00+02:00"]
+            assert after.json("workouts") == before.json("workouts")
+            assert after.int("workouts/0/id") == logged
+            assert after.text("noop/freshness") == "confirmed"
+            assert after.text("noop/last_push_at") == "2026-09-27T05:00:00+02:00"
+        }
+    }
+}
+
+test "missing noop workouts are covered or unknown" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let _ = log_workout("2026-09-20", .None, .None, [Entry { sets: [Performed { reps: .Some(6) }] }])?
+            let unsynced = workouts_on("2026-09-20")
+            assert unsynced.len("workouts") == 1
+            assert unsynced.json("noop_workouts") == "[]"
+            assert unsynced.json("noop") == app.json("""
+                {
+                    "installation_id":null,"imported_device_id":"$IMPORTED","computed_device_id":"$COMPUTED",
+                    "last_push_at":null,"freshness":"unknown","coverage":{"workouts":"unknown"}
+                }
+                """)
+
+            push_workouts(IMPORTED, REAL_FROM, REAL_TO, [], REAL_PUSH_AT)?
+            let half = workouts_on("2026-09-20")
+            assert half.text("noop/coverage/workouts") == "unknown"
+            assert half.json("noop/last_push_at") == "null"
+            assert half.text("noop/freshness") == "unknown"
+
+            push_workouts(COMPUTED, REAL_FROM, REAL_TO, [], REAL_PUSH_AT)?
+            let covered = workouts_on("2026-09-20")
+            assert covered.len("workouts") == 1
+            assert covered.json("noop_workouts") == "[]"
+            assert covered.json("noop/coverage") == r#"{"workouts":"covered"}"#
+            assert covered.text("noop/freshness") == "confirmed"
+
+            let later = workouts_on("2026-09-27")
+            assert later.json("noop/coverage") == r#"{"workouts":"unknown"}"#
+            assert later.text("noop/freshness") == "unconfirmed"
+        }
+    }
+}
+
+test "workouts are grouped by copenhagen start day" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_workouts([
+            NoopActivity { start_ts: 1_789_853_400, end_ts: 1_789_857_900, sport: "Running" }
+            NoopActivity { start_ts: 1_789_857_000, end_ts: 1_789_860_600, sport: "Cycling" }
+        ], [], REAL_PUSH_AT)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let evening = workouts_on("2026-09-19")
+            assert starts(evening) == ["2026-09-19T23:30:00+02:00"]
+            assert evening.text("noop_workouts/0/end") == "2026-09-20T00:45:00+02:00"
+            assert starts(workouts_on("2026-09-20")) == ["2026-09-20T00:30:00+02:00"]
+        }
+    }
+}
+
+test "day bounds and offsets follow daylight saving" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        push_workouts(IMPORTED, 1_791_756_000, 1_792_969_200, [
+            NoopActivity { start_ts: 1_792_891_800, end_ts: 1_792_895_400, sport: "Running" }
+            NoopActivity { start_ts: 1_792_967_400, end_ts: 1_792_971_000, sport: "Walking" }
+        ], "2026-10-26T06:00:00.000Z")?
+        push_workouts(COMPUTED, 1_791_756_000, 1_792_969_200, [], "2026-10-26T06:00:00.000Z")?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let body = workouts_on("2026-10-25")
+            assert body.text("day_start") == "2026-10-25T00:00:00+02:00"
+            assert body.text("day_end") == "2026-10-26T00:00:00+01:00"
+            assert starts(body) == ["2026-10-25T02:30:00+01:00", "2026-10-25T23:30:00+01:00"]
+            assert body.json("noop/coverage") == r#"{"workouts":"covered"}"#
+            assert body.text("noop/freshness") == "confirmed"
+        }
+    }
+}
+
+test "includes imported workouts and requires their coverage" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_workouts([], [], REAL_PUSH_AT)?
+        let sources = ["apple-health", "health-connect", "lifting", "activity-file"]
+        for index in 0..sources.len() {
+            let start = 1_790_400_000 + index.to_i64() * 3600
+            push_workouts(sources[index], start, start + 600, [
+                NoopActivity { start_ts: start, end_ts: start + 600, sport: "Running", source: sources[index].clone() }
+            ], "2026-09-25T20:00:00.000Z")?
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let before = workouts_on("2026-09-26")
+            assert before.len("noop_workouts") == sources.len()
+            for index in 0..sources.len() { assert before.text("noop_workouts/$index/source") == sources[index] }
+            assert before.text("noop/coverage/workouts") == "unknown"
+            assert before.text("noop/freshness") == "unconfirmed"
+            assert before.text("noop/last_push_at") == "2026-09-25T22:00:00+02:00"
+
+            for device in sources { push_workouts(device, REAL_FROM, REAL_TO, [], REAL_PUSH_AT)? }
+            let after = workouts_on("2026-09-26")
+            assert after.json("noop_workouts") == "[]"
+            assert after.text("noop/coverage/workouts") == "covered"
+            assert after.text("noop/freshness") == "partial"
+        }
+    }
+}
+
+test "staged imports keep workout coverage unknown" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_workouts([], [], REAL_PUSH_AT)?
+        push_workouts("activity-file", REAL_FROM, REAL_TO, [real_activity()], REAL_PUSH_AT, SOURCE, 2)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let body = workouts_on("2026-09-26")
+            assert body.json("noop_workouts") == "[]"
+            assert body.text("noop/coverage/workouts") == "unknown"
+            assert body.json("noop/last_push_at") == "null"
+            assert body.text("noop/freshness") == "unknown"
+        }
+    }
+}
+
+test "invalid noop timestamps return an error instead of panicking" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_workouts([
+            NoopActivity { start_ts: 1_790_381_558, end_ts: std.i64.MIN, sport: "Calisthenics" }
+            NoopActivity { start_ts: 1_790_438_400, end_ts: 1_790_442_600, sport: "Calisthenics" }
+        ], [], REAL_PUSH_AT)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let reply = app.get("/api/training/days/2026-09-26/workouts")
+            assert reply.status == 500
+            assert reply.int("status") == 500
+        }
+    }
+}
+
+test "rejects days over the caps instead of truncating" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let sets: Vec<Performed> = Vec.from_fn(501, { index => Performed { set_number: index.to_i64() + 1, reps: .Some(1) } })
+            let _ = log_workout("2026-09-26", .None, .None, [Entry { sets }])?
+            let logged = app.get("/api/training/days/2026-09-26/workouts")
+            assert logged.status == 422
+            assert logged.text("error") == "The Workouts logged on 2026-09-26 have more than 500 Set rows; refusing to return a truncated day"
+            let _ = db.run(sql"DELETE FROM workouts")?
+
+            let rows: Vec<NoopActivity> = Vec.from_fn(25, { index =>
+                let start = 1_790_373_600 + index.to_i64() * 3000
+                NoopActivity { start_ts: start, end_ts: start + 600, sport: "Running" }
+            })
+            mirror_workouts(rows, [], REAL_PUSH_AT)?
+            let recorded = app.get("/api/training/days/2026-09-26/workouts")
+            assert recorded.status == 422
+            assert recorded.json("") == app.json(r#"{"error":"More than 24 NOOP workouts start on 2026-09-26; refusing to return a truncated day","status":422}"#)
+        }
+    }
+}

@@ -1,0 +1,23 @@
+namespace departures
+
+@derive(http.Query)
+priv struct Params { stop: Option<u32> }
+
+priv fn respond(req: http.Request) -> DeparturesRead needs { Boards, std.sys.Clock } fails { web.Failure } {
+    let stop = web.query<Params>(req)?.stop
+    Boards.read_at(stop.map({ move number => StopId { number } }), calendar.Moment.now())
+}
+
+pub layer Boards.Routes: http.App needs { http.App, Boards, std.sys.Clock, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Get, "/api/departures")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match (req.method(), req.route_pattern()) {
+            (.Get, .Some("/api/departures")) => try { http.Response.json(200, respond(req)?) } catch { failure => failure.response() }
+            _ => http.App.handle(mut req)
+        }
+    }
+}

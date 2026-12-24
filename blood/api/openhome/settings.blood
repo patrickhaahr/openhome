@@ -6,7 +6,15 @@ pub struct Settings {
     pub food_database: str
     pub api_key: str
     pub address: std.sys.SocketAddr
+    pub push_token: noop_push.Token
+    pub steps_per_motion: Option<str>
     pub adguard: Option<adguard.Resolver>
+    pub infrared: Option<ir.Remote>
+    pub lights: Option<switchbot.Lights>
+    pub lichess: puzzles.Lichess
+    pub map_origin: Option<map.Origin>
+    pub weather: Option<weather.Location>
+    pub departures: Option<departures.Provider>
     pub secrets: integrations.SecretFiles
     pub providers: integrations.Providers
 }
@@ -24,17 +32,38 @@ priv fn database(url: Option<str>, name: str) -> str fails { StartFailure } {
     db.path(url) ?? fail .Invalid(name.clone())
 }
 
+priv fn address<T>(name: str, at: |str| -> Result<T, std.Malformed>) -> Option<T> needs { std.sys.Env } fails { StartFailure } {
+    let url = set(name) ?? return .None
+    .Some(at(url) catch { _ => fail .Invalid(name.clone()) })
+}
+
+priv fn push_token(api_key: str) -> noop_push.Token needs { std.sys.Env } fails { StartFailure } {
+    let secret = std.sys.Env.var("NOOP_PUSH_TOKEN") ?? fail .Missing("NOOP_PUSH_TOKEN")
+    let token = noop_push.Token.new(secret) catch { problem => fail .Unusable("$problem") }
+    if token.matches(api_key) { fail .Unusable("NOOP_PUSH_TOKEN must differ from API_KEY") }
+    token
+}
+
 pub fn Settings.read() -> Settings needs { std.Log, std.sys.Env, std.sys.Fs } fails { StartFailure } {
     let database_url = required("DATABASE_URL")?
+    let api_key = required("API_KEY")?
     Settings {
         database: database(.Some(database_url.clone()), "DATABASE_URL")?
-        noop_database: database(db.beside(database_url, set("NOOP_DB_URL"), "noop.db"), "NOOP_DB_URL")?
+        noop_database: database((try noop_push.resolve_db_url(database_url, set("NOOP_DB_URL"))).ok(), "NOOP_DB_URL")?
         food_database: database(db.beside(database_url, set("FOOD_DB_URL"), "food.db"), "FOOD_DB_URL")?
-        api_key: required("API_KEY")?
+        api_key
+        push_token: push_token(api_key)?
         address: std.sys.SocketAddr.parse(set("API_BIND_ADDR") ?? "0.0.0.0:8000") ?? fail .Invalid("API_BIND_ADDR")
+        steps_per_motion: set("NOOP_STEPS_PER_MOTION")
         adguard: set("ADGUARD_HOST").map({ move host =>
             adguard.Resolver.new(host, set("ADGUARD_USERNAME") ?? "", set("ADGUARD_PASSWORD") ?? "")
         })
+        infrared: address("IR_BASE_URL", { url => try ir.Remote.at(url) })?
+        lights: address("SWITCHBOT_BASE_URL", { url => try switchbot.Lights.at(url) })?
+        lichess: puzzles.Lichess.new("https://lichess.org/api/puzzle", set("LICHESS_TOKEN"), set("LICHESS_RATED") == .Some("true"))
+        map_origin: map.Origin.parse(set("MAP_ORIGIN_LATITUDE"), set("MAP_ORIGIN_LONGITUDE"), set("MAP_DEMO_ORIGIN")) catch { problem => fail .Unusable(problem.message) }
+        weather: weather.Location.parse(set("WEATHER_LATITUDE"), set("WEATHER_LONGITUDE")) catch { problem => fail .Unusable(problem.message) }
+        departures: departures.Provider.parse(set("MOVIA_API_URL"), set("MOVIA_STOP_ID")) catch { problem => fail .Unusable(problem.message) }
         secrets: integrations.SecretFiles {
             members: set("INTEGRATIONS_MEMBERS_FILE")
             keys: set("INTEGRATIONS_KEY_FILE")

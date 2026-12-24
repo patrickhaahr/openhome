@@ -1,0 +1,78 @@
+namespace fitness
+
+@derive(std.Json)
+priv struct Snapshot { exercises: Vec<Exercise>, workouts: Vec<Workout>, body_weight: Vec<BodyWeight>, profile: Profile }
+
+priv fn snapshot() -> Snapshot needs { sql.Db } fails { web.Failure } {
+    Snapshot { exercises: exercises(.None, .None)?, workouts: workouts(ALL)?, body_weight: body_weights(ALL)?, profile: profile()? }
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/fitness/snapshot") => .Some(http.Response.json(200, reading({ tx => provide { sql.InTx(tx) } { snapshot()? } })?))
+        (.Get, "/api/exercises") => {
+            let filter: ExerciseFilter = web.query(req)?
+            .Some(http.Response.json(200, exercises(filter.category, filter.muscle_group)?))
+        }
+        (.Post, "/api/exercises") => .Some(create_exercise(web.body(req)?)?)
+        (.Get, "/api/exercises/progress") => .Some(http.Response.json(200, read_combined_progress(web.query(req)?)?))
+        (.Get, "/api/exercises/{id}") => .Some(http.Response.json(200, exercise(record_id(req)?)?))
+        (.Patch, "/api/exercises/{id}") => .Some(http.Response.json(200, edit_exercise(record_id(req)?, web.body(req)?)?))
+        (.Delete, "/api/exercises/{id}") => {
+            delete_exercise(record_id(req)?)?
+            .Some(http.Response.no_content())
+        }
+        (.Get, "/api/exercises/{id}/progress") => .Some(http.Response.json(200, exercise_progress(record_id(req)?, web.query(req)?)?))
+        (.Get, "/api/workouts") => {
+            let query: HistoryQuery = web.query(req)?
+            .Some(http.Response.json(200, reading({ tx => provide { sql.InTx(tx) } { workouts(query.page())? } })?))
+        }
+        (.Post, "/api/workouts") => .Some(create_workout(web.body(req)?)?)
+        (.Get, "/api/workouts/{id}") => .Some(http.Response.json(200, workout(record_id(req)?)?))
+        (.Patch, "/api/workouts/{id}") => .Some(http.Response.json(200, edit_workout(record_id(req)?, web.body(req)?)?))
+        (.Delete, "/api/workouts/{id}") => {
+            delete_workout(record_id(req)?)?
+            .Some(http.Response.no_content())
+        }
+        (.Get, "/api/body_weight") => {
+            let query: HistoryQuery = web.query(req)?
+            .Some(http.Response.json(200, body_weights(query.page())?))
+        }
+        (.Post, "/api/body_weight") => .Some(create_body_weight(web.body(req)?)?)
+        (.Get, "/api/profile") => .Some(http.Response.json(200, profile()?))
+        (.Patch, "/api/profile") => .Some(http.Response.json(200, edit_profile(web.body(req)?)?))
+        _ => .None
+    }
+}
+
+pub service Fitness {}
+
+pub layer Fitness.Routes: http.App needs { http.App, sql.Db, std.sys.Clock, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/fitness/snapshot")
+            (.Get, "/api/exercises")
+            (.Post, "/api/exercises")
+            (.Get, "/api/exercises/progress")
+            (.Get, "/api/exercises/{id}")
+            (.Patch, "/api/exercises/{id}")
+            (.Delete, "/api/exercises/{id}")
+            (.Get, "/api/exercises/{id}/progress")
+            (.Get, "/api/workouts")
+            (.Post, "/api/workouts")
+            (.Get, "/api/workouts/{id}")
+            (.Patch, "/api/workouts/{id}")
+            (.Delete, "/api/workouts/{id}")
+            (.Get, "/api/body_weight")
+            (.Post, "/api/body_weight")
+            (.Get, "/api/profile")
+            (.Patch, "/api/profile")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

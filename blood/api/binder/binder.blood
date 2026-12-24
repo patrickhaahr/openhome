@@ -1,0 +1,127 @@
+namespace binder
+
+@derive(Copy, Eq, Ord, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Language { En, Ja }
+
+impl sql.Param for Language { fn write_sql(language: Language, mut b: sql.QueryBuilder) { b.push_to_val(language) } }
+impl sql.ToVal for Language { fn to_val(language: Language) -> sql.Val fails { sql.Error } { db.word(language) } }
+impl sql.FromVal for Language { fn from_val(value: sql.Val) -> Language fails { sql.Error } { db.from_word<Language>(value)? } }
+
+@derive(std.Json)
+pub struct BinderEntry {
+    pub id: str
+    pub owner_id: str
+    pub card: cards.Card
+    pub language: Language
+    pub quantity: i64
+    pub note: Option<str>
+    pub date_added: str
+}
+
+@derive(std.Json)
+priv struct OwnerValue { owner_id: str, @std.Json(flatten: true) value: prices.BinderValue }
+
+@derive(std.Json)
+priv struct Entries { entries: Vec<BinderEntry>, binder_values: Vec<OwnerValue> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EditEntry {
+    quantity: std.FieldPatch<i64> = .Unchanged
+    language: std.FieldPatch<Language> = .Unchanged
+    note: std.FieldPatch<str> = .Unchanged
+}
+
+@derive(sql.Row)
+priv struct EntryRow {
+    id: str
+    owner_id: str
+    card_id: str
+    language: Language
+    quantity: i64
+    note: Option<str>
+    date_added: str
+    owner_name: str
+    card_code: str
+    position: i64
+}
+
+priv fn EntryRow.place(row: EntryRow) -> Place { place_of(row.card_code, row.card_id, row.position) }
+
+priv fn priced_for(card: cards.Card, language: Language) -> cards.Card {
+    match language {
+        .En => card.clone()
+        .Ja => cards.Card { valuation: prices.Valuation.unpriced(.JapanesePrinting), ..card.clone() }
+    }
+}
+
+priv fn checked_quantity(value: i64) -> i64 fails { web.Failure } {
+    if value < 1 || value > std.u32.MAX.to_i64() { fail .Validation("quantity must be an integer from 1 to ${std.u32.MAX}") }
+    value
+}
+
+priv fn missing() -> web.Failure { .NotFound("Binder Entry not found for this Household User") }
+
+priv fn load(owner_id: Option<str>, id: Option<str>) -> Vec<BinderEntry> needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let rows = db.all<EntryRow>(sql"SELECT e.id, e.owner_id, e.card_id, e.language, e.quantity, e.note, e.date_added,
+            u.name AS owner_name, c.card_code, c.position
+        FROM binder_entries e JOIN household_users u ON u.id = e.owner_id JOIN cards c ON c.id = e.card_id
+        WHERE ($owner_id IS NULL OR e.owner_id = $owner_id) AND ($id IS NULL OR e.id = $id)")?
+    rows.sort_by({ a, b => a.owner_name.cmp(b.owner_name).then(a.owner_id.cmp(b.owner_id)).then(a.place().cmp(b.place())).then(a.language.cmp(b.language)) })
+    let by_id: std.Map<str, cards.Card> = std.Map.new()
+    for card in cards.valued(sql"id IN (SELECT card_id FROM binder_entries
+        WHERE ($owner_id IS NULL OR owner_id = $owner_id) AND ($id IS NULL OR id = $id))")? {
+        by_id.insert(card.printing.id.clone(), card.clone())
+    }
+    let entries: Vec<BinderEntry> = []
+    for row in rows {
+        let card = by_id.get_view(row.card_id) ?? fail .Internal("a Binder Entry has no stored Card")
+        entries.push(BinderEntry {
+            id: row.id.clone()
+            owner_id: row.owner_id.clone()
+            card: priced_for(card, row.language)
+            language: row.language
+            quantity: row.quantity
+            note: row.note.clone()
+            date_added: row.date_added.clone()
+        })
+    }
+    entries
+}
+
+priv fn list(owner_id: Option<str>) -> Entries needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let entries = load(owner_id.clone(), .None)?
+    let owners = db.column<str>(sql"SELECT id FROM household_users WHERE $owner_id IS NULL OR id = $owner_id ORDER BY name, id")?
+    let binder_values = owners.map({ owner => OwnerValue {
+        owner_id: owner.clone()
+        value: prices.BinderValue.total(entries.filter({ entry => entry.owner_id == owner }).map({ entry => (entry.quantity, entry.card.valuation) }))
+    } })
+    Entries { entries, binder_values }
+}
+
+priv fn read(owner_id: str, id: str) -> BinderEntry needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let found = load(.Some(owner_id.clone()), .Some(id.clone()))?
+    (found.get_view(0) ?? fail missing()).to_owned()
+}
+
+priv fn edit(owner_id: str, id: str, request: EditEntry) -> BinderEntry needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let quantity = web.supplied(request.quantity, "quantity")?
+    if quantity is .Some(value) { let _ = checked_quantity(value)? }
+    let language = web.supplied(request.language, "language")?
+    let (note_given, note): (bool, Option<str>) = match request.note {
+        .Unchanged => (false, .None)
+        .Clear => (true, .None)
+        .Set(value) => (true, .Some(web.text(value, "note", 500)?))
+    }
+    let updated = db.run(sql"UPDATE binder_entries SET quantity = COALESCE($quantity, quantity), language = COALESCE($language, language),
+        note = CASE WHEN $note_given THEN $note ELSE note END WHERE id = $id AND owner_id = $owner_id") catch {
+        failure => fail failure.or_taken("This owner already has the Card in that language; raise its quantity instead")
+    }
+    if updated == 0 { fail missing() }
+    read(owner_id, id)?
+}
+
+priv fn remove(owner_id: str, id: str) needs { sql.Db } fails { web.Failure } {
+    if db.run(sql"DELETE FROM binder_entries WHERE id = $id AND owner_id = $owner_id")? == 0 { fail missing() }
+}

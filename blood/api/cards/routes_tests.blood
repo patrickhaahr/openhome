@@ -1,0 +1,227 @@
+namespace cards.routes_tests
+
+priv const LOOKUP: str = "/api/binder/cards?card_code=OP01-001"
+priv const CARD_PATH: str = "/api/sets/card/OP01-001/"
+
+priv fn mount_card(delay_ms: i64 = 0, w: u32 = 60, h: u32 = 84) needs { app.Upstream } {
+    let variants: Vec<binder.fixtures.Variant> = [
+        binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: "2026-11-12", price: "2.25", name: "\"Invented Captain (001)\"" }
+        binder.fixtures.Variant { code: "OP01-001", id: "OP01-001_p1", observed: "2026-06-09", price: "null", name: "\"Invented Captain (001) (Parallel)\"" }
+    ]
+    app.Upstream.mount(app.Mock { path: .Some(CARD_PATH), body: binder.fixtures.listing(variants), delay_ms })
+    let shown = binder.fixtures.picture(w, h)
+    for id in ["OP01-001", "OP01-001_p1"] { binder.fixtures.mount_image(id, shown) }
+}
+
+priv fn mount_unlisted() needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { path: .Some("/api/sets/card/OP99-999/"), status: 404, body: r#"{"error":"Card not found."}"# })
+}
+
+test "first lookup stores every variant and later lookups ask nobody" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.store_day("2026-11-12", "1.1081", "7.4754")?
+        mount_card()
+        let found = app.get("/api/binder/cards?card_code=op01-001")
+        assert found.status == 200
+        assert found.text("card_code") == "OP01-001"
+        assert found.len("cards") == 2
+        for (field, value) in [
+            ("id", "OP01-001")
+            ("name", "Invented Captain (001)")
+            ("set_name", "Synthetic Set")
+            ("rarity", "L")
+            ("life", "5")
+            ("power", "5000")
+            ("attribute", "Slash")
+            ("sub_types", "Invented Crew")
+            ("text", "[Your Turn] Gain +1000 power.")
+            ("image_path", "/api/binder/cards/OP01-001/image")
+            ("card_value/observed_on", "2026-11-12")
+            ("card_value/rate_date", "2026-11-12")
+        ] {
+            assert found.text("cards/0/$field") == value
+        }
+        assert found.json("cards/0/cost") == "null"
+        assert found.num("cards/0/card_value/usd") == 2.25
+        assert found.num("cards/0/card_value/eur") == 2.03
+        assert found.num("cards/0/card_value/dkk") == 15.18
+        let normal = found.at("cards/0")
+        assert normal.get_view("value_unavailable").is_some()
+        assert found.json("cards/0/value_unavailable") == "null"
+        assert normal.get_view("inventory_price_usd").is_none()
+        assert found.text("cards/1/id") == "OP01-001_p1"
+        assert found.json("cards/1/card_value") == "null"
+        assert found.text("cards/1/value_unavailable") == "no_catalogue_price"
+        assert binder.fixtures.requests() == 3
+
+        let again = app.get(LOOKUP)
+        assert again.status == 200
+        assert again.json("") == found.json("")
+        assert binder.fixtures.requests() == 3
+    }
+}
+
+priv fn lookup_on_a_lane() -> app.Reply needs { cards.Lookup } {
+    provide { web.Unrouted, cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } { app.get(LOOKUP) }
+}
+
+test "concurrent first lookups of a code ask the catalogue once" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), std.tasks.PoolTasks } {
+        binder.fixtures.store_day("2026-11-12", "1.1081", "7.4754")?
+        mount_card(300)
+        let (first, second) = all { lookup_on_a_lane(), lookup_on_a_lane() }
+        assert first.status == 200
+        assert second.status == 200
+        assert first.len("cards") == 2
+        assert first.json("") == second.json("")
+        assert binder.fixtures.requests_to(CARD_PATH) == 1
+        for id in ["OP01-001", "OP01-001_p1"] {
+            assert binder.fixtures.requests_to("/media/static/Card_Images/$id.jpg") == 1
+        }
+    }
+}
+
+test "an image larger than two thousand pixels is stored at its source size" {
+    provide { photo.Native, binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        mount_card(0, 2400, 1200)
+        assert app.get(LOOKUP).status == 200
+        let stored = binder.fixtures.stored_picture("OP01-001")?
+        assert (stored.w, stored.h) == (2400, 1200)
+    }
+}
+
+test "variant ids of any safe form are stored and served under the requested code" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        let ids: Vec<str> = ["OP01-001_P1", "OP01-001-r1", "EB03_OP01-001_p1"]
+        binder.fixtures.mount_listing("OP01-001", ids.map({ id => binder.fixtures.Variant { code: "OP01-001", id: id.clone(), observed: "2026-11-12", price: "null" } }))
+        for id in ids { binder.fixtures.mount_image(id, binder.fixtures.picture(60, 84)) }
+        let found = app.get(LOOKUP)
+        assert found.status == 200
+        assert found.len("cards") == ids.len()
+        for index in 0..ids.len() {
+            assert found.text("cards/$index/id") == ids[index]
+            assert found.text("cards/$index/card_code") == "OP01-001"
+            assert binder.fixtures.is_avif(binder.fixtures.image_of(ids[index]).raw.body)
+        }
+    }
+}
+
+test "an image whose filename differs from the id is fetched from the catalogue s url" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_listing("OP01-001", [
+            binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: "2026-11-12", price: "null", picture: "${app.UPSTREAM}/media/static/Card_Images/SPECIAL_BUGGY_BALL.jpg" }
+        ])
+        binder.fixtures.mount_image("SPECIAL_BUGGY_BALL", binder.fixtures.picture(60, 84))
+        assert app.get(LOOKUP).status == 200
+        assert binder.fixtures.is_avif(binder.fixtures.image_of("OP01-001").raw.body)
+    }
+}
+
+test "an image on another origin is unavailable and nothing is fetched from it" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        let elsewhere = "http://elsewhere.test"
+        binder.fixtures.mount_listing("OP01-001", [
+            binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: "2026-11-12", price: "null", picture: "$elsewhere/media/static/Card_Images/OP01-001.jpg" }
+        ])
+        binder.fixtures.mount_image("OP01-001", binder.fixtures.picture(60, 84))
+        let refused = app.get(LOOKUP)
+        assert refused.status == 503
+        assert refused.text("code") == "card_data_unavailable"
+        assert app.Upstream.received().filter({ sent => sent.url.starts_with(elsewhere) }).is_empty()
+        assert binder.fixtures.image_of("OP01-001").status == 404
+    }
+}
+
+test "an unlisted code is asked for once per day" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        mount_unlisted()
+        for _ in 0..2 {
+            let found = app.get("/api/binder/cards?card_code=OP99-999")
+            assert found.status == 200
+            assert found.json("") == app.json(r#"{"card_code":"OP99-999","cards":[]}"#)
+        }
+        assert binder.fixtures.requests() == 1
+    }
+}
+
+test "stored images are full size avif behind authentication" {
+    provide { photo.Native, binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        mount_card()
+        let _ = app.get(LOOKUP)
+        assert binder.fixtures.image_of("OP01-001_p1").raw.header("content-type") is .Some("image/avif")
+        let stored = binder.fixtures.stored_picture("OP01-001_p1")?
+        assert (stored.w, stored.h) == (60, 84)
+        let at = (40u64 * 60 + 30) * 4
+        assert stored.pixels[at] > 170 && stored.pixels[at + 1] < 70 && stored.pixels[at + 2] < 70
+
+        assert app.send(http.TestReq.get("/api/binder/cards/OP01-001/image")).status == 401
+        assert binder.fixtures.image_of("OP01-002").status == 404
+        assert binder.fixtures.image_of("bad.id").status == 400
+    }
+}
+
+test "a code the catalogue does not list is empty and malformed codes are rejected" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        mount_unlisted()
+        let found = app.get("/api/binder/cards?card_code=OP99-999")
+        assert found.status == 200
+        assert found.json("") == app.json(r#"{"card_code":"OP99-999","cards":[]}"#)
+        assert binder.fixtures.requests() == 1
+        for query in ["card_code=OP01", "card_code=OP01-0001", "card_code=..%2F..%2Fadmin", "card_code=OP01-001%3Fx%3D1", "card_code=", ""] {
+            assert app.get("/api/binder/cards?$query").status == 400
+        }
+        assert binder.fixtures.requests() == 1
+    }
+}
+
+test "every catalogue failure is a sanitised 503 that stores nothing" {
+    let leak = "synthetic-upstream-secret-text"
+    let card = binder.fixtures.listing([binder.fixtures.Variant { code: "OP01-001", id: "OP01-001", observed: "2026-11-12", price: "1.0", name: "\"A\"" }])
+    let wrong_code = binder.fixtures.listing([binder.fixtures.Variant { code: "OP02-002", id: "OP02-002", observed: "2026-11-12", price: "1.0", name: "\"$leak\"" }])
+    let undated = """
+        [{"card_set_id":"OP01-001","card_image_id":"OP01-001","card_name":"$leak","market_price":1.0,
+          "card_image":"${app.UPSTREAM}/media/static/Card_Images/OP01-001.jpg"}]
+        """
+    let small = binder.fixtures.picture(8, 8)
+    for (name, listing, shown) in [
+        ("server error", app.Mock { status: 500, body: leak.clone() }, app.Mock {})
+        ("rate limit", app.Mock { status: 429, body: leak.clone() }, app.Mock {})
+        ("not JSON", app.Mock { body: leak.clone() }, app.Mock {})
+        ("a 404 that is not the catalogue's not-found answer", app.Mock { status: 404, body: "<html>$leak</html>" }, app.Mock {})
+        ("redirect", app.Mock { status: 302, reply_headers: [("location", "/elsewhere")] }, app.Mock {})
+        ("slow", app.Mock { delay_ms: 8000, body: "[]" }, app.Mock {})
+        ("another code", app.Mock { body: wrong_code }, app.Mock { bytes: small.clone() })
+        ("price without date", app.Mock { body: undated }, app.Mock { bytes: small.clone() })
+        ("image refused", app.Mock { body: card.clone() }, app.Mock { status: 500, body: leak.clone() })
+        ("image is not a picture", app.Mock { body: card.clone() }, app.Mock { body: leak.clone() })
+        ("image too large", app.Mock { body: card.clone() }, app.Mock { bytes: Vec.filled(3 * 1024 * 1024, 0x89) })
+    ] {
+        provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true) } {
+            provide { cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+                app.Upstream.mount(app.Mock { path: .Some(CARD_PATH), ..listing.clone() })
+                app.Upstream.mount(app.Mock { path: .Some("/media/static/Card_Images/OP01-001.jpg"), ..shown.clone() })
+                let refused = app.get(LOOKUP)
+                assert "$name ${refused.status}" == "$name 503"
+                assert refused.text("code") == "card_data_unavailable"
+                assert !refused.json("").contains(leak)
+                assert binder.fixtures.requests_to("/elsewhere") == 0
+            }
+            provide { app.Upstream.Mock, cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+                mount_card()
+                let found = app.get(LOOKUP)
+                assert "$name ${found.status}" == "$name 200"
+                assert found.len("cards") == 2
+                assert binder.fixtures.requests() == 3
+            }
+        }
+    }
+}
+
+test "an unreachable catalogue is unavailable" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { refuses: .Some(.Connect { detail: "connection refused" }) })
+        let refused = app.get(LOOKUP)
+        assert refused.status == 503
+        assert refused.text("code") == "card_data_unavailable"
+    }
+}

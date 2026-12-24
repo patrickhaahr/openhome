@@ -1,0 +1,132 @@
+namespace weather
+
+priv struct ProviderFailure {}
+
+@derive(std.Json)
+priv struct ProviderForecast {
+    timezone: str
+    utc_offset_seconds: i64
+    current_units: Option<CurrentUnits>
+    current: Option<ProviderCurrent>
+    hourly_units: Option<HourlyUnits>
+    hourly: Option<ProviderHours>
+    daily_units: DailyUnits
+    daily: ProviderDays
+}
+
+@derive(std.Json, Eq)
+priv struct CurrentUnits { temperature_2m: str, apparent_temperature: str, wind_speed_10m: str }
+
+@derive(std.Json, Eq)
+priv struct HourlyUnits { temperature_2m: str, wind_speed_10m: str, precipitation: str, precipitation_probability: str }
+
+@derive(std.Json, Eq)
+priv struct DailyUnits { temperature_2m_max: str, temperature_2m_min: str, precipitation_sum: str, wind_speed_10m_max: str }
+
+@derive(std.Json)
+priv struct ProviderCurrent {
+    time: i64
+    temperature_2m: Option<f64>
+    apparent_temperature: Option<f64>
+    weather_code: Option<u8>
+    wind_speed_10m: Option<f64>
+}
+
+@derive(std.Json)
+priv struct ProviderHours {
+    time: Vec<i64>
+    temperature_2m: Vec<Option<f64>> = []
+    wind_speed_10m: Vec<Option<f64>> = []
+    precipitation: Vec<Option<f64>> = []
+    precipitation_probability: Vec<Option<f64>> = []
+}
+
+@derive(std.Json)
+priv struct ProviderDays {
+    time: Vec<i64>
+    weather_code: Vec<Option<u8>> = []
+    temperature_2m_max: Vec<Option<f64>> = []
+    temperature_2m_min: Vec<Option<f64>> = []
+    precipitation_sum: Vec<Option<f64>> = []
+    wind_speed_10m_max: Vec<Option<f64>> = []
+}
+
+priv fn measured(column: Vec<Option<f64>>, index: u64) -> Option<f64> { column.get_cloned(index) ?? .None }
+
+priv fn amount(column: Vec<Option<f64>>, index: u64) -> Option<f64> { measured(column, index).filter({ value => value >= 0.0 }) }
+
+priv fn instant(unix_seconds: i64) -> calendar.Moment fails { ProviderFailure } {
+    calendar.Moment.from_unix(unix_seconds) ?? fail ProviderFailure {}
+}
+
+priv fn conditions(current: ProviderCurrent, units: CurrentUnits) -> CurrentConditions fails { ProviderFailure } {
+    if units != (CurrentUnits { temperature_2m: "°C", apparent_temperature: "°C", wind_speed_10m: "m/s" }) { fail ProviderFailure {} }
+    CurrentConditions {
+        observed_at: instant(current.time)?
+        temperature_c: current.temperature_2m
+        feels_like_c: current.apparent_temperature
+        weather_code: current.weather_code
+        wind_ms: current.wind_speed_10m.filter({ value => value >= 0.0 })
+    }
+}
+
+priv fn forecast_hours(hours: ProviderHours, units: HourlyUnits) -> Vec<ForecastHour> fails { ProviderFailure } {
+    if units != (HourlyUnits { temperature_2m: "°C", wind_speed_10m: "m/s", precipitation: "mm", precipitation_probability: "%" }) { fail ProviderFailure {} }
+    if hours.time.len() > 200 { fail ProviderFailure {} }
+    let forecast: Vec<ForecastHour> = []
+    for index in 0..hours.time.len() {
+        let time = hours.time[index]
+        if time % 3600 != 0 || (index > 0 && hours.time[index - 1] >= time) { fail ProviderFailure {} }
+        let starts_at = instant(time)?
+        let end = hours.time.find_index({ other => other == time + 3600 }) ?? hours.time.len()
+        forecast.push(ForecastHour {
+            starts_at
+            temperature_c: measured(hours.temperature_2m, index)
+            wind_ms: amount(hours.wind_speed_10m, index)
+            precipitation_mm: amount(hours.precipitation, end)
+            precipitation_probability_percent: amount(hours.precipitation_probability, end).filter({ value => value <= 100.0 })
+        })
+    }
+    forecast
+}
+
+priv fn forecast_days(days: ProviderDays, units: DailyUnits, offset: i64, first: calendar.Day) -> Vec<ForecastDay> fails { ProviderFailure } {
+    if units != (DailyUnits { temperature_2m_max: "°C", temperature_2m_min: "°C", precipitation_sum: "mm", wind_speed_10m_max: "m/s" }) { fail ProviderFailure {} }
+    if days.time.len() != 7 { fail ProviderFailure {} }
+    let forecast: Vec<ForecastDay> = []
+    for index in 0..days.time.len() {
+        let date = first.plus(index.to_i64())
+        let midnight = date.since_epoch() * 86400 - offset
+        if days.time[index] < midnight || days.time[index] >= midnight + 86400 { fail ProviderFailure {} }
+        forecast.push(ForecastDay {
+            date
+            weather_code: days.weather_code.get_cloned(index) ?? .None
+            high_c: measured(days.temperature_2m_max, index)
+            low_c: measured(days.temperature_2m_min, index)
+            precipitation_mm: amount(days.precipitation_sum, index)
+            wind_ms: amount(days.wind_speed_10m_max, index)
+        })
+    }
+    forecast
+}
+
+priv fn normalize(provider: ProviderForecast, now: calendar.Moment) -> Forecast fails { ProviderFailure } {
+    let offset = provider.utc_offset_seconds
+    if provider.timezone != "Europe/Copenhagen" || (offset != 3600 && offset != 7200) { fail ProviderFailure {} }
+    Forecast {
+        fetched_at: now
+        valid_until: now.plus(TTL)
+        timezone: "Europe/Copenhagen"
+        current: match (provider.current, provider.current_units) {
+            (.Some(current), .Some(units)) => .Some(conditions(current, units)?)
+            (.None, _) => .None
+            _ => fail ProviderFailure {}
+        }
+        hourly: match (provider.hourly, provider.hourly_units) {
+            (.Some(hours), .Some(units)) => forecast_hours(hours, units)?
+            (.None, _) => []
+            _ => fail ProviderFailure {}
+        }
+        days: forecast_days(provider.daily, provider.daily_units, offset, now.day())?
+    }
+}

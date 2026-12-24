@@ -1,0 +1,94 @@
+namespace foods
+
+priv const FUZZY_MIN_LETTERS: u64 = 5
+priv const FUZZY_MIN_SHARE: f64 = 0.6
+
+@derive(std.Json)
+pub struct FoodGroup { pub id: Option<i64>, pub name_da: Option<str>, pub name_en: Option<str> }
+
+pub struct FoodIdentity { pub food_id: i64, pub name_da: str, pub name_en: str, pub food_group: Option<FoodGroup> }
+
+priv struct IndexedName { words: str, head: str, plain: bool, compact: str }
+priv struct Entry { food: FoodIdentity, names: Vec<IndexedName> }
+priv struct Match { score: f64, length: u64, entry: u64 }
+
+pub struct SearchIndex { priv entries: Vec<Entry> }
+
+priv fn normalize(text: str) -> str {
+    let mapped = ""
+    for char in std.text.chars(std.text.lower(text)) { mapped.push(if std.text.is_alphanumeric(char) { std.text.from_scalar(char) } else { " " }) }
+    std.text.join(std.text.split_whitespace(mapped), " ")
+}
+
+priv fn indexed(name: str) -> IndexedName {
+    let words = normalize(name)
+    let parts = std.text.split(words, " ")
+    IndexedName {
+        head: normalize(std.text.split(name, ",")[0])
+        plain: parts.any({ word => word is "raw" | "rå" | "uspec" }) && !parts.any({ word => word is "canned" | "konserves" | "dried" | "tørret" })
+        compact: std.text.replace(words, " ", "")
+        words
+    }
+}
+
+priv fn triples(word: str) -> Set<str> {
+    let letters: Vec<str> = []
+    for char in std.text.chars(word) { letters.push(std.text.from_scalar(char)) }
+    let found: Set<str> = Set.new()
+    for start in 2..letters.len() { let _ = found.insert("${letters[start - 2]}${letters[start - 1]}${letters[start]}") }
+    found
+}
+
+priv fn fuzzy_share(name: IndexedName, word: str) -> Option<f64> {
+    if word.char_count() < FUZZY_MIN_LETTERS { return .None }
+    let wanted = triples(word)
+    let found = 0u64
+    for triple in wanted.items_view() { if name.compact.contains(triple) { found += 1 } }
+    let share = found.to_f64() / wanted.len().to_f64()
+    if share >= FUZZY_MIN_SHARE { .Some(share) } else { .None }
+}
+
+priv fn score(name: IndexedName, query: str, words: [str]) -> Option<f64> {
+    if name.words == query { return .Some(-1.0) }
+    let score = 0.0
+    for word in words {
+        score += if name.words.starts_with(word) { 0.0 }
+            else if name.words.contains(" $word") { 1.0 }
+            else if name.words.contains(word) || name.compact.contains(word) { 2.0 }
+            else { 3.0 + (1.0 - fuzzy_share(name, word)?) }
+    }
+    if name.head == query { score -= if name.plain { 0.6 } else { 0.5 } }
+    .Some(score)
+}
+
+priv fn Match.cmp(a: Match, b: Match) -> Ordering { a.score.cmp(b.score).then(a.length.cmp(b.length)) }
+
+pub fn SearchIndex.new(move foods: Vec<FoodIdentity>) -> SearchIndex {
+    let entries: Vec<Entry> = []
+    for food in move foods {
+        let names: Vec<IndexedName> = [indexed(food.name_da), indexed(food.name_en)]
+        entries.push(Entry { food, names })
+    }
+    SearchIndex { entries }
+}
+
+pub fn SearchIndex.search(index: SearchIndex, query: str, limit: u64) -> Vec<FoodIdentity> {
+    let wanted = normalize(query)
+    if wanted is "oatmeal" | "rolled oats" { wanted = "oats rolled" }
+    let words = std.text.split_whitespace(wanted)
+    let matches: Vec<Match> = []
+    if words.is_empty() { return [] }
+    for at in 0..index.entries.len() {
+        let best: Option<Match> = .None
+        for name in index.entries[at].names {
+            let .Some(score) = score(name, wanted, words) else { continue }
+            let candidate = Match { score, length: name.words.char_count(), entry: at }
+            if best is .Some(known) && !(candidate.cmp(known) is .Less) { continue }
+            best = .Some(candidate)
+        }
+        if best is .Some(found) { matches.push(found.clone()) }
+    }
+    matches.sort_by({ a, b => a.cmp(b).then(index.entries[a.entry].food.food_id.cmp(index.entries[b.entry].food.food_id)) })
+    matches.truncate(limit)
+    matches.map({ found => index.entries[found.entry].food.clone() })
+}

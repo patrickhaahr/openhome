@@ -1,0 +1,35 @@
+namespace training.routes_tests
+
+pub const PLANCHE_HOLD: i64 = 1
+pub const RING_DIP: i64 = 10
+pub const PULL_UP: i64 = 11
+
+pub struct Performed {
+    pub set_number: i64 = 1
+    pub reps: Option<i64> = .None
+    pub weight_kg: Option<f64> = .None
+    pub duration_seconds: Option<i64> = .None
+    pub rpe: Option<i64> = .None
+    pub notes: Option<str> = .None
+}
+
+pub struct Entry {
+    pub exercise_id: i64 = PULL_UP
+    pub order_index: i64 = 0
+    pub notes: Option<str> = .None
+    pub sets: Vec<Performed> = []
+}
+
+pub fn log_workout(date: str, name: Option<str>, notes: Option<str>, entries: [Entry]) -> i64 needs { sql.Db } fails { web.Failure } {
+    let id = db.scalar<i64>(sql"SELECT coalesce(max(id), 0) + 1 FROM workouts")?
+    let _ = db.run(sql"INSERT INTO workouts(id, date, name, notes) VALUES($id, $date, $name, $notes)")?
+    for entry in entries {
+        let entry_id = db.scalar<i64>(sql"SELECT coalesce(max(id), 0) + 1 FROM workout_exercises")?
+        let _ = db.run(sql"INSERT INTO workout_exercises(id, workout_id, exercise_id, order_index, notes) VALUES($entry_id, $id, ${entry.exercise_id}, ${entry.order_index}, ${entry.notes})")?
+        for performed in entry.sets {
+            let _ = db.run(sql"INSERT INTO sets(workout_exercise_id, set_number, reps, weight_kg, duration_seconds, rpe, notes)
+                VALUES($entry_id, ${performed.set_number}, ${performed.reps}, ${performed.weight_kg}, ${performed.duration_seconds}, ${performed.rpe}, ${performed.notes})")?
+        }
+    }
+    id
+}

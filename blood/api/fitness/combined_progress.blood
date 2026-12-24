@@ -1,0 +1,215 @@
+namespace fitness
+
+pub const MAX_EXERCISES: u64 = 24
+pub const MAX_DAYS: i64 = 366
+
+@derive(http.Query)
+priv struct CombinedProgressQuery { from: Option<str>, to: Option<str>, exercise_ids: Option<str> }
+
+pub struct Period { priv from: calendar.Day, priv to: calendar.Day }
+
+pub enum Selection {
+    Recent
+    Chosen(Vec<i64>)
+}
+
+@derive(std.Json)
+pub struct CombinedProgress {
+    pub from: calendar.Day
+    pub to: calendar.Day
+    pub logged_exercise_count: u64
+    pub exercises: Vec<ProgressLine>
+}
+
+@derive(std.Json)
+@std.Json(tag: "status", rename_all: "snake_case")
+pub enum ProgressLine {
+    Charted { exercise: ExerciseRef, metric: Metric, unit: str, baseline: Sample, samples: Vec<IndexedSample>, omitted_dates: Vec<str> }
+    Unsupported { exercise: ExerciseRef, reason: Unsupported }
+    NotLoggedInRange { exercise: ExerciseRef }
+    NeverLogged { exercise: ExerciseRef }
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Metric {
+    Repetitions
+    HoldSeconds
+    @std.Json(rename: "estimated_1rm") EstimatedOneRepMax
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Unsupported { WeightedHolds, NoValidEstimate, MixedSetKinds, NoPositiveValue }
+
+@derive(std.Json)
+pub struct Sample { pub date: str, pub value: std.json.Value }
+
+@derive(std.Json)
+pub struct IndexedSample { pub date: str, pub value: std.json.Value, pub index: f64 }
+
+@derive(sql.Row)
+priv struct LoggedDay {
+    exercise_id: i64
+    date: str
+    weighted_sets: i64
+    rep_sets: i64
+    hold_sets: i64
+    best_reps: Option<i64>
+    best_hold_s: Option<i64>
+    best_estimated_1rm: Option<f64>
+}
+
+@derive(sql.Row)
+priv struct ChosenExercise { id: i64, name: str, category: str, ever_logged: bool }
+
+priv fn progress_day(text: str) -> calendar.Day fails { web.Failure } {
+    calendar.Day.parse(text) ?? fail .Validation("Invalid day '$text': must be written YYYY-MM-DD")
+}
+
+pub fn Period.parse(from: str, to: str) -> Period fails { web.Failure } {
+    let period = Period { from: progress_day(from)?, to: progress_day(to)? }
+    let days = period.from.until(period.to)
+    if days < 0 || days >= MAX_DAYS { fail .Validation("Progress must cover 1 to $MAX_DAYS calendar days, with from <= to") }
+    period
+}
+
+pub fn Selection.parse(ids: str) -> Selection fails { web.Failure } {
+    let parsed: Vec<i64> = []
+    for text in std.text.split(ids, ",") {
+        let id = std.num.parse_i64(web.trim(text)) ?? fail invalid_selection()
+        if parsed.contains(id) { fail invalid_selection() }
+        parsed.push(id)
+    }
+    if parsed.len() > MAX_EXERCISES { fail invalid_selection() }
+    .Chosen(parsed)
+}
+
+priv fn invalid_selection() -> web.Failure {
+    .Validation("exercise_ids must list 1 to $MAX_EXERCISES distinct Exercise ids separated by commas")
+}
+
+priv fn read_combined_progress(move query: CombinedProgressQuery) -> CombinedProgress needs { sql.Db } fails { web.Failure } {
+    let (.Some(from), .Some(to)) = (query.from, query.to) else { fail .Validation("Progress needs 'from' and 'to' days written YYYY-MM-DD") }
+    let period = Period.parse(from, to)?
+    let selection: Selection = if query.exercise_ids is .Some(ids) { Selection.parse(ids)? } else { .Recent }
+    combined_progress(period, selection)?
+}
+
+pub fn combined_progress(period: Period, selection: Selection) -> CombinedProgress needs { sql.Db } fails { web.Failure } {
+    let logged = db.all<ExerciseRef>(sql"SELECT e.id, e.name, e.category FROM exercises e
+        JOIN workout_exercises we ON we.exercise_id = e.id
+        JOIN sets s ON s.workout_exercise_id = we.id
+        JOIN workouts w ON w.id = we.workout_id
+        WHERE w.date BETWEEN ${period.from} AND ${period.to}
+        GROUP BY e.id ORDER BY MAX(w.date) DESC, e.name COLLATE NOCASE, e.id")?
+    let logged_exercise_count = logged.len()
+    let chosen: Vec<ChosenExercise> = match selection {
+        .Recent => logged.map({ found => ChosenExercise { id: found.id, name: found.name.clone(), category: found.category.clone(), ever_logged: true } })
+        .Chosen(ids) => chosen_exercises(ids)?
+    }
+    chosen.truncate(MAX_EXERCISES)
+    let days = logged_days(period, chosen.map({ exercise => exercise.id }))?
+    let exercises = chosen.map({ chosen =>
+        let exercise = ExerciseRef { id: chosen.id, name: chosen.name.clone(), category: chosen.category.clone() }
+        match days.get_view(chosen.id) {
+            .Some(days) => progress_line(exercise, days)
+            .None if chosen.ever_logged => ProgressLine.NotLoggedInRange { exercise }
+            .None => ProgressLine.NeverLogged { exercise }
+        }
+    })
+    CombinedProgress { from: period.from, to: period.to, logged_exercise_count, exercises }
+}
+
+priv fn logged_days(period: Period, exercise_ids: Vec<i64>) -> Map<i64, Vec<LoggedDay>> needs { sql.Db } fails { web.Failure } {
+    let days: Map<i64, Vec<LoggedDay>> = Map.new()
+    let rows = db.all<LoggedDay>(sql"WITH observed_sets AS (
+            SELECT we.exercise_id, w.date, s.weight_kg, s.reps, s.duration_seconds,
+                CASE WHEN s.weight_kg > 0 AND s.reps BETWEEN 1 AND 10
+                    THEN CASE WHEN s.reps = 1 THEN s.weight_kg ELSE s.weight_kg * (1.0 + s.reps / 30.0) END END AS estimate
+            FROM sets s
+            JOIN workout_exercises we ON we.id = s.workout_exercise_id
+            JOIN workouts w ON w.id = we.workout_id
+            WHERE we.exercise_id IN (SELECT value FROM json_each(${std.json.encode(exercise_ids)})) AND w.date BETWEEN ${period.from} AND ${period.to}
+        )
+        SELECT exercise_id, date,
+            SUM(COALESCE(weight_kg, 0) <> 0) AS weighted_sets,
+            SUM(reps IS NOT NULL) AS rep_sets,
+            SUM(reps IS NULL) AS hold_sets,
+            MAX(CASE WHEN COALESCE(weight_kg, 0) = 0 THEN reps END) AS best_reps,
+            MAX(CASE WHEN COALESCE(weight_kg, 0) = 0 AND reps IS NULL THEN duration_seconds END) AS best_hold_s,
+            CAST(MAX(CASE WHEN estimate <= 1.7976931348623157e308 THEN estimate END) AS REAL) AS best_estimated_1rm
+        FROM observed_sets GROUP BY exercise_id, date ORDER BY exercise_id, date")?
+    for row in move rows { days.push_entry(row.exercise_id, row) }
+    days
+}
+
+priv fn chosen_exercises(ids: Vec<i64>) -> Vec<ChosenExercise> needs { sql.Db } fails { web.Failure } {
+    let found = db.all<ChosenExercise>(sql"SELECT e.id, e.name, e.category,
+            EXISTS (SELECT 1 FROM workout_exercises we JOIN sets s ON s.workout_exercise_id = we.id WHERE we.exercise_id = e.id) AS ever_logged
+        FROM exercises e WHERE e.id IN ${sql.list(ids)}")?
+    let chosen: Vec<ChosenExercise> = []
+    for id in ids {
+        let at = found.find_index({ exercise => exercise.id == id }) ?? fail unknown_exercise(id)
+        chosen.push(found[at].clone())
+    }
+    chosen
+}
+
+priv fn metric(days: Vec<LoggedDay>) -> Result<Metric, Unsupported> {
+    let weighted = days.fold(0i64, { sum, day => sum + day.weighted_sets }) > 0
+    let reps = days.fold(0i64, { sum, day => sum + day.rep_sets }) > 0
+    let holds = days.fold(0i64, { sum, day => sum + day.hold_sets }) > 0
+    match (weighted, reps, holds) {
+        (_, true, true) => .Err(.MixedSetKinds)
+        (true, true, _) => .Ok(.EstimatedOneRepMax)
+        (true, false, _) => .Err(.WeightedHolds)
+        (false, true, _) => .Ok(.Repetitions)
+        (false, false, _) => .Ok(.HoldSeconds)
+    }
+}
+
+priv fn best(day: LoggedDay, metric: Metric) -> Option<std.json.Value> {
+    match metric {
+        .Repetitions => .Some(std.json.Value.from_i64(day.best_reps ?? return .None))
+        .HoldSeconds => .Some(std.json.Value.from_i64(day.best_hold_s ?? return .None))
+        .EstimatedOneRepMax => .Some(std.json.Value.from_f64(day.best_estimated_1rm ?? return .None))
+    }
+}
+
+priv fn unit(metric: Metric) -> str {
+    match metric {
+        .Repetitions => "reps"
+        .HoldSeconds => "s"
+        .EstimatedOneRepMax => "kg"
+    }
+}
+
+priv fn progress_line(move exercise: ExerciseRef, days: Vec<LoggedDay>) -> ProgressLine {
+    let metric = match metric(days) {
+        .Ok(metric) => metric
+        .Err(reason) => return .Unsupported { exercise, reason }
+    }
+    let baseline: Option<Sample> = .None
+    let base = 0.0
+    let samples: Vec<IndexedSample> = []
+    let omitted_dates: Vec<str> = []
+    for day in days {
+        if best(day, metric) is .Some(value) && value.as_f64() is .Some(number) && number > 0.0 {
+            baseline = .Some(Sample { date: day.date.clone(), value: value.clone() })
+            base = number
+            break
+        }
+    }
+    let .Some(first) = baseline else {
+        return .Unsupported { exercise, reason: if metric is .EstimatedOneRepMax { .NoValidEstimate } else { .NoPositiveValue } }
+    }
+    for day in days {
+        if best(day, metric) is .Some(value) && value.as_f64() is .Some(number) && std.f64.is_finite(number / base * 100.0) {
+            samples.push(IndexedSample { date: day.date.clone(), value: value.clone(), index: number / base * 100.0 })
+        } else {
+            omitted_dates.push(day.date.clone())
+        }
+    }
+    .Charted { exercise, metric, unit: unit(metric), baseline: first, samples, omitted_dates }
+}

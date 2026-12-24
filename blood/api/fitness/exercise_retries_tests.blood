@@ -1,0 +1,120 @@
+namespace fitness.exercise_retries_tests
+
+priv const KEY: str = "phone-exercise-1"
+priv const NAME: str = "Offline Ring Row"
+
+priv fn exercise(request_id: str, name: str, category: str = "calisthenics") -> str {
+    "{\"request_id\":\"$request_id\",\"name\":\"$name\",\"category\":\"$category\",\"muscle_group\":\"back\",\"equipment\":\"rings\"}"
+}
+
+priv fn post(body: str) -> app.Reply needs { http.App } { app.post("/api/exercises", body) }
+
+priv fn named(name: str) -> u64 needs { http.App } {
+    let listed = app.get("/api/exercises")
+    assert listed.status == 200
+    let count = 0u64
+    for index in 0..listed.len("") {
+        if listed.text("$index/name") == name { count += 1 }
+    }
+    count
+}
+
+test "retry after a lost response survives an api restart as the same exercise" {
+    provide { app.Machine } {
+        let first = provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } { post(exercise(KEY, NAME)) }
+        assert first.status == 201
+        assert first.text("name") == NAME
+        assert first.text("muscle_group") == "back"
+        assert first.text("equipment") == "rings"
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+            let retried = post(exercise(KEY, NAME))
+            assert retried.status == 200
+            assert retried.json("") == first.json("")
+            assert named(NAME) == 1
+        }
+    }
+}
+
+test "simultaneous deliveries create one exercise" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY), fitness.racing_tests.Earlier.Kept } {
+        let replies = fitness.racing_tests.deliver_three_at_once("/api/exercises", exercise(KEY, NAME))
+        assert replies.map({ reply => reply.0 }) == [200, 200, 201]
+        assert replies[0].1 == replies[1].1
+        assert replies[1].1 == replies[2].1
+        assert named(NAME) == 1
+    }
+}
+
+test "request id with changed arguments conflicts and changes nothing" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let first = post(exercise(KEY, NAME))
+        assert post(exercise(KEY, "Another Name")).status == 409
+        assert named(NAME) == 1
+        assert named("Another Name") == 0
+        let retried = post(exercise(KEY, NAME))
+        assert retried.status == 200
+        assert retried.int("id") == first.int("id")
+    }
+}
+
+test "a name another exercise holds conflicts and consumes no request id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let _ = post(exercise("phone-exercise-other", NAME))
+        assert post(exercise(KEY, NAME)).status == 409
+        assert named(NAME) == 1
+        assert post(exercise(KEY, "Offline Ring Row 2")).status == 201
+    }
+}
+
+test "an invalid category consumes no request id and writes nothing" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert post(exercise(KEY, NAME, "cardio")).status == 400
+        assert named(NAME) == 0
+        assert post(exercise(KEY, NAME)).status == 201
+    }
+}
+
+test "an old retry cannot recreate a deleted exercise or claim its reused id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let first = post(exercise(KEY, NAME))
+        assert app.delete("/api/exercises/${first.int("id")}").status == 204
+        let other = post(exercise("phone-exercise-2", "Took Its Id"))
+        assert other.status == 201
+        assert other.int("id") == first.int("id")
+        assert post(exercise(KEY, NAME)).status == 409
+        assert named(NAME) == 0
+    }
+}
+
+test "changed arguments are refused before a deleted exercises target" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let first = post(exercise(KEY, NAME))
+        assert app.delete("/api/exercises/${first.int("id")}").status == 204
+        let changed = post(exercise(KEY, "Another Name"))
+        assert changed.status == 409
+        assert changed.text("error").contains("a different Exercise")
+        assert !changed.text("error").contains("deleted")
+        let deleted = post(exercise(KEY, NAME))
+        assert deleted.status == 409
+        assert deleted.text("error").contains("The retried Exercise was deleted")
+        assert named(NAME) == 0
+        assert named("Another Name") == 0
+    }
+}
+
+test "request id is validated and requires authentication" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert post(exercise("   ", NAME)).status == 400
+        assert app.send(http.TestReq.new(.Post, "/api/exercises").body_json(exercise(KEY, NAME))).status == 401
+        assert named(NAME) == 0
+    }
+}
+
+test "exercises without a request id behave as before" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let body = "{\"name\":\"$NAME\",\"category\":\"calisthenics\",\"muscle_group\":\"back\",\"equipment\":\"rings\"}"
+        assert post(body).status == 201
+        assert post(body).status == 409
+        assert named(NAME) == 1
+    }
+}

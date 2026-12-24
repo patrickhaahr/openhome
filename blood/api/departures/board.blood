@@ -1,0 +1,48 @@
+namespace departures
+
+priv const MIN_REFRESH: i64 = 10 * 60
+priv const MAX_REFRESH: i64 = 60 * 60
+priv const BACKOFF: i64 = 5 * 60
+
+@derive(Copy, Eq, Hash, std.Json)
+@std.Json(transparent)
+pub struct StopId { pub number: u32 }
+
+@derive(std.Json)
+@std.Json(tag: "state", rename_all: "kebab-case")
+pub enum DeparturesRead {
+    Unavailable { reason: DeparturesUnavailable }
+    Available { board: Board }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum DeparturesUnavailable { MissingConfiguration, ProviderUnavailable }
+
+@derive(std.Json)
+pub struct Board {
+    pub stop: Stop
+    pub fetched_at: calendar.Moment
+    pub departures: Vec<Departure>
+}
+
+@derive(std.Json)
+pub struct Stop { pub id: StopId, pub name: Option<str> }
+
+@derive(std.Json)
+pub struct Departure {
+    pub line: str
+    pub destination: str
+    pub planned_at: calendar.Moment
+    pub expected_at: calendar.Moment
+}
+
+priv fn upcoming(board: Board, now: calendar.Moment) -> Board {
+    Board { departures: board.departures.filter({ departure => departure.expected_at >= now }), ..board.clone() }
+}
+
+priv fn next_refresh(board: Board) -> calendar.Moment {
+    let latest = board.fetched_at.plus(MAX_REFRESH)
+    let last = if board.departures.is_empty() { latest } else { board.departures[board.departures.len() - 1].expected_at }
+    std.num.clamp(last, board.fetched_at.plus(MIN_REFRESH), latest)
+}

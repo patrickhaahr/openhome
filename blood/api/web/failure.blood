@@ -46,7 +46,7 @@ pub fn Failure.response(failure: Failure) -> http.Response needs { std.Log } {
         .Validation(message) => error_response(400, message)
         .Unprocessable(message) => error_response(422, message)
         .ServiceUnavailable(message) => error_response(503, message)
-        .Rejected { status, message } => http.Response.text(status, message.clone())
+        .Rejected { status, message } => http.Response.text(status, message.clone()).with_content_type("text/plain; charset=utf-8")
         .Answer { status, body } => http.Response.text(status, body.clone()).with_content_type("application/json")
         .Database(error) => internal("$error")
         .Internal(detail) => internal(detail)

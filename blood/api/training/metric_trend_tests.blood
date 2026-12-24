@@ -1,0 +1,165 @@
+namespace training.routes_tests
+
+priv fn trend(metric: str, from: str, to: str) -> app.Reply needs { http.App } {
+    let reply = app.get("/api/training/trends/$metric/$from/$to")
+    assert reply.status == 200
+    reply
+}
+
+test "body weight uses only daily records and counts partial weeks" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let _ = db.run(sql"INSERT INTO body_weight(date, weight_kg) VALUES('2026-09-29', 80.0), ('2026-10-01', 79.0)")?
+            let body = trend("body_weight", "2026-09-29", "2026-10-02")
+            assert body.text("time_zone") == "Europe/Copenhagen"
+            assert body.json("daily_points") == app.json("""
+                [
+                    {"day":"2026-09-29","value":80.0,"unit":"kg","source":"body_weight","freshness":null,"coverage":null},
+                    {"day":"2026-09-30","value":null,"unit":"kg","source":null,"freshness":null,"coverage":null},
+                    {"day":"2026-10-01","value":79.0,"unit":"kg","source":"body_weight","freshness":null,"coverage":null},
+                    {"day":"2026-10-02","value":null,"unit":"kg","source":null,"freshness":null,"coverage":null}
+                ]
+                """)
+            assert body.json("weekly_summaries") == app.json("""
+                [{
+                    "week_start":"2026-09-28","week_end":"2026-10-04","range_start":"2026-09-29","range_end":"2026-10-02",
+                    "calendar_days":4,"observed_days":2,"mean":79.5,"unit":"kg"
+                }]
+                """)
+        }
+    }
+}
+
+test "four noop metrics preserve sources nulls and week boundaries" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let pushed = "2026-10-06T02:00:00.000Z"
+        push_days(IMPORTED, "2026-09-27", "2026-10-06", [
+            DailyMetric { day: "2026-09-29", total_sleep_min: .Some(420.0), resting_hr: .Some(50.0), avg_hrv: .Some(60.0) }
+            DailyMetric { day: "2026-10-01", total_sleep_min: .Some(450.0), resting_hr: .Some(48.0) }
+        ], pushed)?
+        push_days(COMPUTED, "2026-09-27", "2026-10-06", [
+            DailyMetric { day: "2026-09-29", total_sleep_min: .Some(410.0), resting_hr: .Some(47.0), avg_hrv: .Some(55.0) }
+            DailyMetric { day: "2026-10-01", total_sleep_min: .Some(460.0), resting_hr: .Some(46.0), avg_hrv: .Some(70.0) }
+        ], pushed)?
+        for device in [IMPORTED, COMPUTED] { push_nights(device, start_of("2026-09-26"), start_of("2026-10-06"), [], pushed)? }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            for (metric, unit, first, second, second_source) in [
+                ("sleep_duration", "min", 420.0f64, 450.0f64, IMPORTED)
+                ("resting_heart_rate", "beats/min", 50.0, 48.0, IMPORTED)
+                ("hrv", "ms", 60.0, 70.0, COMPUTED)
+            ] {
+                let body = trend(metric, "2026-09-29", "2026-10-05")
+                assert body.num("daily_points/0/value") == first
+                assert body.text("daily_points/0/source") == IMPORTED
+                assert body.text("daily_points/0/unit") == unit
+                assert body.json("daily_points/1/value") == "null"
+                assert body.text("daily_points/1/coverage") == "covered"
+                assert body.num("daily_points/2/value") == second
+                assert body.text("daily_points/2/source") == second_source
+                assert body.int("weekly_summaries/0/observed_days") == 2
+                assert body.int("weekly_summaries/0/calendar_days") == 6
+                assert body.text("weekly_summaries/1/week_start") == "2026-10-05"
+                assert body.json("weekly_summaries/1/mean") == "null"
+            }
+        }
+    }
+}
+
+test "edited sleep uses the computed night on the 25 hour dst day" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let day = start_of("2026-10-25")
+        assert start_of("2026-10-26") - day == 25 * 3600
+        let pushed = "2026-10-28T02:00:00.000Z"
+        push_days(IMPORTED, "2026-10-24", "2026-10-28", [
+            DailyMetric { day: "2026-10-25", total_sleep_min: .Some(400.0) }
+            DailyMetric { day: "2026-10-26", total_sleep_min: .Some(500.0) }
+        ], pushed)?
+        push_days(COMPUTED, "2026-10-24", "2026-10-28", [
+            DailyMetric { day: "2026-10-25", total_sleep_min: .Some(430.0) }
+            DailyMetric { day: "2026-10-26", total_sleep_min: .Some(510.0) }
+        ], pushed)?
+        push_nights(IMPORTED, start_of("2026-10-24"), start_of("2026-10-27"), [], pushed)?
+        push_nights(COMPUTED, start_of("2026-10-24"), start_of("2026-10-27"), [
+            SleepSession { start_ts: day + 23 * 3600, end_ts: day + (24 * 60 + 30) * 60, user_edited: true }
+        ], pushed)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let body = trend("sleep_duration", "2026-10-25", "2026-10-26")
+            assert body.num("daily_points/0/value") == 430.0
+            assert body.text("daily_points/0/source") == COMPUTED
+            assert body.num("daily_points/1/value") == 500.0
+            assert body.text("daily_points/1/source") == IMPORTED
+            assert body.text("weekly_summaries/0/week_start") == "2026-10-19"
+            assert body.text("weekly_summaries/1/week_start") == "2026-10-26"
+        }
+    }
+}
+
+test "late push turns unknown coverage into a confirmed measurement" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let before = trend("hrv", "2026-09-29", "2026-09-29")
+            assert before.json("daily_points/0/value") == "null"
+            assert before.text("daily_points/0/coverage") == "unknown"
+            assert before.text("daily_points/0/freshness") == "unknown"
+
+            let pushed = "2026-09-30T02:00:00.000Z"
+            push_days(COMPUTED, "2026-09-29", "2026-09-30", [DailyMetric { day: "2026-09-29", avg_hrv: .Some(55.0) }], pushed)?
+            let partial = trend("hrv", "2026-09-29", "2026-09-29")
+            assert partial.num("daily_points/0/value") == 55.0
+            assert partial.text("daily_points/0/coverage") == "unknown"
+            assert partial.text("daily_points/0/freshness") == "unknown"
+
+            push_days(IMPORTED, "2026-09-29", "2026-09-30", [], pushed)?
+            let complete = trend("hrv", "2026-09-29", "2026-09-29")
+            assert complete.num("daily_points/0/value") == 55.0
+            assert complete.text("daily_points/0/source") == COMPUTED
+            assert complete.text("daily_points/0/coverage") == "covered"
+            assert complete.text("daily_points/0/freshness") == "confirmed"
+            assert complete.int("weekly_summaries/0/observed_days") == 1
+        }
+    }
+}
+
+test "sleep trend returns all ninety days and sparse week counts" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let pushed = "2026-08-31T02:00:00.000Z"
+        for device in [IMPORTED, COMPUTED] {
+            push_days(device, "2026-06-01", "2026-08-30", [], pushed)?
+            push_nights(device, start_of("2026-05-31"), start_of("2026-08-30"), [], pushed)?
+        }
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let body = trend("sleep_duration", "2026-06-01", "2026-08-29")
+            assert body.len("daily_points") == 90
+            assert body.text("daily_points/0/day") == "2026-06-01"
+            assert body.text("daily_points/89/day") == "2026-08-29"
+            for index in 0..90u64 {
+                assert body.json("daily_points/$index/value") == "null"
+                assert body.text("daily_points/$index/coverage") == "covered"
+                assert body.text("daily_points/$index/freshness") == "confirmed"
+            }
+            assert body.len("weekly_summaries") == 13
+            assert body.int("weekly_summaries/12/calendar_days") == 6
+            assert body.int("weekly_summaries/12/observed_days") == 0
+            assert body.json("weekly_summaries/12/mean") == "null"
+        }
+    }
+}
+
+test "rejects unknown metrics invalid ranges and missing auth" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            for (metric, from, to) in [
+                ("weight", "2026-09-01", "2026-09-01")
+                ("strain", "2026-09-01", "2026-09-01")
+                ("resting_hr", "2026-09-01", "2026-09-01")
+                ("body_weight", "2026-02-30", "2026-03-01")
+                ("body_weight", "2026-09-02", "2026-09-01")
+                ("body_weight", "2026-06-01", "2026-08-30")
+            ] {
+                assert app.get("/api/training/trends/$metric/$from/$to").status == 400
+            }
+            assert app.send(http.TestReq.get("/api/training/trends/body_weight/2026-09-01/2026-09-01")).status == 401
+            let _ = trend("body_weight", "2026-06-01", "2026-08-29")
+        }
+    }
+}

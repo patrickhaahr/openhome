@@ -7,7 +7,9 @@ priv const TICK_MS: u64 = 250
 pub enum StartFailure {
     Missing(str)
     Invalid(str)
+    Unusable(str)
     Migration { path: str, failure: db.MigrationFailure }
+    Preparation(web.Failure)
     Socket(std.sys.IoKind)
     Lane(LaneFailure)
 }
@@ -15,35 +17,62 @@ pub enum StartFailure {
 @derive(Copy, Eq, Show)
 pub enum LaneFailure { Routes, Socket { kind: std.sys.IoKind } }
 
-pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks, http.Client }
+pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, http.Client, http.HostLookup }
 
-pub bundle Backend = { Machine, sql.Db, db.Noop, db.Food, integrations.Secrets, integrations.Traffic }
+pub bundle Shared = { broadcast.Lan, photo.Encoder, cards.Turns, integrations.Secrets, integrations.Traffic, weather.Forecasts, departures.Boards, foods.Catalog }
+pub bundle Backend = { Machine, Shared, sql.Db, db.Noop, db.Food, hosts.Hosts, puzzles.Puzzles }
+
+priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 
 priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
     defer stop.notify_all()
     let options = http.ServeOptions { tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
     provide {
         web.Unrouted
+        fitness.Fitness.Routes
+        training.Training.Routes
+        web.Gzip.Large
         web.Health.Routes
+        http.ClientFetch(HOME_NETWORK)
         adguard.Resolver.Routes(settings.adguard.clone())
-        household.Household.Routes
-        dates.Dates.Routes
-        integrations.Providers.Routes(settings.providers.clone())
-        web.RequireKey(settings.api_key)
+        ir.Remote.Routes(settings.infrared.clone())
+        switchbot.Lights.Routes(settings.lights.clone())
     } {
-        http.serve_on(listener, options, { _ => if stop.is_set() { .Stop } else { .Continue } }) catch {
-            std.sys.IoError { kind, .. } => fail .Socket { kind }
-            _ => fail .Routes
+        provide {
+            http.Client.Live
+            household.Household.Routes
+            dates.Dates.Routes
+            integrations.Providers.Routes(settings.providers.clone())
+            cards.Cards.Routes(cards.CATALOGUE)
+            binder.Binder.Routes(cards.CATALOGUE)
+            weather.Forecasts.Routes
+            departures.Boards.Routes
+            hosts.Hosts.Routes
+            puzzles.Puzzles.Routes(settings.lichess.clone())
+            map.Origin.Routes(settings.map_origin)
+            foods.Foods.Routes
+            products.Products.Routes(products.PRODUCTION_URL)
+            web.RequireKey(settings.api_key)
+            noop_push.Receiver.Routes(settings.push_token.clone())
+        } {
+            http.serve_on(listener, options, { _ => if stop.is_set() { .Stop } else { .Continue } }) catch {
+                std.sys.IoError { kind, .. } => fail .Socket { kind }
+                _ => fail .Routes
+            }
         }
     }
 }
 
-priv fn two_lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
-    let _ = all { lane(settings, listener, stop)?, lane(settings, listener, stop)? }
-}
-
-priv fn four_lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
-    let _ = all { two_lanes(settings, listener, stop)?, two_lanes(settings, listener, stop)? }
+priv fn lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
+    scope {
+        let first = fork { lane(settings, listener, stop)? }
+        let second = fork { lane(settings, listener, stop)? }
+        let third = fork { lane(settings, listener, stop)? }
+        let fourth = try lane(settings, listener, stop)
+        for served in [first.join(), second.join(), third.join(), fourth] {
+            if served is .Err(failure) { fail failure }
+        }
+    }
 }
 
 priv fn stop_on_signal(signals: std.sys.SignalWatcher, stop: std.sync.WaitFlag) needs { std.sys.Signals } {
@@ -53,6 +82,7 @@ priv fn stop_on_signal(signals: std.sys.SignalWatcher, stop: std.sync.WaitFlag) 
 }
 
 priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { StartFailure } {
+    let jobs = Jobs.prepare(settings) catch { failure => fail .Preparation(failure) }
     let signals = std.sys.Signals.open([.Int, .Term]) catch { error => fail .Socket(error.kind) }
     defer { std.sys.Signals.close(move signals) ?? () }
     let listener = std.sys.Net.listen(settings.address, std.sys.ListenOptions { reuse_addr: true }) catch { error => fail .Socket(error.kind) }
@@ -62,9 +92,12 @@ priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { Sta
     let bound = "${settings.address}"
     std.Log.info("Listening", [.Str("address", bound)])
     scope {
-        let lanes = fork { four_lanes(settings, listener, stop)? }
+        let serving = fork { lanes(settings, listener, stop)? }
+        let background = fork { jobs.run() }
         stop_on_signal(signals, stop)
-        lanes.join() catch { failure => fail .Lane(failure) }
+        let served = serving.join()
+        background.cancel()
+        if served is .Err(failure) { fail .Lane(failure) }
     }
     std.Log.info("Stopped")
 }
@@ -73,16 +106,18 @@ priv fn migrate(path: str, migrations: [db.Migration]) needs { sql.Db } fails { 
     db.migrate(migrations) catch { failure => fail .Migration { path: path.clone(), failure } }
 }
 
-priv fn with_databases(settings: Settings) needs { Machine, integrations.Secrets, integrations.Traffic, std.sys.Signals } fails { StartFailure, sql.Error } {
+priv fn with_databases(settings: Settings) needs { Machine, Shared, std.sys.Env, std.sys.Signals } fails { StartFailure, sql.Error, std.os.Errno } {
     provide { sql.sqlite.Open(settings.noop_database, readers: 4) } {
         migrate(settings.noop_database, db.NOOP)?
+        noop_push.initialize()?
         provide { db.Noop.Current } {
             provide { sql.sqlite.Open(settings.food_database, readers: 4) } {
                 migrate(settings.food_database, db.FOOD)?
                 provide { db.Food.Current } {
                     provide { sql.sqlite.Open(settings.database, readers: 4) } {
                         migrate(settings.database, db.MAIN)?
-                        serve(settings)?
+                        let machines = hosts.restored(hosts.configured()) catch { failure => fail .Preparation(failure) }
+                        provide { hosts.Hosts.Live(machines), puzzles.Puzzles.Live } { serve(settings)? }
                     }
                 }
             }
@@ -90,18 +125,28 @@ priv fn with_databases(settings: Settings) needs { Machine, integrations.Secrets
     }
 }
 
-pub fn main() fails { StartFailure, sql.Error } {
+pub fn main() fails { StartFailure, sql.Error, std.os.Errno } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide {
+            DotEnv
             std.Log.Null
             log.Stderr(log.Stderr.Config { min_level: .Trace })
             log.Filter.By(log.Filter.Spec.from_env("RUST_LOG"))
             http.DnsLookup
-            http.Client.Live
         } {
             let settings = Settings.read()?
-            provide { integrations.Secrets.Files(settings.secrets.clone()), integrations.Traffic.Live } {
-                with_databases(settings)?
+            provide { http.ClientFetch(HOME_NETWORK), departures.Boards.Live(settings.departures.clone()) } {
+                provide {
+                    http.Client.Live
+                    broadcast.Socket
+                    broadcast.Lan.Live
+                    photo.Encoder.Live
+                    cards.Turns.Live
+                    integrations.Secrets.Files(settings.secrets.clone())
+                    integrations.Traffic.Live
+                    weather.Forecasts.Live(weather.OPEN_METEO, settings.weather)
+                    foods.Catalog.Live
+                } { with_databases(settings)? }
             }
         }
     }

@@ -1,0 +1,82 @@
+namespace ir
+
+priv const REMOTES: str = r#"{"edifier":["bluetooth","optical","mute","volume-up","volume-down","power"],"lgtv":["power","home","hdmi-1"]}"#
+
+priv fn remote(url: str) -> Option<Remote> fails { std.Malformed } { .Some(Remote.at(url)?) }
+
+test "test status endpoint returns 503 when service not configured" {
+    provide { app.Machine, Remote.Routes(.None), web.RequireKey(app.KEY) } {
+        let reply = app.get("/api/ir")
+        assert reply.status == 503
+        assert reply.text("error") == "IR service is not configured"
+    }
+}
+
+test "test send endpoint returns 400 when command missing" {
+    provide { app.Machine, Remote.Routes(.None), web.RequireKey(app.KEY) } {
+        let reply = app.post("/api/ir/edifier", "{}")
+        assert reply.status == 400
+        assert reply.text("error") == "command is required"
+    }
+}
+
+test "test status endpoint returns device status" {
+    provide { app.Machine, Remote.Routes(remote(app.UPSTREAM)?), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/remotes"), body: "{\"remotes\":$REMOTES}" })
+        let reply = app.get("/api/ir")
+        assert reply.status == 200
+        assert reply.text("message") == "IR remote ready"
+        assert reply.json("remotes") == app.json(REMOTES)
+    }
+}
+
+test "test status endpoint returns 503 when device is unavailable" {
+    provide { app.Machine, Remote.Routes(remote(app.UPSTREAM)?), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/remotes"), status: 503, body: r#"{"error":"IR bridge offline"}"# })
+        let reply = app.get("/api/ir")
+        assert reply.status == 503
+        assert reply.text("error") == "IR bridge offline"
+    }
+}
+
+test "test send endpoint proxies command to device" {
+    provide { app.Machine, Remote.Routes(remote(app.UPSTREAM)?), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/remotes/edifier"), text: .Some("command=mute"), body: r#"{"message":"Sent command: mute"}"# })
+        let reply = app.post("/api/ir/edifier", r#"{"command":"mute"}"#)
+        assert reply.status == 200
+        assert reply.text("message") == "Sent command: mute"
+    }
+}
+
+test "test lgtv send endpoint proxies command to remote resource" {
+    provide { app.Machine, Remote.Routes(remote(app.UPSTREAM)?), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/remotes/lgtv"), text: .Some("command=hdmi-1"), body: r#"{"message":"Sent command: hdmi-1"}"# })
+        let reply = app.post("/api/ir/lgtv", r#"{"command":"hdmi-1"}"#)
+        assert reply.status == 200
+        assert reply.text("message") == "Sent command: hdmi-1"
+    }
+}
+
+test "test send endpoint rejects get requests" {
+    provide { app.Machine, Remote.Routes(remote(app.UPSTREAM)?), web.RequireKey(app.KEY) } {
+        assert app.get("/api/ir/edifier?command=power").status == 405
+    }
+}
+
+test "test send endpoint returns 404 for unknown command" {
+    provide { app.Machine, Remote.Routes(remote(app.UPSTREAM)?), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/remotes/edifier"), text: .Some("command=party"), status: 404, body: r#"{"error":"Unknown command"}"# })
+        let reply = app.post("/api/ir/edifier", r#"{"command":"party"}"#)
+        assert reply.status == 404
+        assert reply.text("error") == "Unknown command"
+    }
+}
+
+test "bridge validation failures reach the caller" {
+    provide { app.Machine, Remote.Routes(remote("${app.UPSTREAM}/")?), web.RequireKey(app.KEY) } {
+        app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/remotes/edifier"), text: .Some("command=invalid"), status: 400, body: r#"{"error":"Unsupported command"}"# })
+        let reply = app.post("/api/ir/edifier", r#"{"command":"invalid"}"#)
+        assert reply.status == 400
+        assert reply.text("error") == "Unsupported command"
+    }
+}

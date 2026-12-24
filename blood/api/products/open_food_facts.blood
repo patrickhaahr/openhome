@@ -1,0 +1,116 @@
+namespace products
+
+pub const PRODUCTION_URL: str = "https://world.openfoodfacts.org"
+priv const FIELDS: str = "code,product_name,product_name_en,product_name_da,generic_name,brands,categories_tags,nova_group,nutriments"
+priv const TIMEOUT_MS: u64 = 4_000
+priv const MAX_BODY_BYTES: u64 = 256 * 1024
+priv const MAX_TEXT_CHARS: u64 = 200
+priv const MAX_CATEGORIES: u64 = 3
+priv const TOLERANCE: f64 = 0.000000001
+
+pub struct LabelProduct {
+    pub name: Option<str>
+    pub brand: Option<str>
+    pub nova_class: Option<foods.NovaClass>
+    pub label: Vec<LabelAmount>
+    pub generic_name: Option<str>
+    pub categories: Vec<str>
+}
+
+@derive(std.Json)
+priv struct ProviderResponse { status: Option<std.json.Value>, product: Option<ProviderProduct> }
+
+@derive(std.Json)
+priv struct ProviderProduct {
+    product_name: Option<std.json.Value>
+    product_name_en: Option<std.json.Value>
+    product_name_da: Option<std.json.Value>
+    generic_name: Option<std.json.Value>
+    brands: Option<std.json.Value>
+    categories_tags: Option<std.json.Value>
+    nova_group: Option<std.json.Value>
+    nutriments: Option<Map<str, std.json.Value>>
+}
+
+priv fn unavailable(what: str, reason: str) -> web.Failure needs { std.Log } {
+    std.Log.warn("Open Food Facts product read: $what", [.Str("error", reason)])
+    web.coded(503, "open_food_facts_unavailable", "Open Food Facts did not answer; try again in a minute, or log the closest Food by food_id")
+}
+
+priv fn product_not_found(barcode: Barcode) -> web.Failure {
+    web.coded(404, "product_not_found", "Open Food Facts has no product with barcode ${barcode.text()}; log the closest Food by food_id instead, with estimates for values the package label gives")
+}
+
+priv fn fetch(base_url: str, barcode: Barcode) -> LabelProduct needs { http.Client, std.Log } fails { web.Failure } {
+    let request = http.ClientRequest.get("$base_url/api/v2/product/${barcode.text()}?fields=$FIELDS")
+        .with_header("User-Agent", web.USER_AGENT) ?? fail .Internal("the product request is malformed")
+    let accepting = (move request).with_header("Accept", "application/json") ?? fail .Internal("the product request is malformed")
+    let bounded = (move accepting).with_max_response_bytes(MAX_BODY_BYTES).with_timeout(http.ClientTimeout {
+        connect_ms: TIMEOUT_MS, headers_ms: TIMEOUT_MS, total_ms: TIMEOUT_MS, idle_ms: TIMEOUT_MS
+    })
+    let response = http.Client.execute(bounded) catch { error => fail unavailable("request failed", "$error") }
+    if response.status == 404 { fail product_not_found(barcode) }
+    if response.status < 200 || response.status > 299 { fail unavailable("refused", "status ${response.status}") }
+    let answer = std.json.decode<ProviderResponse>(std.text.from_utf8(response.body) ?? "") catch {
+        error => fail unavailable("the product was not valid JSON", "$error")
+    }
+    let missing = number(answer.status) is .Some(status) && status.abs() < TOLERANCE
+    if !missing && answer.product is .Some(product) { product.normalise() } else { fail product_not_found(barcode) }
+}
+
+priv fn number(value: Option<std.json.Value>) -> Option<f64> {
+    let .Some(known) = value else { return .None }
+    let parsed = if known is .Str { value } { std.num.parse_f64(web.trim(value)) ?? return .None } else { known.as_f64()? }
+    if parsed.is_finite() { .Some(parsed) } else { .None }
+}
+
+priv fn label_text(value: str) -> Option<str> {
+    let text = std.text.join(std.text.split_whitespace(value), " ")
+    if text == "" || text.char_count() > MAX_TEXT_CHARS || web.has_control(text) { .None } else { .Some(text) }
+}
+
+priv fn string(value: Option<std.json.Value>) -> Option<str> { if value is .Some(known) { known.as_str() } else { .None } }
+
+priv fn field_text(value: Option<std.json.Value>) -> Option<str> { label_text(string(value)?) }
+
+priv fn ProviderProduct.name(product: ProviderProduct) -> Option<str> {
+    for candidate in [string(product.product_name), string(product.product_name_en), string(product.product_name_da)] {
+        if label_text(candidate ?? "") is .Some(name) { return .Some(name) }
+    }
+    .None
+}
+
+priv fn ProviderProduct.normalise(product: ProviderProduct) -> LabelProduct {
+    let categories: Vec<str> = []
+    if product.categories_tags is .Some(tags) && tags.is_array() {
+        for back in 1..=tags.len() {
+            if categories.len() == MAX_CATEGORIES { break }
+            if tags.at_view(tags.len() - back) is .Some(tag) && category(tag) is .Some(name) { categories.push(name) }
+        }
+    }
+    LabelProduct {
+        name: product.name()
+        brand: first_brand(product.brands)
+        nova_class: label_class(product.nova_group)
+        label: label_values(product.nutriments ?? Map.new())
+        generic_name: field_text(product.generic_name)
+        categories
+    }
+}
+
+priv fn first_brand(brands: Option<std.json.Value>) -> Option<str> {
+    for brand in std.text.split(string(brands)?, ",") { if label_text(brand) is .Some(name) { return .Some(name) } }
+    .None
+}
+
+priv fn label_class(group: Option<std.json.Value>) -> Option<foods.NovaClass> {
+    let class = number(group)?
+    if class < 0.0 || class > 5.0 || (class.round() - class).abs() >= TOLERANCE { return .None }
+    foods.nova_class(class.round().to_i64())
+}
+
+priv fn category(tag: std.json.Value) -> Option<str> {
+    let std.text.Pair { before: language, after: name } = std.text.split_once(tag.as_str()?, ":") ?? return .None
+    if language.len() != 2 || !std.bytes.of_str(language).all({ byte => std.text.is_ascii_lower(byte) }) { return .None }
+    label_text(std.text.replace(name, "-", " "))
+}

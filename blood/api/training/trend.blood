@@ -1,0 +1,129 @@
+namespace training
+
+priv const KILOGRAMS: str = "kg"
+priv const BODY_WEIGHT_SOURCE: str = "body_weight"
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum Metric { BodyWeight, SleepDuration, RestingHeartRate, Hrv }
+
+@derive(std.Json)
+priv struct MetricTrend {
+    metric: Metric
+    from_day: calendar.Day
+    to_day: calendar.Day
+    time_zone: str
+    unit: str
+    installation_id: Option<str>
+    last_push_at: Option<str>
+    daily_points: Vec<DailyPoint>
+    weekly_summaries: Vec<WeeklySummary>
+}
+
+@derive(std.Json)
+priv struct DailyPoint {
+    day: calendar.Day
+    value: Option<f64>
+    unit: str
+    source: Option<str>
+    freshness: Option<Freshness>
+    coverage: Option<Coverage>
+}
+
+@derive(std.Json)
+priv struct WeeklySummary {
+    week_start: calendar.Day
+    week_end: calendar.Day
+    range_start: calendar.Day
+    range_end: calendar.Day
+    calendar_days: u64
+    observed_days: u64
+    mean: Option<f64>
+    unit: str
+}
+
+@derive(sql.Row)
+priv struct BodyWeight { date: str, weight_kg: f64 }
+
+pub fn Metric.parse(text: str) -> Option<Metric> {
+    match text {
+        "body_weight" => .Some(.BodyWeight)
+        "sleep_duration" => .Some(.SleepDuration)
+        "resting_heart_rate" => .Some(.RestingHeartRate)
+        "hrv" => .Some(.Hrv)
+        _ => .None
+    }
+}
+
+priv fn Metric.unit(metric: Metric) -> str {
+    match metric { .BodyWeight => KILOGRAMS.clone(), .SleepDuration => "min", .RestingHeartRate => "beats/min", .Hrv => "ms" }
+}
+
+priv fn body_weights(from: calendar.Day, to: calendar.Day) -> Map<str, f64> needs { sql.Db } fails { web.Failure } {
+    let weights: Map<str, f64> = Map.new()
+    let rows: Vec<BodyWeight> = db.all(sql"SELECT date, weight_kg FROM body_weight WHERE date BETWEEN $from AND $to")?
+    for row in rows { weights.insert(row.date.clone(), row.weight_kg) }
+    weights
+}
+
+priv fn metric_trend(metric: Metric, from: calendar.Day, to: calendar.Day) -> MetricTrend needs { sql.Db, db.Noop, std.sys.Clock } fails { web.Failure } {
+    let trend = MetricTrend {
+        metric, from_day: from, to_day: to, time_zone: TIME_ZONE.clone(), unit: metric.unit()
+        installation_id: .None, last_push_at: .None, daily_points: [], weekly_summaries: []
+    }
+    if metric == .BodyWeight {
+        let weights = body_weights(from, to)?
+        for day in days(from, to) {
+            let weight = measured(weights.lookup(day.text()), KILOGRAMS, BODY_WEIGHT_SOURCE)
+            trend.daily_points.push(point(day, weight, .None))
+        }
+    } else {
+        let installation = active_installation()?
+        let reads_sleep = metric == .SleepDuration
+        let sync = if reads_sleep { SyncRange.load(installation, RECOVERY_STREAMS, from, to)? } else { SyncRange.load(installation, [.DailyMetric], from, to)? }
+        let metrics = DailyMetrics.load(installation, from, to, reads_sleep)?
+        trend.installation_id = installation_id(installation)
+        trend.last_push_at = local_text(sync.last_push_at)
+        for day in days(from, to) {
+            let daily = metrics.resolve(day)
+            let measurement = match metric { .SleepDuration => daily.total_sleep, .RestingHeartRate => daily.resting_hr, _ => daily.hrv_rmssd }
+            trend.daily_points.push(point(day, measurement, .Some(sync.day(day))))
+        }
+    }
+    trend.weekly_summaries = weekly_summaries(trend.daily_points, trend.unit)
+    trend
+}
+
+priv fn point(day: calendar.Day, measurement: Measurement<f64>, sync: Option<DaySync<Coverage>>) -> DailyPoint {
+    let freshness: Option<Freshness> = .None
+    let coverage: Option<Coverage> = .None
+    if sync is .Some(state) {
+        freshness = .Some(state.freshness)
+        coverage = .Some(state.coverage)
+    }
+    DailyPoint { day, value: measurement.value, unit: measurement.unit.clone(), source: measurement.source.clone(), freshness, coverage }
+}
+
+priv fn weekly_summaries(points: [DailyPoint], unit: str) -> Vec<WeeklySummary> {
+    let weeks: Vec<WeeklySummary> = []
+    let sum = 0.0f64
+    for point in points {
+        let monday = point.day.monday()
+        if weeks.is_empty() || weeks[weeks.len() - 1].week_start != monday {
+            sum = 0.0
+            weeks.push(WeeklySummary {
+                week_start: monday, week_end: monday.plus(6), range_start: point.day, range_end: point.day
+                calendar_days: 0, observed_days: 0, mean: .None, unit: unit.clone()
+            })
+        }
+        let week = weeks.len() - 1
+        weeks[week].range_end = point.day
+        weeks[week].calendar_days += 1
+        if point.value is .Some(value) {
+            sum += value
+            weeks[week].observed_days += 1
+            weeks[week].mean = .Some(sum / weeks[week].observed_days.to_f64())
+        }
+    }
+    weeks
+}

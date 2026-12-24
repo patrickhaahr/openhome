@@ -1,0 +1,28 @@
+namespace cards
+
+@derive(Copy, Eq)
+pub enum Turn { FirstLookup, PriceRefresh }
+
+pub shareable service Turns {
+    fn enter(turn: Turn)
+    fn leave(turn: Turn)
+}
+
+pub layer Turns.Live: Turns {
+    let first_lookup: std.sync.Semaphore = std.sync.Semaphore.new(1)
+    let price_refresh: std.sync.Semaphore = std.sync.Semaphore.new(1)
+
+    fn enter(turn: Turn) {
+        match turn {
+            .FirstLookup => first_lookup.acquire(1)
+            .PriceRefresh => price_refresh.acquire(1)
+        }
+    }
+
+    fn leave(turn: Turn) {
+        match turn {
+            .FirstLookup => first_lookup.release(1)
+            .PriceRefresh => price_refresh.release(1)
+        }
+    }
+}

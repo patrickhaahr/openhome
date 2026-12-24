@@ -1,0 +1,24 @@
+namespace foods
+
+test "everyday searches lead with plain foods and preserve explicit processed queries" {
+    let named = [
+        (1i64, "Tomatpure", "Tomato puree")
+        (2i64, "Tomatjuice", "Tomato juice")
+        (3i64, "Tomat, flået, konserves", "Tomato, peeled, canned")
+        (4i64, "Tomat, dansk, rå", "Tomato, Danish, ripe, raw")
+        (5i64, "Havregryn, uspec.", "Oats, rolled, average values")
+    ]
+    let listed: Vec<FoodIdentity> = []
+    for (food_id, name_da, name_en) in named { listed.push(FoodIdentity { food_id, name_da: name_da.clone(), name_en: name_en.clone(), food_group: .None }) }
+    let index = SearchIndex.new(listed)
+    for (query, first) in [
+        ("tomato", 4i64)
+        ("tomat", 4i64)
+        ("tomato juice", 2i64)
+        ("tomato puree", 1i64)
+        ("oatmeal", 5i64)
+        ("rolled oats", 5i64)
+    ] {
+        assert "$query ${index.search(query, 5).get(0)?.food_id}" == "$query $first"
+    }
+}

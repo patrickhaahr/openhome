@@ -1,0 +1,121 @@
+namespace noop_push.routes_tests
+
+priv const MAX_DECODED: u64 = 4 * 1024 * 1024
+
+priv fn padded(payload: str) -> str {
+    ndjson(header("event", BATCH_1, 1), [record(r#"{"ts":1,"kind":"PAD"}"#, "{\"payloadJSON\":\"$payload\"}")])
+}
+
+priv fn event_batch_of_size(size: u64) -> str { padded(std.text.repeat("a", size - padded("").len())) }
+
+test "decoded body at the 4 mib bound is accepted" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let entity = event_batch_of_size(MAX_DECODED)
+        assert entity.len() == MAX_DECODED
+        for gzipped in [false, true] {
+            assert post(entity, gzipped)?.status == 200
+        }
+    }
+}
+
+test "decoded body over 4 mib is 413" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let entity = event_batch_of_size(MAX_DECODED + 1)
+        for gzipped in [false, true] {
+            assert_error("gzip=$gzipped", post(entity, gzipped)?, 413, "payload_too_large")
+        }
+        let bomb: Vec<u8> = Vec.filled(64 * 1024 * 1024, ' ')
+        let headers = [("authorization", "Bearer $TOKEN"), ("content-type", "application/x-ndjson"), ("content-encoding", "gzip")]
+        assert_error("bomb", send(headers, std.compress.gzip.compress(bomb))?, 413, "payload_too_large")
+        assert count("SELECT count(*) FROM event")? == 0
+    }
+}
+
+test "batch post requires token media type and known coding" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let entity = hr_batch(BATCH_1, [hr(1, 61)])
+        let authorization = ("authorization", "Bearer $TOKEN")
+        let media = ("content-type", "application/x-ndjson")
+        assert_error("no token", send([media.clone()], entity)?, 401, "unauthorized")
+        for token in ["wrong", app.KEY] {
+            assert_error(token, send([media.clone(), ("authorization", "Bearer $token")], entity)?, 401, "unauthorized")
+        }
+        assert_error("no media type", send([authorization.clone()], entity)?, 415, "unsupported_media_type")
+        for other in ["application/json", "application/x-ndjson; charset=latin1"] {
+            assert_error(other, send([authorization.clone(), ("content-type", other.clone())], entity)?, 415, "unsupported_media_type")
+        }
+        for coding in ["br", "deflate", "gzip, gzip"] {
+            assert_error(coding, send([authorization.clone(), media.clone(), ("content-encoding", coding.clone())], entity)?, 415, "unsupported_content_encoding")
+        }
+        assert send([authorization, media, ("content-encoding", "identity")], entity)?.status == 200
+        assert count("SELECT count(*) FROM hr_sample")? == 1
+    }
+}
+
+test "full 5000 record batch is accepted" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let reply = post(hr_batch(BATCH_1, Vec.from_fn(5000, { ts => hr(ts.to_i64(), 60) })), true)?
+        assert reply.status == 200
+        assert reply.int("acceptedRows") == 5000
+        assert count("SELECT count(*) FROM hr_sample")? == 5000
+    }
+}
+
+test "skin temp aux readings accept any finite number" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let entity = ndjson(header("skinTempSample", BATCH_1, 3), [
+            record(r#"{"ts":1}"#, r#"{"raw":1000,"aux1Raw":12.0,"aux2Raw":12.5}"#),
+            record(r#"{"ts":2}"#, r#"{"raw":1001,"aux1Raw":3,"aux2Raw":-0.25}"#),
+            record(r#"{"ts":3}"#, r#"{"raw":1002,"aux1Raw":null,"aux2Raw":1e2}"#)
+        ])
+        assert post(entity, true)?.status == 200
+        assert rows("SELECT json_object('ts', ts, 'aux1_raw', aux1_raw, 'aux2_raw', aux2_raw) FROM skin_temp_sample ORDER BY ts")? == [
+            app.json(r#"{"ts":1,"aux1_raw":12.0,"aux2_raw":12.5}"#)
+            app.json(r#"{"ts":2,"aux1_raw":3.0,"aux2_raw":-0.25}"#)
+            app.json(r#"{"ts":3,"aux1_raw":null,"aux2_raw":100.0}"#)
+        ]
+    }
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let entity = ndjson(header("skinTempSample", BATCH_1, 1), [record(r#"{"ts":1}"#, r#"{"raw":1000.0,"aux1Raw":null,"aux2Raw":null}"#)])
+        assert_error("fractional raw", post(entity, true)?, 422, "invalid_record")
+    }
+}
+
+test "concurrent identical posts apply once and return the same ack" {
+    provide { app.Machine, std.tasks.PoolTasks, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let entity = hr_batch(BATCH_1, Vec.from_fn(2000, { ts => hr(ts.to_i64(), 60) }))
+        let (first, second) = all { post(entity, true)?, post(entity, false)? }
+        assert_ok(first, expected_ack("hrSample", BATCH_1, cursor(2100, END_SHA), 2000))
+        assert second.status == 200
+        assert first.raw.body == second.raw.body
+        assert count("SELECT count(*) FROM hr_sample")? == 2000
+        assert count("SELECT count(*) FROM batch_ledger")? == 1
+    }
+}
+
+test "concurrent differing bytes for one batch id apply exactly once" {
+    provide { app.Machine, std.tasks.PoolTasks, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        let slow = hr_batch(BATCH_1, [hr(1, 61)])
+        let fast = hr_batch(BATCH_1, [hr(1, 99)])
+        let (first, second) = all { post(slow, true)?, post(fast, false)? }
+        let stored = count("SELECT bpm FROM hr_sample")?
+        assert stored == 61 || stored == 99
+        let (accepted, rejected) = if first.status == 200 { (first, second) } else { (second, first) }
+        assert_ok(accepted, expected_ack("hrSample", BATCH_1, cursor(101, END_SHA), 1))
+        assert_error("loser", rejected, 409, "batch_conflict")
+        assert count("SELECT count(*) FROM hr_sample")? == 1
+        assert count("SELECT count(*) FROM batch_ledger")? == 1
+        let (stored_entity, other_entity) = if stored == 61 { (slow, fast) } else { (fast, slow) }
+        assert post(stored_entity, false)?.raw.body == accepted.raw.body
+        assert_error("late loser", post(other_entity, true)?, 409, "batch_conflict")
+        assert count("SELECT count(*) FROM batch_ledger")? == 1
+    }
+}

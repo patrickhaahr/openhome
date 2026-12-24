@@ -1,0 +1,171 @@
+namespace training.routes_tests
+
+priv struct Reported {
+    start: str
+    end: str
+    sport: str
+    origin: str
+    source: str
+    duration_min: str = "null"
+    avg_hr_bpm: str = "null"
+    max_hr_bpm: str = "null"
+    strain_score: str = "null"
+    energy_kcal: str = "null"
+    distance_m: str = "null"
+    steps: str = "null"
+    notes: str = "null"
+}
+
+priv fn reported(workout: Reported) -> str {
+    """
+    {
+        "start":"${workout.start}","end":"${workout.end}","sport":"${workout.sport}","origin":"${workout.origin}",
+        "duration_min":${workout.duration_min},"avg_hr_bpm":${workout.avg_hr_bpm},"max_hr_bpm":${workout.max_hr_bpm},
+        "strain_score":${workout.strain_score},"energy_kcal":${workout.energy_kcal},"distance_m":${workout.distance_m},
+        "steps":${workout.steps},"notes":${workout.notes},"source":"${workout.source}"
+    }
+    """
+}
+
+test "requires the api key" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let request = http.TestReq.get("/api/training/days/2026-09-26/workouts")
+            for reply in [app.send(request.clone()), app.send(request.clone().bearer("wrong-key"))] {
+                assert reply.status == 401
+                assert reply.json("") == app.json(r#"{"error":"Missing or invalid API key","status":401}"#)
+            }
+        }
+    }
+}
+
+test "rejects days that are not canonical calendar dates" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            for day in ["2026-9-26", "2026-02-30", "20260926", "today"] {
+                let reply = app.get("/api/training/days/$day/workouts")
+                assert reply.status == 400
+                assert reply.json("") == app.json("{\"error\":\"Invalid day '$day': must be a Europe/Copenhagen calendar date written YYYY-MM-DD\",\"status\":400}")
+            }
+        }
+    }
+}
+
+test "shows the overnight noop workout on its local start day" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_workouts([real_activity()], [], REAL_PUSH_AT)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let evening = log_workout("2026-09-25", .Some("Pull"), .None, [
+                Entry { sets: [Performed { reps: .Some(5), weight_kg: .Some(12.5), rpe: .Some(10), notes: .Some("+2 partials") }] }
+            ])?
+            let minutes = 4653.247 / 60.0f64
+            let workout = reported(Reported {
+                start: "2026-09-26T02:12:38+02:00", end: "2026-09-26T03:30:11+02:00", sport: "Calisthenics", origin: "manual", source: IMPORTED
+                duration_min: "$minutes", avg_hr_bpm: "81.0", max_hr_bpm: "134.0", strain_score: "24.51", energy_kcal: "400.8306717632"
+            })
+            assert workouts_on("2026-09-26").json("") == app.json("""
+                {
+                    "day":"2026-09-26","time_zone":"Europe/Copenhagen",
+                    "day_start":"2026-09-26T00:00:00+02:00","day_end":"2026-09-27T00:00:00+02:00",
+                    "workouts":[],"noop_workouts":[$workout],
+                    "noop":{
+                        "installation_id":"$SOURCE","imported_device_id":"$IMPORTED","computed_device_id":"$COMPUTED",
+                        "last_push_at":"2026-09-26T03:51:38+02:00","freshness":"partial","coverage":{"workouts":"covered"}
+                    }
+                }
+                """)
+
+            let previous = workouts_on("2026-09-25")
+            assert previous.int("workouts/0/id") == evening
+            assert previous.json("noop_workouts") == "[]"
+            assert previous.text("noop/freshness") == "confirmed"
+        }
+    }
+}
+
+test "keeps multiple workouts on both sides distinct" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_workouts([
+            NoopActivity {
+                start_ts: 1_790_438_400, end_ts: 1_790_442_600, sport: "Calisthenics"
+                duration_s: .Some(4200.0), avg_hr: .Some(96.0), max_hr: .Some(151.0), strain: .Some(11.2)
+            }
+            NoopActivity {
+                start_ts: 1_790_398_800, end_ts: 1_790_401_500, sport: "Running", duration_s: .Some(2700.0), distance_m: .Some(7400.0)
+                steps: .Some(6900), notes: .Some("easy"), zones_json: .Some("[10,20,40,20,10]"), route_polyline: .Some("abc")
+            }
+        ], [
+            NoopActivity { start_ts: 1_790_416_800, end_ts: 1_790_420_400, sport: "detected", source: "my-whoop-noop", avg_hr: .Some(110.0) }
+        ], "2026-09-27T01:00:00.000Z")?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let morning = log_workout("2026-09-26", .Some("Push"), .Some("felt strong"), [
+                Entry { exercise_id: PLANCHE_HOLD, order_index: 1, notes: .Some("tuck"), sets: [
+                    Performed { set_number: 2, duration_seconds: .Some(12), rpe: .Some(9) }
+                    Performed { duration_seconds: .Some(15) }
+                ] }
+                Entry { exercise_id: RING_DIP, sets: [Performed { reps: .Some(8), weight_kg: .Some(20.0), rpe: .Some(8), notes: .Some("paused") }] }
+            ])?
+            let evening = log_workout("2026-09-26", .None, .None, [Entry { sets: [Performed { reps: .Some(10) }] }])?
+            let empty = log_workout("2026-09-26", .Some("Mobility"), .None, [])?
+
+            let body = workouts_on("2026-09-26")
+            assert body.json("workouts") == app.json("""
+                [
+                    {"id":$morning,"name":"Push","notes":"felt strong","exercises":[
+                        {"exercise_id":$RING_DIP,"exercise":"Ring Dip","category":"calisthenics","notes":null,"sets":[
+                            {"set_number":1,"reps":8,"added_weight_kg":20.0,"hold_duration_s":null,"rpe":8,"notes":"paused"}
+                        ]},
+                        {"exercise_id":$PLANCHE_HOLD,"exercise":"Planche Hold","category":"calisthenics","notes":"tuck","sets":[
+                            {"set_number":1,"reps":null,"added_weight_kg":null,"hold_duration_s":15,"rpe":null,"notes":null},
+                            {"set_number":2,"reps":null,"added_weight_kg":null,"hold_duration_s":12,"rpe":9,"notes":null}
+                        ]}
+                    ]},
+                    {"id":$evening,"name":null,"notes":null,"exercises":[
+                        {"exercise_id":$PULL_UP,"exercise":"Pull-up","category":"calisthenics","notes":null,"sets":[
+                            {"set_number":1,"reps":10,"added_weight_kg":null,"hold_duration_s":null,"rpe":null,"notes":null}
+                        ]}
+                    ]},
+                    {"id":$empty,"name":"Mobility","notes":null,"exercises":[]}
+                ]
+                """)
+            let running = reported(Reported {
+                start: "2026-09-26T07:00:00+02:00", end: "2026-09-26T07:45:00+02:00", sport: "Running", origin: "manual", source: IMPORTED
+                duration_min: "45.0", distance_m: "7400.0", steps: "6900", notes: "\"easy\""
+            })
+            let detected = reported(Reported {
+                start: "2026-09-26T12:00:00+02:00", end: "2026-09-26T13:00:00+02:00", sport: "detected", origin: "detected", source: COMPUTED
+                avg_hr_bpm: "110.0"
+            })
+            let calisthenics = reported(Reported {
+                start: "2026-09-26T18:00:00+02:00", end: "2026-09-26T19:10:00+02:00", sport: "Calisthenics", origin: "manual", source: IMPORTED
+                duration_min: "70.0", avg_hr_bpm: "96.0", max_hr_bpm: "151.0", strain_score: "11.2"
+            })
+            assert body.json("noop_workouts") == app.json("[$running,$detected,$calisthenics]")
+            assert body.text("noop/freshness") == "confirmed"
+        }
+    }
+}
+
+test "resolves one activity stored twice like noop" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let manual = NoopActivity { start_ts: 1_790_438_400, end_ts: 1_790_442_600, sport: "Calisthenics", avg_hr: .Some(96.0) }
+        mirror_workouts([manual.clone()], [
+            manual.clone()
+            NoopActivity {
+                start_ts: 1_790_437_800, end_ts: 1_790_443_200, sport: "detected", source: "my-whoop-noop"
+                avg_hr: .Some(90.0), max_hr: .Some(150.0), strain: .Some(13.0)
+            }
+            NoopActivity { start_ts: 1_790_445_600, end_ts: 1_790_447_400, sport: "detected", source: "my-whoop-noop" }
+        ], REAL_PUSH_AT)?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let kept = reported(Reported {
+                start: "2026-09-26T18:00:00+02:00", end: "2026-09-26T19:10:00+02:00", sport: "Calisthenics", origin: "manual", source: IMPORTED
+                avg_hr_bpm: "96.0"
+            })
+            let detected = reported(Reported {
+                start: "2026-09-26T20:00:00+02:00", end: "2026-09-26T20:30:00+02:00", sport: "detected", origin: "detected", source: COMPUTED
+            })
+            assert workouts_on("2026-09-26").json("noop_workouts") == app.json("[$kept,$detected]")
+        }
+    }
+}

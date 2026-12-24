@@ -1,0 +1,24 @@
+namespace broadcast
+
+priv const SOL_SOCKET: i32 = 1
+priv const SO_BROADCAST: i32 = 6
+
+pub shareable extern service Socket {
+    priv fn setsockopt(fd: i32, level: i32, name: i32, value: [u8]) -> i32 fails { std.os.Errno } = "setsockopt";
+}
+
+pub shareable service Lan {
+    fn send(address: std.sys.SocketAddr, payload: [u8]) -> u64 fails { std.sys.IoError }
+}
+
+pub layer Lan.Live: Lan needs { std.sys.Net, Socket } {
+    fn send(address: std.sys.SocketAddr, payload: [u8]) -> u64 fails { std.sys.IoError } {
+        let fd = std.sys.Net.socket(.V4, .Datagram)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.bind(fd, std.sys.SocketAddr.unspecified(0))?
+        let _ = Socket.setsockopt(fd.borrow().raw_fd(), SOL_SOCKET, SO_BROADCAST, b"\x01\x00\x00\x00") catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "SO_BROADCAST")
+        }
+        std.sys.Net.send_to(fd, address, payload)?
+    }
+}

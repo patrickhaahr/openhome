@@ -1,0 +1,42 @@
+namespace hosts
+
+test "magic packet" {
+    let mac: Vec<u8> = [1, 2, 3, 4, 5, 6]
+    let data = packet(mac)
+    assert data.len() == 102
+    assert data.slice(0, 6) == [255, 255, 255, 255, 255, 255]
+    for index in 6..102 { assert data[index] == mac[index % 6] }
+}
+
+test "only connect failure implies offline" {
+    for message in [
+        "Permission denied"
+        "ssh: connect to host example port 22: Connection refused"
+        "Host key verification failed."
+        "Connection timed out during banner exchange"
+    ] {
+        assert classify(false, "", message) == .Unknown
+    }
+    assert classify(false, "", "ssh: connect to host example port 22: Connection timed out\r\n") == .Offline
+    assert classify(true, "bad data", "") == .Unknown
+}
+
+test "a machine is configured only with a usable login and wake target" {
+    for (ssh, mac, configured) in [
+        ("power@192.0.2.1", "01:02:03:04:05:ff", true)
+        ("192.0.2.1", "01:02:03:04:05:ff", false)
+        ("-oProxyCommand@192.0.2.1", "01:02:03:04:05:ff", false)
+        ("power@nika.lan", "01:02:03:04:05:ff", false)
+        ("power@192.0.2.1", "01:02:03:04:05", false)
+        ("power@192.0.2.1", "01:02:03:04:05:100", false)
+        ("power@192.0.2.1", " ", false)
+    ] {
+        provide { std.sys.Env.Test } {
+            for (key, value) in [("SSH", ssh.clone()), ("MAC", mac.clone()), ("BROADCAST", "192.0.2.255"), ("IDENTITY", "/keys/power"), ("KNOWN_HOSTS", "/keys/known")] {
+                std.sys.Env.Test.set("OPENHOME_NIKA_$key", value)
+            }
+            assert Machine.configured("nika").is_some() == configured
+            assert Machine.configured("vivi").is_none()
+        }
+    }
+}

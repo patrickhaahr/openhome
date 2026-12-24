@@ -1,0 +1,47 @@
+namespace puzzles
+
+@derive(std.Json)
+priv struct Line { moves: Vec<str> }
+
+priv fn answer_guess(lichess: Lichess, id: str, line: Line) -> Feedback needs { http.Client, Puzzles } fails { web.Failure } {
+    let feedback = Puzzles.guess(id, line.moves)?
+    if !feedback.illegal && (!feedback.correct || feedback.solved) { feedback.rating = lichess.finish(id, feedback.solved)? }
+    feedback
+}
+
+priv fn reveal(lichess: Lichess, id: str) -> Solution needs { http.Client, Puzzles } fails { web.Failure } {
+    let moves = Puzzles.line(id)?
+    Solution { moves, rating: lichess.finish(id, false)? }
+}
+
+priv fn respond(lichess: Lichess, req: http.Request) -> Option<http.Response> needs { http.Client, Puzzles, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    let pattern = req.route_pattern() ?? return .None
+    match (req.method(), pattern) {
+        (.Get, "/api/puzzles/daily") => .Some(http.Response.json(200, lichess.daily()?))
+        (.Get, "/api/puzzles/next") => .Some(http.Response.json(200, lichess.next()?))
+        (.Post, "/api/puzzles/rated") => .Some(http.Response.json(200, lichess.start_rated()?))
+        (.Post, "/api/puzzles/{id}/guess") => .Some(http.Response.json(200, answer_guess(lichess, web.param(req, 0)?, web.body<Line>(req)?)?))
+        (.Get, "/api/puzzles/{id}/solution") => .Some(http.Response.json(200, Puzzles.solution(web.param(req, 0)?)?))
+        (.Post, "/api/puzzles/{id}/solution") => .Some(http.Response.json(200, reveal(lichess, web.param(req, 0)?)?))
+        _ => .None
+    }
+}
+
+pub layer Puzzles.Routes(lichess: Lichess): http.App needs { http.App, http.Client, Puzzles, std.sys.Clock, std.sys.Random, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/puzzles/daily")
+            (.Get, "/api/puzzles/next")
+            (.Post, "/api/puzzles/rated")
+            (.Post, "/api/puzzles/{id}/guess")
+            (.Get, "/api/puzzles/{id}/solution")
+            (.Post, "/api/puzzles/{id}/solution")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(lichess, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

@@ -1,0 +1,30 @@
+namespace products
+
+@derive(Eq)
+pub struct Barcode { priv digits: str }
+
+pub fn Barcode.text(barcode: Barcode) -> str { barcode.digits.clone() }
+
+priv fn invalid_barcode() -> web.Failure { .Validation("barcode must be the 8, 12, 13 or 14 digits printed under the bars, with a valid check digit") }
+
+pub fn Barcode.parse(text: str) -> Barcode fails { web.Failure } {
+    let digits = std.text.join(std.text.split_whitespace(text), "")
+    let bytes = std.bytes.of_str(digits)
+    let shaped = bytes.len() is 8 | 12 | 13 | 14 && bytes.all({ byte => std.text.is_ascii_digit(byte) })
+    if !shaped || (bytes.len() > 8 && !check_digit_matches(bytes)) {
+        fail invalid_barcode()
+    }
+    if bytes.len() == 12 { return Barcode { digits: "0$digits" } }
+    if bytes.len() == 14 && bytes[0] == '0' { return Barcode { digits: digits[1..].clone() } }
+    Barcode { digits }
+}
+
+priv fn check_digit_matches(digits: [u8]) -> bool {
+    let last = digits.len() - 1
+    let sum = 0u64
+    for index in 0..last {
+        let digit = (digits[index] - '0').to_u64()
+        sum += if (last - index) % 2 == 1 { digit * 3 } else { digit }
+    }
+    (10 - sum % 10) % 10 == (digits[last] - '0').to_u64()
+}

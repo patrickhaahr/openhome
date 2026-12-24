@@ -1,0 +1,125 @@
+namespace training
+
+pub const REST_SOURCE: str = "openhome-derived"
+
+priv const DEFAULT_NEED_HOURS: f64 = 8.0
+priv const RESTORATIVE_TARGET: f64 = 0.5
+priv const DEEP_SHARE_TARGET: f64 = 0.13
+priv const DEEP_FLOOR_FACTOR: f64 = 0.5
+priv const NEUTRAL_CONSISTENCY: f64 = 0.5
+priv const WEIGHT_DURATION: f64 = 0.5
+priv const WEIGHT_EFFICIENCY: f64 = 0.2
+priv const WEIGHT_RESTORATIVE: f64 = 0.2
+priv const WEIGHT_CONSISTENCY: f64 = 0.1
+priv const MIN_NEED_NIGHTS: u64 = 7
+priv const MAX_NEED_HOURS: f64 = 9.5
+priv const NEED_FLOOR_HOURS: f64 = 8.0
+priv const CONSISTENCY_NIGHTS: u64 = 28
+priv const FALLBACK_EFFICIENCY: f64 = 0.9
+priv const HISTORY_SECONDS: i64 = 90 * 86400
+priv const HISTORY_ROW_LIMIT: u64 = 1000
+
+pub struct RestHistory { priv installation: Installation, priv until: i64, priv sessions: Option<Vec<SleptSession>> }
+
+@derive(sql.Row)
+priv struct SleptSession {
+    @sql.Row(column: "start") start: i64
+    end_ts: i64
+    efficiency: Option<f64>
+}
+
+priv struct LongestSleep { day: calendar.Day, span: i64, hours: f64 }
+
+priv fn unit_clamp(value: f64) -> f64 { value.clamp(0.0, 1.0) }
+
+priv fn composite(tst_seconds: f64, efficiency: f64, restorative_seconds: f64, need_hours: f64, consistency: Option<f64>, deep_seconds: f64) -> f64 {
+    let duration = unit_clamp(tst_seconds / (need_hours.max(0.1) * 3600.0))
+    let restorative = 0.0f64
+    if tst_seconds > 0.0 {
+        let adequacy = unit_clamp(deep_seconds / tst_seconds / DEEP_SHARE_TARGET)
+        restorative = unit_clamp(restorative_seconds / tst_seconds / RESTORATIVE_TARGET) * (DEEP_FLOOR_FACTOR + (1.0 - DEEP_FLOOR_FACTOR) * adequacy)
+    }
+    let weighted = WEIGHT_DURATION * duration + WEIGHT_EFFICIENCY * unit_clamp(efficiency)
+        + WEIGHT_RESTORATIVE * restorative + WEIGHT_CONSISTENCY * unit_clamp(consistency ?? NEUTRAL_CONSISTENCY)
+    (weighted * 10000.0).round() / 100.0
+}
+
+priv fn slept(nightly_hours: [f64]) -> Vec<f64> {
+    let nights: Vec<f64> = []
+    for hours in nightly_hours { if hours > 0.0 { nights.push(hours) } }
+    nights
+}
+
+priv fn personalized_need_hours(nightly_hours: [f64]) -> f64 {
+    let nights = slept(nightly_hours)
+    if nights.len() < MIN_NEED_NIGHTS { return DEFAULT_NEED_HOURS }
+    nights.sort()
+    let quarters = 3 * (nights.len() - 1)
+    let low = quarters / 4
+    let high = std.num.min(low + 1, nights.len() - 1)
+    let quartile = nights[low] + (quarters % 4).to_f64() / 4.0 * (nights[high] - nights[low])
+    quartile.clamp(NEED_FLOOR_HOURS, MAX_NEED_HOURS)
+}
+
+priv fn sleep_consistency(nightly_hours: [f64]) -> Option<f64> {
+    let nights = slept(nightly_hours)
+    if nights.len() < 3 { return .None }
+    let count = nights.len().to_f64()
+    let mean = nights.fold(0.0f64, { total, hours => total + hours }) / count
+    let variance = nights.fold(0.0f64, { total, hours => total + (hours - mean) * (hours - mean) }) / count
+    .Some(unit_clamp(1.0 - variance.sqrt() / mean))
+}
+
+priv fn composite_of_night(daily: ResolvedDaily, need_hours: f64, consistency: Option<f64>) -> Option<f64> {
+    let minutes = daily.total_sleep.value ?? return .None
+    if !(minutes > 0.0) { return .None }
+    let efficiency = daily.efficiency.value ?? return .None
+    let deep_seconds = (daily.deep.value ?? 0.0) * 60.0
+    let rem_seconds = (daily.rem.value ?? 0.0) * 60.0
+    .Some(composite(minutes * 60.0, efficiency, deep_seconds + rem_seconds, need_hours, consistency, deep_seconds))
+}
+
+pub fn RestHistory.new(installation: Installation, last_day: calendar.Day) -> RestHistory {
+    RestHistory { installation: installation.clone(), until: last_day.start().unix(), sessions: .None }
+}
+
+priv fn RestHistory.reaches(history: RestHistory, from: i64) -> bool {
+    match history.sessions {
+        .Some(sessions) => sessions.len() < HISTORY_ROW_LIMIT || sessions[0].end_ts >= from
+        .None => false
+    }
+}
+
+pub fn RestHistory.score(mut history: RestHistory, day: calendar.Day, daily: ResolvedDaily) -> Option<f64> needs { db.Noop } fails { web.Failure } {
+    if composite_of_night(daily, DEFAULT_NEED_HOURS, .None).is_none() { return .None }
+    let until = day.start().unix()
+    let from = until - HISTORY_SECONDS
+    if !history.reaches(from) {
+        history.sessions = .Some(provide { db.OnNoop } {
+            db.all(sql"SELECT coalesce(start_ts_adjusted, start_ts) AS start, end_ts, efficiency FROM sleep_session
+                WHERE source_id = ${history.installation.source_id} AND device_id IN ($IMPORTED_DEVICE_ID, $COMPUTED_DEVICE_ID)
+                    AND end_ts >= $from AND end_ts < ${history.until} ORDER BY end_ts LIMIT $HISTORY_ROW_LIMIT")?
+        })
+    }
+    let nights = if history.sessions is .Some(sessions) { history_hours(sessions, from, until) } else { [] }
+    let recent = nights[nights.len().saturating_sub(CONSISTENCY_NIGHTS)..nights.len()]
+    composite_of_night(daily, personalized_need_hours(nights), sleep_consistency(recent))
+}
+
+priv fn history_hours(sessions: [SleptSession], from: i64, until: i64) -> Vec<f64> {
+    let longest: Map<calendar.Day, LongestSleep> = Map.new()
+    for session in sessions {
+        if session.end_ts < from || session.end_ts >= until { continue }
+        let span = session.end_ts.checked_sub(session.start) ?? continue
+        if span <= 0 { continue }
+        let midpoint = calendar.Moment.from_unix(session.start + span / 2) ?? continue
+        let day = midpoint.day()
+        if longest.get_view(day) is .Some(kept) && kept.span >= span { continue }
+        let efficiency = session.efficiency ?? FALLBACK_EFFICIENCY
+        if !(efficiency > 0.0 && efficiency <= 1.0) { efficiency = FALLBACK_EFFICIENCY }
+        longest.insert(day, LongestSleep { day, span, hours: span.to_f64() / 3600.0 * efficiency })
+    }
+    let nights = longest.values()
+    nights.sort_by_key { night => night.day }
+    nights.map({ night => night.hours })
+}

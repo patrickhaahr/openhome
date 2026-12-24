@@ -1,0 +1,56 @@
+namespace training
+
+pub fn parse_day(day: str) -> calendar.Day fails { web.Failure } {
+    calendar.Day.parse(day) ?? fail .Validation("Invalid day '$day': must be a Europe/Copenhagen calendar date written YYYY-MM-DD")
+}
+
+pub fn parse_range(read: str, from_day: str, to_day: str) -> (calendar.Day, calendar.Day) fails { web.Failure } {
+    let from = parse_day(from_day)?
+    let to = parse_day(to_day)?
+    let span = from.until(to)
+    if span < 0 || span >= 90 { fail .Validation("$read must cover 1 to 90 calendar days, with from_day <= to_day") }
+    (from, to)
+}
+
+priv fn trend_of(req: http.Request) -> MetricTrend needs { sql.Db, db.Noop, std.sys.Clock } fails { web.Failure } {
+    let name = web.param(req, 0)?
+    let metric = Metric.parse(name)
+        ?? fail .Validation("Unknown trend metric '$name'; expected body_weight, sleep_duration, resting_heart_rate or hrv")
+    let (from, to) = parse_range("Metric trend", web.param(req, 1)?, web.param(req, 2)?)?
+    metric_trend(metric, from, to)?
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { sql.Db, db.Noop, std.sys.Clock } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/training/days/{day}/workouts") => .Some(http.Response.json(200, workouts_on_day(parse_day(web.param(req, 0)?)?)?))
+        (.Get, "/api/training/exercises/{exercise_name}/history/{from_day}/{to_day}") => {
+            let (from, to) = parse_range("Exercise history", web.param(req, 1)?, web.param(req, 2)?)?
+            .Some(http.Response.json(200, exercise_history(web.param(req, 0)?, from, to)?))
+        }
+        (.Get, "/api/training/trends/{metric}/{from_day}/{to_day}") => .Some(http.Response.json(200, trend_of(req)?))
+        (.Get, "/api/training/context/{from_day}/{to_day}") => {
+            let (from, to) = parse_range("Training Context", web.param(req, 0)?, web.param(req, 1)?)?
+            .Some(http.Response.text(200, training_context(from, to)?).with_content_type("application/json"))
+        }
+        _ => .None
+    }
+}
+
+pub service Training {}
+
+pub layer Training.Routes: http.App needs { http.App, sql.Db, db.Noop, std.sys.Clock, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/training/days/{day}/workouts")
+            (.Get, "/api/training/exercises/{exercise_name}/history/{from_day}/{to_day}")
+            (.Get, "/api/training/trends/{metric}/{from_day}/{to_day}")
+            (.Get, "/api/training/context/{from_day}/{to_day}")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

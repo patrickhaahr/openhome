@@ -1,0 +1,15 @@
+namespace weather
+
+pub layer Forecasts.Routes: http.App needs { http.App, Forecasts, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Get, "/api/weather")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match (req.method(), req.route_pattern()) {
+            (.Get, .Some("/api/weather")) => http.Response.json(200, Forecasts.read_at(calendar.Moment.now()))
+            _ => http.App.handle(mut req)
+        }
+    }
+}

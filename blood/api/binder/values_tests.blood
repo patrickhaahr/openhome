@@ -1,0 +1,93 @@
+namespace binder.values_tests
+
+priv fn day(days_ago: i64) -> str needs { std.sys.Clock } { binder.fixtures.day(days_ago) }
+
+priv fn add_to(owner: str, card: str, quantity: i64, language: str = "en") needs { http.App } {
+    let added = binder.fixtures.add(owner, card, "$owner-$card-$language", ",\"quantity\":$quantity,\"language\":\"$language\"")
+    assert added.status == 201 || added.status == 200
+}
+
+priv fn place_of(reply: app.Reply, card: str, language: str) -> str {
+    for index in 0..reply.len("entries") {
+        let at = "entries/$index"
+        if reply.text("$at/card/id") == card && reply.text("$at/language") == language { return at }
+    }
+    "missing"
+}
+
+test "a card value is the price in three currencies at the rate of its own day" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        binder.fixtures.store_rates()?
+        let ada = app.owner("Ada")
+        for card in ["OP01-001", "OP01-010", "OP10-001", "ST01-001", "OP01-002"] { add_to(ada, card, 1) }
+        let read = binder.fixtures.list()
+        for (id, usd, eur, dkk, observed, rated, stale) in [
+            ("OP01-001", 2.25f64, 2.03f64, 15.18f64, 1i64, 1i64, false)
+            ("OP01-010", 2.25, 1.88, 14.06, 20, 20, false)
+            ("OP10-001", 7.1, 6.45, 47.76, 30, 45, false)
+            ("ST01-001", 3.33, 3.03, 22.4, 31, 45, true)
+        ] {
+            let value = app.json("""
+                {"usd":$usd,"eur":$eur,"dkk":$dkk,"observed_on":"${day(observed)}","rate_date":"${day(rated)}","stale":$stale}
+                """)
+            let at = place_of(read, id, "en")
+            assert read.json("$at/card/card_value") == value
+            assert read.json("$at/card/value_unavailable") == "null"
+            assert app.get("/api/binder/cards?card_code=$id").json("cards/0/card_value") == value
+        }
+        let at = place_of(read, "OP01-002", "en")
+        assert read.json("$at/card/card_value") == "null"
+        assert read.text("$at/card/value_unavailable") == "no_catalogue_price"
+    }
+}
+
+test "without rates at or before the price day there is no value and a reason" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        let ada = app.owner("Ada")
+        add_to(ada, "OP01-001", 2)
+        let read = binder.fixtures.list()
+        assert read.json("entries/0/card/card_value") == "null"
+        assert read.text("entries/0/card/value_unavailable") == "no_exchange_rates"
+        assert read.json("binder_values") == app.json("""
+            [{"owner_id":"$ada","usd":0.0,"eur":0.0,"dkk":0.0,"unpriced_entries":1,"oldest_observed_on":null}]
+            """)
+        binder.fixtures.store_rates()?
+        assert binder.fixtures.list().text("entries/0/card/card_value/rate_date") == day(1)
+    }
+}
+
+test "a binder value sums quantity times card value and counts what has no price" {
+    provide { binder.fixtures.Household, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY) } {
+        binder.fixtures.mount_catalogue()
+        binder.fixtures.store_rates()?
+        let ada = app.owner("Ada")
+        let bo = app.owner("Bo")
+        let cy = app.owner("Cy")
+        add_to(ada, "OP01-001", 2)
+        add_to(ada, "ST01-001", 3)
+        add_to(ada, "OP01-002", 1)
+        add_to(ada, "OP01-001", 4, "ja")
+        add_to(bo, "OP01-001", 1)
+
+        let read = binder.fixtures.list()
+        assert read.json("binder_values") == app.json("""
+            [{"owner_id":"$ada","usd":14.49,"eur":13.15,"dkk":97.56,"unpriced_entries":2,"oldest_observed_on":"${day(31)}"},
+             {"owner_id":"$bo","usd":2.25,"eur":2.03,"dkk":15.18,"unpriced_entries":0,"oldest_observed_on":"${day(1)}"},
+             {"owner_id":"$cy","usd":0.0,"eur":0.0,"dkk":0.0,"unpriced_entries":0,"oldest_observed_on":null}]
+            """)
+        let ja = place_of(read, "OP01-001", "ja")
+        assert read.json("$ja/card/card_value") == "null"
+        assert read.text("$ja/card/value_unavailable") == "japanese_printing"
+
+        let only_bo = binder.fixtures.list("?owner_id=$bo")
+        assert only_bo.len("binder_values") == 1
+        assert only_bo.text("binder_values/0/owner_id") == bo
+        let only_cy = binder.fixtures.list("?owner_id=$cy")
+        assert only_cy.json("entries") == "[]"
+        assert only_cy.text("binder_values/0/owner_id") == cy
+        assert only_cy.json("binder_values/0/dkk") == "0.0"
+        assert binder.fixtures.list("?owner_id=nobody").json("") == app.json(r#"{"entries":[],"binder_values":[]}"#)
+    }
+}

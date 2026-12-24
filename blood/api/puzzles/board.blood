@@ -1,0 +1,155 @@
+namespace puzzles
+
+@derive(Copy, Eq, Show)
+pub enum Color { White, Black }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Pawn, Knight, Bishop, Rook, Queen, King }
+
+@derive(Copy, Eq, Show)
+pub struct Man { pub kind: Kind, pub color: Color }
+
+@derive(Copy, Eq, Show)
+pub struct Move { pub from: u64, pub to: u64, pub promotion: Option<Kind> }
+
+@derive(Copy, Eq, Show)
+pub enum Refusal { Unreadable, Illegal }
+
+pub struct Board {
+    men: Vec<Option<Man>>
+    turn: Color
+    castling: [bool; 4]
+    passant: Option<u64>
+    quiet: u64
+    number: u64
+}
+
+priv const QUIET_LIMIT: u64 = 100
+priv const CASTLING_CORNERS: [u64; 4] = [7, 0, 63, 56]
+priv const CASTLING_HOMES: [u64; 4] = [4, 4, 60, 60]
+
+pub fn Board.start() -> Board {
+    Board {
+        men: placed("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")
+        turn: .White, castling: [true, true, true, true], passant: .None, quiet: 0, number: 1
+    }
+}
+
+priv fn Color.other(color: Color) -> Color { match color { .White => .Black, .Black => .White } }
+
+priv fn file(square: u64) -> i64 { (square % 8).to_i64() }
+priv fn rank(square: u64) -> i64 { (square / 8).to_i64() }
+priv fn gap(from: i64, to: i64) -> i64 { if from > to { from - to } else { to - from } }
+
+priv fn clear(men: Vec<Option<Man>>, from: u64, to: u64) -> bool {
+    let files = (file(to) - file(from)).cmp(0).sign()
+    let ranks = (rank(to) - rank(from)).cmp(0).sign()
+    let square = from.to_i64() + ranks * 8 + files
+    while square != to.to_i64() {
+        if men[square.to_u64()].is_some() { return false }
+        square += ranks * 8 + files
+    }
+    true
+}
+
+priv fn std.Ordering.sign(order: Ordering) -> i64 { match order { .Less => -1, .Equal => 0, .Greater => 1 } }
+
+priv fn forward(color: Color) -> i64 { match color { .White => 1, .Black => -1 } }
+
+priv fn hits(men: Vec<Option<Man>>, man: Man, from: u64, to: u64) -> bool {
+    let files = gap(file(from), file(to))
+    let ranks = gap(rank(from), rank(to))
+    if files == 0 && ranks == 0 { return false }
+    match man.kind {
+        .Pawn => files == 1 && rank(to) - rank(from) == forward(man.color)
+        .Knight => files * ranks == 2
+        .King => files <= 1 && ranks <= 1
+        .Bishop => files == ranks && clear(men, from, to)
+        .Rook => (files == 0 || ranks == 0) && clear(men, from, to)
+        .Queen => (files == ranks || files == 0 || ranks == 0) && clear(men, from, to)
+    }
+}
+
+priv fn attacked(men: Vec<Option<Man>>, square: u64, by: Color) -> bool {
+    for from in 0..men.len() {
+        if men[from] is .Some(man) && man.color == by && hits(men, man, from, square) { return true }
+    }
+    false
+}
+
+priv fn in_check(men: Vec<Option<Man>>, color: Color) -> bool {
+    let king = men.find_index({ man => man == .Some(Man { kind: .King, color }) }) ?? return false
+    attacked(men, king, color.other())
+}
+
+priv fn pushes(board: Board, man: Man, from: u64, to: u64) -> bool {
+    if man.kind != .Pawn || file(from) != file(to) || board.men[to].is_some() { return false }
+    let home: i64 = match man.color { .White => 1, .Black => 6 }
+    match (rank(to) - rank(from)) * forward(man.color) {
+        1 => true
+        2 => rank(from) == home && clear(board.men, from, to)
+        _ => false
+    }
+}
+
+priv fn reaches(board: Board, man: Man, from: u64, to: u64) -> bool {
+    if man.kind != .Pawn { return hits(board.men, man, from, to) }
+    pushes(board, man, from, to) || hits(board.men, man, from, to) && (board.men[to].is_some() || board.passant == .Some(to))
+}
+
+priv fn castled(board: Board, from: u64, corner: u64) -> Option<Vec<Option<Man>>> {
+    let right = CASTLING_CORNERS.find_index({ square => square == corner }) ?? return .None
+    if !board.castling[right] || CASTLING_HOMES[right] != from || !clear(board.men, from, corner) { return .None }
+    let short = corner > from
+    for step in 0u64..3 {
+        if attacked(board.men, if short { from + step } else { from - step }, board.turn.other()) { return .None }
+    }
+    let men = board.men.clone()
+    men[if short { from + 2 } else { from - 2 }] = men[from]
+    men[if short { from + 1 } else { from - 1 }] = men[corner]
+    men[from] = .None
+    men[corner] = .None
+    .Some(men)
+}
+
+priv fn promotes(man: Man, to: u64, promotion: Option<Kind>) -> bool {
+    match promotion {
+        .None => man.kind != .Pawn || (rank(to) != 0 && rank(to) != 7)
+        .Some(.Pawn | .King) => false
+        .Some(_) => man.kind == .Pawn && (rank(to) == 0 || rank(to) == 7)
+    }
+}
+
+priv fn moved(board: Board, man: Man, move_: Move) -> Option<Vec<Option<Man>>> {
+    if !promotes(man, move_.to, move_.promotion) || !reaches(board, man, move_.from, move_.to) { return .None }
+    let men = board.men.clone()
+    if man.kind == .Pawn && board.passant == .Some(move_.to) {
+        men[(rank(move_.from) * 8 + file(move_.to)).to_u64()] = .None
+    }
+    men[move_.from] = .None
+    men[move_.to] = .Some(Man { kind: move_.promotion ?? man.kind, color: man.color })
+    if in_check(men, man.color) { .None } else { .Some(men) }
+}
+
+pub fn Board.play(board: Board, move_: Move) -> Board fails { Refusal } {
+    let man = board.men[move_.from] ?? fail .Illegal
+    if man.color != board.turn { fail .Illegal }
+    let target = board.men[move_.to]
+    let castles = target is .Some(own) && own.color == man.color
+    if castles && (man.kind != .King || move_.promotion.is_some()) { fail .Illegal }
+    let men = (if castles { castled(board, move_.from, move_.to) } else { moved(board, man, move_) }) ?? fail .Illegal
+    let castling = board.castling
+    for index in 0u64..4 {
+        let touched = [CASTLING_CORNERS[index], CASTLING_HOMES[index]]
+        if touched.any({ square => square == move_.from }) || CASTLING_CORNERS[index] == move_.to { castling[index] = false }
+    }
+    let resets = man.kind == .Pawn || (target.is_some() && !castles)
+    Board {
+        men
+        turn: board.turn.other()
+        castling
+        passant: if man.kind == .Pawn && gap(rank(move_.from), rank(move_.to)) == 2 { .Some((move_.from + move_.to) / 2) } else { .None }
+        quiet: if resets { 0 } else { std.num.min(board.quiet + 1, QUIET_LIMIT) }
+        number: board.number + (if board.turn == .Black { 1 } else { 0 })
+    }
+}

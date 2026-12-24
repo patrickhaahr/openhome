@@ -1,0 +1,108 @@
+namespace weather
+
+test "serves upcoming hours across dst with gaps and end timestamped precipitation" {
+    for hour in ["2026-03-29T00", "2026-10-25T00"] {
+        provide { app.Machine, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+            let now = at("$hour:30:00Z")?
+            let sent = hours(now)
+            sent.precipitation[0] = .Some(9.0)
+            sent.precipitation[1] = .Some(0.7)
+            sent.precipitation_probability[1] = .Some(60.0)
+            sent.temperature_2m[1] = .None
+            sent.wind_speed_10m[1] = .Some(-1.0)
+            sent.precipitation_probability[2] = .Some(101.0)
+            let _ = sent.time.remove(3)?
+            let _ = sent.temperature_2m.remove(3)?
+            let _ = sent.wind_speed_10m.remove(3)?
+            let _ = sent.precipitation.remove(3)?
+            let _ = sent.precipitation_probability.remove(3)?
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Get), query: [("hourly", "temperature_2m,wind_speed_10m,precipitation,precipitation_probability")]
+                body: std.json.encode(Body { hourly: std.json.encode(sent), ..body(now) }), limit: 1, times: .Some(1)
+            })
+            app.Upstream.mount(app.Mock { method: .Some(.Get), status: 503, times: .Some(1) })
+            let fresh = read(now)
+            assert fresh.text("state") == "fresh"
+            assert fresh.len("forecast/hourly") == 24
+            assert fresh.text("forecast/hourly/0/starts_at") == "$hour:00:00Z"
+            assert fresh.num("forecast/hourly/0/temperature_c") == 12.5
+            assert fresh.num("forecast/hourly/0/wind_ms") == 4.2
+            assert fresh.num("forecast/hourly/0/precipitation_mm") == 0.7
+            assert fresh.num("forecast/hourly/0/precipitation_probability_percent") == 60.0
+            assert fresh.json("forecast/hourly/1/temperature_c") == "null"
+            assert fresh.json("forecast/hourly/1/wind_ms") == "null"
+            assert fresh.json("forecast/hourly/1/precipitation_probability_percent") == "null"
+            assert fresh.json("forecast/hourly/2/precipitation_mm") == "null"
+            assert fresh.json("forecast/hourly/3/temperature_c") == "null"
+            assert fresh.num("forecast/hourly/4/temperature_c") == 12.5
+            let stale = read(now.plus(3600))
+            assert stale.text("state") == "stale"
+            assert stale.text("forecast/fetched_at") == fresh.text("forecast/fetched_at")
+            assert stale.json("forecast/hourly/0") == fresh.json("forecast/hourly/1")
+        }
+    }
+}
+
+test "normalizes danish calendar days across dst and preserves missing values" {
+    for (instant, first, last) in [
+        ("2026-03-28T23:30:00Z", "2026-03-29", "2026-04-04")
+        ("2026-10-24T22:30:00Z", "2026-10-25", "2026-10-31")
+    ] {
+        provide { app.Machine, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+            let now = at(instant)?
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Get), query: [("timezone", "Europe/Copenhagen"), ("wind_speed_unit", "ms"), ("timeformat", "unixtime")]
+                body: std.json.encode(Body { current: current(now, "null"), hourly: "", hourly_units: "", daily: daily(now, "[null,0.2]"), ..body(now) })
+                times: .Some(1)
+            })
+            let fresh = read(now)
+            assert fresh.text("state") == "fresh"
+            assert fresh.len("forecast/hourly") == 24
+            assert fresh.json("forecast/hourly/0/temperature_c") == "null"
+            assert fresh.json("forecast/hourly/0/precipitation_mm") == "null"
+            assert fresh.text("forecast/days/0/date") == first
+            assert fresh.json("forecast/current/temperature_c") == "null"
+            assert fresh.num("forecast/current/wind_ms") == 3.3
+            assert fresh.json("forecast/days/0/precipitation_mm") == "null"
+            assert fresh.num("forecast/days/1/precipitation_mm") == 0.2
+            assert fresh.json("forecast/days/2/precipitation_mm") == "null"
+            assert fresh.text("forecast/days/6/date") == last
+            assert !fresh.json("").contains("latitude")
+        }
+    }
+}
+
+test "rejects wrong units timezone and incomplete days without inventing weather" {
+    let now = at("2026-10-11T10:00:00Z")?
+    for wrong in [
+        Body { timezone: "UTC", ..body(now) }
+        Body { utc_offset_seconds: 0, ..body(now) }
+        Body { daily_units: "{}", ..body(now) }
+        Body { daily: r#"{"time":[]}"#, ..body(now) }
+        Body { hourly_units: r#"{"temperature_2m":"°C","wind_speed_10m":"mph","precipitation":"mm","precipitation_probability":"%"}"#, ..body(now) }
+        Body { hourly: r#"{"time":[1,1]}"#, ..body(now) }
+        Body { hourly: r#"{"time":[9223372036854775807]}"#, ..body(now) }
+        Body { current_units: r#"{"temperature_2m":"°F","apparent_temperature":"°F","wind_speed_10m":"mph"}"#, ..body(now) }
+    ] {
+        provide { app.Machine, Forecasts.Live(app.UPSTREAM, copenhagen()) } {
+            app.Upstream.mount(app.Mock { method: .Some(.Get), body: std.json.encode(wrong), times: .Some(1) })
+            assert Forecasts.read_at(now) is .Unavailable(_)
+            assert Forecasts.read_at(now.plus(59)) is .Unavailable(_)
+        }
+    }
+}
+
+test "validates private location without echoing input" {
+    assert Location.parse(.None, .None)? is .None
+    for (latitude, longitude) in [
+        (Option.Some("secret-invalid"), Option.Some("12"))
+        (.Some("NaN"), .Some("12"))
+        (.Some("91"), .Some("12"))
+        (.Some("55"), .Some("181"))
+        (.Some("55"), .None)
+    ] {
+        let parsed = try Location.parse(latitude, longitude)
+        assert parsed.is_err()
+        if parsed is .Err(error) { assert !error.message.contains("secret-invalid") }
+    }
+}

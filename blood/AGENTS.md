@@ -15,13 +15,15 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `RequireKey`, `Gzip`, `Unrouted` |
 | `db` | query wrappers that fail with `web.Failure`, `write` transactions, `Noop` and `Food` databases, migrations |
 | `calendar` | `Day` and `Moment` (JSON, order, Copenhagen day and wall clock), `today()` |
-| `photo` | JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides |
-| `avif` (its own package) | libavif through `avif/native.c`; the only native code in the workspace |
+| `photo` (its own package) | `Encoder`: JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides, one at a time; links libavif through `native.c` |
+| `broadcast` (its own package) | `Lan`: UDP to a broadcast address, which `std.sys.Net` refuses; its only native symbol is `setsockopt` |
+| `openhome` | the server: `Settings`, `DotEnv`, four serving lanes, `Jobs` |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
 
 ## Tests
 
 - A ported test keeps its source name with underscores as spaces, so parity can match it. Assert everything the source asserts.
+- Everything only tests use, fixtures for other areas included, lives in files that end in `_tests.blood`.
 - Inline Rust tests go in the area's own namespace; HTTP tests go in `<area>.routes_tests`, because test helpers share names with the namespace they sit in.
 - Compose exactly the layers a test needs:
 
@@ -48,7 +50,9 @@ test "removed dates are gone" {
 - Configuration for an optional integration is `Option<Config>`; a missing one answers 503 with the source's message.
 - Expected failures are `web.Failure` values. `failure.or_taken("..")` turns a unique violation into a 409; `web.coded(status, code, message)` adds a machine-readable code; anything unexpected is `.Internal(detail)`, logged and hidden.
 - Every serving lane builds its own `X.Routes(config)`, so state that outlives a request (caches, schedules) lives in a `pub shareable service` whose `.Live` layer holds `std.sync.Shared<std.sync.Mutex<State>>`. Never keep the lock across an upstream request.
-- A background job is one function that makes a single pass, logs its own failures and returns the nanoseconds until the next pass. `openhome.main` owns the loop and the stop flag, so tests call the pass directly.
+- A background job is one function that makes a single pass, logs its own failures and returns the nanoseconds until the next pass. `openhome.Jobs` owns the loops and cancels them when the lanes have drained: that aborts HTTP requests but not `std.sys.Clock.sleep`, so a pass that sleeps between items checks `std.tasks.scope_cancelled()`.
+- Readers that need the same refresh share it through `std.sync.SingleFlight` (`weather` is the example).
+- Devices in the home get `http.ClientFetch(HOME_NETWORK)`, everything else `http.Client.Live`, which refuses `http://` and private addresses. `Backend` leaves out `std.sys.Env`: only the main thread may read the environment.
 - Several upstream requests at once: `http.Client.execute_all(requests, 0)`. Read-write database work: `db.write({ tx => provide { sql.InTx(tx) } { .. } })?`.
 - An enum stored as text gets `sql.Param`, `sql.ToVal` and `sql.FromVal` in one line each through `db.word` and `db.from_word`.
 - Time, randomness, files, processes and sockets come only from `std.sys.*` services, so tests can replace them.
@@ -60,10 +64,22 @@ test "removed dates are gone" {
 - `catch` takes a bare binder only when one error type is left, and its arms name the type (`web.Failure.NotFound(_)`).
 - Closures cannot be stored, cannot name a failure type and use the services visible where they are written, so `provide` goes inside `db.write`'s closure.
 - `try` wraps one failure type unless its target is an `Option`; a bare `.None` in an `if`/`else` needs a typed `let`; `@std.Json(flatten)` refuses enums.
-- `sql.Db` is not shareable: every branch of `all` and every `fork` in a test opens its own `sql.sqlite.Open`.
+- A closure that crosses into a worker cannot capture `sql.Db`. A function with `needs { sql.Db }` may run in a `fork`; a helper that takes the closure needs `@inline`.
 - A long `needs` list is a `pub bundle Name = { .. }` of services, which `needs { Name }` accepts.
 - A layer operation cannot return a view of layer state; clone it. A `bundle` cannot pass arguments to its members.
-- `all { .. }` with three or more arms can fail to compile (`UseUninit`); nest pairs.
+- `all { .. }` can fail to compile (`UseUninit`) with three or more arms or large arguments; use `scope` with one `fork` per task. A recursive function that forks itself fails to link (`bad_callback`).
+- `all { .. }` does not guarantee which arm starts first. Linear values (tasks, watchers) are consumed on every path; a `for` loop cannot consume them.
+- One `provide` cannot hold two independent layers of the same service (`ambiguous_provider`); nest a second `provide`.
+- A package that provides a layer over an `extern service` needs `ffi` itself, except in `main` and tests; that is why `photo` and `broadcast` own their layers.
+- Stacking a `Routes` layer on an app that already has those routes answers 500 without a log line: start inner stacks from `web.Unrouted`.
+- `priv fn Type.method` and methods of a `priv struct` resolve only in their file; a free `priv fn` is visible in its namespace.
+- Calls take no labelled arguments and parameter defaults cannot call functions: pass a struct with default fields.
+- A layer operation or a layer's `defer` cannot call a generic function (`layer_step`); wrap it in a non-generic one.
+- `Option.map` closures need `{ move x => .. }`. `??` needs a plain value on its right, not another `Option`.
+- Bind `"$error"` and other interpolated strings to a local before passing them to `std.Log`.
+- `INSERT .. VALUES ((SELECT ..), ..)` fails at run time: write `INSERT .. SELECT`. bsqlite never uses an index for `IN (..)`: query once per id on large tables.
+- A missing `std.FieldPatch` member fails to decode unless the field has `= .Unchanged`.
+- `namespace` is a keyword; string constants cannot be match patterns (use guards); `"""` strings process escapes.
 - A slice (`[T]`) has `any`, `all` and `find_index` but no `map`; take `Vec<T>` when you need `map`.
 - Tuples compare with `==` but have no `.cmp`; chain `a.x.cmp(b.x).then(a.y.cmp(b.y))`.
 - bsqlite has no `WITH RECURSIVE`, `json_group_array`, `json_group_object` or `ORDER BY` inside an aggregate; build those lists in code.

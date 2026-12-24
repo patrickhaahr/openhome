@@ -1,0 +1,49 @@
+namespace foods
+
+@derive(http.Query)
+priv struct SearchQuery { query: str, limit: Option<u64> }
+
+pub fn body<T: std.Json>(req: http.Request) -> T fails { web.Failure } {
+    web.body<T>(req) catch {
+        web.Failure.Rejected { message, .. } => fail .Validation(message)
+        failure => fail failure
+    }
+}
+
+priv fn food_id(req: http.Request) -> i64 fails { web.Failure } {
+    let id = std.num.parse_i64(web.param(req, 0)?) ?? 0
+    if id <= 0 { fail .Validation("food_id must be a positive whole number") }
+    id
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { sql.Db, db.Food, Catalog } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/nutrition/foods") => {
+            let query: SearchQuery = web.strict_query(req) catch {
+                _ => fail .Validation("query is required; limit must be a whole number; no other parameters are accepted")
+            }
+            .Some(http.Response.json(200, search_foods(query.query, query.limit ?? DEFAULT_SEARCH_LIMIT)?))
+        }
+        (.Get, "/api/nutrition/foods/{food_id}") => .Some(http.Response.json(200, food(food_id(req)?)?))
+        (.Put, "/api/nutrition/foods/{food_id}/nova-class") => .Some(http.Response.json(200, classify_food(food_id(req)?, body(req)?)?))
+        _ => .None
+    }
+}
+
+pub service Foods {}
+
+pub layer Foods.Routes: http.App needs { http.App, sql.Db, db.Food, Catalog, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/nutrition/foods")
+            (.Get, "/api/nutrition/foods/{food_id}")
+            (.Put, "/api/nutrition/foods/{food_id}/nova-class")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

@@ -1,0 +1,173 @@
+namespace foods
+
+priv const MAX_COLUMN_LETTERS: u64 = 3
+priv const MAX_SHEET_BYTES: u64 = 512 * 1024 * 1024
+
+@derive(Eq, Show)
+pub struct Unimportable { pub reason: str }
+
+@derive(Eq, Show)
+pub enum Cell { Blank, Text(str), Number(f64), Other(str) }
+
+pub struct SheetRow { pub number: u64, pub cells: Vec<Cell> }
+
+pub struct Spreadsheet { priv archive: zip.Archive, priv paths: Map<str, str>, priv shared: Vec<str> }
+
+priv fn unreadable() -> Unimportable { Unimportable { reason: "the workbook could not be opened as xlsx" } }
+
+priv fn limits() -> zip.Options {
+    zip.Options { max_entry_bytes: MAX_SHEET_BYTES, max_inflate_bytes: MAX_SHEET_BYTES, max_inflated_bytes: 2 * MAX_SHEET_BYTES, ..zip.Options.default() }
+}
+
+priv fn part(archive: zip.Archive, path: str) -> xml.Scanner fails { Unimportable } {
+    let scanner = xml.Scanner.new()
+    scanner.push(archive.bytes(path, limits()) catch { _ => fail unreadable() })
+    scanner.finish()
+    scanner
+}
+
+priv fn next(mut scanner: xml.Scanner) -> Option<xml.Token> fails { Unimportable } {
+    match scanner.next() catch { _ => fail unreadable() } {
+        .Token(token) => .Some(token)
+        _ => .None
+    }
+}
+
+priv fn attribute(scanner: xml.Scanner, token: xml.Token, name: str) -> Option<str> {
+    let found = token.attr(scanner.buffer(), name)?
+    .Some(found.value(scanner.buffer()))
+}
+
+priv fn content(scanner: xml.Scanner, token: xml.Token) -> str {
+    let raw = token.content(scanner.buffer())
+    if token.kind is .Cdata { std.text.from_utf8_lossy(raw) } else { xml.decode(raw) }
+}
+
+priv fn shared_strings(archive: zip.Archive) -> Vec<str> fails { Unimportable } {
+    let path = "xl/sharedStrings.xml"
+    let strings: Vec<str> = []
+    if archive.find(path) is .None { return strings }
+    let scanner = part(archive, path)?
+    let current = ""
+    let in_text = false
+    let phonetic = false
+    while next(mut scanner)? is .Some(token) {
+        let buffer = scanner.buffer()
+        match token.kind {
+            .StartTag => {
+                if token.named(buffer, "rPh") { phonetic = true }
+                if token.named(buffer, "t") { in_text = !phonetic }
+            }
+            .EndTag => {
+                if token.named(buffer, "rPh") { phonetic = false }
+                if token.named(buffer, "t") { in_text = false }
+                if token.named(buffer, "si") { strings.push(std.mem.take(mut current)) }
+            }
+            .EmptyTag => if token.named(buffer, "si") { strings.push("") }
+            .Text | .Cdata => if in_text { current.push(content(scanner, token)) }
+            _ => {}
+        }
+    }
+    strings
+}
+
+priv fn sheet_paths(archive: zip.Archive) -> Map<str, str> fails { Unimportable } {
+    let targets: Map<str, str> = Map.new()
+    let relations = part(archive, "xl/_rels/workbook.xml.rels")?
+    while next(mut relations)? is .Some(token) {
+        if attribute(relations, token, "Id") is .Some(id) && attribute(relations, token, "Target") is .Some(target) {
+            targets.insert(id, if target.starts_with("/") { target[1..].clone() } else if target.starts_with("xl/") { target } else { "xl/$target" })
+        }
+    }
+    let paths: Map<str, str> = Map.new()
+    let book = part(archive, "xl/workbook.xml")?
+    while next(mut book)? is .Some(token) {
+        if !token.named(book.buffer(), "sheet") { continue }
+        if attribute(book, token, "name") is .Some(name) && attribute(book, token, "id") is .Some(id) && targets.get_view(id) is .Some(path) {
+            paths.insert(name, path.to_owned())
+        }
+    }
+    paths
+}
+
+pub fn Spreadsheet.open(bytes: [u8]) -> Spreadsheet fails { Unimportable } {
+    let archive = zip.Archive.from_bytes_with(bytes, limits()) catch { _ => fail unreadable() }
+    let paths = sheet_paths(archive)?
+    let shared = shared_strings(archive)?
+    Spreadsheet { archive, paths, shared }
+}
+
+priv fn column_index(place: str) -> u64 fails { Unimportable } {
+    let column = 0u64
+    let letters = 0u64
+    for char in std.bytes.of_str(place) {
+        if char < 'A' || char > 'Z' { break }
+        column = column * 26 + (char - 'A').to_u64() + 1
+        letters += 1
+        if letters > MAX_COLUMN_LETTERS { fail unreadable() }
+    }
+    if column == 0 { fail unreadable() }
+    column - 1
+}
+
+priv fn cell(kind: str, raw: str, shared: [str]) -> Cell fails { Unimportable } {
+    match kind {
+        "s" => {
+            let at = std.num.parse_u64(raw) ?? fail unreadable()
+            if at >= shared.len() { fail unreadable() }
+            .Text(shared[at].clone())
+        }
+        "str" | "inlineStr" => .Text(raw.clone())
+        "n" => if raw == "" { .Blank } else { .Number(std.num.parse_f64(raw) ?? fail unreadable()) }
+        _ => .Other(raw.clone())
+    }
+}
+
+pub fn Spreadsheet.rows(book: Spreadsheet, sheet: str) -> Vec<SheetRow> fails { Unimportable } {
+    book.read_rows(sheet) catch { _ => fail Unimportable { reason: "the workbook has no readable $sheet sheet" } }
+}
+
+priv fn Spreadsheet.read_rows(book: Spreadsheet, sheet: str) -> Vec<SheetRow> fails { Unimportable } {
+    let path = book.paths.get_view(sheet) ?? fail unreadable()
+    let scanner = part(book.archive, path)?
+    let rows: Vec<SheetRow> = []
+    let number = 0u64
+    let column = 0u64
+    let cells: Vec<Cell> = []
+    let kind = "n"
+    let raw = ""
+    let in_value = false
+    while next(mut scanner)? is .Some(token) {
+        let buffer = scanner.buffer()
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                if token.named(buffer, "row") {
+                    number = match attribute(scanner, token, "r") {
+                        .Some(text) => std.num.parse_u64(text) ?? fail unreadable()
+                        .None => number + 1
+                    }
+                    column = 0
+                } else if token.named(buffer, "c") {
+                    if attribute(scanner, token, "r") is .Some(place) { column = column_index(place)? }
+                    kind = attribute(scanner, token, "t") ?? "n"
+                    raw = ""
+                    if token.kind is .EmptyTag { column += 1 }
+                } else if token.named(buffer, "v") || token.named(buffer, "t") {
+                    in_value = token.kind is .StartTag
+                }
+            }
+            .Text | .Cdata => if in_value { raw.push(content(scanner, token)) }
+            .EndTag => {
+                if token.named(buffer, "v") || token.named(buffer, "t") { in_value = false }
+                if token.named(buffer, "c") {
+                    while cells.len() < column { cells.push(.Blank) }
+                    cells.push(cell(kind, raw, book.shared)?)
+                    column += 1
+                }
+                if token.named(buffer, "row") { rows.push(SheetRow { number, cells: std.mem.take(mut cells) }) }
+            }
+            _ => {}
+        }
+    }
+    rows
+}

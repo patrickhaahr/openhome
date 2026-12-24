@@ -1,0 +1,104 @@
+namespace fitness
+
+priv struct Receipts { table: str, target: str, changed: str, cleared: str, unavailable: str }
+
+priv const EXERCISE_RECEIPTS: Receipts = Receipts {
+    table: "exercise_receipts"
+    target: "exercise_id"
+    changed: "request_id was already used for a different Exercise; use a new ID for a new Exercise"
+    cleared: "The retried Exercise was deleted; use a new request_id to create it again"
+    unavailable: "Retry receipt unavailable; list exercises first"
+}
+
+priv const WORKOUT_RECEIPTS: Receipts = Receipts {
+    table: "workout_receipts"
+    target: "workout_id"
+    changed: "request_id was already used for a different Workout; use a new ID for a new Workout"
+    cleared: "The retried Workout was deleted; use a new request_id to log it again"
+    unavailable: "Retry receipt unavailable; list workouts first"
+}
+
+priv const BODY_WEIGHT_RECEIPTS: Receipts = Receipts {
+    table: "body_weight_receipts"
+    target: "body_weight_id"
+    changed: "request_id was already used for a different Body Weight; use a new ID for a new record"
+    cleared: "The retried Body Weight was removed; use a new request_id to record it again"
+    unavailable: "Retry receipt unavailable; list body weight first"
+}
+
+priv struct Creation { id: i64, replayed: bool }
+
+@derive(sql.Row)
+priv struct Receipt { target: Option<i64>, request: str }
+
+@derive(sql.Row)
+priv struct Inserted { id: i64 }
+
+priv fn insert(query: sql.Query) -> i64 needs { sql.Db } fails { web.Failure } {
+    (db.returning<Inserted>(query)? ?? fail .Internal("an inserted row was not returned")).id
+}
+
+priv fn replay(receipts: Receipts, request_id: str, request: str) -> Option<i64> needs { sql.Db } fails { web.Failure } {
+    let receipt = db.opt<Receipt>(sql"SELECT ${sql.ident(receipts.target)} AS target, request FROM ${sql.ident(receipts.table)} WHERE request_id = $request_id")? ?? return .None
+    if receipt.request != request { fail .Conflict(receipts.changed.clone()) }
+    .Some(receipt.target ?? fail .Conflict(receipts.cleared.clone()))
+}
+
+priv fn claim(receipts: Receipts, request_id: str, id: i64, request: str) needs { sql.Db } fails { web.Failure } {
+    let claimed = db.run(sql"INSERT INTO ${sql.ident(receipts.table)} (request_id, ${sql.ident(receipts.target)}, request)
+        VALUES ($request_id, $id, $request) ON CONFLICT (request_id) DO NOTHING")?
+    if claimed == 0 { fail .Conflict(receipts.unavailable.clone()) }
+}
+
+priv enum New {
+    Exercise(NewExercise)
+    Workout(NewWorkout)
+    BodyWeight(NewBodyWeight)
+}
+
+priv fn New.receipts(new: New) -> Receipts {
+    match new {
+        .Exercise(_) => EXERCISE_RECEIPTS
+        .Workout(_) => WORKOUT_RECEIPTS
+        .BodyWeight(_) => BODY_WEIGHT_RECEIPTS
+    }
+}
+
+priv fn New.arguments(new: New) -> str {
+    match new {
+        .Exercise(exercise) => std.json.encode(exercise)
+        .Workout(workout) => std.json.encode(workout)
+        .BodyWeight(body_weight) => std.json.encode(body_weight)
+    }
+}
+
+priv fn New.insert(new: New) -> i64 needs { sql.Db } fails { web.Failure } {
+    match new {
+        .Exercise(exercise) => insert_exercise(exercise)?
+        .Workout(workout) => insert_workout(workout)?
+        .BodyWeight(body_weight) => insert_body_weight(body_weight)?
+    }
+}
+
+priv fn create_once(request_id: Option<str>, new: New) -> Creation needs { sql.Db } fails { web.Failure } {
+    let .Some(given) = request_id else {
+        return Creation { id: db.write({ tx => provide { sql.InTx(tx) } { new.insert()? } })?, replayed: false }
+    }
+    let key = web.request_id(given)?
+    let receipts = new.receipts()
+    let request = new.arguments()
+    if replay(receipts, key, request)? is .Some(id) { return Creation { id, replayed: true } }
+    let id = db.write({ tx =>
+        provide { sql.InTx(tx) } {
+            let id = new.insert()?
+            claim(receipts, key, id, request)?
+            id
+        }
+    }) catch {
+        failure => {
+            if replay(receipts, key, request)? is .Some(id) { return Creation { id, replayed: true } }
+            fail failure
+        }
+    }
+    Creation { id, replayed: false }
+}

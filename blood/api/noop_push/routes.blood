@@ -1,0 +1,157 @@
+namespace noop_push
+
+priv const NOOP_PATH: str = "/api/noop"
+priv const MAX_DECODED_BYTES: u64 = 4 * 1024 * 1024
+priv const MAX_WIRE_BYTES: u64 = MAX_DECODED_BYTES + 64 * 1024
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Capabilities {
+    @std.Json(rename: "type") kind: str
+    protocol_version: str
+    receiver_state_id: str
+    streams: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PushError {
+    @std.Json(rename: "type") kind: str
+    protocol_version: str
+    code: str
+}
+
+pub service Receiver {}
+
+pub layer Receiver.Routes(token: Token): http.App needs { http.App, db.Noop, std.sys.Random, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Get, PUSH_PATH, b.len().to_u32())?
+        b.add(.Post, PUSH_PATH, b.len().to_u32(), http.RoutePolicy { max_body: .Some(2 * MAX_WIRE_BYTES) })?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_pattern() == .Some(PUSH_PATH) { return provide { db.OnNoop } { respond(req, token) } }
+        let path = std.text.from_utf8_lossy(req.path())
+        if path == PUSH_PATH { return http.unmatched_response(req) ?? http.Response.status(405) }
+        if path == NOOP_PATH || path.starts_with("$NOOP_PATH/") { return push_error(404, "not_found") }
+        http.App.handle(mut req)
+    }
+}
+
+priv fn respond(req: http.Request, token: Token) -> http.Response needs { sql.Db, std.sys.Random, std.Log } {
+    if req.head.method == .Post { push_batch(req, token) } else { capabilities(req, token) }
+}
+
+priv fn push_error(status: u16, code: str) -> http.Response {
+    http.Response.json(status, PushError { kind: "error", protocol_version: CURRENT_VERSION, code: code.clone() })
+}
+
+priv fn header_values(req: http.Request, name: str) -> Vec<str> {
+    let received = req.rx.view_of()
+    let lines = req.head.headers
+    let end = lines.off + lines.len
+    let values: Vec<str> = []
+    while (try http.header_in(received, lines, name)) is .Ok(value) {
+        let start = value.off.to_u64()
+        let bytes = received[start..start + value.len.to_u64()]
+        let visible = bytes.all({ byte => byte == '\t' || (byte >= 32 && byte < 127) })
+        values.push(if visible { std.text.from_utf8_lossy(bytes) } else { "" })
+        lines = std.bytes.Span { off: value.off + value.len, len: end - value.off - value.len }
+    }
+    values
+}
+
+priv fn first_header(req: http.Request, name: str) -> str {
+    let values = header_values(req, name)
+    if values.len() == 0 { "" } else { values[0].clone() }
+}
+
+priv fn is_authorized(req: http.Request, token: Token) -> bool {
+    let presented = std.text.split_once(first_header(req, "authorization"), " ") ?? return false
+    std.text.eq_ignore_ascii_case(presented.before, "bearer") && token.matches(presented.after)
+}
+
+priv fn unauthorized(req: http.Request, message: str) -> http.Response needs { std.Log } {
+    std.Log.warn(message, [
+        .Str("route", PUSH_PATH), .Bool("authorization_present", header_values(req, "authorization").len() > 0), .Uint("status", 401)
+    ])
+    push_error(401, "unauthorized").with_header("www-authenticate", "Bearer")
+}
+
+priv fn capabilities(req: http.Request, token: Token) -> http.Response needs { sql.Db, std.Log } {
+    let offers = header_values(req, "noop-push-accept-version")
+    let protocol_version = negotiate_version(offers) ?? {
+        std.Log.warn("NOOP push capabilities: no common protocol version", [
+            .Str("route", PUSH_PATH), .Bool("accept_version_present", offers.len() > 0), .Uint("status", 406)
+        ])
+        return push_error(406, "unsupported_version")
+    }
+    if !is_authorized(req, token) { return unauthorized(req, "NOOP push capabilities: missing or invalid bearer token") }
+    let state_id = receiver_state_id() catch {
+        BadStateId {} => return failed("NOOP push capabilities: receiver state unavailable", "the stored receiver state ID is not a UUID", "receiver_state_unavailable")
+        error => return failed("NOOP push capabilities: receiver state unavailable", "$error", "receiver_state_unavailable")
+    }
+    http.Response.json(200, Capabilities { kind: "capabilities", protocol_version, receiver_state_id: state_id, streams: V1_STREAMS.to_vec() })
+}
+
+priv fn failed(event: str, error: str, code: str) -> http.Response needs { std.Log } {
+    std.Log.error(event, [.Str("route", PUSH_PATH), .Str("error", error)])
+    push_error(500, code)
+}
+
+priv fn push_batch(req: http.Request, token: Token) -> http.Response needs { sql.Db, std.sys.Random, std.Log } {
+    if !is_authorized(req, token) { return unauthorized(req, "NOOP push batch: missing or invalid bearer token") }
+    if !is_ndjson(first_header(req, "content-type")) { return rejected(415, "unsupported_media_type") }
+    let gzipped = is_gzipped(header_values(req, "content-encoding")) ?? return rejected(415, "unsupported_content_encoding")
+    let accepted = accept(req.body_bytes(), gzipped) catch {
+        Rejection.Malformed(code) => return rejected(400, code)
+        Rejection.TooLarge => return rejected(413, "payload_too_large")
+        Rejection.Unprocessable(code) => return rejected(422, code)
+        Rejection.Conflict(code) => return rejected(409, code)
+        Rejection.Internal(reason) => return failed("NOOP push batch: internal failure", reason, "internal_error")
+        error => return failed("NOOP push batch: storage failure", "$error", "storage_unavailable")
+    }
+    std.Log.info("NOOP push batch accepted", [
+        .Str("route", PUSH_PATH), .Str("stream", accepted.stream), .Uint("records", accepted.records), .Bool("replayed", accepted.replayed)
+    ])
+    http.Response.text(200, accepted.ack).with_content_type("application/json")
+}
+
+priv fn rejected(status: u16, code: str) -> http.Response needs { std.Log } {
+    std.Log.warn("NOOP push batch rejected", [.Str("route", PUSH_PATH), .Uint("status", status.to_u64()), .Str("code", code)])
+    push_error(status, code)
+}
+
+priv fn accept(wire: [u8], gzipped: bool) -> Accepted needs { sql.Db, std.sys.Random, std.Log } fails { Rejection, sql.Error } {
+    if wire.len() > MAX_WIRE_BYTES { fail .TooLarge }
+    if gzipped {
+        let entity = std.compress.gzip.decompress(wire, MAX_DECODED_BYTES) catch {
+            std.compress.gzip.Error.OutputTooLarge { .. } => fail .TooLarge
+            _ => fail .Malformed("invalid_content_encoding")
+        }
+        return ingest(entity)?
+    }
+    if wire.len() > MAX_DECODED_BYTES { fail .TooLarge }
+    ingest(wire)?
+}
+
+priv fn is_ndjson(content_type: str) -> bool {
+    let parts = std.text.split(content_type, ";")
+    if !std.text.eq_ignore_ascii_case(web.trim(parts[0]), "application/x-ndjson") { return false }
+    parts[1..].all({ part => {
+        let parameter = std.text.split_once(part, "=") ?? return true
+        let charset = std.text.trim_bytes(web.trim(parameter.after), { byte => byte == '"' })
+        !std.text.eq_ignore_ascii_case(web.trim(parameter.before), "charset") || ["utf-8", "utf8"].any({ known => std.text.eq_ignore_ascii_case(charset, known) })
+    } })
+}
+
+priv fn is_gzipped(codings: [str]) -> Option<bool> {
+    if codings.len() == 0 { return .Some(false) }
+    if codings.len() > 1 { return .None }
+    match web.trim(codings[0]).lower() {
+        "identity" => .Some(false)
+        "gzip" | "x-gzip" => .Some(true)
+        _ => .None
+    }
+}

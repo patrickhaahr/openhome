@@ -1,0 +1,173 @@
+namespace fitness.profile_tests
+
+priv fn patch(body: str) -> app.Reply needs { http.App } { app.patch("/api/profile", body) }
+
+priv fn read() -> app.Reply needs { http.App } {
+    let reply = app.get("/api/profile")
+    assert reply.status == 200
+    reply
+}
+
+priv fn edit(revision: i64, height_cm: str, sex: str) -> app.Reply needs { http.App } {
+    patch("{\"client_revision\":$revision,\"height_cm\":$height_cm,\"sex\":$sex,\"hr_max_bpm\":190,\"birth_date\":\"1994-03-17\"}")
+}
+
+test "test profile get not configured then patch sets fields" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let unset = read()
+        assert unset.json("height_cm") == "null"
+        assert unset.json("sex") == "null"
+        let edited = patch(r#"{"height_cm":180.5,"sex":"male"}"#)
+        assert edited.status == 200
+        assert edited.num("height_cm") == 180.5
+        assert edited.text("sex") == "male"
+        let fetched = read()
+        assert fetched.num("height_cm") == 180.5
+        assert fetched.text("sex") == "male"
+    }
+}
+
+test "test profile patch keeps absent fields" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert patch(r#"{"height_cm":180.5,"sex":"male"}"#).status == 200
+        let edited = patch(r#"{"height_cm":181.0}"#)
+        assert edited.status == 200
+        assert edited.num("height_cm") == 181.0
+        assert edited.text("sex") == "male"
+    }
+}
+
+test "test profile patch null clears fields" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert patch(r#"{"height_cm":180.5,"sex":"male"}"#).status == 200
+        let edited = patch(r#"{"sex":null}"#)
+        assert edited.status == 200
+        assert edited.json("sex") == "null"
+        assert edited.num("height_cm") == 180.5
+    }
+}
+
+test "test profile requires auth" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert app.send(http.TestReq.get("/api/profile")).status == 401
+    }
+}
+
+test "test profile hr max bpm set get clear" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert read().json("hr_max_bpm") == "null"
+        let edited = patch(r#"{"hr_max_bpm":190}"#)
+        assert edited.status == 200
+        assert edited.int("hr_max_bpm") == 190
+        assert read().int("hr_max_bpm") == 190
+        let cleared = patch(r#"{"hr_max_bpm":null}"#)
+        assert cleared.status == 200
+        assert cleared.json("hr_max_bpm") == "null"
+    }
+}
+
+test "test profile hr max bpm bounds" {
+    for (value, expected) in [(99i64, 400u16), (100, 200), (240, 200), (241, 400)] {
+        provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+            assert "$value ${patch("{\"hr_max_bpm\":$value}").status}" == "$value $expected"
+        }
+    }
+}
+
+test "test profile hr max bpm independent of height and sex" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let _ = patch(r#"{"height_cm":180.5,"sex":"male","hr_max_bpm":190}"#)
+        let slower = patch(r#"{"hr_max_bpm":185}"#)
+        assert slower.int("hr_max_bpm") == 185
+        assert slower.num("height_cm") == 180.5
+        assert slower.text("sex") == "male"
+        let taller = patch(r#"{"height_cm":181.0,"sex":null}"#)
+        assert taller.int("hr_max_bpm") == 185
+        assert taller.num("height_cm") == 181.0
+        assert taller.json("sex") == "null"
+    }
+}
+
+test "test profile birth date set kept and cleared with patch semantics" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        assert read().json("birth_date") == "null"
+        let edited = patch(r#"{"birth_date":"1994-05-17"}"#)
+        assert edited.status == 200
+        assert edited.text("birth_date") == "1994-05-17"
+        assert patch(r#"{"height_cm":180.0}"#).text("birth_date") == "1994-05-17"
+        for invalid in ["1994-5-17", "17-05-1994", "1899-12-31", "2999-01-01", "yesterday"] {
+            assert "$invalid ${patch("{\"birth_date\":\"$invalid\"}").status}" == "$invalid 400"
+        }
+        let cleared = patch(r#"{"birth_date":null}"#)
+        assert cleared.status == 200
+        assert cleared.json("birth_date") == "null"
+        assert cleared.num("height_cm") == 180.0
+    }
+}
+
+test "an older or repeated revision is acknowledged and changes nothing" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let newest = edit(5, "180.0", "\"male\"")
+        assert newest.status == 200
+        assert newest.int("client_revision") == 5
+        assert newest.num("height_cm") == 180.0
+        for revision in [5i64, 4] {
+            let stale = edit(revision, "170.0", "null")
+            assert stale.status == 200
+            assert stale.json("") == newest.json("")
+        }
+        assert read().json("") == newest.json("")
+    }
+}
+
+test "a newer revision applies and its null clears" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let _ = edit(1, "180.0", "\"male\"")
+        let newer = edit(2, "181.5", "null")
+        assert newer.status == 200
+        assert newer.num("height_cm") == 181.5
+        assert newer.json("sex") == "null"
+        assert newer.int("client_revision") == 2
+        assert read().json("") == newer.json("")
+    }
+}
+
+test "the first edit records its revision" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let _ = edit(3, "180.0", "null")
+        let late = edit(2, "170.0", "null")
+        assert late.status == 200
+        assert late.num("height_cm") == 180.0
+        assert late.int("client_revision") == 3
+    }
+}
+
+test "a client without revisions behaves as before and leaves the revision alone" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let unrevised = patch(r#"{"height_cm":175.0}"#)
+        assert unrevised.status == 200
+        assert unrevised.body.get_view("client_revision") is .None
+        assert read().body.get_view("client_revision") is .None
+
+        let _ = edit(4, "180.0", "\"male\"")
+        let edited = patch(r#"{"height_cm":182.0,"sex":null}"#)
+        assert edited.status == 200
+        assert edited.num("height_cm") == 182.0
+        assert edited.json("sex") == "null"
+        assert edited.int("hr_max_bpm") == 190
+        assert edited.int("client_revision") == 4
+        assert edit(4, "170.0", "null").num("height_cm") == 182.0
+    }
+}
+
+test "a revision below one or invalid values are refused and change nothing" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let kept = edit(1, "180.0", "null")
+        assert edit(0, "170.0", "null").status == 400
+        assert edit(-1, "170.0", "null").status == 400
+        assert edit(2, "-1.0", "null").status == 400
+        assert patch(r#"{"client_revision":2,"hr_max_bpm":99}"#).status == 400
+        assert patch(r#"{"client_revision":2,"birth_date":"1899-12-31"}"#).status == 400
+        assert read().json("") == kept.json("")
+    }
+}

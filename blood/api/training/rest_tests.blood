@@ -1,0 +1,79 @@
+namespace training
+
+priv fn close(actual: f64, expected: f64) -> bool { (actual - expected).abs() < 0.000000001 }
+
+test "a perfect night scores one hundred" {
+    assert close(composite(8.0 * 3600.0, 1.0, 4.0 * 3600.0, 8.0, .Some(1.0), 4.0 * 3600.0), 100.0)
+}
+
+test "duration is half the score and clamps" {
+    assert close(composite(8.0 * 3600.0, 0.0, 0.0, 8.0, .Some(0.0), 0.0), 50.0)
+    assert close(composite(12.0 * 3600.0, 1.0, 6.0 * 3600.0, 8.0, .Some(1.0), 6.0 * 3600.0), 100.0)
+}
+
+test "missing consistency scores neutral" {
+    let tst = 4.0 * 3600.0
+    let deep = 0.13 * tst
+    let neutral = composite(tst, 0.8, 3600.0, 8.0, .None, deep)
+    assert close(neutral, composite(tst, 0.8, 3600.0, 8.0, .Some(0.5), deep))
+    assert close(neutral, 56.0)
+}
+
+test "absent deep sleep halves the restorative term" {
+    assert close(composite(7.0 * 3600.0, 0.9, 1.5 * 3600.0, 8.0, .Some(0.8), 0.0), 74.04)
+}
+
+test "the need is the floored upper quartile" {
+    assert close(personalized_need_hours([7.0, 8.0, 6.5]), 8.0)
+    assert close(personalized_need_hours([5.5f64; 14]), 8.0)
+    assert close(personalized_need_hours([11.0f64; 10]), 9.5)
+    assert (personalized_need_hours([7.2, 7.8, 8.1, 7.5, 8.4, 7.9, 8.0, 7.6, 8.2, 7.7]) - 8.075).abs() < 0.000000000001
+    assert (personalized_need_hours([8.5, 8.5, 8.5, 8.5, 8.5, 8.5, 8.5, 8.5, 9.0, 9.0]) - 8.5).abs() < 0.000000000001
+    assert close(personalized_need_hours([0.0, -1.0, 7.5, 8.0, 7.8, 8.2, 7.6, 8.1, 7.9, 8.3, 0.0]), 8.125)
+}
+
+test "consistency is one minus the coefficient of variation" {
+    assert sleep_consistency([7.0, 8.0]) == .None
+    assert close(sleep_consistency([8.0, 8.0, 8.0]).get()?, 1.0)
+    assert (sleep_consistency([6.0, 8.0, 10.0]).get()? - 0.795876).abs() < 0.000001
+    assert close(sleep_consistency([1.0, 100.0, 1.0]).get()?, 0.0)
+}
+
+test "copied constants match the pinned noop values" {
+    let pinned = std.json.Value.parse("""
+        {
+            "Rest.defaultNeedHours": 8.0,
+            "Rest.restorativeTarget": 0.5,
+            "Rest.deepShareTarget": 0.13,
+            "Rest.deepFloorFactor": 0.5,
+            "Rest.neutralConsistency": 0.5,
+            "Rest.wDuration": 0.5,
+            "Rest.wEfficiency": 0.2,
+            "Rest.wRestorative": 0.2,
+            "Rest.wConsistency": 0.1,
+            "Rest.minNeedNights": 7,
+            "Rest.maxNeedHours": 9.5,
+            "Rest.populationNeedFloorHours(age: nil)": 8.0,
+            "IntelligenceEngine.analyzeRecent.nightlyHours.suffix": 28,
+            "IntelligenceEngine.computeHabitualSleep.efficiency ?? fallback": 0.9
+        }
+        """)?
+    let copied = [
+        ("Rest.defaultNeedHours", DEFAULT_NEED_HOURS)
+        ("Rest.restorativeTarget", RESTORATIVE_TARGET)
+        ("Rest.deepShareTarget", DEEP_SHARE_TARGET)
+        ("Rest.deepFloorFactor", DEEP_FLOOR_FACTOR)
+        ("Rest.neutralConsistency", NEUTRAL_CONSISTENCY)
+        ("Rest.wDuration", WEIGHT_DURATION)
+        ("Rest.wEfficiency", WEIGHT_EFFICIENCY)
+        ("Rest.wRestorative", WEIGHT_RESTORATIVE)
+        ("Rest.wConsistency", WEIGHT_CONSISTENCY)
+        ("Rest.minNeedNights", MIN_NEED_NIGHTS.to_f64())
+        ("Rest.maxNeedHours", MAX_NEED_HOURS)
+        ("Rest.populationNeedFloorHours(age: nil)", NEED_FLOOR_HOURS)
+        ("IntelligenceEngine.analyzeRecent.nightlyHours.suffix", CONSISTENCY_NIGHTS.to_f64())
+        ("IntelligenceEngine.computeHabitualSleep.efficiency ?? fallback", FALLBACK_EFFICIENCY)
+    ]
+    assert copied.len() == pinned.len()
+    for (name, value) in copied { assert pinned.get(name)?.as_f64() == .Some(value) }
+}

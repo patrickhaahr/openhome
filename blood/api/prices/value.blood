@@ -1,0 +1,149 @@
+namespace prices
+
+priv const STALE_AFTER_DAYS: i64 = 30
+priv const MICROS: i64 = 1_000_000
+priv const MAX_DOLLARS: f64 = 90_000_000_000_000_000.0
+
+@derive(Copy, Eq, Show)
+pub struct Cents { priv amount: i64 = 0 }
+
+pub fn Cents.from_dollars(dollars: f64) -> Option<Cents> {
+    if !(dollars >= 0.0 && dollars <= MAX_DOLLARS) { return .None }
+    .Some(Cents { amount: std.f64.round(dollars * 100.0).to_i64() })
+}
+
+pub fn Cents.from_whole_cents(amount: i64) -> Cents { Cents { amount } }
+pub fn Cents.whole_cents(cents: Cents) -> i64 { cents.amount }
+
+priv fn Cents.scaled(cents: Cents, numerator: i64, denominator: i64) -> Cents {
+    let product = std.u64.mul_wide(cents.amount.to_u64(), numerator.to_u64())
+    let divisor = denominator.to_u64()
+    let (whole, rest) = std.u64.div_rem_wide(product, divisor) ?? return Cents { amount: std.i64.MAX }
+    if whole >= std.i64.MAX.to_u64() { return Cents { amount: std.i64.MAX } }
+    Cents { amount: (if rest >= divisor - rest { whole + 1 } else { whole }).to_i64() }
+}
+
+priv fn Cents.plus(cents: Cents, more: Cents, copies: i64) -> Cents {
+    Cents { amount: std.i64.saturating_add(cents.amount, std.i64.saturating_mul(more.amount, copies)) }
+}
+
+impl std.Json for Cents {
+    fn to_json(cents: Cents, mut out: [u8], mut at: u64) { std.json.put_f64(mut out, mut at, cents.amount.to_f64() / 100.0) }
+    fn from_json(bytes: [u8], mut at: u64) -> Cents fails { std.json.Bad } { Cents.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Cents fails { std.json.Bad } {
+        let start = at
+        let dollars = std.Json.from_json_at<f64>(bytes, mut at, depth)?
+        Cents.from_dollars(dollars) ?? fail std.json.Bad { at: start, field: .None, expected: "an amount of money", found: .Number }
+    }
+    fn absent() -> Cents fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "an amount of money", found: .Missing } }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rate { priv millionths: i64 }
+
+pub fn Rate.parse(text: str) -> Option<Rate> {
+    let dot = text.find(".") ?? text.len()
+    let whole = text[0..dot]
+    let fraction = if dot < text.len() { text[dot + 1..text.len()] } else { "0" }
+    if !is_short_number(whole) || !is_short_number(fraction) { return .None }
+    Rate.from_micros(std.num.parse_i64("$whole$fraction${std.text.repeat("0", 6 - fraction.len())}") ?? 0)
+}
+
+priv fn is_short_number(text: str) -> bool {
+    text.len() >= 1 && text.len() <= 6 && std.bytes.of_str(text).view_of().all({ byte => byte >= '0' && byte <= '9' })
+}
+
+pub fn Rate.from_micros(millionths: i64) -> Option<Rate> { if millionths > 0 { .Some(Rate { millionths }) } else { .None } }
+pub fn Rate.micros(rate: Rate) -> i64 { rate.millionths }
+
+@derive(Copy, Eq, Show)
+pub struct DailyRates { pub date: calendar.Day, pub usd: Rate, pub dkk: Rate }
+
+pub struct Rates { priv days: Vec<DailyRates> }
+
+pub fn Rates.new(days: Vec<DailyRates>) -> Rates {
+    let sorted = days.clone()
+    sorted.sort_by({ a, b => a.date.cmp(b.date) })
+    Rates { days: sorted }
+}
+
+priv fn Rates.at_or_before(rates: Rates, day: calendar.Day) -> Option<DailyRates> {
+    let (from, to) = (0u64, rates.days.len())
+    while from < to {
+        let middle = from + (to - from) / 2
+        if rates.days[middle].date > day { to = middle } else { from = middle + 1 }
+    }
+    if from == 0 { .None } else { .Some(rates.days[from - 1]) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Converted { pub usd: Cents, pub eur: Cents, pub dkk: Cents, pub rate_date: calendar.Day }
+
+pub fn convert(usd: Cents, observed_on: calendar.Day, rates: Rates) -> Option<Converted> {
+    let day = rates.at_or_before(observed_on) ?? return .None
+    let per_eur = day.usd.millionths
+    .Some(Converted { usd, eur: usd.scaled(MICROS, per_eur), dkk: usd.scaled(day.dkk.millionths, per_eur), rate_date: day.date })
+}
+
+pub fn is_stale(observed_on: calendar.Day, today: calendar.Day) -> bool { observed_on.until(today) > STALE_AFTER_DAYS }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct CardValue {
+    pub usd: Cents
+    pub eur: Cents
+    pub dkk: Cents
+    pub observed_on: calendar.Day
+    pub rate_date: calendar.Day
+    pub stale: bool
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Unpriced { JapanesePrinting, NoCataloguePrice, NoExchangeRates }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Valuation { pub card_value: Option<CardValue>, pub value_unavailable: Option<Unpriced> }
+
+pub fn Valuation.priced(value: CardValue) -> Valuation { Valuation { card_value: .Some(value), value_unavailable: .None } }
+pub fn Valuation.unpriced(reason: Unpriced) -> Valuation { Valuation { card_value: .None, value_unavailable: .Some(reason) } }
+
+pub struct Valuer { pub rates: Rates, pub today: calendar.Day }
+
+pub fn Valuer.card(valuer: Valuer, usd: Option<f64>, observed_on: Option<str>) -> Valuation {
+    let price = Cents.from_dollars(usd ?? return Valuation.unpriced(.NoCataloguePrice)) ?? return Valuation.unpriced(.NoCataloguePrice)
+    let day = calendar.Day.parse(observed_on ?? "") ?? return Valuation.unpriced(.NoCataloguePrice)
+    let value = convert(price, day, valuer.rates) ?? return Valuation.unpriced(.NoExchangeRates)
+    Valuation.priced(CardValue {
+        usd: value.usd
+        eur: value.eur
+        dkk: value.dkk
+        observed_on: day
+        rate_date: value.rate_date
+        stale: is_stale(day, valuer.today)
+    })
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct BinderValue {
+    pub usd: Cents = Cents {}
+    pub eur: Cents = Cents {}
+    pub dkk: Cents = Cents {}
+    pub unpriced_entries: u64 = 0
+    pub oldest_observed_on: Option<calendar.Day> = .None
+}
+
+pub fn BinderValue.total(entries: Vec<(i64, Valuation)>) -> BinderValue {
+    let total = BinderValue {}
+    for (copies, valuation) in entries {
+        let .Some(value) = valuation.card_value else {
+            total.unpriced_entries += 1
+            continue
+        }
+        total.usd = total.usd.plus(value.usd, copies)
+        total.eur = total.eur.plus(value.eur, copies)
+        total.dkk = total.dkk.plus(value.dkk, copies)
+        let oldest = total.oldest_observed_on ?? value.observed_on
+        total.oldest_observed_on = .Some(if value.observed_on < oldest { value.observed_on } else { oldest })
+    }
+    total
+}

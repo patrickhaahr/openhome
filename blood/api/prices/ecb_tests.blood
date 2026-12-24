@@ -1,0 +1,87 @@
+namespace prices
+
+priv const ENVELOPE: str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">
+  <gesmes:subject>Reference rates</gesmes:subject>
+  <gesmes:Sender><gesmes:name>European Central Bank</gesmes:name></gesmes:Sender>
+  <Cube>
+    <Cube time="2026-11-12">
+      <Cube currency="USD" rate="1.1081"/>
+      <Cube currency="JPY" rate="171.30"/>
+      <Cube currency="DKK" rate="7.4754"/>
+    </Cube>
+  </Cube>
+</gesmes:Envelope>"#
+
+priv const HISTORY_FILE: str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><gesmes:subject>Reference rates</gesmes:subject><gesmes:Sender><gesmes:name>European Central Bank</gesmes:name></gesmes:Sender><Cube><Cube time="2026-11-12"><Cube currency="USD" rate="1.1081"/><Cube currency="DKK" rate="7.4754"/></Cube><Cube time="2026-11-11"><Cube currency="USD" rate="1.1000"/><Cube currency="DKK" rate="7.4700"/></Cube><Cube time="1999-01-04"><Cube currency="USD" rate="1.1789"/><Cube currency="DKK" rate="7.4501"/></Cube></Cube></gesmes:Envelope>"#
+
+priv const DOCTYPE: str = r#"<!DOCTYPE x [<!ENTITY a "b">]><gesmes:Envelope"#
+
+priv fn envelope(from: str, to: str) -> str { std.text.replace(ENVELOPE, from, to) }
+priv fn history_file(from: str, to: str) -> str { std.text.replace(HISTORY_FILE, from, to) }
+priv fn is_refused(body: [u8]) -> bool { (try parse_days(body)) is .Err(_) }
+priv fn dates(days: Vec<DailyRates>) -> str { std.text.join(days.map({ day => day.date.text() }), " ") }
+
+test "a file of one day yields its date and the two rates" {
+    let days = parse_days(ENVELOPE)?
+    assert dates(days) == "2026-11-12"
+    assert days[0].usd.micros() == 1_108_100
+    assert days[0].dkk.micros() == 7_475_400
+}
+
+test "anything malformed or incomplete is rejected" {
+    for body in [
+        envelope("7.4754", "seven")
+        envelope("7.4754", "-7.4754")
+        envelope("7.4754", "0")
+        envelope(r#"<Cube currency="DKK" rate="7.4754"/>"#, "")
+        envelope(r#"<Cube currency="USD" rate="1.1081"/>"#, "")
+        envelope(r#"<Cube currency="JPY" rate="171.30"/>"#, r#"<Cube currency="USD" rate="1.2"/>"#)
+        envelope("2026-11-12", "2026-13-12")
+        envelope("2026-11-12", "12/11/2026")
+        envelope(r#" time="2026-11-12""#, "")
+        envelope(r#" rate="1.1081""#, "")
+        envelope("</gesmes:Envelope>", "")
+        envelope("<gesmes:Envelope", DOCTYPE)
+        r#"<gesmes:Envelope xmlns:gesmes="x"><Other><Cube time="2026-11-12"><Cube currency="USD" rate="1"/><Cube currency="DKK" rate="7"/></Cube></Other></gesmes:Envelope>"#
+        ""
+        r#"{"rates":{}}"#
+    ] {
+        assert "$body ${is_refused(body)}" == "$body true"
+    }
+    assert is_refused([0xff, 0xfe])
+}
+
+test "rates of currencies it does not use may be odd" {
+    assert !is_refused(envelope("171.30", "n/a"))
+}
+
+test "the history file yields every day it holds" {
+    let days = parse_days(HISTORY_FILE)?
+    assert dates(days) == "2026-11-12 2026-11-11 1999-01-04"
+    assert days[2].usd.micros() == 1_178_900
+    assert days[2].dkk.micros() == 7_450_100
+}
+
+test "a history day without usd or dkk is skipped" {
+    let sparse = std.text.replace(history_file(r#"<Cube currency="DKK" rate="7.4700"/>"#, ""), r#"<Cube currency="USD" rate="1.1789"/>"#, "")
+    assert dates(parse_days(sparse)?) == "2026-11-12"
+}
+
+test "a malformed history file is rejected outright" {
+    for body in [
+        history_file("7.4700", "free")
+        history_file("1999-01-04", "1999-13-04")
+        history_file(r#" time="1999-01-04""#, "")
+        history_file(r#"<Cube currency="USD" rate="1.1000"/>"#, r#"<Cube currency="USD" rate="1.1000"/><Cube currency="USD" rate="1.1"/>"#)
+        history_file("</gesmes:Envelope>", "")
+        history_file("<gesmes:Envelope", DOCTYPE)
+        history_file(r#"<Cube currency="USD" rate="1.1081"/>"#, r#"<Cube currency="USD"/>"#)
+        history_file("</Cube></Cube></gesmes", "</Cube></gesmes")
+        r#"<gesmes:Envelope xmlns:gesmes="x"><Cube/></gesmes:Envelope>"#
+        ""
+    ] {
+        assert "$body ${is_refused(body)}" == "$body true"
+    }
+}

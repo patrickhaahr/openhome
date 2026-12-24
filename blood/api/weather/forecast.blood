@@ -1,0 +1,67 @@
+namespace weather
+
+priv const TTL: i64 = 15 * 60
+priv const RETRY: i64 = 60
+priv const MAX_STALE: i64 = 6 * 3600
+
+@derive(std.Json)
+@std.Json(tag: "state", rename_all: "kebab-case")
+pub enum WeatherRead {
+    Unavailable { reason: WeatherUnavailable }
+    Fresh { forecast: Forecast }
+    Stale { forecast: Forecast }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum WeatherUnavailable { MissingConfiguration, ProviderUnavailable }
+
+@derive(std.Json)
+pub struct Forecast {
+    pub fetched_at: calendar.Moment
+    pub valid_until: calendar.Moment
+    pub timezone: str
+    pub current: Option<CurrentConditions>
+    pub hourly: Vec<ForecastHour>
+    pub days: Vec<ForecastDay>
+}
+
+@derive(std.Json)
+pub struct CurrentConditions {
+    pub observed_at: calendar.Moment
+    pub temperature_c: Option<f64>
+    pub feels_like_c: Option<f64>
+    pub weather_code: Option<u8>
+    pub wind_ms: Option<f64>
+}
+
+@derive(std.Json)
+pub struct ForecastHour {
+    pub starts_at: calendar.Moment
+    pub temperature_c: Option<f64>
+    pub wind_ms: Option<f64>
+    pub precipitation_mm: Option<f64>
+    pub precipitation_probability_percent: Option<f64>
+}
+
+@derive(std.Json)
+pub struct ForecastDay {
+    pub date: calendar.Day
+    pub weather_code: Option<u8>
+    pub high_c: Option<f64>
+    pub low_c: Option<f64>
+    pub precipitation_mm: Option<f64>
+    pub wind_ms: Option<f64>
+}
+
+priv fn upcoming(forecast: Forecast, now: calendar.Moment) -> Forecast {
+    let start = calendar.Moment.from_unix(now.unix() - now.unix() % 3600) ?? now
+    let hourly = Vec.from_fn(24, { index =>
+        let starts_at = start.plus(index.to_i64() * 3600)
+        match forecast.hourly.find_index({ hour => hour.starts_at == starts_at }) {
+            .Some(found) => forecast.hourly[found].clone()
+            .None => ForecastHour { starts_at, temperature_c: .None, wind_ms: .None, precipitation_mm: .None, precipitation_probability_percent: .None }
+        }
+    })
+    Forecast { hourly, ..forecast.clone() }
+}

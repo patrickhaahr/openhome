@@ -1,0 +1,115 @@
+namespace training
+
+priv const MAX_NOOP_WORKOUTS: u64 = 24
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum WorkoutOrigin { Manual, Detected, Whoop, HealthImport, Lifting, ActivityFile }
+
+@derive(sql.Row, Eq, Show)
+pub struct WorkoutRow {
+    pub device_id: str
+    pub start_ts: i64
+    pub end_ts: i64
+    pub sport: str
+    pub origin: WorkoutOrigin
+    pub duration_s: Option<f64> = .None
+    pub energy_kcal: Option<f64> = .None
+    pub avg_hr: Option<f64> = .None
+    pub max_hr: Option<f64> = .None
+    pub strain: Option<f64> = .None
+    pub distance_m: Option<f64> = .None
+    pub steps: Option<i64> = .None
+    pub notes: Option<str> = .None
+    pub has_zones: bool = false
+}
+
+pub fn WorkoutOrigin.classify(source: str) -> WorkoutOrigin {
+    match source.lower() {
+        name if name.ends_with("-noop") => .Detected
+        "manual" => .Manual
+        "lifting" => .Lifting
+        "activity-file" => .ActivityFile
+        name if name.contains("whoop") => .Whoop
+        _ => .HealthImport
+    }
+}
+
+impl sql.FromVal for WorkoutOrigin {
+    fn from_val(value: sql.Val) -> WorkoutOrigin fails { sql.Error } { WorkoutOrigin.classify(value.as_str() ?? fail .Decode) }
+}
+
+priv fn richness(row: WorkoutRow) -> u64 {
+    let signals: Vec<bool> = [
+        row.avg_hr.is_some()
+        row.max_hr.is_some()
+        row.strain.is_some()
+        row.has_zones
+        (row.distance_m ?? 0.0) > 0.0
+        (row.energy_kcal ?? 0.0) > 0.0
+    ]
+    signals.count({ signal => signal })
+}
+
+priv fn sport_key(row: WorkoutRow) -> str {
+    let key = ""
+    for char in std.text.chars(if row.sport == "detected" { "activity" } else { row.sport.lower() }) {
+        let text = std.text.from_scalar(char)
+        if web.trim(text) != "" { key.push(text) }
+    }
+    key
+}
+
+priv fn mostly_overlaps(a: WorkoutRow, b: WorkoutRow) -> bool {
+    let overlap = std.num.min(a.end_ts, b.end_ts) - std.num.max(a.start_ts, b.start_ts)
+    let shorter = std.num.max(std.num.min(a.end_ts - a.start_ts, b.end_ts - b.start_ts), 1)
+    overlap > 0 && overlap.to_f64() > 0.5 * shorter.to_f64()
+}
+
+priv fn is_preferred(candidate: WorkoutRow, kept: WorkoutRow) -> bool {
+    let gained = richness(candidate).cmp(richness(kept))
+    if gained != .Equal { return gained == .Greater }
+    let kept_is_import = kept.origin == .HealthImport
+    if (candidate.origin == .HealthImport) != kept_is_import { return kept_is_import }
+    candidate.end_ts - candidate.start_ts > kept.end_ts - kept.start_ts
+}
+
+priv fn is_shadowed(row: WorkoutRow, rows: [WorkoutRow]) -> bool {
+    row.origin == .Detected && rows.any({ real => real.origin != .Detected && mostly_overlaps(row, real) })
+}
+
+pub fn merge_workouts(rows: [WorkoutRow]) -> Vec<WorkoutRow> {
+    let kept: Vec<WorkoutRow> = []
+    for row in rows {
+        if is_shadowed(row, rows) { continue }
+        match kept.find_index({ earlier => mostly_overlaps(earlier, row) && sport_key(earlier) == sport_key(row) }) {
+            .Some(at) => if is_preferred(row, kept[at]) { kept[at] = row.clone() }
+            .None => kept.push(row.clone())
+        }
+    }
+    kept.sort_by({ a, b => a.start_ts.cmp(b.start_ts).then(a.end_ts.cmp(b.end_ts)) })
+    kept
+}
+
+pub fn noop_workout_rows(installation: Option<Installation>, from: calendar.Day, to: calendar.Day) -> Map<calendar.Day, Vec<WorkoutRow>> needs { db.Noop } fails { web.Failure } {
+    let by_day: Map<calendar.Day, Vec<WorkoutRow>> = Map.new()
+    let .Some(current) = installation else { return by_day }
+    let limit = (from.until(to) + 1) * MAX_NOOP_WORKOUTS.to_i64() + 1
+    let rows: Vec<WorkoutRow> = provide { db.OnNoop } {
+        db.all(sql"SELECT device_id, start_ts, end_ts, sport, source AS origin, duration_s, energy_kcal, avg_hr,
+                max_hr, strain, distance_m, steps, notes, COALESCE(zones_json, '') != '' AS has_zones
+            FROM workout
+            WHERE source_id = ${current.source_id} AND start_ts >= ${from.start().unix()} AND start_ts < ${to.plus(1).start().unix()}
+            ORDER BY CASE device_id WHEN $IMPORTED_DEVICE_ID THEN 0 WHEN $COMPUTED_DEVICE_ID THEN 1 ELSE 2 END,
+                device_id, start_ts, sport LIMIT $limit")?
+    }
+    for row in rows {
+        let day = noop_moment(row.start_ts)?.day()
+        if (by_day.get_view(day) is .Some(same_day)) && same_day.len() == MAX_NOOP_WORKOUTS {
+            fail .Unprocessable("More than $MAX_NOOP_WORKOUTS NOOP workouts start on $day; refusing to return a truncated day")
+        }
+        let _ = noop_moment(row.end_ts)?
+        by_day.push_entry(day, row.clone())
+    }
+    by_day
+}

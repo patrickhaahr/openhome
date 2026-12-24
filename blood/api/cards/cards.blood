@@ -1,0 +1,108 @@
+namespace cards
+
+pub bundle Lookup = { sql.Db, http.Client, Turns, photo.Encoder, std.sys.Clock, std.Log }
+
+@derive(std.Json)
+pub struct Card {
+    @std.Json(flatten: true) pub printing: Printing
+    @std.Json(flatten: true) pub valuation: prices.Valuation
+    pub image_path: str
+}
+
+@derive(std.Json)
+priv struct Search { card_code: str, cards: Vec<Card> }
+
+priv struct Stored { printing: Printing, usd: Option<f64>, observed_on: Option<str> }
+
+priv const PRICE_COLUMNS: u64 = 2
+
+impl sql.Row for Stored {
+    fn columns() -> Vec<str> {
+        let columns = Printing.columns()
+        columns.push("price_usd")
+        columns.push("price_observed_on")
+        columns
+    }
+
+    fn from_indexed(record: sql.Record, map: [u32]) -> Stored fails { sql.Error } {
+        let at = map.len() - PRICE_COLUMNS
+        Stored {
+            printing: Printing.from_indexed(record, map[0..at])?
+            usd: sql.internal.decode_at<Option<f64>>(record, map, at)?
+            observed_on: sql.internal.decode_at<Option<str>>(record, map, at + 1)?
+        }
+    }
+}
+
+pub fn valued(filter: sql.Query) -> Vec<Card> needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let rows: Vec<Stored> = db.all(sql"SELECT id, card_code, name, set_id, set_name, rarity, color, card_type, life, cost, power,
+        counter_amount, attribute, sub_types, text, CAST(price_usd AS REAL) AS price_usd, price_observed_on
+        FROM cards WHERE $filter ORDER BY position")?
+    let valuer = prices.valuer()?
+    rows.map({ row => Card {
+        printing: row.printing.clone()
+        valuation: valuer.card(row.usd, row.observed_on)
+        image_path: "/api/binder/cards/${row.printing.id}/image"
+    } })
+}
+
+priv fn known(code: Code) -> Option<Vec<Card>> needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let cards = valued(sql"card_code = ${code.text}")?
+    if !cards.is_empty() { return .Some(cards) }
+    let unlisted = db.scalar_opt<i64>(sql"SELECT 1 FROM unlisted_cards WHERE card_code = ${code.text} AND checked_on = ${calendar.today()}")?
+    if unlisted.is_some() { .Some([]) } else { .None }
+}
+
+priv fn cards_of(catalogue: str, code: Code, wanted: Option<Id>) -> Vec<Card>
+    needs { Lookup } fails { web.Failure } {
+    if known(code)? is .Some(cards) { return cards }
+    Turns.enter(.FirstLookup)
+    defer Turns.leave(.FirstLookup)
+    if known(code)? is .Some(cards) { return cards }
+    let listed = listing(catalogue, code)?
+    if wanted is .Some(id) && !listed.any({ card => card.printing.id == id.text }) { return [] }
+    if listed.is_empty() {
+        let _ = db.run(sql"INSERT INTO unlisted_cards (card_code, checked_on) VALUES (${code.text}, ${calendar.today()})
+            ON CONFLICT(card_code) DO UPDATE SET checked_on = excluded.checked_on")?
+        return []
+    }
+    let images: Vec<Vec<u8>> = []
+    for card in listed { images.push(avif_of(image_at(card.image_url)?)?) }
+    db.write({ tx => provide { sql.InTx(tx) } {
+        for position in 0..listed.len() { store(listed[position], position, images[position])? }
+    } })?
+    valued(sql"card_code = ${code.text}")?
+}
+
+priv fn avif_of(picture: [u8]) -> Vec<u8> needs { photo.Encoder } fails { web.Failure } {
+    let encoded = photo.Encoder.encode(picture, photo.Settings { speed: 8, quality: 70 }, [photo.MAX_SIDE]) catch {
+        photo.Failure.Encode => fail .Internal("The card image could not be encoded")
+        _ => fail no_card_data()
+    }
+    encoded[0].bytes.clone()
+}
+
+priv fn store(card: CatalogueCard, position: u64, avif: Vec<u8>) needs { sql.Db } fails { web.Failure } {
+    let printing = card.printing
+    let usd = card.price.map({ move price => price.usd })
+    let observed_on = card.price.map({ move price => price.observed_on })
+    let inserted = db.run(sql"INSERT INTO cards (id, card_code, position, name, set_id, set_name, rarity, color, card_type, life, cost,
+            power, counter_amount, attribute, sub_types, text, price_usd, price_observed_on, image_avif)
+        VALUES (${printing.id}, ${printing.card_code}, ${position.to_i64()}, ${printing.name}, ${printing.set_id}, ${printing.set_name},
+            ${printing.rarity}, ${printing.color}, ${printing.card_type}, ${printing.life}, ${printing.cost}, ${printing.power},
+            ${printing.counter_amount}, ${printing.attribute}, ${printing.sub_types}, ${printing.text}, $usd, $observed_on, $avif)
+        ON CONFLICT(id) DO NOTHING")?
+    if inserted == 1 && card.price is .Some(price) { prices.record_first(printing.id, price)? }
+}
+
+pub fn listed(catalogue: str, id: Id) -> Option<Card>
+    needs { Lookup } fails { web.Failure } {
+    let stored = valued(sql"id = ${id.text}")?
+    if stored.get_view(0) is .Some(card) { return .Some(card.to_owned()) }
+    for code in codes_in(id) {
+        for card in cards_of(catalogue, code, .Some(id.clone()))? {
+            if card.printing.id == id.text { return .Some(card.clone()) }
+        }
+    }
+    .None
+}

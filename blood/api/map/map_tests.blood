@@ -1,0 +1,55 @@
+namespace map
+
+test "parses private coordinates together" {
+    let origin = Origin.parse(.Some("55.5"), .Some("12.25"), .None)?.get()?
+    assert origin.source == .Private
+    assert origin.latitude == 55.5
+    assert origin.longitude == 12.25
+    assert Origin.parse(.None, .None, .Some("false"))?.is_none()
+}
+
+test "uses the demo only when explicitly enabled" {
+    let origin = Origin.parse(.None, .None, .Some("true"))?.get()?
+    assert origin.source == .Demo
+    assert Origin.parse(.None, .None, .None)?.is_none()
+}
+
+test "rejects partial invalid or mixed configuration without echoing input" {
+    let cases: Vec<(Option<str>, Option<str>, Option<str>)> = [
+        (.Some("55.5"), .None, .None)
+        (.None, .Some("12.25"), .None)
+        (.Some("north"), .Some("12.25"), .None)
+        (.Some("NaN"), .Some("12.25"), .None)
+        (.Some("89"), .Some("12.25"), .None)
+        (.Some("55.5"), .Some("181"), .None)
+        (.Some("55.5"), .Some("12.25"), .Some("true"))
+        (.None, .None, .Some("yes"))
+    ]
+    for (latitude, longitude, demo) in cases {
+        let refused = (try Origin.parse(latitude, longitude, demo)).err()
+        assert refused.is_some()
+        let message = "$refused"
+        assert !message.contains("55.5")
+        assert !message.contains("12.25")
+    }
+}
+
+test "authenticates and reports missing origin setup" {
+    provide { app.Machine, Origin.Routes(.None), web.RequireKey(app.KEY) } {
+        assert app.send(http.TestReq.get("/api/map")).status == 401
+        let reply = app.get("/api/map")
+        assert reply.status == 200
+        assert reply.json("") == app.json(r#"{"state":"unavailable","reason":"missing-configuration"}"#)
+    }
+}
+
+test "serves private and explicit demo origins to authenticated clients" {
+    provide { app.Machine, Origin.Routes(Origin.parse(.Some("55.5"), .Some("12.25"), .None)?), web.RequireKey(app.KEY) } {
+        let reply = app.get("/api/map")
+        assert reply.status == 200
+        assert reply.json("") == app.json(r#"{"state":"configured","origin":{"latitude":55.5,"longitude":12.25,"source":"private"}}"#)
+    }
+    provide { app.Machine, Origin.Routes(Origin.parse(.None, .None, .Some("true"))?), web.RequireKey(app.KEY) } {
+        assert app.get("/api/map").json("") == app.json(r#"{"state":"configured","origin":{"latitude":55.6869,"longitude":12.5692,"source":"demo"}}"#)
+    }
+}

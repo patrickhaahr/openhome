@@ -1,0 +1,253 @@
+namespace foods.routes_tests
+
+priv fn parameter(food: app.Reply, key: str) -> str {
+    for index in 0..food.len("parameters") {
+        if food.text("parameters/$index/key") == key { return "parameters/$index" }
+    }
+    "missing"
+}
+
+priv fn cached_files() -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(foods.fixture.CACHE) ?? [] { names.push(entry.name.clone()) }
+    names.sort()
+    names
+}
+
+priv fn assert_unavailable(reply: app.Reply, state: str) {
+    assert reply.status == 503
+    assert reply.text("code") == "food_database_unavailable"
+    assert reply.text("state") == state
+    assert reply.int("status") == 503
+}
+
+test "first import reports unavailable until it completes then keeps every value" {
+    let bytes = foods.fixture.first_dataset()?
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+            app.Upstream.mount(app.Mock {
+                method: .Some(.Get), path: .Some("/dtu/6.1"), status: 302
+                reply_headers: [("location", "${app.UPSTREAM}/files/6.1.xlsx")], times: .Some(1)
+            })
+            foods.fixture.serve("6.1", bytes, .Some(1))
+            let pin = foods.DatasetPin { url: "${app.UPSTREAM}/dtu/6.1", ..foods.fixture.pin("6.1", bytes) }
+            assert foods.open(pin)?
+            for uri in ["/api/nutrition/foods?query=skyr", "/api/nutrition/foods/1693"] { assert_unavailable(app.get(uri), "importing") }
+
+            foods.import(pin, foods.fixture.CACHE)
+
+            let food = app.get("/api/nutrition/foods/1693")
+            assert food.status == 200
+            assert food.int("food_id") == 1693
+            assert food.text("name_da") == "Skyr, 0.2 % fedt"
+            assert food.text("name_en") == "Skyr, 0.2 % fat"
+            assert food.json("food_group") == app.json(r#"{"id":3,"name_da":"Syrnede mælkeprodukter","name_en":"Fermented milk products"}"#)
+            assert food.json("density") == app.json(r#"{"value":1.03,"unit":"g/ml"}"#)
+            assert food.json("waste") == app.json(r#"{"value":0.0,"unit":"%"}"#)
+            let keys = Vec.from_fn(food.len("parameters"), { index => food.text("parameters/$index/key") })
+            assert keys == [
+                "energy_kj", "energy_kcal", "protein", "available_carbohydrate", "dietary_fibre", "fat", "alcohol", "vitamin_d"
+                "glycerol", "epa", "waste", "density", "ph"
+            ]
+            assert food.json(parameter(food, "protein")) == app.json(r#"{
+                "key":"protein","parameter_id":218,"name_da":"Protein","name_en":"Protein",
+                "group":{"name_da":"Makronæringstoffer m.m.","name_en":"Macro nutrients etc."},
+                "unit":"g","per_100g":true,"value":11.0
+            }"#)
+            assert food.json("${parameter(food, "vitamin_d")}/value") == "0.0"
+            assert food.text("${parameter(food, "vitamin_d")}/unit") == "µg"
+            assert food.json("${parameter(food, "epa")}/value") == "null"
+            assert food.json("${parameter(food, "glycerol")}/value") == "null"
+            assert food.text("${parameter(food, "energy_kcal")}/unit") == "kcal"
+            assert food.json(parameter(food, "ph")) == app.json(r#"{
+                "key":"ph","parameter_id":432,"name_da":"pH","name_en":"pH",
+                "group":{"name_da":"Faktorer m.m.","name_en":"Factors etc."},
+                "unit":null,"per_100g":false,"value":4.2
+            }"#)
+            assert food.json("source") == app.json(r#"{
+                "name":"The Danish Food Composition Database","version":"6.1",
+                "credit":"© The Danish Food Composition Database, version 6.1","licence":"CC BY 4.0"
+            }"#)
+
+            let chicken = app.get("/api/nutrition/foods/907")
+            assert chicken.json("density") == app.json(r#"{"value":null,"unit":"g/ml"}"#)
+            assert chicken.json("waste") == app.json(r#"{"value":10.0,"unit":"%"}"#)
+            assert cached_files() == ["dtu-fcdb-6.1.xlsx"]
+        }
+    }
+}
+
+test "search matches danish and english names with key values density and waste" {
+    let bytes = foods.fixture.first_dataset()?
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+            foods.fixture.import("6.1", bytes)?
+            let found = app.get("/api/nutrition/foods?query=skyr")
+            assert found.status == 200
+            assert found.text("query") == "skyr"
+            assert found.text("source/version") == "6.1"
+            assert found.json("foods") == app.json(r#"[{
+                "food_id":1693,
+                "name_da":"Skyr, 0.2 % fedt",
+                "name_en":"Skyr, 0.2 % fat",
+                "food_group":{"id":3,"name_da":"Syrnede mælkeprodukter","name_en":"Fermented milk products"},
+                "per_100g":{
+                    "energy_kcal":{"value":62.0,"unit":"kcal"},
+                    "energy_kj":{"value":260.0,"unit":"kJ"},
+                    "protein":{"value":11.0,"unit":"g"},
+                    "fat":{"value":0.2,"unit":"g"},
+                    "available_carbohydrate":{"value":4.0,"unit":"g"},
+                    "sugars":{"value":null,"unit":"g"},
+                    "dietary_fibre":{"value":0.0,"unit":"g"},
+                    "alcohol":{"value":0.0,"unit":"g"}
+                },
+                "density":{"value":1.03,"unit":"g/ml"},
+                "waste":{"value":0.0,"unit":"%"},
+                "nova_class":null
+            }]"#)
+            for (query, food_id) in [
+                ("kyllingebryst", 907i64)
+                ("kylling+bryst", 907i64)
+                ("chicken+breast", 907i64)
+                ("Chicken%2C+BREAST", 907i64)
+                ("%C3%86BLE", 2i64)
+                ("apple", 2i64)
+                ("banan", 3i64)
+            ] {
+                let reply = app.get("/api/nutrition/foods?query=$query")
+                assert reply.status == 200
+                assert "$query ${reply.int("foods/0/food_id")}" == "$query $food_id"
+            }
+            assert app.get("/api/nutrition/foods?query=r%C3%A5&limit=2").len("foods") == 2
+            let nothing = app.get("/api/nutrition/foods?query=lasagne")
+            assert nothing.status == 200
+            assert nothing.json("foods") == "[]"
+        }
+    }
+}
+
+test "lookups reject invalid requests and unknown foods" {
+    let bytes = foods.fixture.first_dataset()?
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+            foods.fixture.import("6.1", bytes)?
+            for uri in [
+                "/api/nutrition/foods"
+                "/api/nutrition/foods?query=%20"
+                "/api/nutrition/foods?query=%25%25"
+                "/api/nutrition/foods?query=skyr&limit=0"
+                "/api/nutrition/foods?query=skyr&limit=51"
+                "/api/nutrition/foods?query=skyr&limit=many"
+                "/api/nutrition/foods?query=skyr&language=da"
+                "/api/nutrition/foods/skyr"
+                "/api/nutrition/foods/0"
+            ] {
+                let reply = app.get(uri)
+                assert "$uri ${reply.status}" == "$uri 400"
+                assert reply.int("status") == 400
+            }
+            let unknown = app.get("/api/nutrition/foods/424242")
+            assert unknown.status == 404
+            assert unknown.text("error") == "Food 424242 was not found"
+            assert app.send(http.TestReq.get("/api/nutrition/foods?query=skyr")).status == 401
+        }
+    }
+}
+
+test "a recorded pin skips the import and a rebuilt database reuses the cached workbook" {
+    let bytes = foods.fixture.first_dataset()?
+    let pin = foods.fixture.pin("6.1", bytes)
+    provide { app.Machine } {
+        std.sys.Fs.write("/rebuilt-food.db", std.sys.Fs.read(app.FOOD)?)?
+        foods.fixture.serve("6.1", bytes, .Some(1))
+        provide { sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+            provide { foods.Catalog.Live } {
+                assert foods.open(pin)?
+                foods.import(pin, foods.fixture.CACHE)
+            }
+            provide { foods.Catalog.Live } {
+                assert !foods.open(pin)?
+                provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+                    assert app.get("/api/nutrition/foods?query=skyr").status == 200
+                }
+            }
+        }
+        provide { sql.sqlite.Open("/rebuilt-food.db", trusted: true), db.Food.Current, foods.Catalog.Live } {
+            assert foods.open(pin)?
+            foods.import(pin, foods.fixture.CACHE)
+            provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+                assert app.get("/api/nutrition/foods/1693").status == 200
+            }
+        }
+    }
+}
+
+test "without a previous import a failed import reports failed without upstream detail" {
+    let bytes = foods.fixture.first_dataset()?
+    let changed_unit = foods.fixture.workbook(foods.fixture.parameters("mg/100g"), [foods.fixture.skyr(11.0)])?
+    for (version, pinned) in [("mismatch", std.bytes.of_str("a different workbook")), ("unit", changed_unit.clone()), ("broken", bytes.clone())] {
+        provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current, foods.Catalog.Live } {
+            match version {
+                "mismatch" => foods.fixture.serve(version, bytes, .Some(1))
+                "unit" => foods.fixture.serve(version, changed_unit, .Some(1))
+                _ => app.Upstream.mount(app.Mock { path: .Some("/files/broken.xlsx"), status: 500, body: "synthetic upstream failure detail", times: .Some(1) })
+            }
+            let pin = foods.fixture.pin(version, pinned)
+            assert foods.open(pin)?
+            foods.import(pin, foods.fixture.CACHE)
+            provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+                for uri in ["/api/nutrition/foods?query=skyr", "/api/nutrition/foods/1693"] {
+                    let reply = app.get(uri)
+                    assert_unavailable(reply, "failed")
+                    assert !reply.json("").contains("synthetic upstream")
+                    assert !reply.json("").contains("500")
+                }
+            }
+            let cached: Vec<str> = if version == "unit" { ["dtu-fcdb-unit.xlsx"] } else { [] }
+            assert cached_files() == cached
+        }
+    }
+}
+
+test "a changed pin reimports while failed attempts keep the previous import" {
+    let first = foods.fixture.first_dataset()?
+    let second = foods.fixture.second_dataset()?
+    provide { app.Machine, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        foods.fixture.serve("1", first, .Some(1))
+        foods.fixture.serve("2", second, .Some(2))
+        app.Upstream.mount(app.Mock { path: .Some("/files/2-unreachable.xlsx"), status: 503, body: "synthetic outage notice" })
+        let original = foods.fixture.pin("1", first)
+        provide { foods.Catalog.Live } {
+            assert foods.open(original)?
+            foods.import(original, foods.fixture.CACHE)
+        }
+        let unreachable = foods.DatasetPin { url: "${app.UPSTREAM}/files/2-unreachable.xlsx", ..foods.fixture.pin("2", second) }
+        for failing in [unreachable, foods.fixture.pin("2", std.bytes.of_str("not the second workbook"))] {
+            provide { foods.Catalog.Live } {
+                assert foods.open(failing)?
+                provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+                    assert_unavailable(app.get("/api/nutrition/foods/3"), "importing")
+                    foods.import(failing, foods.fixture.CACHE)
+                    let banana = app.get("/api/nutrition/foods/3")
+                    assert banana.status == 200
+                    assert banana.text("source/version") == "1"
+                    assert !banana.json("").contains("synthetic outage")
+                }
+            }
+        }
+        provide { foods.Catalog.Live } {
+            let pin = foods.fixture.pin("2", second)
+            assert foods.open(pin)?
+            foods.import(pin, foods.fixture.CACHE)
+            provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY) } {
+                let skyr = app.get("/api/nutrition/foods/1693")
+                assert skyr.status == 200
+                assert skyr.text("source/version") == "2"
+                assert skyr.json("${parameter(skyr, "protein")}/value") == "12.0"
+                assert app.get("/api/nutrition/foods/3").status == 404
+                assert app.get("/api/nutrition/foods?query=rugbr%C3%B8d").int("foods/0/food_id") == 5
+                assert cached_files() == ["dtu-fcdb-2.xlsx"]
+            }
+        }
+    }
+}

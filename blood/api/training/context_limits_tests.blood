@@ -1,0 +1,126 @@
+namespace training.routes_tests
+
+priv const NUMBERS: str = "WITH digit(n) AS (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)), number(n) AS (SELECT a.n + 10 * b.n + 100 * c.n + 1000 * d.n FROM digit a, digit b, digit c, digit d)"
+
+priv fn refused_context(from: str, to: str, status: u16) -> app.Reply needs { http.App } {
+    let reply = app.get("/api/training/context/$from/$to")
+    assert reply.status == status
+    assert reply.int("status") == status.to_i64()
+    reply
+}
+
+test "rejects a day with too many noop workouts rather than truncating" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        let workouts: Vec<NoopActivity> = Vec.from_fn(25, { index =>
+            let start = start_of("2026-09-15") + 1800 * index.to_i64()
+            NoopActivity { start_ts: start, end_ts: start + 600, sport: "Walking" }
+        })
+        mirror("2026-09-14", "2026-09-17", [], [], workouts, "2026-09-17T02:00:00.000Z")?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let _ = refused_context("2026-09-14", "2026-09-16", 422)
+            assert context("2026-09-16", "2026-09-16").json("days/0/noop_workouts") == "[]"
+        }
+    }
+}
+
+test "places noop workouts on their local day across the 25 hour dst day" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        assert start_of("2026-10-26") - start_of("2026-10-25") == 25 * 3600
+        let late = start_of("2026-10-25") + (24 * 60 + 30) * 60
+        let early = start_of("2026-10-26") + 15 * 60
+        mirror("2026-10-24", "2026-10-27", [], [], [
+            NoopActivity { start_ts: late, end_ts: late + 1200, sport: "Running" }
+            NoopActivity { start_ts: early, end_ts: early + 1200, sport: "Walking" }
+        ], "2026-10-27T02:00:00.000Z")?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let body = context("2026-10-25", "2026-10-26")
+            for (index, start) in [(0u64, "2026-10-25T23:30:00+01:00"), (1, "2026-10-26T00:15:00+01:00")] {
+                assert body.len("days/$index/noop_workouts") == 1
+                assert body.text("days/$index/noop_workouts/0/start") == start
+            }
+            assert body.json("days/0/noop") == synced("confirmed", "confirmed", "covered")
+        }
+    }
+}
+
+test "returns every day of a ninety day block and rejects longer ranges" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror("2026-05-31", "2026-08-30", [], [], [], "2026-08-31T02:00:00.000Z")?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let body = context("2026-06-01", "2026-08-29")
+            assert body.len("days") == 90
+            assert body.text("days/0/day") == "2026-06-01"
+            assert body.text("days/89/day") == "2026-08-29"
+            let covered = synced("confirmed", "confirmed", "covered")
+            for index in 0..90u64 { assert body.json("days/$index/noop") == covered }
+
+            for (from, to) in [
+                ("2026-06-01", "2026-08-30")
+                ("2026-09-02", "2026-09-01")
+                ("2026-02-30", "2026-03-01")
+                ("2026-9-01", "2026-09-02")
+            ] {
+                let _ = refused_context(from, to, 400)
+            }
+            assert refused_context("2026-06-01", "2026-08-30", 400).text("error") == "Training Context must cover 1 to 90 calendar days, with from_day <= to_day"
+
+            let path = "/api/training/context/2026-09-01/2026-09-01"
+            assert app.send(http.TestReq.get(path)).status == 401
+            assert app.send(http.TestReq.get(path).bearer("wrong-key")).status == 401
+        }
+    }
+}
+
+test "rejects a block whose response exceeds the byte limit" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let name = std.text.repeat("x", 10_000)
+            let day = calendar.Day.parse("2026-06-01").get()?
+            for offset in 0..60i64 { let _ = log_workout(day.plus(offset).text(), .Some(name.clone()), .None, [])? }
+
+            assert refused_context("2026-06-01", "2026-08-29", 422).json("") == app.json("""
+                {
+                    "error":"The Training Context from 2026-06-01 to 2026-08-29 is larger than 524288 bytes; refusing to return a truncated block",
+                    "status":422
+                }
+                """)
+
+            let body = context("2026-06-01", "2026-06-30")
+            assert body.len("days") == 30
+            assert body.text("days/0/workouts/0/name").len() == 10_000
+        }
+    }
+}
+
+test "accepts the exact response byte limit and rejects one more byte" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let limit = 512 * 1024u64
+            let _ = log_workout("2026-09-15", .Some("é\""), .None, [])?
+            let baseline = context("2026-09-15", "2026-09-15").raw.body_text()?.len()
+            let name = "é\"${std.text.repeat("x", limit - baseline)}"
+            let _ = db.run(sql"UPDATE workouts SET name = $name")?
+
+            let largest = context("2026-09-15", "2026-09-15")
+            let text = largest.raw.body_text()?
+            assert text.len() == limit
+            assert text.char_count() < limit
+            assert largest.text("days/0/workouts/0/name") == name
+
+            let _ = db.run(sql"UPDATE workouts SET name = name || 'x'")?
+            let _ = refused_context("2026-09-15", "2026-09-15", 422)
+        }
+    }
+}
+
+test "rejects a block with too many logged entries rather than truncating" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
+            let _ = sql.exec("INSERT INTO workouts(date, name) $NUMBERS SELECT '2026-09-15', 'Empty' FROM number WHERE n < 1001", [])?
+            let _ = refused_context("2026-09-01", "2026-09-30", 422)
+
+            let _ = db.run(sql"DELETE FROM workouts WHERE id = (SELECT MAX(id) FROM workouts)")?
+            assert context("2026-09-15", "2026-09-15").len("days/0/workouts") == 1000
+        }
+    }
+}

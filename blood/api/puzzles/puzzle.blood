@@ -1,0 +1,122 @@
+namespace puzzles
+
+@derive(std.Json)
+priv struct Game { pgn: str }
+
+@derive(std.Json)
+priv struct Details { id: str, rating: u16, themes: Vec<str>, solution: Vec<str> }
+
+@derive(std.Json)
+priv struct Provided { game: Game, puzzle: Details }
+
+@derive(std.Json)
+pub struct Position {
+    pub id: str
+    pub rating: u16
+    pub themes: Vec<str>
+    pub fen: str
+    pub personalized: bool
+    pub rated_available: bool
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Rating { Won, Lost, Unknown, Unsent }
+
+@derive(Eq)
+pub enum Attempt {
+    Practice
+    Active { provider_id: str, ply: u64 }
+    Finished { rating: Rating }
+}
+
+pub struct Puzzle {
+    pub start: Position
+    pub line: Vec<str>
+    pub boards: Vec<Board>
+    pub attempt: Attempt
+}
+
+@derive(std.Json)
+pub struct Feedback {
+    pub illegal: bool
+    @std.Json(omit_empty: true) pub rating: Option<Rating>
+    pub correct: bool
+    pub solved: bool
+    pub reply: Option<str>
+    pub fen: str
+}
+
+@derive(std.Json)
+pub struct Solution {
+    pub moves: Vec<str>
+    @std.Json(omit_empty: true) pub rating: Option<Rating>
+}
+
+priv const LONGEST_LINE: u64 = 99
+
+priv fn invalid() -> web.Failure { .Validation("Invalid puzzle line") }
+
+priv fn is_alphanumeric(byte: u8) -> bool {
+    byte >= '0' && byte <= '9' || byte >= 'a' && byte <= 'z' || is_upper(byte)
+}
+
+priv fn Details.is_plausible(details: Details) -> bool {
+    details.id.len() == 5 && std.bytes.of_str(details.id).all({ byte => is_alphanumeric(byte) })
+        && details.solution.len() % 2 == 1 && details.solution.len() <= LONGEST_LINE
+}
+
+pub fn Puzzle.read(body: [u8], personalized: bool, rated_available: bool) -> Option<Puzzle> {
+    let provided = std.json.decode_bytes<Provided>(body) ?? return .None
+    let moves = std.text.split_whitespace(provided.game.pgn)
+    if !provided.puzzle.is_plausible() || moves.is_empty() { return .None }
+    let board = Board.start()
+    for san in moves { board = board.play(board.san(san) ?? return .None) ?? return .None }
+    let start = Position {
+        id: provided.puzzle.id.clone()
+        rating: provided.puzzle.rating
+        themes: provided.puzzle.themes.clone()
+        fen: board.fen()
+        personalized
+        rated_available
+    }
+    let boards: Vec<Board> = [board.clone()]
+    for uci in provided.puzzle.solution {
+        board = board.play(board.uci(uci) ?? return .None) ?? return .None
+        boards.push(board.clone())
+    }
+    .Some(Puzzle { start, line: provided.puzzle.solution.clone(), boards, attempt: .Practice })
+}
+
+priv fn Puzzle.judge(puzzle: Puzzle, moves: Vec<str>) -> Feedback fails { web.Failure } {
+    if moves.is_empty() { fail invalid() }
+    let ply = moves.len() - 1
+    if ply % 2 != 0 || ply >= puzzle.line.len() || moves.slice(0, ply) != puzzle.line.slice(0, ply) { fail invalid() }
+    let correct = moves[ply] == puzzle.line[ply]
+    let end = if correct { std.num.min(ply + 2, puzzle.line.len()) } else { ply }
+    Feedback {
+        illegal: !correct && !puzzle.boards[ply].allows(moves[ply])
+        rating: .None
+        correct
+        solved: end == puzzle.line.len()
+        reply: if correct { puzzle.line.get_cloned(ply + 1) } else { .None }
+        fen: puzzle.boards[end].fen()
+    }
+}
+
+pub fn Puzzle.guess(mut puzzle: Puzzle, moves: Vec<str>) -> Feedback fails { web.Failure } {
+    let feedback = puzzle.judge(moves)?
+    if puzzle.attempt is .Active { provider_id, ply: reached } {
+        let ply = moves.len() - 1
+        if ply > reached || (ply < reached && !feedback.correct) { fail invalid() }
+        if feedback.correct && !feedback.solved {
+            puzzle.attempt = .Active { provider_id: provider_id.clone(), ply: std.num.max(reached, ply + 2) }
+        }
+    }
+    feedback
+}
+
+pub fn Puzzle.solution(puzzle: Puzzle) -> Solution fails { web.Failure } {
+    if puzzle.attempt != .Practice { fail invalid() }
+    Solution { moves: puzzle.line.clone(), rating: .None }
+}

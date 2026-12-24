@@ -1,0 +1,69 @@
+namespace foods
+
+@derive(std.Json, sql.Row)
+pub struct SnapshotValue { pub key: str, pub value: f64, pub unit: str }
+
+pub struct FoodSnapshot {
+    pub food_id: i64
+    pub name_da: str
+    pub name_en: str
+    pub dataset_version: str
+    pub per_100g: Vec<SnapshotValue>
+}
+
+pub struct NutrientParameter { pub key: str, pub name_da: str, pub name_en: str, pub group: ParameterGroup, pub unit: Option<str> }
+
+@derive(sql.Row)
+priv struct NameRow { food_id: i64, name_da: str, name_en: str }
+
+@derive(sql.Row)
+priv struct NutrientRow { key: str, name_da: str, name_en: str, group_da: str, group_en: str, unit: Option<str> }
+
+priv fn name_rows(food_ids: [i64]) -> Vec<NameRow> needs { db.Food } fails { web.Failure } {
+    provide { db.OnFood } { db.all(sql"SELECT food_id, name_da, name_en FROM food WHERE ${sql.in_list(sql"food_id", food_ids)}")? }
+}
+
+pub fn names(food_ids: [i64]) -> Map<i64, (str, str)> needs { db.Food, Catalog } fails { web.Failure } {
+    let _ = Catalog.version()?
+    let names: Map<i64, (str, str)> = Map.new()
+    for row in name_rows(food_ids)? { names.insert(row.food_id, (row.name_da.clone(), row.name_en.clone())) }
+    names
+}
+
+pub fn snapshots(food_ids: [i64]) -> Map<i64, FoodSnapshot> needs { db.Food, Catalog } fails { web.Failure } {
+    let version = Catalog.version()?
+    let ids = food_ids.to_vec()
+    ids.sort()
+    ids.dedup()
+    let snapshots: Map<i64, FoodSnapshot> = Map.new()
+    for row in name_rows(ids)? {
+        let per_100g: Vec<SnapshotValue> = provide { db.OnFood } {
+            db.all(sql"SELECT p.key, v.value, p.unit FROM food_value v JOIN parameter p ON p.parameter_id = v.parameter_id
+                WHERE v.food_id = ${row.food_id} AND p.per_100g = 1 AND p.unit IS NOT NULL ORDER BY p.sort_key, p.parameter_id")?
+        }
+        snapshots.insert(row.food_id, FoodSnapshot {
+            food_id: row.food_id, name_da: row.name_da.clone(), name_en: row.name_en.clone(), dataset_version: version.clone(), per_100g
+        })
+    }
+    for id in ids { if !snapshots.contains(id) { fail not_found(id) } }
+    snapshots
+}
+
+pub fn snapshot(food_id: i64) -> FoodSnapshot needs { db.Food, Catalog } fails { web.Failure } {
+    snapshots([food_id])?.get_cloned(food_id) ?? fail not_found(food_id)
+}
+
+pub fn nutrient_parameters() -> (Vec<NutrientParameter>, Source) needs { db.Food, Catalog } fails { web.Failure } {
+    let version = Catalog.version()?
+    let rows: Vec<NutrientRow> = provide { db.OnFood } {
+        db.all(sql"SELECT key, name_da, name_en, group_da, group_en, unit FROM parameter WHERE per_100g = 1 ORDER BY sort_key, parameter_id")?
+    }
+    let parameters = rows.map({ row => NutrientParameter {
+        key: row.key.clone()
+        name_da: row.name_da.clone()
+        name_en: row.name_en.clone()
+        group: ParameterGroup { name_da: row.group_da.clone(), name_en: row.group_en.clone() }
+        unit: row.unit.clone()
+    } })
+    (parameters, source(version))
+}
