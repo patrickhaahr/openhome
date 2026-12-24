@@ -1,0 +1,105 @@
+namespace wishlist.previews_tests
+
+test "authenticated preview follows public redirects and returns editable fields without writing" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.seed_list()?
+        wishlist.fixtures.mount_redirect("/start", "/product")
+        wishlist.fixtures.mount_page("/product", r#"<html><head><title>Fallback</title>
+            <meta property='og:title' content='A coat &amp; hat'><meta property='og:image' content='/coat.png'>
+            <meta property='product:price:amount' content='199.95'><meta property='product:price:currency' content='DKK'>
+            <meta property='og:url' content='http://127.0.0.1/admin'></head></html>"#)
+        let preview = wishlist.fixtures.preview(wishlist.fixtures.shop("/start"))
+        assert preview.status == 200
+        assert preview.json("") == app.json("""
+            {"status":"ready","url":"${wishlist.fixtures.shop("/product")}","title":"A coat & hat","image_url":"${wishlist.fixtures.shop("/coat.png")}","price":"DKK 199.95"}
+            """)
+        for request in app.Upstream.received() { assert !request.headers.contains("authorization") }
+        assert app.get("/api/wishlists/${wishlist.fixtures.LIST}/items").raw.body_text()? == "[]"
+    }
+}
+
+test "partial and failed extraction preserve url and manual entry" {
+    for (path, body, media, status, title) in [
+        ("/partial", "<title>Useful &amp; editable</title><meta property='og:image' content='javascript:alert(1)'>", "text/html", "partial", r#""Useful & editable""#)
+        ("/empty", "<html></html>", "text/html", "partial", "null")
+        ("/binary", "ignored", "image/png", "unavailable", "null")
+    ] {
+        provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+            wishlist.fixtures.seed_list()?
+            wishlist.fixtures.mount_page(path, body, media)
+            let preview = wishlist.fixtures.preview(wishlist.fixtures.shop(path))
+            assert preview.status == 200
+            assert preview.text("status") == status
+            assert preview.json("title") == title
+            assert preview.text("url") == wishlist.fixtures.shop(path)
+            assert preview.json("image_url") == "null"
+            assert preview.json("price") == "null"
+        }
+    }
+}
+
+test "rejects internal dns addresses and redirects before contact" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.seed_list()?
+        wishlist.fixtures.mount_redirect("/private-ip", "http://127.0.0.1/admin", .Some(1))
+        wishlist.fixtures.mount_redirect("/private-dns", "http://internal.example.com:8080/unused", .Some(1))
+        app.Upstream.mount(app.Mock { path: .Some("/unused"), times: .Some(0) })
+        for path in ["/private-ip", "/private-dns"] {
+            assert wishlist.fixtures.preview(wishlist.fixtures.shop(path)).status == 400
+        }
+        for url in [
+            "http://localhost/"
+            "http://printer.local/"
+            "http://user:secret@example.com/"
+            "file:///etc/passwd"
+            "http://[::ffff:127.0.0.1]/"
+            "http://100.64.0.1/"
+            "http://0.0.0.0/"
+            "http://[2001:db8::1]/"
+            "http://169.254.169.254/"
+        ] {
+            assert "$url ${wishlist.fixtures.preview(url).status}" == "$url 400"
+        }
+        assert app.Upstream.received().len() == 2
+    }
+}
+
+test "bounds response bytes time and redirect count" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.seed_list()?
+        wishlist.fixtures.mount_page("/large", std.text.repeat("x", 1048577))
+        app.Upstream.mount(app.Mock { path: .Some("/slow"), body: "<title>Too late</title>", reply_headers: [("Content-Type", "text/html")], delay_ms: 8001 })
+        wishlist.fixtures.mount_redirect("/loop", "/loop", .Some(4))
+        app.Upstream.mount(app.Mock { path: .Some("/error"), status: 503 })
+        for path in ["/large", "/slow", "/loop", "/error"] {
+            let preview = wishlist.fixtures.preview(wishlist.fixtures.shop(path))
+            assert preview.status == 200
+            assert "$path ${preview.text("status")}" == "$path unavailable"
+            assert preview.json("title") == "null"
+        }
+    }
+}
+
+test "streamed html without content length still obeys the byte limit" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.seed_list()?
+        let title = "<title>Streamed title</title>"
+        for (extra, status, expected) in [(0u64, "partial", r#""Streamed title""#), (1u64, "unavailable", "null")] {
+            wishlist.fixtures.mount_page("/stream/$extra", "$title${std.text.repeat("x", 1048576 - title.len() + extra)}")
+            let preview = wishlist.fixtures.preview(wishlist.fixtures.shop("/stream/$extra"))
+            assert preview.status == 200
+            assert preview.text("status") == status
+            assert preview.json("title") == expected
+        }
+    }
+}
+
+test "authentication and explicit ownership precede external fetches" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.seed_list()?
+        let payload = wishlist.fixtures.payload(wishlist.fixtures.shop("/never"))
+        assert app.send(http.TestReq.post("/api/wishlist/url-metadata").bearer("wrong-key").body_json(payload)).status == 401
+        assert app.post("/api/wishlist/url-metadata", std.text.replace(payload, "member-a", "member-b")).status == 409
+        assert app.Upstream.received().is_empty()
+    }
+}

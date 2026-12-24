@@ -1,0 +1,79 @@
+namespace wishlist
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct PreviewRequest { owner_id: str, list_id: str, url: str }
+
+priv fn url_metadata(request: PreviewRequest) -> Preview needs { sql.Db, Shops, http.HostLookup, std.sys.Clock } fails { web.Failure } {
+    require_list_owner(request.owner_id, request.list_id)?
+    preview(request.url) catch {
+        _ => fail .Validation("Product URL must use HTTP(S) without credentials and a public destination; enter item details manually")
+    }
+}
+
+priv fn item_image(owner_id: str, list_id: str, id: str) -> http.Response needs { sql.Db, Shops, http.HostLookup, std.sys.Clock } fails { web.Failure } {
+    let address = item(owner_id, list_id, id)?.image_url ?? fail .NotFound("This Wishlist Item has no picture")
+    let found = picture(address) catch {
+        FetchFailure.Blocked => fail .Unprocessable("The picture address is not a public HTTP(S) destination")
+        FetchFailure.Unavailable => fail .ServiceUnavailable("The picture could not be loaded as a raster image within limits")
+    }
+    http.Response.bytes(200, found.body)
+        .with_header("Content-Type", found.media)
+        .with_header("Cache-Control", "private, max-age=3600")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+}
+
+priv fn respond(default_list: Option<str>, req: http.Request) -> Option<http.Response> needs { sql.Db, Shops, http.HostLookup, std.sys.Clock, std.sys.Random } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/wishlists") => .Some(http.Response.json(200, lists()?))
+        (.Post, "/api/wishlists") => .Some(http.Response.json(201, create_list(web.body(req)?)?))
+        (.Get, "/api/wishlists/{id}/items") => .Some(http.Response.json(200, items(web.param(req, 0)?)?))
+        (.Post, "/api/wishlist/items") => {
+            let addition = add_item(web.body(req)?, default_list)?
+            .Some(web.created(addition.replayed, addition))
+        }
+        (.Post, "/api/wishlist/url-metadata") => .Some(http.Response.json(200, url_metadata(web.body(req)?)?))
+        (.Patch, "/api/household-users/{owner_id}/wishlists/{list_id}") => .Some(http.Response.json(200, rename_list(web.param(req, 0)?, web.param(req, 1)?, web.body(req)?)?))
+        (.Delete, "/api/household-users/{owner_id}/wishlists/{list_id}") => {
+            remove_list(web.param(req, 0)?, web.param(req, 1)?)?
+            .Some(http.Response.no_content())
+        }
+        (.Get, "/api/household-users/{owner_id}/wishlists/{list_id}/items/{id}") => .Some(http.Response.json(200, item(web.param(req, 0)?, web.param(req, 1)?, web.param(req, 2)?)?))
+        (.Patch, "/api/household-users/{owner_id}/wishlists/{list_id}/items/{id}") => .Some(http.Response.json(200, edit_item(web.param(req, 0)?, web.param(req, 1)?, web.param(req, 2)?, web.body(req)?)?))
+        (.Delete, "/api/household-users/{owner_id}/wishlists/{list_id}/items/{id}") => {
+            remove_item(web.param(req, 0)?, web.param(req, 1)?, web.param(req, 2)?)?
+            .Some(http.Response.no_content())
+        }
+        (.Get, "/api/household-users/{owner_id}/wishlists/{list_id}/items/{id}/image") => .Some(item_image(web.param(req, 0)?, web.param(req, 1)?, web.param(req, 2)?)?)
+        _ => .None
+    }
+}
+
+pub service Wishlists {}
+
+pub layer Wishlists.Routes(default_list: Option<str>): http.App needs { http.App, sql.Db, Shops, http.HostLookup, std.sys.Clock, std.sys.Random, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/wishlists")
+            (.Post, "/api/wishlists")
+            (.Get, "/api/wishlists/{id}/items")
+            (.Post, "/api/wishlist/items")
+            (.Post, "/api/wishlist/url-metadata")
+            (.Patch, "/api/household-users/{owner_id}/wishlists/{list_id}")
+            (.Delete, "/api/household-users/{owner_id}/wishlists/{list_id}")
+            (.Get, "/api/household-users/{owner_id}/wishlists/{list_id}/items/{id}")
+            (.Patch, "/api/household-users/{owner_id}/wishlists/{list_id}/items/{id}")
+            (.Delete, "/api/household-users/{owner_id}/wishlists/{list_id}/items/{id}")
+            (.Get, "/api/household-users/{owner_id}/wishlists/{list_id}/items/{id}/image")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(default_list, req) catch {
+            failure => .Some(failure.or_taken("This name already exists for the household or list owner").response())
+        }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

@@ -1,0 +1,27 @@
+namespace web
+
+priv fn answer(request: http.TestReq, key: str) -> app.Reply needs { std.Log } {
+    provide { Unrouted, Health.Routes, RequireKey(app.KEY) } {
+        app.send(if key == "" { request.clone() } else { request.clone().bearer(key) })
+    }
+}
+
+test "an unknown path is not found whatever key is given" {
+    provide { app.Machine } {
+        for key in ["", "wrong-api-key", app.KEY] {
+            let reply = answer(http.TestReq.get("/api/unknown"), key)
+            assert reply.status == 404
+            assert reply.raw.body.len() == 0
+        }
+    }
+}
+
+test "another method on a known path needs the key before it is refused" {
+    provide { app.Machine } {
+        assert answer(http.TestReq.delete("/api/health"), "").status == 401
+        let refused = answer(http.TestReq.delete("/api/health"), app.KEY)
+        assert refused.status == 405
+        assert refused.raw.header("allow").is_some()
+        assert refused.raw.body.len() == 0
+    }
+}

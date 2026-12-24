@@ -1,0 +1,42 @@
+namespace wishlist
+
+priv const LONGEST_URL: u64 = 2048
+priv const PRIVATE_SUFFIXES: [str; 9] = ["localhost", "local", "internal", "home", "lan", "test", "invalid", "example", "onion"]
+
+@derive(Copy, Eq, Show)
+priv enum FetchFailure { Blocked, Unavailable }
+
+priv fn is_public(address: str) -> bool {
+    match http.parse_ip(address) {
+        .Some(.V4 { .. }) => !http.is_private(address)
+        .Some(.V6 { hi, lo }) => {
+            if hi == 0 && lo >> 32 == 0xffff { return !http.is_private(std.sys.Ipv4Addr.from_bits(lo.to_u32()).text()) }
+            let first = hi >> 48
+            let second = (hi >> 32) & 0xffff
+            first & 0xe000 == 0x2000
+                && !(first == 0x2001 && (second < 0x200 || second == 0xdb8))
+                && first != 0x2002
+                && !(first == 0x3fff && second < 0x1000)
+        }
+        .None => false
+    }
+}
+
+priv fn is_public_host(host: str) -> bool {
+    if host.starts_with("[") { return is_public(std.text.trim_matches(host, "[]")) }
+    if http.parse_ip(host) is .Some(_) { return is_public(host) }
+    host.contains(".") && !host.ends_with(".")
+        && !PRIVATE_SUFFIXES.any({ suffix => host.ends_with(".$suffix") })
+}
+
+priv fn is_web_link(url: std.url.Url) -> bool {
+    (url.scheme == "http" || url.scheme == "https") && url.host != "" && url.userinfo == ""
+}
+
+priv fn public_url(value: str) -> std.url.Url fails { FetchFailure } {
+    if value.len() > LONGEST_URL || web.has_control(value) { fail .Blocked }
+    let url = std.url.parse(web.trim(value)) ?? fail .Blocked
+    if !is_web_link(url) || !is_public_host(url.host) { fail .Blocked }
+    let end = std.text.find(url.text, "#") ?? return url
+    std.url.parse(url.text[0..end]) ?? fail .Blocked
+}

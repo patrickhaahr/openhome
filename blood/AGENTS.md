@@ -52,7 +52,7 @@ test "removed dates are gone" {
 - Every serving lane builds its own `X.Routes(config)`, so state that outlives a request (caches, schedules) lives in a `pub shareable service` whose `.Live` layer holds `std.sync.Shared<std.sync.Mutex<State>>`. Never keep the lock across an upstream request.
 - A background job is one function that makes a single pass, logs its own failures and returns the nanoseconds until the next pass. `openhome.Jobs` owns the loops and cancels them when the lanes have drained: that aborts HTTP requests but not `std.sys.Clock.sleep`, so a pass that sleeps between items checks `std.tasks.scope_cancelled()`.
 - Readers that need the same refresh share it through `std.sync.SingleFlight` (`weather` is the example).
-- Devices in the home get `http.ClientFetch(HOME_NETWORK)`, everything else `http.Client.Live`, which refuses `http://` and private addresses. `Backend` leaves out `std.sys.Env`: only the main thread may read the environment.
+- Devices in the home get `http.ClientFetch(HOME_NETWORK)`, everything else `http.Client.Live`, which refuses `http://` and private addresses. Links people paste go through `wishlist.Shops`, which allows `http://` but never a private address. `Backend` leaves out `std.sys.Env`: only the main thread may read the environment.
 - Several upstream requests at once: `http.Client.execute_all(requests, 0)`. Read-write database work: `db.write({ tx => provide { sql.InTx(tx) } { .. } })?`.
 - An enum stored as text gets `sql.Param`, `sql.ToVal` and `sql.FromVal` in one line each through `db.word` and `db.from_word`.
 - Time, randomness, files, processes and sockets come only from `std.sys.*` services, so tests can replace them.
@@ -71,7 +71,9 @@ test "removed dates are gone" {
 - `all { .. }` does not guarantee which arm starts first. Linear values (tasks, watchers) are consumed on every path; a `for` loop cannot consume them.
 - One `provide` cannot hold two independent layers of the same service (`ambiguous_provider`); nest a second `provide`.
 - A package that provides a layer over an `extern service` needs `ffi` itself, except in `main` and tests; that is why `photo` and `broadcast` own their layers.
-- Stacking a `Routes` layer on an app that already has those routes answers 500 without a log line: start inner stacks from `web.Unrouted`.
+- A route conflict answers every test request with 500 and no log line. Two causes: a `Routes` layer stacked on an app that already has those routes (start inner stacks from `web.Unrouted`), and two names for one position (`{id}` beside `{list_id}/items/{id}`).
+- `blood check` can say `ok` while the test build refuses code: only a test run with `refused=0` proves an area.
+- A slice `text[a..b]` passed to a function whose result is kept fails with `view_escapes`; pass a `.clone()`.
 - `priv fn Type.method` and methods of a `priv struct` resolve only in their file; a free `priv fn` is visible in its namespace.
 - Calls take no labelled arguments and parameter defaults cannot call functions: pass a struct with default fields.
 - A layer operation or a layer's `defer` cannot call a generic function (`layer_step`); wrap it in a non-generic one.

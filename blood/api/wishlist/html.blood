@@ -1,0 +1,192 @@
+namespace wishlist
+
+priv const LONGEST_ENTITY: u64 = 32
+priv const LONGEST_UNTERMINATED_ENTITY: u64 = 6
+priv const UNTERMINATED_ENTITIES: [str; 106] = [
+    "AElig", "AMP", "Aacute", "Acirc", "Agrave", "Aring", "Atilde", "Auml", "COPY", "Ccedil", "ETH", "Eacute", "Ecirc", "Egrave", "Euml", "GT",
+    "Iacute", "Icirc", "Igrave", "Iuml", "LT", "Ntilde", "Oacute", "Ocirc", "Ograve", "Oslash", "Otilde", "Ouml", "QUOT", "REG", "THORN", "Uacute",
+    "Ucirc", "Ugrave", "Uuml", "Yacute", "aacute", "acirc", "acute", "aelig", "agrave", "amp", "aring", "atilde", "auml", "brvbar", "ccedil", "cedil",
+    "cent", "copy", "curren", "deg", "divide", "eacute", "ecirc", "egrave", "eth", "euml", "frac12", "frac14", "frac34", "gt", "iacute", "icirc",
+    "iexcl", "igrave", "iquest", "iuml", "laquo", "lt", "macr", "micro", "middot", "nbsp", "not", "ntilde", "oacute", "ocirc", "ograve", "ordf",
+    "ordm", "oslash", "otilde", "ouml", "para", "plusmn", "pound", "quot", "raquo", "reg", "sect", "shy", "sup1", "sup2", "sup3", "szlig", "thorn",
+    "times", "uacute", "ucirc", "ugrave", "uml", "uuml", "yacute", "yen", "yuml"
+]
+
+priv struct Tag { property: Option<str> = .None, name: Option<str> = .None, content: Option<str> = .None }
+
+priv struct Page { meta: Vec<(str, str)> = [], title: Option<str> = .None }
+
+priv fn byte_at(html: str, at: u64) -> u8 { if at < html.len() { html.byte(at) } else { 0 } }
+
+priv fn find_or_end(html: str, needle: str, from: u64) -> u64 { std.text.find_from(html, needle, from) ?? html.len() }
+
+priv fn ends_name(byte: u8) -> bool { std.text.is_ascii_space(byte) || byte == '/' || byte == '>' }
+
+priv fn comment_end(html: str, opening: u64) -> u64 {
+    let from = opening + 2
+    while (try std.text.find_from(html, "--", from)).ok() is .Some(dashes) {
+        if byte_at(html, dashes + 2) == '>' { return dashes + 3 }
+        if dashes >= opening + 4 && std.text.matches_at(html, dashes + 2, "!>") { return dashes + 4 }
+        from = dashes + 1
+    }
+    html.len()
+}
+
+priv fn raw_text_end(html: str, name: str, start: u64) -> u64 {
+    let from = start
+    while (try std.text.find_from(html, "</", from)).ok() is .Some(closing) {
+        let end = closing + 2 + name.len()
+        if end < html.len() && ends_name(html.byte(end)) && std.bytes.eq_ignore_ascii_case(html, closing + 2, end, name) { return closing }
+        from = closing + 2
+    }
+    html.len()
+}
+
+priv fn Tag.note(mut tag: Tag, name: str, value: str) {
+    match name.lower() {
+        "property" if tag.property is .None => { tag.property = .Some(value.clone()) }
+        "name" if tag.name is .None => { tag.name = .Some(value.clone()) }
+        "content" if tag.content is .None => { tag.content = .Some(value.clone()) }
+        _ => ()
+    }
+}
+
+priv fn read_value(html: str, start: u64) -> Option<(u64, u64, u64)> {
+    let quote = byte_at(html, start)
+    if quote == '"' || quote == '\'' {
+        let end = std.text.find_byte_from(html, start + 1, { byte => byte == quote }) ?? return .None
+        return .Some((start + 1, end, end + 1))
+    }
+    let end = std.text.find_byte_from(html, start, { byte => std.text.is_ascii_space(byte) || byte == '>' }) ?? return .None
+    .Some((start, end, end))
+}
+
+priv fn read_tag(html: str, after_name: u64) -> Option<(Tag, u64)> {
+    let tag = Tag {}
+    let at = after_name
+    while true {
+        let start = std.text.find_byte_from(html, at, { byte => !std.text.is_ascii_space(byte) && byte != '/' }) ?? return .None
+        if html.byte(start) == '>' { return .Some((tag, start + 1)) }
+        let name_end = std.text.find_byte_from(html, start + 1, { byte => ends_name(byte) || byte == '=' }) ?? return .None
+        let next = std.text.skip_bytes(html, name_end, { byte => std.text.is_ascii_space(byte) })
+        if byte_at(html, next) == '=' {
+            let value = std.text.skip_bytes(html, next + 1, { byte => std.text.is_ascii_space(byte) })
+            let (from, to, after) = read_value(html, value) ?? return .None
+            tag.note(html[start..name_end].clone(), html[from..to].clone())
+            at = after
+        } else {
+            tag.note(html[start..name_end].clone(), "")
+            at = name_end
+        }
+    }
+    .None
+}
+
+priv fn meta(page: Page, names: [str]) -> Option<str> {
+    for name in names {
+        for entry in page.meta { if entry.0 == name { return .Some(entry.1.clone()) } }
+    }
+    .None
+}
+
+priv fn Page.note(mut page: Page, tag: Tag, wanted: [str]) {
+    let .Some(name) = if tag.property.is_some() { tag.property } else { tag.name } else { return }
+    let .Some(content) = tag.content else { return }
+    let key = std.text.ascii_lower_str(decode(name, true))
+    if wanted.any({ entry => entry == key }) && meta(page, [key.clone()]) is .None { page.meta.push((key, decode(content, true))) }
+}
+
+priv fn read_page(html: str, wanted: [str]) -> Page {
+    let page = Page {}
+    let at = 0u64
+    while (try std.text.find_from(html, "<", at)).ok() is .Some(opening) {
+        let closes = byte_at(html, opening + 1) == '/'
+        let start = if closes { opening + 2 } else { opening + 1 }
+        let first = byte_at(html, start)
+        if std.text.matches_at(html, opening, "<!--") {
+            at = comment_end(html, opening)
+            continue
+        }
+        if !std.text.is_ascii_alpha(first) {
+            at = if closes || first == '!' || first == '?' { find_or_end(html, ">", start) } else { start }
+            continue
+        }
+        let name_end = std.text.find_byte_from(html, start, { byte => ends_name(byte) }) ?? return page
+        let name = std.text.ascii_lower_str(html[start..name_end].clone())
+        let (tag, next) = read_tag(html, name_end) ?? return page
+        at = next
+        if closes { continue }
+        match name {
+            "meta" => page.note(tag, wanted)
+            "title" => {
+                at = raw_text_end(html, name, next)
+                if page.title is .None { page.title = .Some(decode(html[next..at].clone(), false)) }
+            }
+            "script" | "style" | "noscript" | "textarea" | "iframe" | "xmp" | "noembed" | "noframes" => { at = raw_text_end(html, name, next) }
+            _ => ()
+        }
+    }
+    page
+}
+
+priv fn decode(text: str, in_attribute: bool) -> str {
+    let decoded = ""
+    let at = 0u64
+    while (try std.text.find_from(text, "&", at)).ok() is .Some(mark) {
+        decoded.push(text[at..mark])
+        if reference(text, mark + 1, in_attribute) is .Some(found) {
+            decoded.push(found.0)
+            at = found.1
+        } else {
+            decoded.push("&")
+            at = mark + 1
+        }
+    }
+    decoded.push(text[at..text.len()])
+    decoded
+}
+
+priv fn reference(text: str, start: u64, in_attribute: bool) -> Option<(str, u64)> {
+    if byte_at(text, start) == '#' { return numbered(text, start + 1) }
+    let end = start
+    while end - start < LONGEST_ENTITY && std.text.is_ascii_alnum(byte_at(text, end)) { end += 1 }
+    if byte_at(text, end) == ';' && entity(text[start..end]) is .Some(value) { return .Some((value, end + 1)) }
+    if end - start > LONGEST_UNTERMINATED_ENTITY { end = start + LONGEST_UNTERMINATED_ENTITY }
+    while end > start {
+        if UNTERMINATED_ENTITIES.any({ name => name == text[start..end] }) && entity(text[start..end]) is .Some(value) {
+            let next = byte_at(text, end)
+            if in_attribute && (next == '=' || std.text.is_ascii_alnum(next)) { return .None }
+            return .Some((value, end))
+        }
+        end -= 1
+    }
+    .None
+}
+
+priv fn entity(name: str) -> Option<str> {
+    let source = "&$name;"
+    let decoded = ""
+    md.parse_events(source, .CommonMark, { batch, inlines =>
+        inlines.parse(batch.text, { inline => if inline is .Text { text } { decoded.push(std.text.from_utf8_lossy(text)) } })
+    })
+    if decoded == source { .None } else { .Some(decoded) }
+}
+
+priv fn numbered(text: str, start: u64) -> Option<(str, u64)> {
+    let hexadecimal = byte_at(text, start) == 'x' || byte_at(text, start) == 'X'
+    let base: u32 = if hexadecimal { 16 } else { 10 }
+    let digits = if hexadecimal { start + 1 } else { start }
+    let end = std.text.skip_bytes(text, digits, { byte => std.text.is_ascii_digit(byte) || (hexadecimal && std.text.is_ascii_hexdigit(byte)) })
+    if end == digits { return .None }
+    let scalar: u32 = 0
+    for index in digits..end {
+        if scalar <= 0x10ffff { scalar = scalar * base + std.enc.HEX_VALUES[text.byte(index).to_u64()].to_u32() }
+    }
+    let char: u32 = match scalar {
+        0 => 0xfffd
+        code if code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) => 0xfffd
+        code if code >= 0x80 && code <= 0x9f => std.text.windows_1252_char(code.to_u8())
+        code => code
+    }
+    .Some((std.text.from_scalar(char), if byte_at(text, end) == ';' { end + 1 } else { end }))
+}

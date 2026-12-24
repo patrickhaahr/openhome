@@ -1,0 +1,115 @@
+namespace wishlist.additions_tests
+
+test "generic wishes are shared persisted and retries do not duplicate" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        let first_list = wishlist.fixtures.list(app.owner("Member A"), "Ideas")
+        let second_list = wishlist.fixtures.list(app.owner("Member B"), "Ideas")
+        let added = wishlist.fixtures.wish(" A warm jacket ", "wish-1", ",\"list_id\":\"$first_list\"")
+        assert added.status == 201
+        assert added.text("item/title") == "A warm jacket"
+        assert added.text("item/list_id") == first_list
+        let retried = wishlist.fixtures.wish(" A warm jacket ", "wish-1", ",\"list_id\":\"$first_list\"")
+        assert retried.status == 200
+        assert retried.json("item") == added.json("item")
+        assert retried.flag("replayed")
+        assert wishlist.fixtures.wish(" A warm jacket ", "wish-1", ",\"list_id\":\"$second_list\"").status == 409
+        assert app.get("/api/household-users").len("") == 2
+        assert app.get("/api/wishlists").len("") == 2
+        for (list, expected) in [(first_list, "[${added.json("item")}]"), (second_list, "[]")] {
+            let items = app.get("/api/wishlists/$list/items")
+            assert items.status == 200
+            assert items.json("") == expected
+        }
+    }
+}
+
+test "ambiguous destinations clarify without writing and explicit owner is checked" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        let first = app.owner("Member A")
+        let second = app.owner("Member B")
+        let target = wishlist.fixtures.list(first, "Ideas")
+        let outdoors = wishlist.fixtures.list(first, "Outdoors")
+        let unclear = wishlist.fixtures.wish("A warm jacket", "wish-2", ",\"owner_id\":\"$first\"")
+        assert unclear.status == 409
+        assert unclear.json("") == app.json("""
+            {"code":"wishlist_destination_required","status":409,
+            "error":"Choose a Wishlist, or create a named list for the intended Household User first",
+            "question":"Which household owner's wishlist should receive this item?",
+            "choices":[{"id":"$target","owner_id":"$first","name":"Ideas"},{"id":"$outdoors","owner_id":"$first","name":"Outdoors"}]}
+            """)
+        assert unclear.len("choices") == 2
+        assert wishlist.fixtures.wish("A warm jacket", "wish-2", ",\"list_id\":\"$target\",\"owner_id\":\"$second\"").status == 409
+        assert wishlist.fixtures.wish("A warm jacket", "wish-2", ",\"list_id\":\"$target\",\"owner_id\":\"$first\"").status == 201
+    }
+}
+
+test "validates inputs and authentication before writes" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        let unsigned = http.TestReq.post("/api/household-users").body_json(r#"{"name":"Member A"}"#)
+        assert app.send(unsigned).status == 401
+        assert app.send((move unsigned).bearer("wrong-key")).status == 401
+        for name in ["", "   ", std.text.repeat("x", 201)] {
+            assert app.post("/api/household-users", "{\"name\":\"$name\"}").status == 400
+        }
+        let member = app.owner("Member A")
+        let _ = wishlist.fixtures.list(member, "Ideas")
+        assert app.post("/api/wishlists", "{\"owner_id\":\"$member\",\"name\":\"ideas\"}").status == 409
+        for payload in [
+            r#"{"title":" ","request_id":"a"}"#
+            r#"{"title":"Jacket","request_id":" "}"#
+            r#"{"title":"Jacket","request_id":"a","unexpected":"value"}"#
+        ] {
+            let status = app.post("/api/wishlist/items", payload).status
+            assert status >= 400 && status < 500
+        }
+        assert wishlist.fixtures.wish("Jacket", "a", ",\"owner_id\":\"$member\"").status == 201
+    }
+}
+
+priv fn wish_by_default(list: str, title: str, request_id: str, extra: str = "") -> app.Reply needs { sql.Db, wishlist.Shops, http.HostLookup, std.sys.Clock, std.sys.Random, std.Log } {
+    provide { web.Unrouted, wishlist.Wishlists.Routes(.Some(list.clone())), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.wish(title, request_id, extra)
+    }
+}
+
+test "explicit destinations override defaults and accepted retries survive default changes" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        let second = app.owner("Member B")
+        let first_list = wishlist.fixtures.list(app.owner("Member A"), "Ideas")
+        let second_list = wishlist.fixtures.list(second, "Ideas")
+        let added = wish_by_default(first_list, "A warm jacket", "default-1")
+        assert added.status == 201
+        assert added.text("item/list_id") == first_list
+        assert wish_by_default(second_list, "A warm jacket", "default-1").json("item") == added.json("item")
+        assert wishlist.fixtures.wish("A warm jacket", "default-1").json("item") == added.json("item")
+        assert wish_by_default(first_list, "A book", "explicit-1", ",\"owner_id\":\"$second\"").text("item/list_id") == second_list
+        assert wish_by_default("missing-list", "A book", "invalid-1").status == 404
+    }
+}
+
+priv fn wish_on_a_lane(list: str) -> app.Reply needs { std.sys.Fs, wishlist.Shops, http.HostLookup, std.sys.Clock, std.sys.Random, std.Log } fails { sql.Error } {
+    provide { sql.sqlite.Open(app.MAIN, trusted: true), web.Unrouted, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.wish("A warm jacket", "concurrent-1", ",\"list_id\":\"$list\"")
+    }
+}
+
+test "concurrent additions claim one request id and list deletion leaves no orphans" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY), std.tasks.PoolTasks } {
+        let target = wishlist.fixtures.list(app.owner("Member A"), "Ideas")
+        let (first, second) = all { wish_on_a_lane(target)?, wish_on_a_lane(target)? }
+        assert (first.status, second.status) == (200, 201) || (first.status, second.status) == (201, 200)
+        assert first.json("item") == second.json("item")
+        let _ = sql"DELETE FROM wishlists WHERE id = $target".exec()?
+        assert wishlist.fixtures.stored_items()? == 0
+    }
+}
+
+test "database failures are never reported as successful writes" {
+    provide { app.Machine, db.Noop.Absent } {
+        provide { db.OnNoop, household.Household.Routes, web.RequireKey(app.KEY) } {
+            let reply = app.post("/api/household-users", r#"{"name":"Member A"}"#)
+            assert reply.status == 500
+            assert reply.json("") == app.json(r#"{"error":"An internal error occurred","status":500}"#)
+        }
+    }
+}

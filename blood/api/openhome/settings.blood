@@ -15,12 +15,19 @@ pub struct Settings {
     pub map_origin: Option<map.Origin>
     pub weather: Option<weather.Location>
     pub departures: Option<departures.Provider>
+    pub default_wishlist: Option<str>
     pub secrets: integrations.SecretFiles
     pub providers: integrations.Providers
 }
 
 priv fn set(name: str) -> Option<str> needs { std.sys.Env } {
     std.sys.Env.var(name).filter({ value => web.trim(value) != "" })
+}
+
+priv fn integration(name: str, title: str) -> Option<str> needs { std.Log, std.sys.Env } {
+    let value = set(name)
+    if value is .None { std.Log.warn("$name not set, $title integration disabled") }
+    value
 }
 
 priv fn required(name: str) -> str needs { std.sys.Env } fails { StartFailure } {
@@ -32,9 +39,15 @@ priv fn database(url: Option<str>, name: str) -> str fails { StartFailure } {
     db.path(url) ?? fail .Invalid(name.clone())
 }
 
-priv fn address<T>(name: str, at: |str| -> Result<T, std.Malformed>) -> Option<T> needs { std.sys.Env } fails { StartFailure } {
-    let url = set(name) ?? return .None
+priv fn device<T>(name: str, title: str, at: |str| -> Result<T, std.Malformed>) -> Option<T> needs { std.Log, std.sys.Env } fails { StartFailure } {
+    let url = integration(name, title) ?? return .None
     .Some(at(url) catch { _ => fail .Invalid(name.clone()) })
+}
+
+priv fn resolver() -> Option<adguard.Resolver> needs { std.Log, std.sys.Env } fails { StartFailure } {
+    let host = integration("ADGUARD_HOST", "AdGuard") ?? return .None
+    if set("ADGUARD_INSECURE_TLS") == .Some("true") { fail .Unusable("ADGUARD_INSECURE_TLS=true is not supported: certificates are always verified") }
+    .Some(adguard.Resolver.new(host, set("ADGUARD_USERNAME") ?? "", set("ADGUARD_PASSWORD") ?? ""))
 }
 
 priv fn push_token(api_key: str) -> noop_push.Token needs { std.sys.Env } fails { StartFailure } {
@@ -55,15 +68,14 @@ pub fn Settings.read() -> Settings needs { std.Log, std.sys.Env, std.sys.Fs } fa
         push_token: push_token(api_key)?
         address: std.sys.SocketAddr.parse(set("API_BIND_ADDR") ?? "0.0.0.0:8000") ?? fail .Invalid("API_BIND_ADDR")
         steps_per_motion: set("NOOP_STEPS_PER_MOTION")
-        adguard: set("ADGUARD_HOST").map({ move host =>
-            adguard.Resolver.new(host, set("ADGUARD_USERNAME") ?? "", set("ADGUARD_PASSWORD") ?? "")
-        })
-        infrared: address("IR_BASE_URL", { url => try ir.Remote.at(url) })?
-        lights: address("SWITCHBOT_BASE_URL", { url => try switchbot.Lights.at(url) })?
+        adguard: resolver()?
+        infrared: device("IR_BASE_URL", "IR", { url => try ir.Remote.at(url) })?
+        lights: device("SWITCHBOT_BASE_URL", "SwitchBot", { url => try switchbot.Lights.at(url) })?
         lichess: puzzles.Lichess.new("https://lichess.org/api/puzzle", set("LICHESS_TOKEN"), set("LICHESS_RATED") == .Some("true"))
         map_origin: map.Origin.parse(set("MAP_ORIGIN_LATITUDE"), set("MAP_ORIGIN_LONGITUDE"), set("MAP_DEMO_ORIGIN")) catch { problem => fail .Unusable(problem.message) }
         weather: weather.Location.parse(set("WEATHER_LATITUDE"), set("WEATHER_LONGITUDE")) catch { problem => fail .Unusable(problem.message) }
         departures: departures.Provider.parse(set("MOVIA_API_URL"), set("MOVIA_STOP_ID")) catch { problem => fail .Unusable(problem.message) }
+        default_wishlist: set("WISHLIST_DEFAULT_LIST_ID")
         secrets: integrations.SecretFiles {
             members: set("INTEGRATIONS_MEMBERS_FILE")
             keys: set("INTEGRATIONS_KEY_FILE")

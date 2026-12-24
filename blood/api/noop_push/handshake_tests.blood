@@ -153,3 +153,14 @@ test "baseline retry converges after restart and database backup" {
         }
     }
 }
+
+test "another method on the push path is refused without a body" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { web.Unrouted, web.RequireKey(app.KEY), noop_push.Receiver.Routes(noop_push.Token.new(TOKEN)?) } {
+            let reply = app.send(http.TestReq.delete(noop_push.PUSH_PATH))
+            assert reply.status == 405
+            assert reply.raw.header("allow").is_some()
+            assert reply.raw.body.len() == 0
+        }
+    }
+}

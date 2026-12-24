@@ -1,0 +1,56 @@
+namespace wishlist.fixtures
+
+pub const OWNER: str = "member-a"
+pub const LIST: str = "ideas-a"
+pub fn png() -> Vec<u8> { b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d" }
+
+pub layer Names: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        match host {
+            "shop.example.com" => ["93.184.215.14"]
+            "internal.example.com" => ["93.184.215.14", "127.0.0.1"]
+            _ => fail http.FetchError.NoAddress { host: host.clone() }
+        }
+    }
+}
+
+pub bundle Web = { app.Machine, Names, wishlist.Shops.Current }
+
+pub fn list(owner: str, name: str) -> str needs { http.App } {
+    let added = app.post("/api/wishlists", "{\"owner_id\":\"$owner\",\"name\":\"$name\"}")
+    assert added.status == 201
+    assert added.text("owner_id") == owner
+    added.text("id")
+}
+
+pub fn wish(title: str, request_id: str, extra: str = "") -> app.Reply needs { http.App } {
+    app.post("/api/wishlist/items", "{\"title\":\"$title\",\"request_id\":\"$request_id\"$extra}")
+}
+
+pub fn stored_items() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM wishlist_items".scalar<i64>()? }
+
+pub fn shop(path: str) -> str { "http://shop.example.com:8080$path" }
+
+pub fn seed_list() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO household_users (id, name) VALUES ($OWNER, 'Member A')".exec()?
+    let _ = sql"INSERT INTO wishlists (id, owner_id, name) VALUES ($LIST, $OWNER, 'Ideas')".exec()?
+}
+
+pub fn seed_item(image_url: Option<str>) needs { sql.Db } fails { sql.Error } {
+    seed_list()?
+    let _ = sql"INSERT INTO wishlist_items (id, list_id, title, image_url, request_id) VALUES ('item-a', $LIST, 'A coat', $image_url, 'picture-request')".exec()?
+}
+
+pub fn payload(url: str) -> str { "{\"owner_id\":\"$OWNER\",\"list_id\":\"$LIST\",\"url\":\"$url\"}" }
+
+pub fn preview(url: str) -> app.Reply needs { http.App } { app.post("/api/wishlist/url-metadata", payload(url)) }
+
+pub fn mount_page(path: str, body: str, media: str = "text/html") needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some(path.clone()), body: body.clone(), reply_headers: [("Content-Type", media.clone())] })
+}
+
+pub fn mount_redirect(path: str, location: str, times: Option<u64> = .None) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { path: .Some(path.clone()), status: 302, reply_headers: [("Location", location.clone())], times })
+}
+
+pub fn picture_path(item: str) -> str { "/api/household-users/$OWNER/wishlists/$LIST/items/$item/image" }

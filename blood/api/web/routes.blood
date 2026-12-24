@@ -6,12 +6,14 @@ pub fn add_routes(mut b: http.RouterBuilder, routes: [(http.Method, str)]) fails
     }
 }
 
+pub fn unmatched(req: http.Request) -> http.Response {
+    if req.match_status == 405 { http.Response.empty(405).with_header("allow", req.allow) } else { http.Response.empty(404) }
+}
+
 pub layer Unrouted: http.App {
     fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
 
-    fn handle(mut req: http.Request) -> http.Response {
-        if req.match_status == 405 { http.Response.empty(405).with_header("allow", req.allow) } else { http.Response.empty(404) }
-    }
+    fn handle(mut req: http.Request) -> http.Response { unmatched(req) }
 }
 
 pub layer RequireKey(key: str): http.App needs { http.App, std.Log } {
@@ -20,6 +22,7 @@ pub layer RequireKey(key: str): http.App needs { http.App, std.Log } {
     fn handle(mut req: http.Request) -> http.Response {
         let bearer = req.bearer() ?? ""
         if !std.crypto.ct_eq(bearer, key) {
+            if req.match_status == 404 { return unmatched(req) }
             std.Log.warn("Missing or invalid API key", [.Uint("provided_length", bearer.len())])
             return Failure.Unauthorized("Missing or invalid API key").response()
         }

@@ -1,0 +1,72 @@
+namespace wishlist.pictures_tests
+
+priv fn mount_picture(move path: Option<str>, times: u64) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { method: .Some(.Get), path, bytes: wishlist.fixtures.png(), reply_headers: [("Content-Type", "image/png")], times: .Some(times) })
+}
+
+test "serves a stored raster picture with private caching and no sniffing" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.seed_item(.Some(wishlist.fixtures.shop("/coat.png")))?
+        mount_picture(.Some("/coat.png"), 1)
+        let reply = app.get(wishlist.fixtures.picture_path("item-a"))
+        assert reply.status == 200
+        assert reply.raw.header("content-type") == .Some("image/png")
+        assert reply.raw.header("cache-control") == .Some("private, max-age=3600")
+        assert reply.raw.header("x-content-type-options") == .Some("nosniff")
+        assert reply.raw.header("content-security-policy") == .Some("default-src 'none'; sandbox")
+        assert reply.raw.body == wishlist.fixtures.png()
+    }
+}
+
+test "pictures require the api key before any fetch" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.seed_item(.Some(wishlist.fixtures.shop("/coat.png")))?
+        mount_picture(.None, 0)
+        let request = http.TestReq.get(wishlist.fixtures.picture_path("item-a"))
+        assert app.send(request).status == 401
+        assert app.send((move request).bearer("wrong-key")).status == 401
+    }
+}
+
+test "unknown items and items without pictures are not found" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.seed_item(.None)?
+        assert app.get(wishlist.fixtures.picture_path("item-b")).status == 404
+        assert app.get(wishlist.fixtures.picture_path("item-a")).status == 404
+    }
+}
+
+test "private and internal picture addresses are refused before contact" {
+    for address in [
+        "http://127.0.0.1/coat.png"
+        "http://192.168.1.10/coat.png"
+        "http://[::1]/coat.png"
+        "file:///etc/passwd"
+        "http://internal.example.com:8080/coat.png"
+    ] {
+        provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+            wishlist.fixtures.seed_item(.Some(address.clone()))?
+            mount_picture(.None, 0)
+            let reply = app.get(wishlist.fixtures.picture_path("item-a"))
+            assert "$address ${reply.status}" == "$address 422"
+            assert !reply.raw.body_text()?.contains(address)
+        }
+    }
+}
+
+test "documents svg and mislabelled bytes are never relayed" {
+    for resource in ["/page", "/drawing.svg", "/disguised.png", "/huge.png", "/missing.png"] {
+        provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+            wishlist.fixtures.seed_item(.Some(wishlist.fixtures.shop(resource)))?
+            wishlist.fixtures.mount_page("/page", "<html></html>")
+            wishlist.fixtures.mount_page("/drawing.svg", "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>", "image/svg+xml")
+            wishlist.fixtures.mount_page("/disguised.png", "<html></html>", "image/png")
+            let huge: Vec<u8> = wishlist.fixtures.png()
+            huge.push_bytes(Vec.filled(5242880, 0u8))
+            app.Upstream.mount(app.Mock { method: .Some(.Get), path: .Some("/huge.png"), bytes: move huge, reply_headers: [("Content-Type", "image/png")] })
+            let reply = app.get(wishlist.fixtures.picture_path("item-a"))
+            assert "$resource ${reply.status}" == "$resource 503"
+            assert reply.raw.header("content-type") != .Some("image/svg+xml")
+        }
+    }
+}

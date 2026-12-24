@@ -1,0 +1,134 @@
+namespace wishlist
+
+priv const MAX_REDIRECTS: u64 = 3
+priv const TIMEOUT_MS: u64 = 8000
+priv const CONNECT_TIMEOUT_MS: u64 = 3000
+priv const NS_PER_MS: u64 = 1_000_000
+priv const META: [str; 8] = [
+    "og:title", "twitter:title", "og:image", "twitter:image"
+    "product:price:amount", "og:price:amount", "product:price:currency", "og:price:currency"
+]
+
+priv struct Wanted { types: str, max_bytes: u64 }
+
+priv const PAGE: Wanted = Wanted { types: "text/html, application/xhtml+xml", max_bytes: 1048576 }
+priv const PICTURE: Wanted = Wanted { types: "image/avif, image/webp, image/png, image/jpeg, image/gif", max_bytes: 5242880 }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum PreviewStatus { Ready, Partial, Unavailable }
+
+@derive(std.Json)
+pub struct Preview {
+    pub status: PreviewStatus
+    pub url: str
+    pub title: Option<str>
+    pub image_url: Option<str>
+    pub price: Option<str>
+}
+
+priv struct Fetched { url: std.url.Url, media: str, body: Vec<u8> }
+
+pub shareable service Shops { fn get(request: http.ClientRequest) -> http.ClientResponse fails { http.ClientError } }
+
+pub layer Shops.Current: Shops needs { http.Client } {
+    fn get(request: http.ClientRequest) -> http.ClientResponse fails { http.ClientError } { http.Client.execute(request)? }
+}
+
+priv fn visit(url: std.url.Url, wanted: Wanted, deadline: u64) -> http.ClientResponse needs { Shops, http.HostLookup, std.sys.Clock } fails { FetchFailure } {
+    let addresses = http.HostLookup.resolve(url.host) ?? fail .Unavailable
+    if addresses.is_empty() { fail .Unavailable }
+    if !addresses.all({ address => is_public(address) }) { fail .Blocked }
+    let left_ms = deadline.saturating_sub(std.sys.Clock.now()) / NS_PER_MS
+    if left_ms == 0 { fail .Unavailable }
+    let request = http.ClientRequest.get(url.text)
+        .with_max_response_bytes(wanted.max_bytes)
+        .with_timeout(http.ClientTimeout { connect_ms: std.num.min(CONNECT_TIMEOUT_MS, left_ms), headers_ms: left_ms, total_ms: left_ms, idle_ms: left_ms })
+    for (name, value) in [("Accept", wanted.types.clone()), ("Accept-Encoding", "identity"), ("User-Agent", "OpenHome-Wishlist/1.0")] {
+        request.headers.set(name, value) ?? fail .Unavailable
+    }
+    Shops.get(request) ?? fail .Unavailable
+}
+
+priv fn fetch(move url: std.url.Url, wanted: Wanted) -> Fetched needs { Shops, http.HostLookup, std.sys.Clock } fails { FetchFailure } {
+    let deadline = std.sys.Clock.now() + TIMEOUT_MS * NS_PER_MS
+    for _ in 0..=MAX_REDIRECTS {
+        let response = visit(url, wanted, deadline)?
+        if response.status >= 300 && response.status < 400 {
+            let location = response.header("location") ?? fail .Unavailable
+            let next = url.resolve(location) ?? fail .Blocked
+            url = public_url(next.text)?
+            continue
+        }
+        let declared = response.header("content-type") ?? ""
+        let media = std.text.ascii_lower_str(web.trim(declared[0..std.text.find(declared, ";") ?? declared.len()]))
+        let encoded = response.headers.contains("content-encoding") && response.header("content-encoding") != .Some("identity")
+        if !response.is_ok() || encoded || !std.text.split(wanted.types, ", ").contains(media) { fail .Unavailable }
+        return Fetched { url, media, body: response.body.clone() }
+    }
+    fail .Unavailable
+}
+
+priv fn preview(value: str) -> Preview needs { Shops, http.HostLookup, std.sys.Clock } fails { FetchFailure } {
+    let url = public_url(value)?
+    let page = fetch(url.clone(), PAGE) catch {
+        FetchFailure.Blocked => fail .Blocked
+        FetchFailure.Unavailable => return Preview { status: .Unavailable, url: url.text, title: .None, image_url: .None, price: .None }
+    }
+    extract(page.url, std.text.from_utf8_lossy(page.body))
+}
+
+priv fn suggestion(value: str, max: u64) -> Option<str> {
+    let collapsed = ""
+    let gap = false
+    for char in std.text.chars(value) {
+        if std.text.is_whitespace(std.text.Char(char)) {
+            gap = collapsed != ""
+            continue
+        }
+        if gap { collapsed.push(" ") }
+        gap = false
+        std.text.push_scalar(mut collapsed, char)
+    }
+    if collapsed == "" || collapsed.char_count() > max || web.has_control(collapsed) { return .None }
+    .Some(collapsed)
+}
+
+priv fn extract(url: std.url.Url, html: str) -> Preview {
+    let page = read_page(html, META)
+    let title = meta(page, ["og:title", "twitter:title"]).and_then({ move text => suggestion(text, 500) })
+    if title.is_none() { title = page.title.clone().and_then({ move text => suggestion(text, 500) }) }
+    let image_url = meta(page, ["og:image", "twitter:image"]).and_then({ move link => suggested_url(url, link) })
+    let price = suggested_price(page)
+    let status: PreviewStatus = if title.is_some() && image_url.is_some() && price.is_some() { .Ready } else { .Partial }
+    Preview { status, url: url.text.clone(), title, image_url, price }
+}
+
+priv fn suggested_url(base: std.url.Url, link: str) -> Option<str> {
+    let joined = base.resolve(web.trim(link)) ?? return .None
+    let url = public_url(joined.text) ?? return .None
+    .Some(url.text)
+}
+
+priv fn suggested_price(page: Page) -> Option<str> {
+    let amount = meta(page, ["product:price:amount", "og:price:amount"]) ?? return .None
+    let currency = meta(page, ["product:price:currency", "og:price:currency"]) ?? return .None
+    suggestion("$currency $amount", 100)
+}
+
+priv fn looks_like(media: str, body: [u8]) -> bool {
+    match media {
+        "image/jpeg" => std.bytes.starts_with(body, b"\xff\xd8\xff")
+        "image/png" => std.bytes.starts_with(body, b"\x89PNG\r\n\x1a\n")
+        "image/gif" => std.bytes.starts_with(body, b"GIF8")
+        "image/webp" => body.len() >= 12 && std.bytes.starts_with(body, b"RIFF") && std.bytes.starts_with(body[8..12], b"WEBP")
+        "image/avif" => body.len() >= 12 && (std.bytes.starts_with(body[4..12], b"ftypavif") || std.bytes.starts_with(body[4..12], b"ftypavis"))
+        _ => false
+    }
+}
+
+priv fn picture(address: str) -> Fetched needs { Shops, http.HostLookup, std.sys.Clock } fails { FetchFailure } {
+    let picture = fetch(public_url(address)?, PICTURE)?
+    if !looks_like(picture.media, picture.body) { fail .Unavailable }
+    picture
+}

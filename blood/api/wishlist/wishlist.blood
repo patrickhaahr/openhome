@@ -1,0 +1,135 @@
+namespace wishlist
+
+@derive(std.Json, sql.Row)
+pub struct Wishlist { pub id: str, pub owner_id: str, pub name: str }
+
+@derive(std.Json, sql.Row)
+pub struct WishlistItem {
+    pub id: str
+    pub list_id: str
+    pub title: str
+    pub created_at: str
+    pub url: Option<str>
+    pub image_url: Option<str>
+    pub notes: Option<str>
+    pub price: Option<str>
+    pub quantity: i64
+    pub priority: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct CreateWishlist { owner_id: str, name: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Rename { name: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EditItem {
+    title: std.FieldPatch<str> = .Unchanged
+    url: std.FieldPatch<str> = .Unchanged
+    image_url: std.FieldPatch<str> = .Unchanged
+    notes: std.FieldPatch<str> = .Unchanged
+    price: std.FieldPatch<str> = .Unchanged
+    quantity: std.FieldPatch<i64> = .Unchanged
+    priority: std.FieldPatch<str> = .Unchanged
+}
+
+priv fn link(value: str) -> str fails { web.Failure } {
+    let text = web.text(value, "URL", 2048)?
+    let url = std.url.parse(text) ?? fail .Validation("URL must be an absolute HTTP(S) link")
+    if !is_web_link(url) { fail .Validation("URL must be an absolute HTTP(S) link without credentials") }
+    text
+}
+
+priv fn note(value: str) -> str fails { web.Failure } {
+    let text = web.trim(value)
+    let visible = std.text.replace(std.text.replace(std.text.replace(text, "\n", ""), "\r", ""), "\t", "")
+    if text == "" || text.char_count() > 5000 || web.has_control(visible) {
+        fail .Validation("notes must contain 1-5000 characters; only line breaks and tabs are allowed as controls")
+    }
+    text
+}
+
+priv fn check_quantity(value: i64) fails { web.Failure } {
+    if value < 1 || value > 999 { fail .Validation("quantity must be an integer from 1 to 999") }
+}
+
+priv fn check_priority(value: str) fails { web.Failure } {
+    if !["low", "normal", "high"].any({ known => known == value }) { fail .Validation("priority must be low, normal or high") }
+}
+
+priv fn lists() -> Vec<Wishlist> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT id, owner_id, name FROM wishlists ORDER BY owner_id, name, id")?
+}
+
+priv fn create_list(request: CreateWishlist) -> Wishlist needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let name = web.text(request.name, "name", 200)?
+    household.require_user(request.owner_id)?
+    db.returning<Wishlist>(sql"INSERT INTO wishlists (id, owner_id, name) VALUES (${web.new_id()?}, ${request.owner_id}, $name) RETURNING id, owner_id, name")?
+        ?? fail .Internal("an inserted Wishlist was not returned")
+}
+
+priv fn get_list(id: str) -> Wishlist needs { sql.Db } fails { web.Failure } {
+    db.opt<Wishlist>(sql"SELECT id, owner_id, name FROM wishlists WHERE id = $id")? ?? fail .NotFound("Wishlist not found; discover wishlists first")
+}
+
+priv fn require_list_owner(owner_id: str, list_id: str) needs { sql.Db } fails { web.Failure } {
+    if get_list(list_id)?.owner_id != owner_id { fail .Conflict("Wishlist does not belong to this Household User") }
+}
+
+priv fn rename_list(owner_id: str, id: str, request: Rename) -> Wishlist needs { sql.Db } fails { web.Failure } {
+    let name = web.text(request.name, "name", 200)?
+    db.returning<Wishlist>(sql"UPDATE wishlists SET name = $name WHERE id = $id AND owner_id = $owner_id RETURNING id, owner_id, name")?
+        ?? fail .NotFound("Wishlist not found for this Household User")
+}
+
+priv fn require_change(rows: i64) fails { web.Failure } {
+    if rows == 0 { fail .NotFound("Wishlist destination not found; refresh before trying again") }
+}
+
+priv fn remove_list(owner_id: str, id: str) needs { sql.Db } fails { web.Failure } {
+    require_change(db.run(sql"DELETE FROM wishlists WHERE id = $id AND owner_id = $owner_id")?)?
+}
+
+priv fn items(list_id: str) -> Vec<WishlistItem> needs { sql.Db } fails { web.Failure } {
+    let _ = get_list(list_id)?
+    db.all(sql"SELECT id, list_id, title, created_at, url, image_url, notes, price, quantity, priority FROM wishlist_items WHERE list_id = $list_id ORDER BY created_at, id")?
+}
+
+priv fn item(owner_id: str, list_id: str, id: str) -> WishlistItem needs { sql.Db } fails { web.Failure } {
+    db.opt<WishlistItem>(sql"SELECT id, list_id, title, created_at, url, image_url, notes, price, quantity, priority FROM wishlist_items
+        WHERE id = $id AND list_id = $list_id AND EXISTS (SELECT 1 FROM wishlists WHERE id = $list_id AND owner_id = $owner_id)")?
+        ?? fail .NotFound("Wishlist Item not found for this owner and list")
+}
+
+priv fn edit_item(owner_id: str, list_id: str, id: str, move request: EditItem) -> WishlistItem needs { sql.Db } fails { web.Failure } {
+    if request.title is .Set(value) { request.title = .Set(web.text(value, "title", 500)?) }
+    if request.url is .Set(value) { request.url = .Set(link(value)?) }
+    if request.image_url is .Set(value) { request.image_url = .Set(link(value)?) }
+    if request.notes is .Set(value) { request.notes = .Set(note(value)?) }
+    if request.price is .Set(value) { request.price = .Set(web.text(value, "price", 100)?) }
+    let EditItem { title, url, image_url, notes, price, quantity, priority } = move request
+    if title.is_clear() || quantity.is_clear() || priority.is_clear() { fail .Validation("title, quantity and priority cannot be null") }
+    if quantity is .Set(value) { check_quantity(value)? }
+    if priority is .Set(value) { check_priority(value)? }
+    let (keep_url, keep_image, keep_notes, keep_price) = (url.is_unchanged(), image_url.is_unchanged(), notes.is_unchanged(), price.is_unchanged())
+    db.returning<WishlistItem>(sql"UPDATE wishlist_items SET title = COALESCE(${supplied(title)}, title),
+        url = CASE WHEN $keep_url THEN url ELSE ${supplied(url)} END, image_url = CASE WHEN $keep_image THEN image_url ELSE ${supplied(image_url)} END,
+        notes = CASE WHEN $keep_notes THEN notes ELSE ${supplied(notes)} END, price = CASE WHEN $keep_price THEN price ELSE ${supplied(price)} END,
+        quantity = COALESCE(${supplied(quantity)}, quantity), priority = COALESCE(${supplied(priority)}, priority)
+        WHERE id = $id AND list_id = $list_id AND EXISTS (SELECT 1 FROM wishlists WHERE id = $list_id AND owner_id = $owner_id)
+        RETURNING id, list_id, title, created_at, url, image_url, notes, price, quantity, priority")?
+        ?? fail .NotFound("Wishlist Item not found for this owner and list")
+}
+
+priv fn supplied<T: std.Clone>(patch: std.FieldPatch<T>) -> Option<T> {
+    if patch is .Set(value) { .Some(value.clone()) } else { .None }
+}
+
+priv fn remove_item(owner_id: str, list_id: str, id: str) needs { sql.Db } fails { web.Failure } {
+    require_change(db.run(sql"DELETE FROM wishlist_items WHERE id = $id AND list_id = $list_id
+        AND EXISTS (SELECT 1 FROM wishlists WHERE id = $list_id AND owner_id = $owner_id)")?)?
+}

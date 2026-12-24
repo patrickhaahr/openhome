@@ -1,0 +1,116 @@
+namespace wishlist
+
+priv fn read(html: str) -> Preview fails { std.Malformed } { extract(std.url.parse("http://shop.example.com:8080/a/b")?, html) }
+
+priv fn check_titles(cases: [(str, str)]) fails { std.Malformed } {
+    for (html, title) in cases { assert "$html => ${read(html)?.title ?? ""}" == "$html => $title" }
+}
+
+test "a title is the text of the first title element outside comments and raw text" {
+    check_titles([
+        ("<title>First</title><title>Second</title>", "First")
+        ("<title></title><title>Second</title>", "")
+        ("<title>a <b>bold</b> </titles> move</title>", "a <b>bold</b> </titles> move")
+        ("<title/>Still a title</title>", "Still a title")
+        ("<!-- <title>Hidden</title> --><title>Shown</title>", "Shown")
+        ("<!--><title>Shown</title>-->", "Shown")
+        ("<!---><title>Shown</title>-->", "Shown")
+        ("<!-- a --!><title>Shown</title>", "Shown")
+        ("<!--!><title>Hidden</title>--><title>Shown</title>", "Shown")
+        ("<!-- a -- b --- ><title>Hidden</title>---><title>Shown</title>", "Shown")
+        ("<!-- never closed <title>Hidden</title>", "")
+        ("<!doctype html><?php echo ?><title>Shown</title>", "Shown")
+        ("</><title>Shown</title>", "Shown")
+        ("<script>var a='<title>Hidden</title>'</script><title>Shown</title>", "Shown")
+        ("<script>'</scripty><title>Hidden</title>'</SCRIPT\n><title>Shown</title>", "Shown")
+        ("<style><title>Hidden</title></style><title>Shown</title>", "Shown")
+        ("<noscript><title>Hidden</title></noscript><title>Shown</title>", "Shown")
+        ("<textarea><title>Hidden</title></textarea><title>Shown</title>", "Shown")
+        ("<iframe><title>Hidden</title></iframe><title>Shown</title>", "Shown")
+        ("<script>never closed <title>Hidden</title>", "")
+        ("</p title='>'><title>Shown</title>", "Shown")
+        ("<title>café \u{2028} \u{a0} 🎁</title>", "café 🎁")
+        ("<select><option><title>x</title></select>", "x")
+        ("<svg><title>Icon</title></svg>", "Icon")
+        ("<head><title>\n Lead</title>", "Lead")
+        ("<title>a\r\nb</title>", "a b")
+        ("\u{feff}<title>BOM</title>", "BOM")
+        ("", "")
+        ("<", "")
+        ("<title", "")
+        ("<!", "")
+    ])?
+}
+
+test "character references decode as browsers decode them" {
+    check_titles([
+        ("<TITLE class=x> Useful\n\t &amp;  editable </TITLE >", "Useful & editable")
+        ("<title>Unclosed &lt;tail", "Unclosed <tail")
+        ("<p title='<title>Hidden</title>'>a < b <1> & c</p><title>Shown</title>", "Shown")
+        ("<title>R&oslash;dgr&oslash;d &#38; fl&#xF8;de &#x80; &euro;1 &nbsp; &hellip;</title>", "Rødgrød & fløde € €1 …")
+        ("<title>&copy 2026 &notit; &notin; &unknown; &AMP &; &#; &#x; &#xZ; &ampersand</title>", "© 2026 ¬it; ∉ &unknown; & &; &#; &#x; &#xZ; &ersand")
+        ("<title>&#0;&#xD800;&#x110000;&#99999999999999999999; &#x41b &#65 &NotEqualTilde;</title>", "\u{fffd}\u{fffd}\u{fffd}\u{fffd} Л A \u{2242}\u{338}")
+        ("<title>bell &#7;</title>", "")
+        ("text &amp; <b", "")
+        ("&", "")
+        ("<title>x &", "x &")
+        ("<title>&am", "&am")
+        ("<meta property='og:title' content='a&copy=1 &copyb &copy; &copy, &notit; &lt&gt'>", "a&copy=1 &copyb © ©, &notit; <>")
+    ])?
+}
+
+test "meta attributes read in any order case and quoting and the first one wins" {
+    check_titles([
+        ("<meta property=og:title content=Unquoted><title>Fallback</title>", "Unquoted")
+        (r#"<meta content="it's > here" property="og:title">"#, "it's > here")
+        ("<META NAME='OG:Title' CONTENT='Upper'>", "Upper")
+        ("<meta property = 'og:title'\n content = 'Spaced' / >", "Spaced")
+        ("<meta/property='og:title'/content='Slashed'/>", "Slashed")
+        ("<meta property='og:title'content='Joined'>", "Joined")
+        ("<meta property='og:title' content='One' content='Two'>", "One")
+        ("<meta property='og:title' content='One'><meta property='og:title' content='Two'>", "One")
+        ("<meta property='x' name='og:title' content='Name loses'><title>Fallback</title>", "Fallback")
+        ("<meta property='og:title'><meta property='og:title' content='Later'>", "Later")
+        ("<meta property='og:title' content><title>Fallback</title><meta name='twitter:title' content='Twitter'>", "Fallback")
+        ("<meta name='twitter:title' content='Twitter'><title>Fallback</title>", "Twitter")
+        ("<meta property='og:title' content='Cut off", "")
+        ("<meta property='og:title' content='Never closed'", "")
+        ("<metadata property='og:title' content='Other element'><title>Shown</title>", "Shown")
+        ("<body><div><meta property='og:title' content='In the body'></div>", "In the body")
+        ("<template><meta property='og:title' content='In a template'></template>", "In a template")
+    ])?
+}
+
+test "a title holds at most five hundred characters" {
+    assert read("<title>${std.text.repeat("æ", 500)}</title>")?.title == .Some(std.text.repeat("æ", 500))
+    assert read("<title>${std.text.repeat("x", 501)}</title>")?.title is .None
+}
+
+test "a picture address resolves against the page and must be public" {
+    for (html, image) in [
+        ("<meta property='og:image' content=' ../c d.png?a=1&amp;b=2#frag '>", "http://shop.example.com:8080/c%20d.png?a=1&b=2")
+        ("<meta property='og:image' content='//cdn.example.com/x.png'>", "http://cdn.example.com/x.png")
+        ("<meta property='og:image' content='http://192.168.1.1/x.png'><meta name='twitter:image' content='/t.png'>", "")
+        ("<meta name='twitter:image' content='/t.png'>", "http://shop.example.com:8080/t.png")
+        ("<meta property='og:image' content=''>", "http://shop.example.com:8080/a/b")
+        ("<meta property='og:image' content='data:image/png;base64,AAAA'>", "")
+    ] {
+        assert "$html => ${read(html)?.image_url ?? ""}" == "$html => $image"
+    }
+}
+
+test "a price needs an amount and a currency" {
+    for (html, price) in [
+        ("<meta property='product:price:amount' content='10'><title>t</title>", "")
+        ("<meta property='og:price:amount' content='10'><meta property='product:price:currency' content='EUR'>", "EUR 10")
+        ("<meta property='product:price:amount' content=' 1 000 '><meta property='og:price:amount' content='2'><meta property='og:price:currency' content='SEK'>", "SEK 1 000")
+    ] {
+        assert "$html => ${read(html)?.price ?? ""}" == "$html => $price"
+    }
+}
+
+test "hostile markup is read in linear time" {
+    for part in ["<", "<!--", "<!---", "<script>", "<title>", "<a b", "&", "&a", "&#", "<meta property='og:title' content='&not"] {
+        let _ = read(std.text.repeat(part, 1048576 / part.len()))?
+    }
+}

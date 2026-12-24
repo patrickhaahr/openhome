@@ -1,0 +1,121 @@
+namespace wishlist.management_tests
+
+test "household management targets owners lists and items and preserves addition identity" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        let first = app.owner("Member A")
+        let second = app.owner("Member B")
+        let target = wishlist.fixtures.list(first, "Ideas")
+        let other = wishlist.fixtures.list(second, "Ideas")
+        let destination = ",\"owner_id\":\"$first\",\"list_id\":\"$target\""
+        let id = wishlist.fixtures.wish("A jacket", "edit-retry", destination).text("item/id")
+        let owner_path = "/api/household-users/$first"
+        let path = "$owner_path/wishlists/$target"
+        let item_path = "$path/items/$id"
+        let wrong_owner = "/api/household-users/$second/wishlists/$target"
+        let wrong_item = "$owner_path/wishlists/$other/items/$id"
+        for (method, at, payload, expected) in [
+            (http.Method.Patch, owner_path.clone(), r#"{"name":" Member C "}"#, 200u16)
+            (http.Method.Patch, path.clone(), r#"{"name":" Outdoors "}"#, 200u16)
+            (http.Method.Patch, item_path.clone(), r#"{"title":" A waterproof jacket "}"#, 200u16)
+            (http.Method.Patch, wrong_owner.clone(), r#"{"name":"Wrong"}"#, 404u16)
+            (http.Method.Delete, wrong_owner.clone(), "null", 404u16)
+            (http.Method.Patch, wrong_item.clone(), r#"{"title":"Wrong"}"#, 404u16)
+            (http.Method.Delete, wrong_item.clone(), "null", 404u16)
+            (http.Method.Patch, item_path.clone(), r#"{"title":" "}"#, 400u16)
+            (http.Method.Patch, owner_path.clone(), r#"{"name":"member b"}"#, 409u16)
+        ] {
+            assert "$at $payload ${app.request(method, at, payload).status}" == "$at $payload $expected"
+        }
+        let replayed = wishlist.fixtures.wish("A jacket", "edit-retry", destination)
+        assert replayed.status == 200
+        assert replayed.text("item/id") == id
+        assert replayed.text("item/title") == "A waterproof jacket"
+        assert app.get("/api/household-users").text("1/name") == "Member C"
+        let lists = app.get("/api/wishlists")
+        let renamed = app.json("{\"id\":\"$target\",\"owner_id\":\"$first\",\"name\":\"Outdoors\"}")
+        assert lists.json("0") == renamed || lists.json("1") == renamed
+        for at in [item_path, path, owner_path] { assert app.delete(at).status == 204 }
+        assert wishlist.fixtures.wish("A jacket", "edit-retry", destination).status == 409
+        assert app.get("/api/wishlists").json("") == app.json("[{\"id\":\"$other\",\"owner_id\":\"$second\",\"name\":\"Ideas\"}]")
+        assert wishlist.fixtures.stored_items()? == 0
+    }
+}
+
+test "cascading removal retires additions and all management routes require authentication" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        let member = app.owner("Member A")
+        let target = wishlist.fixtures.list(member, "Ideas")
+        let owner_path = "/api/household-users/$member"
+        let path = "$owner_path/wishlists/$target"
+        let destination = ",\"owner_id\":\"$member\",\"list_id\":\"$target\""
+        let item = wishlist.fixtures.wish("A book", "cascade-retry", destination).text("item/id")
+        for route in [path.clone(), "$path/items/$item", owner_path.clone()] {
+            for method in [http.Method.Get, http.Method.Patch, http.Method.Delete] {
+                assert app.send(http.TestReq.new(method, route).body_json(r#"{"name":"Changed","title":"Changed"}"#)).status == 401
+            }
+        }
+        assert app.delete(path).status == 204
+        assert wishlist.fixtures.wish("A book", "cascade-retry", destination).status == 409
+        assert wishlist.fixtures.stored_items()? == 0
+        let nested = wishlist.fixtures.list(member, "Outdoors")
+        let _ = wishlist.fixtures.wish("Boots", "owner-cascade", ",\"list_id\":\"$nested\"")
+        assert wishlist.fixtures.stored_items()? == 1
+        let _ = app.delete(owner_path)
+        assert app.get("/api/wishlists").json("") == "[]"
+        assert wishlist.fixtures.stored_items()? == 0
+    }
+}
+
+test "upgrading existing wishlists preserves accepted addition receipts" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open("/upgraded.db", trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        db.migrate(db.MAIN[0..6])?
+        let target = wishlist.fixtures.list(app.owner("Member A"), "Ideas")
+        let _ = sql"INSERT INTO wishlist_items (id, list_id, title, request_id, requested_list_id) VALUES ('legacy-item', $target, 'A book', 'legacy-request', $target)".exec()?
+        db.migrate(db.MAIN)?
+        let replayed = wishlist.fixtures.wish("A book", "legacy-request", ",\"list_id\":\"$target\"")
+        assert replayed.status == 200
+        assert replayed.text("item/id") == "legacy-item"
+        assert replayed.flag("replayed")
+    }
+}
+
+test "rich items validate patch clear and keep addition identity" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        let member = app.owner("Member A")
+        let ideas = wishlist.fixtures.list(member, "Ideas")
+        let details = r#""url":"https://example.com/jacket","image_url":"https://example.com/jacket.png","notes":"For winter\nWaterproof","price":"DKK 199.95","priority":"high""#
+        let extra = ",\"owner_id\":\"$member\",\"list_id\":\"$ideas\",$details"
+        let added = wishlist.fixtures.wish("A warm jacket", "rich-1", "$extra,\"quantity\":2")
+        assert added.status == 201
+        assert app.contains_json(added.json("item"), "{$details,\"quantity\":2}")
+        let path = "/api/household-users/$member/wishlists/$ideas/items/${added.text("item/id")}"
+        for invalid in [
+            r#"{"quantity":0}"#
+            r#"{"quantity":1000}"#
+            r#"{"quantity":1.5}"#
+            r#"{"priority":"urgent"}"#
+            r#"{"url":"javascript:alert(1)"}"#
+            r#"{"image_url":"https://user:pass@example.com/a"}"#
+            r#"{"notes":"bad\u0000text"}"#
+            r#"{"price":""}"#
+            r#"{"title":null}"#
+        ] {
+            let status = app.patch(path, invalid).status
+            assert "$invalid ${status >= 400 && status < 500}" == "$invalid true"
+        }
+        assert app.get(path).json("") == added.json("item")
+        let edited = app.patch(path, r#"{"title":"A rain jacket","url":null,"notes":null,"quantity":3}"#)
+        assert edited.status == 200
+        assert edited.json("url") == "null"
+        assert edited.json("notes") == "null"
+        assert edited.text("image_url") == "https://example.com/jacket.png"
+        assert edited.text("price") == "DKK 199.95"
+        assert edited.text("priority") == "high"
+        let retried = wishlist.fixtures.wish("A warm jacket", "rich-1", "$extra,\"quantity\":2")
+        assert retried.json("item") == edited.json("")
+        assert retried.flag("replayed")
+        assert wishlist.fixtures.wish("A warm jacket", "rich-1", "$extra,\"quantity\":3").status == 409
+        assert app.delete(path).status == 204
+        assert wishlist.fixtures.wish("A warm jacket", "rich-1", "$extra,\"quantity\":2").status == 409
+    }
+}

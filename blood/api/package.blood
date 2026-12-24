@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "broadcast", source: .Workspace, caps: [.Net], allow_ffi: true }
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "md", source: .Blood }
         Dep { name: "photo", source: .Workspace, allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "image", source: .Blood }

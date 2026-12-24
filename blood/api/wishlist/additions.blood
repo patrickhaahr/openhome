@@ -1,0 +1,118 @@
+namespace wishlist
+
+priv const REMOVED: str = "The retried item was removed; use a new request_id to add it again"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AddItem {
+    title: str
+    request_id: str
+    owner_id: Option<str>
+    list_id: Option<str>
+    url: Option<str>
+    image_url: Option<str>
+    notes: Option<str>
+    price: Option<str>
+    quantity: i64 = 1
+    priority: str = "normal"
+}
+
+@derive(std.Json)
+priv struct Details {
+    image_url: Option<str>
+    notes: Option<str>
+    price: Option<str>
+    priority: str
+    quantity: i64
+    url: Option<str>
+}
+
+@derive(std.Json)
+priv struct Addition { item: WishlistItem, replayed: bool }
+
+@derive(sql.Row)
+priv struct Receipt {
+    item_id: str
+    title: str
+    requested_owner_id: Option<str>
+    requested_list_id: Option<str>
+    details: str
+}
+
+@derive(std.Json)
+priv struct DestinationRequired { code: str, error: str, question: str, choices: Vec<Wishlist>, status: u16 }
+
+priv fn destination_required(choices: Vec<Wishlist>) -> web.Failure {
+    .Answer { status: 409, body: std.json.encode(DestinationRequired {
+        code: "wishlist_destination_required"
+        error: "Choose a Wishlist, or create a named list for the intended Household User first"
+        question: "Which household owner's wishlist should receive this item?"
+        choices: choices.clone()
+        status: 409
+    }) }
+}
+
+priv fn destination(request: AddItem, default_list: Option<str>) -> Wishlist needs { sql.Db } fails { web.Failure } {
+    if request.list_id is .Some(id) {
+        let list = get_list(id)?
+        if request.owner_id is .Some(owner) && owner != list.owner_id { fail .Conflict("The selected Wishlist does not belong to the selected Household User") }
+        return list
+    }
+    if request.owner_id is .Some(owner) {
+        household.require_user(owner)?
+        let choices: Vec<Wishlist> = db.all(sql"SELECT id, owner_id, name FROM wishlists WHERE owner_id = $owner ORDER BY name, id")?
+        if choices.len() == 1 { return choices[0].clone() }
+        fail destination_required(choices)
+    }
+    if default_list is .Some(id) { return get_list(id)? }
+    fail destination_required(lists()?)
+}
+
+priv fn AddItem.details(request: AddItem) -> str {
+    std.json.encode(Details {
+        image_url: request.image_url.clone()
+        notes: request.notes.clone()
+        price: request.price.clone()
+        priority: request.priority.clone()
+        quantity: request.quantity
+        url: request.url.clone()
+    })
+}
+
+priv fn previous(request_id: str) -> Option<Receipt> needs { sql.Db } fails { web.Failure } {
+    db.opt<Receipt>(sql"SELECT item_id, title, requested_owner_id, requested_list_id, details FROM wishlist_addition_receipts WHERE request_id = $request_id")?
+}
+
+priv fn replay(receipt: Receipt, request: AddItem) -> Addition needs { sql.Db } fails { web.Failure } {
+    let same = receipt.title == request.title && receipt.requested_owner_id == request.owner_id
+        && receipt.requested_list_id == request.list_id && receipt.details == request.details()
+    if !same { fail .Conflict("request_id was already used for a different addition; use a new ID for a new request") }
+    let item = db.opt<WishlistItem>(sql"SELECT id, list_id, title, created_at, url, image_url, notes, price, quantity, priority FROM wishlist_items WHERE id = ${receipt.item_id}")?
+    Addition { item: item ?? fail .Conflict(REMOVED), replayed: true }
+}
+
+priv fn insert(id: str, list_id: str, request: AddItem) -> Option<WishlistItem> needs { sql.Db } fails { web.Failure } {
+    let claimed = db.run(sql"INSERT INTO wishlist_addition_receipts (request_id, item_id, title, requested_owner_id, requested_list_id, details)
+        VALUES (${request.request_id}, $id, ${request.title}, ${request.owner_id}, ${request.list_id}, ${request.details()}) ON CONFLICT(request_id) DO NOTHING")?
+    if claimed == 0 { return .None }
+    db.returning<WishlistItem>(sql"INSERT INTO wishlist_items (id, list_id, title, request_id, requested_owner_id, requested_list_id, url, image_url, notes, price, quantity, priority)
+        VALUES ($id, $list_id, ${request.title}, ${request.request_id}, ${request.owner_id}, ${request.list_id}, ${request.url}, ${request.image_url}, ${request.notes}, ${request.price}, ${request.quantity}, ${request.priority})
+        RETURNING id, list_id, title, created_at, url, image_url, notes, price, quantity, priority")?
+}
+
+priv fn add_item(move request: AddItem, default_list: Option<str>) -> Addition needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    request.title = web.text(request.title, "title", 500)?
+    request.request_id = web.request_id(request.request_id)?
+    if request.url is .Some(value) { request.url = .Some(link(value)?) }
+    if request.image_url is .Some(value) { request.image_url = .Some(link(value)?) }
+    if request.notes is .Some(value) { request.notes = .Some(note(value)?) }
+    if request.price is .Some(value) { request.price = .Some(web.text(value, "price", 100)?) }
+    check_quantity(request.quantity)?
+    check_priority(request.priority)?
+    if previous(request.request_id)? is .Some(receipt) { return replay(receipt, request)? }
+    let list = destination(request, default_list)?
+    let id = web.new_id()?
+    let added = db.write({ tx => provide { sql.InTx(tx) } { insert(id, list.id, request)? } })?
+    if added is .Some(item) { return Addition { item: item.clone(), replayed: false } }
+    replay(previous(request.request_id)? ?? fail .Conflict(REMOVED), request)?
+}

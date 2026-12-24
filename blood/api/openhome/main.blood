@@ -19,10 +19,11 @@ pub enum LaneFailure { Routes, Socket { kind: std.sys.IoKind } }
 
 pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, http.Client, http.HostLookup }
 
-pub bundle Shared = { broadcast.Lan, photo.Encoder, cards.Turns, integrations.Secrets, integrations.Traffic, weather.Forecasts, departures.Boards, foods.Catalog }
+pub bundle Shared = { broadcast.Lan, photo.Encoder, cards.Turns, integrations.Secrets, integrations.Traffic, weather.Forecasts, departures.Boards, foods.Catalog, wishlist.Shops }
 pub bundle Backend = { Machine, Shared, sql.Db, db.Noop, db.Food, hosts.Hosts, puzzles.Puzzles }
 
 priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+priv const PUBLIC_SHOPS: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true }
 
 priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
     defer stop.notify_all()
@@ -45,6 +46,7 @@ priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) n
             integrations.Providers.Routes(settings.providers.clone())
             cards.Cards.Routes(cards.CATALOGUE)
             binder.Binder.Routes(cards.CATALOGUE)
+            wishlist.Wishlists.Routes(settings.default_wishlist.clone())
             weather.Forecasts.Routes
             departures.Boards.Routes
             hosts.Hosts.Routes
@@ -136,17 +138,19 @@ pub fn main() fails { StartFailure, sql.Error, std.os.Errno } {
         } {
             let settings = Settings.read()?
             provide { http.ClientFetch(HOME_NETWORK), departures.Boards.Live(settings.departures.clone()) } {
-                provide {
-                    http.Client.Live
-                    broadcast.Socket
-                    broadcast.Lan.Live
-                    photo.Encoder.Live
-                    cards.Turns.Live
-                    integrations.Secrets.Files(settings.secrets.clone())
-                    integrations.Traffic.Live
-                    weather.Forecasts.Live(weather.OPEN_METEO, settings.weather)
-                    foods.Catalog.Live
-                } { with_databases(settings)? }
+                provide { http.ClientFetch(PUBLIC_SHOPS), wishlist.Shops.Current } {
+                    provide {
+                        http.Client.Live
+                        broadcast.Socket
+                        broadcast.Lan.Live
+                        photo.Encoder.Live
+                        cards.Turns.Live
+                        integrations.Secrets.Files(settings.secrets.clone())
+                        integrations.Traffic.Live
+                        weather.Forecasts.Live(weather.OPEN_METEO, settings.weather)
+                        foods.Catalog.Live
+                    } { with_databases(settings)? }
+                }
             }
         }
     }
