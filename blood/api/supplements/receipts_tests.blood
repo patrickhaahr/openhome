@@ -1,0 +1,44 @@
+namespace supplements.receipts_tests
+
+test "receipts keep the request text the Rust API wrote so its retries replay" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let oil = supplements.fixture.added(supplements.fixture.fish_oil("oil")).text("id")
+            let _ = supplements.fixture.added(supplements.fixture.creatine("creatine"))
+            let _ = meals.fixture.saved("{\"name\":\"Morning \\\"stack\\\" æ\",\"portions\":[{\"food_id\":1693,\"grams\":150.25}],\"supplement_doses\":[${supplements.fixture.dose(oil, 2)}],\"request_id\":\"m\"}")
+            let _ = meal_logs.fixture.logged("{\"eaten_at\":\"2026-10-29T07:30:00+01:00\",\"note\":\"a\\nb\",\"portions\":[{\"food_id\":1693,\"grams\":150},{\"food_id\":907,\"grams\":200,\"estimates\":{\"dietary_fibre\":0.5,\"available_carbohydrate\":1}}],\"supplement_doses\":[{\"supplement_id\":\"$oil\",\"doses\":0.5}],\"request_id\":\"a\"}")
+            let _ = meal_logs.fixture.logged("{\"eaten_at\":\"2026-10-29T07:30:00+01:00\",\"meal\":\"morning \\\"STACK\\\" Æ\",\"overrides\":[{\"supplement_id\":\"$oil\",\"doses\":1},{\"food_id\":1693,\"grams\":20}],\"request_id\":\"b\"}")
+            let kept: Vec<str> = []
+            for query in [
+                sql"SELECT request FROM supplement_receipts ORDER BY request_id"
+                sql"SELECT request FROM meal_receipts"
+                sql"SELECT request FROM meal_log_receipts ORDER BY request_id"
+            ] {
+                for row in db.column<str>(query)? { kept.push(std.text.replace(row, oil, "OIL")) }
+            }
+            assert kept == [
+                r#"{"amounts":[],"compounds":[{"name":"Creatine monohydrate","unit":"g","value":3.0}],"dose_unit":"scoop","name":"Creatine"}"#
+                r#"{"amounts":[{"form":null,"key":"epa","unit":"g","value":0.18},{"form":null,"key":"dha","unit":"g","value":0.12},{"form":null,"key":"vitamin_d","unit":"µg","value":5.0},{"form":null,"key":"energy_kcal","unit":"kcal","value":9.0},{"form":null,"key":"fat","unit":"g","value":1.0},{"form":null,"key":"energy_kj","unit":"kJ","value":37.656}],"compounds":[],"dose_unit":"capsule","name":"Omega-3 fish oil"}"#
+                r#"{"name":"Morning \"stack\" æ","portions":[{"food_id":1693,"grams":150.25}],"supplement_doses":[{"doses":2.0,"supplement_id":"OIL"}]}"#
+                r#"{"eaten_at":"2026-10-29T06:30:00Z","note":"a\nb","portions":[[1693,150.0],{"estimates":{"available_carbohydrate":1.0,"dietary_fibre":0.5},"food_id":907,"grams":200.0}],"supplement_doses":[{"doses":0.5,"supplement_id":"OIL"}]}"#
+                r#"{"eaten_at":"2026-10-29T06:30:00Z","note":null,"meal":"morning \"stack\" æ","overrides":[{"doses":1.0,"supplement_id":"OIL"},{"food_id":1693,"grams":20.0}]}"#
+            ]
+        }
+    }
+}
+
+test "an amount without a value is refused" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            for label in [r#""amounts":[{"key":"zinc","unit":"mg"}]"#, r#""compounds":[{"name":"Creatine","unit":"g"}]"#] {
+                meal_logs.fixture.assert_refused(
+                    supplements.fixture.add("{\"name\":\"Zinc\",\"dose_unit\":\"tablet\",$label,\"request_id\":\"zinc\"}"), 400, "value"
+                )
+            }
+        }
+    }
+}

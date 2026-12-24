@@ -1,0 +1,10 @@
+namespace meal_photos
+
+test "a failed photo rename removes its temporary file" {
+    provide { app.Machine } {
+        std.sys.Fs.make_dir_all("/photos/photo.avif/kept")?
+        let image = photo.Encoded { bytes: b"private photo bytes".to_vec(), size: photo.Size { width: 1, height: 1 } }
+        assert (try write("/photos", "photo", [image.clone(), image])).is_err()
+        assert std.sys.Fs.list("/photos")?.map({ entry => entry.name.clone() }) == ["photo.avif"]
+    }
+}

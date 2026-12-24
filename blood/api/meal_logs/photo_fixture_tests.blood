@@ -1,0 +1,86 @@
+namespace meal_logs.fixture
+
+pub const CAMERA: str = "OpenHomeTestCam"
+priv const BOUNDARY: str = "openhome-test-boundary"
+
+priv fn frame(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        let shade = (y * 255 / h / 4).to_u8()
+        for x in 0..w { pixels.push_bytes(if x < w / 2 { [230, shade, 30, 255] } else { [30, shade, 230, 255] }) }
+    }
+    image.Image { w, h, pixels: move pixels }
+}
+
+pub fn png(w: u32, h: u32) -> Vec<u8> fails { image.Error } { image.png_encode(frame(w, h))? }
+
+priv fn entry(mut tiff: std.bytes.Bytes, tag: u16, kind: u16, count: u32, value: u32) {
+    tiff.push_u16_le(tag)
+    tiff.push_u16_le(kind)
+    tiff.push_u32_le(count)
+    tiff.push_u32_le(value)
+}
+
+pub fn jpeg_with_gps(w: u32, h: u32, orientation: u32) -> Vec<u8> fails { image.Error } {
+    let name_len = CAMERA.len().to_u32() + 1
+    let make_at: u32 = 8 + 2 + 3 * 12 + 4
+    let gps_at = make_at + name_len
+    let tiff = std.bytes.Bytes.new()
+    tiff.push_bytes(b"II\x2a\x00\x08\x00\x00\x00")
+    tiff.push_u16_le(3)
+    entry(mut tiff, 0x010F, 2, name_len, make_at)
+    entry(mut tiff, 0x0112, 3, 1, orientation)
+    entry(mut tiff, 0x8825, 4, 1, gps_at)
+    tiff.push_u32_le(0)
+    tiff.push_str(CAMERA)
+    tiff.push_byte(0)
+    tiff.push_u16_le(2)
+    entry(mut tiff, 1, 2, 2, 78)
+    entry(mut tiff, 2, 5, 3, gps_at + 2 + 2 * 12 + 4)
+    tiff.push_u32_le(0)
+    for value in [55u32, 1, 40, 1, 3000, 100] { tiff.push_u32_le(value) }
+    let plain = image.jpeg_encode(frame(w, h), 85)?
+    let jpeg = std.bytes.Bytes.new()
+    jpeg.push_bytes(b"\xFF\xD8\xFF\xE1")
+    jpeg.push_u16_be((2 + 6 + tiff.len()).to_u16())
+    jpeg.push_bytes(b"Exif\0\0")
+    jpeg.push_bytes(tiff)
+    jpeg.push_bytes(plain[2..plain.len()])
+    std.bytes.Bytes.into_vec(move jpeg)
+}
+
+pub fn holds(bytes: [u8], part: [u8]) -> bool { std.bytes.rfind(bytes, part).is_some() }
+
+pub fn quoted(bytes: [u8]) -> str { "\"${std.enc.base64_str(bytes, .Standard)}\"" }
+
+pub fn with_photo(body: str, bytes: [u8]) -> str { with(body, "photo", quoted(bytes)) }
+
+pub fn upload(id: str, field: str, bytes: [u8]) -> app.Reply needs { http.App } {
+    let body = std.bytes.Bytes.new()
+    body.push_str("--$BOUNDARY\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nignored\r\n")
+    body.push_str("--$BOUNDARY\r\nContent-Disposition: form-data; name=\"$field\"; filename=\"meal\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+    body.push_bytes(bytes)
+    body.push_str("\r\n--$BOUNDARY--\r\n")
+    app.send(http.TestReq.put("$LOGS/$id/photo").bearer(app.KEY).header("content-type", "multipart/form-data; boundary=$BOUNDARY").body_bytes(body))
+}
+
+pub fn pixel(picture: image.Image, x: u32, y: u32) -> [u8; 3] {
+    let at = (y.to_u64() * picture.w.to_u64() + x.to_u64()) * 4
+    [picture.pixels[at], picture.pixels[at + 1], picture.pixels[at + 2]]
+}
+
+pub fn shown(url: str) -> image.Image needs { http.App, photo.Native } fails { photo.Failure } {
+    let reply = app.get(url)
+    assert reply.status == 200
+    assert reply.raw.header("content-type") == .Some("image/avif")
+    photo.decode_avif(reply.raw.body)?
+}
+
+pub fn photo_files() -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(PHOTOS) ?? [] { names.push(entry.name.clone()) }
+    names.sort()
+    names
+}
+
+pub fn files_of(id: str) -> Vec<str> { ["$id.avif", "$id.thumbnail.avif"] }

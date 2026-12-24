@@ -1,0 +1,153 @@
+namespace meal_logs.fixture
+
+@derive(std.Json)
+priv struct FormAmount { form: str, value: f64 }
+
+@derive(std.Json)
+priv struct Nutrient {
+    key: str
+    name_da: Option<str>
+    name_en: Option<str>
+    group: Option<foods.ParameterGroup>
+    unit: Option<str>
+    value: Option<f64>
+    unknown_portions: u64
+    food: Option<f64>
+    supplements: Option<f64>
+    @std.Json(omit_empty: true) supplement_forms: Vec<FormAmount>
+}
+
+@derive(std.Json)
+priv struct NutritionDay {
+    day: calendar.Day
+    time_zone: str
+    day_start: str
+    day_end: str
+    totals: meal_logs.KeyNutrients<meal_logs.Total>
+    nutrients: Vec<Nutrient>
+    compounds: Vec<supplements.Compound>
+    supplement_doses: Vec<supplements.DoseSummary>
+    nova: foods.NovaShare
+    meal_logs: Vec<meal_logs.MealLog>
+    source: foods.Source
+    label_source: products.LabelSource
+}
+
+@derive(std.Json)
+priv struct Summary { sources: Vec<foods.Source>, label_source: Option<products.LabelSource> }
+
+priv fn day_total(parameter: foods.NutrientParameter, logs: [meal_logs.StoredLog]) -> Nutrient {
+    let intake = meal_logs.Intake.across(parameter.key, logs)
+    let forms = intake.forms.keys()
+    forms.sort()
+    let total = intake.total(parameter.unit)
+    Nutrient {
+        key: parameter.key.clone()
+        name_da: .Some(parameter.name_da.clone())
+        name_en: .Some(parameter.name_en.clone())
+        group: .Some(parameter.group.clone())
+        unit: parameter.unit.clone()
+        value: total.value
+        unknown_portions: total.unknown_portions
+        food: total.food
+        supplements: total.supplements
+        supplement_forms: forms.map({ form => FormAmount { form: form.clone(), value: foods.rounded(intake.forms.get_cloned(form) ?? 0.0) } })
+    }
+}
+
+priv fn unlisted(parameters: [foods.NutrientParameter], logs: [meal_logs.StoredLog]) -> Vec<(str, str)> {
+    let units: Map<str, str> = Map.new()
+    for log in logs {
+        for portion in log.portions { portion.values.for_each({ key, value => units.insert(key.clone(), value.unit.clone()) }) }
+        for dose in log.doses { for amount in dose.amounts { units.insert(amount.key.clone(), amount.unit.clone()) } }
+    }
+    let found: Vec<(str, str)> = []
+    units.for_each({ key, unit => if !parameters.any({ parameter => parameter.key == key }) { found.push((key.clone(), unit.clone())) } })
+    found.sort_by({ a, b => a.0.cmp(b.0) })
+    found
+}
+
+priv fn compounds(logs: [meal_logs.StoredLog]) -> Vec<supplements.Compound> {
+    let taken: Vec<supplements.Compound> = []
+    for log in logs {
+        for dose in log.doses {
+            for compound in dose.compounds {
+                let value = compound.value * dose.doses
+                match taken.find_index({ known => known.name.lower() == compound.name.lower() }) {
+                    .Some(at) => taken[at].value += supplements.convert_mass(value, compound.unit, taken[at].unit) ?? value
+                    .None => taken.push(supplements.Compound { name: compound.name.clone(), value, unit: compound.unit.clone() })
+                }
+            }
+        }
+    }
+    taken.map({ compound => supplements.Compound { name: compound.name.clone(), value: foods.rounded(compound.value), unit: compound.unit.clone() } })
+}
+
+priv fn read_day(text: str) -> NutritionDay needs { sql.Db, db.Food, foods.Catalog } fails { web.Failure } {
+    let day = meal_logs.parse_day(text, "day")?
+    let (parameters, source) = foods.nutrient_parameters()?
+    let logs = meal_logs.load(.Days(day, day), .All)?
+    let nutrients = parameters.map({ parameter => day_total(parameter, logs) })
+    for (key, unit) in unlisted(parameters, logs) {
+        let group = foods.ParameterGroup { name_da: "", name_en: "" }
+        let known = foods.NutrientParameter { key: key.clone(), name_da: "", name_en: "", group, unit: .Some(unit.clone()) }
+        nutrients.push(Nutrient { name_da: .None, name_en: .None, group: .None, ..day_total(known, logs) })
+    }
+    let nova = foods.NovaEnergy.of(foods.nova_class(1), .None)
+    let doses: Vec<supplements.StoredDose> = []
+    for log in logs {
+        for portion in log.portions { nova = nova.plus(foods.NovaEnergy.of(portion.nova_class, portion.amount(foods.ENERGY_KCAL))) }
+        doses.append_cloned(log.doses)
+    }
+    let shown: Vec<meal_logs.MealLog> = []
+    for log in logs { shown.push(log.meal_log()) }
+    NutritionDay {
+        day
+        time_zone: "Europe/Copenhagen"
+        day_start: day.start().local_text()
+        day_end: day.plus(1).start().local_text()
+        totals: meal_logs.totals(logs)
+        nutrients
+        compounds: compounds(logs)
+        supplement_doses: supplements.dose_totals(doses)
+        nova: nova.summary()
+        meal_logs: shown
+        source
+        label_source: products.LABEL_SOURCE.clone()
+    }
+}
+
+priv fn read_summary(day: calendar.Day) -> Summary needs { sql.Db } fails { web.Failure } {
+    let versions: Vec<str> = []
+    let labelled = false
+    for log in meal_logs.load(.Days(day, day), .Only(meal_logs.KEY_NUTRIENTS.to_vec()))? {
+        for portion in log.portions {
+            if !versions.contains(portion.dataset_version) { versions.push(portion.dataset_version.clone()) }
+            if portion.product.is_some() { labelled = true }
+        }
+    }
+    versions.sort()
+    Summary { sources: versions.map({ version => foods.source(version) }), label_source: if labelled { .Some(products.LABEL_SOURCE.clone()) } else { .None } }
+}
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { sql.Db, db.Food, foods.Catalog } fails { web.Failure } {
+    match req.route_pattern() ?? return .None {
+        "/api/nutrition/days/{day}" => .Some(http.Response.json(200, read_day(web.param(req, 0)?)?))
+        "/api/nutrition/summary" => .Some(http.Response.json(200, read_summary(meal_logs.parse_day(DAY, "from")?)?))
+        _ => .None
+    }
+}
+
+pub service Diary {}
+
+pub layer Diary.Routes: http.App needs { http.App, sql.Db, db.Food, foods.Catalog, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Get, "/api/nutrition/days/{day}"), (.Get, "/api/nutrition/summary")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

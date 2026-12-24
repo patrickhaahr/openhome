@@ -1,0 +1,178 @@
+namespace meals.logging_tests
+
+test "logging a meal by name copies its items as portions with overrides and records its name" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let meal = meals.fixture.saved(meals.fixture.protein_bowl("bowl-1"))
+            assert app.put("/api/nutrition/foods/1693/nova-class", r#"{"nova_class":1}"#).status == 200
+
+            let request = meal_logs.fixture.with(meals.fixture.by_name("protein BOWL", "log-1"), "overrides", r#"[{"food_id":1693,"grams":200}]"#)
+            let meal_log = meal_logs.fixture.logged(meal_logs.fixture.with(request, "note", r#""bigger skyr today""#))
+
+            assert meal_log.text("meal_name") == "Protein bowl"
+            assert meal_log.text("note") == "bigger skyr today"
+            let portions = Vec.from_fn(meal_log.len("portions"), { index =>
+                let portion = meal_logs.fixture.part(meal_log, "portions/$index")
+                [
+                    portion.json("food_id"), portion.json("grams"), portion.json("nutrients/energy_kcal"),
+                    portion.json("nutrients/protein/value"), portion.json("nova_class")
+                ]
+            })
+            assert portions == [
+                ["1693", "200.0", app.json(r#"{"value":124.0,"unit":"kcal","source":"food"}"#), "22.0", "1"]
+                ["907", "120.0", app.json(r#"{"value":180.0,"unit":"kcal","source":"food"}"#), "25.2", "null"]
+            ]
+            assert meal_log.json("totals/energy_kcal") == app.json(r#"{"value":304.0,"unit":"kcal","unknown_portions":0,"food":304.0,"supplements":null}"#)
+            let day = meal_logs.fixture.day("2026-10-29")
+            assert day.json("meal_logs") == meal_logs.fixture.list([meal_log.json("")])
+            assert day.num("nova/nova_1_kcal") == 124.0
+            assert meals.fixture.listed().json("") == meal_logs.fixture.list([meal.json("")])
+
+            let lunch = meal_logs.fixture.logged(meals.fixture.by_name("Protein bowl", "log-2", "2026-10-29T12:00:00+01:00"))
+            assert lunch.json("portions/0/grams") == "150.0"
+            assert lunch.json("portions/1/grams") == "120.0"
+        }
+    }
+}
+
+test "editing or deleting a meal leaves its meal logs unchanged" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let id = meals.fixture.saved(meals.fixture.protein_bowl("bowl-1")).text("id")
+            let request = meal_logs.fixture.with(meals.fixture.by_name("Protein bowl", "log-1"), "overrides", r#"[{"food_id":907,"grams":100}]"#)
+            let breakfast = meal_logs.fixture.logged(request)
+
+            assert meals.fixture.update(id, r#"{"name":"Chicken plate","portions":[{"food_id":907,"grams":300}]}"#).status == 200
+
+            assert meal_logs.fixture.day("2026-10-29").json("meal_logs") == meal_logs.fixture.list([breakfast.json("")])
+            let replayed = meal_logs.fixture.log(request)
+            assert replayed.status == 200
+            assert replayed.json("meal_log") == breakfast.json("")
+            assert meal_logs.fixture.log(meals.fixture.by_name("Protein bowl", "log-2")).status == 404
+            let dinner = meal_logs.fixture.logged(meals.fixture.by_name("chicken plate", "log-3", "2026-10-29T19:00:00+01:00"))
+            assert dinner.text("meal_name") == "Chicken plate"
+            assert dinner.len("portions") == 1
+            assert dinner.json("portions/0/grams") == "300.0"
+
+            assert meals.fixture.delete(id).status == 204
+
+            assert meal_logs.fixture.day("2026-10-29").json("meal_logs") == meal_logs.fixture.list([breakfast.json(""), dinner.json("")])
+            assert meal_logs.fixture.log(request).status == 200
+            assert meals.fixture.listed().json("") == "[]"
+            assert meals.fixture.update(id, r#"{"name":"Gone"}"#).status == 404
+            assert meals.fixture.delete(id).status == 404
+        }
+    }
+}
+
+test "a meal references a linked product by barcode so a relink reaches its next log" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, products.Products.Routes(app.UPSTREAM), meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            products.fixture.provide_label(products.fixture.SKYR, products.fixture.found(products.fixture.SKYR_LABEL), 1)
+            let unlinked = meals.fixture.save(r#"{"name":"Skyr snack","portions":[{"barcode":"2009876543213","grams":100}],"request_id":"snack-0"}"#)
+            meal_logs.fixture.assert_refused(unlinked, 404, "link_product")
+            assert meals.fixture.listed().json("") == "[]"
+            meals.fixture.link(products.fixture.SKYR, 1693, "link-1")
+
+            let meal = meals.fixture.saved(r#"{
+                "name":"Skyr snack","portions":[{"barcode":"2001234567893","grams":100},{"food_id":3,"grams":120}],"request_id":"snack-1"
+            }"#)
+
+            assert meal.json("portions/0") == app.json(r#"{
+                "food_id":null,"barcode":"2001234567893","grams":100.0,
+                "name_da":"Skyr, 0.2 % fedt","name_en":"Skyr, 0.2 % fat",
+                "product":{"barcode":"2001234567893","name":"Vanilla Skyr","brand":"Synthetic Dairy"}
+            }"#)
+            let first = meal_logs.fixture.logged(meals.fixture.by_name("skyr snack", "log-1"))
+            assert first.text("portions/0/product/barcode") == products.fixture.SKYR
+            assert first.int("portions/0/food_id") == 1693
+            assert first.int("portions/0/nova_class") == 3
+            assert first.json("portions/0/nutrients/energy_kcal") == app.json(r#"{"value":80.0,"unit":"kcal","source":"label"}"#)
+            assert first.json("portions/0/nutrients/dietary_fibre") == app.json(r#"{"value":0.0,"unit":"g","source":"food"}"#)
+
+            meals.fixture.link(products.fixture.SKYR, 907, "link-2")
+            let later = meals.fixture.by_name("Skyr snack", "log-2", "2026-10-29T15:00:00+01:00")
+            let second = meal_logs.fixture.logged(meal_logs.fixture.with(later, "overrides", r#"[{"barcode":"2001234567893","grams":50}]"#))
+
+            assert second.int("portions/0/food_id") == 907
+            assert second.json("portions/0/grams") == "50.0"
+            assert second.json("portions/0/nutrients/energy_kcal/value") == "40.0"
+            assert second.json("portions/0/nutrients/dietary_fibre") == app.json(r#"{"value":null,"unit":"g","source":null}"#)
+            assert meal_logs.fixture.day("2026-10-29").json("meal_logs") == meal_logs.fixture.list([first.json(""), second.json("")])
+            assert meals.fixture.listed().text("0/portions/0/name_en") == "Chicken, breast, flesh and skin, raw"
+        }
+    }
+}
+
+priv fn assert_needs_relink(reply: app.Reply, food: str) {
+    assert reply.status == 409
+    assert reply.text("code") == "product_needs_relink"
+    let error = reply.text("error")
+    assert error.contains("Product 2001234567893 is linked to Food $food")
+    assert error.contains("link_product")
+}
+
+priv fn skyr_at(eaten_at: str, request_id: str) -> str {
+    meal_logs.fixture.meal(r#"[{"barcode":"2001234567893","grams":150}]"#, request_id, eaten_at)
+}
+
+test "a product whose linked food left the food database must be relinked before it is logged" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, products.Products.Routes(app.UPSTREAM), meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            products.fixture.provide_label(products.fixture.SKYR, products.fixture.found(products.fixture.SKYR_LABEL), 1)
+            meals.fixture.link(products.fixture.SKYR, 3, "link-banana")
+            let _ = meals.fixture.saved(r#"{"name":"Skyr snack","portions":[{"barcode":"2001234567893","grams":150}],"request_id":"skyr-snack"}"#)
+            foods.fixture.import("2", foods.fixture.second_dataset()?)?
+
+            assert_needs_relink(meal_logs.fixture.log(skyr_at("2026-10-29T08:00:00+01:00", "direct-1")), "3 \"Banana, raw\"")
+            let snack = meals.fixture.by_name("Skyr snack", "by-name-1", "2026-10-29T09:00:00+01:00")
+            assert_needs_relink(meal_logs.fixture.log(snack), "3 \"Banana, raw\"")
+            assert meal_logs.fixture.day("2026-10-29").json("meal_logs") == "[]"
+
+            meals.fixture.link(products.fixture.SKYR, 2, "link-apple")
+            let logged = meal_logs.fixture.logged(skyr_at("2026-10-29T10:00:00+01:00", "direct-2"))
+            assert logged.text("portions/0/name_en") == "Apple, raw, all varieties"
+
+            foods.fixture.import("3", meal_logs.fixture.renumbered_dataset()?)?
+            assert_needs_relink(meal_logs.fixture.log(skyr_at("2026-10-29T11:00:00+01:00", "direct-3")), "2 \"Apple, raw, all varieties\"")
+        }
+    }
+}
+
+test "a meal whose food left the food database must be updated before it is logged" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let meal = meals.fixture.saved(
+                r#"{"name":"Banana skyr","portions":[{"food_id":3,"grams":120},{"food_id":1693,"grams":150}],"request_id":"banana-skyr-1"}"#
+            )
+            foods.fixture.import("2", foods.fixture.second_dataset()?)?
+
+            let refused = meal_logs.fixture.log(meals.fixture.by_name("Banana skyr", "log-1"))
+
+            meal_logs.fixture.assert_refused(refused, 409, "Food 3 \"Banana, raw\"")
+            assert refused.text("code") == "meal_needs_update"
+            assert meal_logs.fixture.day("2026-10-29").json("meal_logs") == "[]"
+            assert meals.fixture.listed().json("") == meal_logs.fixture.list([meal.json("")])
+            let edit = r#"{"portions":[{"food_id":2,"grams":150},{"food_id":1693,"grams":150}]}"#
+            assert meals.fixture.update(meal.text("id"), edit).status == 200
+            let meal_log = meal_logs.fixture.logged(meals.fixture.by_name("Banana skyr", "log-1"))
+            assert meal_log.text("portions/0/name_en") == "Apple, raw, all varieties"
+            assert meal_log.num("portions/1/nutrients/protein/value") == 18.0
+            assert meal_log.text("portions/1/dataset_version") == "2"
+
+            foods.fixture.import("3", meal_logs.fixture.renumbered_dataset()?)?
+            let renumbered = meal_logs.fixture.log(meals.fixture.by_name("Banana skyr", "log-2", "2026-10-29T12:00:00+01:00"))
+            meal_logs.fixture.assert_refused(renumbered, 409, "Food 2 \"Apple, raw, all varieties\"")
+        }
+    }
+}

@@ -1,0 +1,88 @@
+namespace meal_logs
+
+priv const RECEIPTS: supplements.Receipts = supplements.Receipts { tool: "meal_log", noun: "Meal Log", fresh: "meal", again: "log" }
+priv const MAX_RANGE_DAYS: i64 = 90
+
+@derive(std.Json)
+priv struct Logged { meal_log: MealLog, replayed: bool }
+
+@derive(http.Query)
+priv struct ListQuery { day: Option<str>, from: Option<str>, to: Option<str> }
+
+@derive(std.Json)
+priv struct Listing { from: calendar.Day, to: calendar.Day, time_zone: str, meal_logs: Vec<MealLog> }
+
+priv struct NewLog {
+    id: str
+    request_id: str
+    request: str
+    eaten_at: calendar.Moment
+    meal_name: Option<str>
+    note: Option<str>
+    photo: Option<meal_photos.Stored>
+    portions: Vec<StoredPortion>
+    doses: Vec<supplements.StoredDose>
+}
+
+priv fn list(query: ListQuery) -> Listing needs { sql.Db } fails { web.Failure } {
+    let (from, to) = match (query.day, query.from, query.to) {
+        (.Some(text), .None, .None) => {
+            let day = parse_day(text, "day")?
+            (day, day)
+        }
+        (.None, .Some(from), .Some(to)) => (parse_day(from, "from")?, parse_day(to, "to")?)
+        _ => fail .Validation("give either day, or both from and to (YYYY-MM-DD)")
+    }
+    let days = from.until(to)
+    if days < 0 || days >= MAX_RANGE_DAYS { fail .Validation("from and to must cover 1 to $MAX_RANGE_DAYS calendar days, with from <= to") }
+    let logs = load(.Days(from, to), .Only(KEY_NUTRIENTS.to_vec()))?
+    Listing { from, to, time_zone: "Europe/Copenhagen", meal_logs: logs.map({ log => log.meal_log() }) }
+}
+
+priv fn normalized(eaten_at: calendar.Moment, note: Option<str>, contents: Contents, photo: Option<meal_photos.Upload>) -> str {
+    let hash = if photo is .Some(upload) { ",\"photo\":\"${upload.sha256()}\"" } else { "" }
+    "{\"eaten_at\":\"${eaten_at.text()}\",\"note\":${std.json.encode(note)},${normalized_contents(contents)}$hash}"
+}
+
+priv fn insert(new: NewLog) -> Option<MealLog> needs { sql.Db } fails { web.Failure } {
+    if !RECEIPTS.claim(new.request_id, new.id, new.request)? { return .None }
+    let _ = db.run(sql"INSERT INTO meal_logs (id, eaten_at, day, meal_name, note)
+        VALUES (${new.id}, ${new.eaten_at.text()}, ${new.eaten_at.day()}, ${new.meal_name}, ${new.note})")?
+    if new.photo is .Some(photo) { set_photo(new.id, photo)? }
+    insert_portions(new.id, new.portions)?
+    supplements.insert_log_doses(new.id, new.doses)?
+    let meal_log = find(new.id)?
+    RECEIPTS.keep(new.request_id, meal_log)?
+    .Some(meal_log)
+}
+
+priv fn log_meal(photo_dir: str, request: LogMeal) -> Logged
+    needs { sql.Db, db.Food, foods.Catalog, photo.Encoder, std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } fails { web.Failure } {
+    let request_id = web.request_id(request.request_id)?
+    let eaten_at = parse_eaten_at(request.eaten_at)?
+    let note = parse_note(request.note ?? "")?
+    let contents = parse_contents(request)?
+    let upload: Option<meal_photos.Upload> = if request.photo is .Some(text) { .Some(meal_photos.Upload.from_base64(text)?) } else { .None }
+    let arguments = normalized(eaten_at, note, contents, upload)
+    if RECEIPTS.replay<MealLog>(request_id, arguments)? is .Some(meal_log) { return Logged { meal_log, replayed: true } }
+    let (portions, doses, meal_name) = match contents {
+        .Items { portions, doses } => (portions.clone(), doses.clone(), Option<str>.None)
+        .Meal { name, overrides, dose_overrides } => {
+            let meal = meals.resolve(name, overrides, dose_overrides)?
+            (meal.items.map({ entry => ValidPortion { entry: entry.clone(), estimates: Map.new() } }), meal.doses.clone(), Option<str>.Some(meal.name.clone()))
+        }
+    }
+    let prepared = prepare(portions)?
+    let prepared_doses = supplements.resolve(doses)?
+    let photo: Option<meal_photos.Stored> = if upload is .Some(given) { .Some(meal_photos.store(photo_dir, given)?) } else { .None }
+    let new = NewLog { id: web.new_id()?, request_id: request_id.clone(), request: arguments.clone(), eaten_at, meal_name, note, photo, portions: prepared, doses: prepared_doses }
+    let inserted = db.write({ tx => provide { sql.InTx(tx) } { insert(new)? } }) catch {
+        failure => {
+            if new.photo is .Some(stored) { meal_photos.remove(photo_dir, stored.id) }
+            fail failure
+        }
+    }
+    if inserted is .Some(meal_log) { return Logged { meal_log, replayed: false } }
+    if new.photo is .Some(stored) { meal_photos.remove(photo_dir, stored.id) }
+    Logged { meal_log: RECEIPTS.replay<MealLog>(request_id, arguments)? ?? fail RECEIPTS.unavailable(), replayed: true }
+}

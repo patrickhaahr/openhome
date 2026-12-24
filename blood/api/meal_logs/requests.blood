@@ -1,0 +1,181 @@
+namespace meal_logs
+
+priv const MAX_NOTE_CHARS: u64 = 500
+priv const FUTURE_TOLERANCE_SECONDS: i64 = 5 * 60
+priv const MAX_KCAL_PER_100G: f64 = 900.0
+priv const MAX_KJ_PER_100G: f64 = 3_800.0
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct PortionRequest { food_id: Option<i64>, barcode: Option<str>, grams: f64, estimates: std.FieldPatch<Map<str, f64>> = .Unchanged }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct OverrideRequest { food_id: Option<i64>, barcode: Option<str>, grams: Option<f64>, supplement_id: Option<str>, doses: Option<f64> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct LogMeal {
+    eaten_at: str
+    note: Option<str>
+    portions: Option<Vec<PortionRequest>>
+    supplement_doses: Option<Vec<supplements.DoseCount>>
+    meal: Option<str>
+    overrides: Option<Vec<OverrideRequest>>
+    request_id: str
+    photo: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EditMealLog {
+    eaten_at: std.FieldPatch<str> = .Unchanged
+    note: std.FieldPatch<str> = .Unchanged
+    portions: std.FieldPatch<Vec<PortionRequest>> = .Unchanged
+    supplement_doses: std.FieldPatch<Vec<supplements.DoseCount>> = .Unchanged
+    photo: std.FieldPatch<str> = .Unchanged
+}
+
+priv struct ValidPortion { entry: meals.MealItem, estimates: Map<str, f64> }
+
+priv enum Override { Item(meals.MealItem), Dose(supplements.DoseCount) }
+
+priv enum Contents {
+    Items { portions: Vec<ValidPortion>, doses: Vec<supplements.DoseCount> }
+    Meal { name: supplements.UniqueName, overrides: Vec<meals.MealItem>, dose_overrides: Vec<supplements.DoseCount> }
+}
+
+pub fn parse_day(text: str, field: str) -> calendar.Day fails { web.Failure } {
+    calendar.Day.parse(text) ?? fail .Validation("$field must be a Europe/Copenhagen calendar date written YYYY-MM-DD")
+}
+
+priv fn parse_eaten_at(text: str) -> calendar.Moment needs { std.sys.Clock } fails { web.Failure } {
+    let given = calendar.Moment.parse(web.trim(text)) ?? fail .Validation("eaten_at must be an RFC 3339 timestamp with an offset, e.g. 2026-10-30T08:15:00+01:00")
+    let at = calendar.Moment.from_unix(given.unix()) ?? fail .Validation("eaten_at is outside the supported range")
+    if at > calendar.Moment.now().plus(FUTURE_TOLERANCE_SECONDS) { fail .Validation("eaten_at is in the future; log a meal once it has been eaten") }
+    at
+}
+
+priv fn parse_note(text: str) -> Option<str> fails { web.Failure } {
+    let note = web.trim(text)
+    if note == "" { return .None }
+    if note.char_count() > MAX_NOTE_CHARS || web.has_control(std.text.replace(note, "\n", "")) {
+        fail .Validation("note must be at most $MAX_NOTE_CHARS characters without control characters")
+    }
+    .Some(note)
+}
+
+priv fn invalid_estimate(key: str, reason: str) -> web.Failure {
+    .Validation("estimates.$key $reason; estimates are per 100 g edible part, keyed and united as in the Food database's parameters")
+}
+
+priv fn parse_estimates(estimates: Map<str, f64>) -> Map<str, f64> fails { web.Failure } {
+    let keys = estimates.keys()
+    keys.sort()
+    let sorted: Map<str, f64> = Map.new()
+    for key in keys {
+        let unit = (foods.by_key(key) ?? fail invalid_estimate(key, "is not a per-100 g parameter key")).unit
+        if !unit.per_100g() { fail invalid_estimate(key, "is not a per-100 g parameter key") }
+        let limit = match unit {
+            .Kilocalorie => MAX_KCAL_PER_100G
+            .Kilojoule => MAX_KJ_PER_100G
+            mass => 100.0 * (mass.per_gram() ?? 1.0)
+        }
+        let value = estimates.get_cloned(key) ?? 0.0
+        if !(value >= 0.0 && value <= limit) { fail invalid_estimate(key, "must be between 0 and ${limit.to_i64()}") }
+        sorted.insert(key.clone(), value)
+    }
+    sorted
+}
+
+priv fn parse_portions(requests: [PortionRequest]) -> Vec<ValidPortion> fails { web.Failure } {
+    if requests.len() > meals.MAX_PORTIONS { fail .Validation("portions must list at most ${meals.MAX_PORTIONS} Portions") }
+    let portions: Vec<ValidPortion> = []
+    for request in requests {
+        let entry = meals.MealItem.parse(request.food_id, request.barcode, request.grams)?
+        portions.push(ValidPortion { entry, estimates: parse_estimates(web.supplied(request.estimates, "estimates")? ?? Map.new())? })
+    }
+    portions
+}
+
+priv fn check_count(portions: u64, doses: u64) fails { web.Failure } {
+    if portions + doses == 0 { fail .Validation("a Meal Log needs at least one Portion or Supplement Dose") }
+}
+
+priv fn parse_override(request: OverrideRequest) -> Override fails { web.Failure } {
+    match (request.supplement_id, request.doses, request.grams) {
+        (.Some(id), .Some(doses), .None) if request.food_id.is_none() && request.barcode.is_none() => {
+            supplements.check_doses(doses)?
+            .Dose(supplements.DoseCount { doses, supplement_id: web.trim(id) })
+        }
+        (.None, .None, .Some(grams)) => .Item(meals.MealItem.parse(request.food_id, request.barcode, grams)?)
+        _ => fail .Validation("each override names a food_id or barcode with grams, or a supplement_id with doses")
+    }
+}
+
+priv fn named_twice(item: str) -> web.Failure { .Validation("overrides name $item twice; give each item one amount") }
+
+priv fn parse_meal(meal: str, requests: [OverrideRequest]) -> Contents fails { web.Failure } {
+    let name = supplements.UniqueName.parse(meal, "meal", "Meal")?
+    let overrides: Vec<meals.MealItem> = []
+    let dose_overrides: Vec<supplements.DoseCount> = []
+    for request in requests {
+        let change = parse_override(request) catch {
+            web.Failure.Validation(message) => fail .Validation("overrides: $message")
+            failure => fail failure
+        }
+        match change {
+            .Item(entry) => {
+                if overrides.any({ known => known.item == entry.item }) { fail named_twice(entry.item.describe()) }
+                overrides.push(entry.clone())
+            }
+            .Dose(dose) => {
+                if dose_overrides.any({ known => known.supplement_id == dose.supplement_id }) { fail named_twice("supplement_id ${dose.supplement_id}") }
+                dose_overrides.push(dose.clone())
+            }
+        }
+    }
+    .Meal { name, overrides, dose_overrides }
+}
+
+priv fn parse_contents(request: LogMeal) -> Contents fails { web.Failure } {
+    let itemized = request.portions.is_some() || request.supplement_doses.is_some()
+    match (itemized, request.meal) {
+        (true, .None) => {
+            if request.overrides.is_some() {
+                fail .Validation("overrides change the grams or doses of a Meal's items; give them with meal, or put the amounts in portions and supplement_doses")
+            }
+            let portions = parse_portions(request.portions ?? [])?
+            let doses = supplements.parse_doses(request.supplement_doses ?? [])?
+            check_count(portions.len(), doses.len())?
+            .Items { portions, doses }
+        }
+        (false, .Some(meal)) => parse_meal(meal, request.overrides ?? [])?
+        _ => fail .Validation("give either portions and supplement_doses, or the name of a saved Meal in meal")
+    }
+}
+
+priv fn ValidPortion.normalized(portion: ValidPortion) -> str {
+    let grams = std.json.encode(portion.entry.grams)
+    match portion.entry.item {
+        .Food(food_id) => if portion.estimates.is_empty() { "[$food_id,$grams]" } else {
+            "{\"estimates\":${std.json.encode(portion.estimates)},\"food_id\":$food_id,\"grams\":$grams}"
+        }
+        .Product(barcode) => "{\"barcode\":\"${barcode.text()}\",\"estimates\":${std.json.encode(portion.estimates)},\"grams\":$grams}"
+    }
+}
+
+priv fn normalized_contents(contents: Contents) -> str {
+    match contents {
+        .Items { portions, doses } => {
+            let listed = std.text.join(portions.map({ portion => portion.normalized() }), ",")
+            "\"portions\":[$listed]${if doses.is_empty() { "" } else { ",\"supplement_doses\":${std.json.encode(doses)}" }}"
+        }
+        .Meal { name, overrides, dose_overrides } => {
+            let changes = overrides.map({ change => change.item.normalized(change.grams) })
+            for change in dose_overrides { changes.push(std.json.encode(change)) }
+            changes.sort()
+            "\"meal\":${std.json.encode(name.key)},\"overrides\":[${std.text.join(changes, ",")}]"
+        }
+    }
+}

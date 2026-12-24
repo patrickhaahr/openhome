@@ -1,0 +1,37 @@
+namespace supplements
+
+pub struct Receipts { pub tool: str, pub noun: str, pub fresh: str, pub again: str }
+
+@derive(sql.Row)
+priv struct Receipt { target: str, request: str, result: Option<str> }
+
+pub fn Receipts.replay<T: std.Json>(receipts: Receipts, request_id: str, request: str) -> Option<T> needs { sql.Db } fails { web.Failure } {
+    let table = sql.ident("${receipts.tool}_receipts")
+    let target = sql.ident("${receipts.tool}_id")
+    let found: Option<Receipt> = db.opt(sql"SELECT $target AS target, request, result FROM $table WHERE request_id = $request_id")?
+    let .Some(receipt) = found else { return .None }
+    if receipt.request != request {
+        fail .Conflict("request_id was already used for a different ${receipts.noun}; use a new ID for a new ${receipts.fresh}")
+    }
+    let stored = sql.ident("${receipts.tool}s")
+    if db.scalar<i64>(sql"SELECT count(*) FROM $stored WHERE id = ${receipt.target}")? == 0 {
+        fail .Conflict("The retried ${receipts.noun} was deleted; use a new request_id to ${receipts.again} it again")
+    }
+    let result = receipt.result ?? fail .Conflict("This legacy receipt has no original result; read the current ${receipts.tool} before retrying")
+    .Some(std.json.decode<T>(result) catch { error => fail .Internal("a ${receipts.noun} receipt is unreadable: $error") })
+}
+
+pub fn Receipts.claim(receipts: Receipts, request_id: str, id: str, request: str) -> bool needs { sql.Db } fails { web.Failure } {
+    let table = sql.ident("${receipts.tool}_receipts")
+    let target = sql.ident("${receipts.tool}_id")
+    db.run(sql"INSERT INTO $table (request_id, $target, request) VALUES ($request_id, $id, $request) ON CONFLICT (request_id) DO NOTHING")? == 1
+}
+
+pub fn Receipts.keep<T: std.Json>(receipts: Receipts, request_id: str, created: T) needs { sql.Db } fails { web.Failure } {
+    let table = sql.ident("${receipts.tool}_receipts")
+    let _ = db.run(sql"UPDATE $table SET result = ${std.json.encode(created)} WHERE request_id = $request_id")?
+}
+
+pub fn Receipts.unavailable(receipts: Receipts) -> web.Failure {
+    .Conflict("Retry receipt unavailable; list ${receipts.tool}s before retrying")
+}

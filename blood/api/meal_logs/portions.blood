@@ -1,0 +1,87 @@
+namespace meal_logs
+
+@derive(sql.Row)
+priv struct IdRow { id: i64 }
+
+priv fn needs_relink(product: products.StoredProduct) -> web.Failure {
+    web.coded(409, "product_needs_relink", "Product ${product.barcode} is linked to Food ${product.food_id} \"${product.food_name_en}\", which the current Food database no longer has under that food_id; search_foods for its closest Food, link_product it again, then log it")
+}
+
+priv fn snapshots(food_ids: [i64], linked: Map<str, products.StoredProduct>) -> Map<i64, foods.FoodSnapshot> needs { db.Food, foods.Catalog } fails { web.Failure } {
+    foods.snapshots(food_ids) catch {
+        failure => {
+            for product in linked.values_view() { if foods.not_found(product.food_id) == failure { fail needs_relink(product) } }
+            fail failure
+        }
+    }
+}
+
+priv fn per_100g(portion: ValidPortion, food: foods.FoodSnapshot, product: Option<products.StoredProduct>) -> Map<str, StoredValue> fails { web.Failure } {
+    let values: Map<str, StoredValue> = Map.new()
+    if product is .Some(known) {
+        for label in known.label { values.insert(label.key.clone(), StoredValue { value: label.value, unit: label.unit.clone(), source: .Label }) }
+    }
+    for value in food.per_100g {
+        if !values.contains(value.key) { values.insert(value.key.clone(), StoredValue { value: value.value, unit: value.unit.clone(), source: .Food }) }
+    }
+    for key in portion.estimates.keys() {
+        if values.get_cloned(key) is .Some(known) {
+            let holder = if known.source == .Label { "the Product's label" } else { "the Food" }
+            fail .Validation("estimates.$key: $holder already has a value; estimate only values no source has")
+        }
+        values.insert(key.clone(), StoredValue { value: portion.estimates.get_cloned(key) ?? 0.0, unit: unit_of(key) ?? "", source: .Estimate })
+    }
+    values
+}
+
+priv fn prepare(portions: Vec<ValidPortion>) -> Vec<StoredPortion> needs { sql.Db, db.Food, foods.Catalog } fails { web.Failure } {
+    if portions.is_empty() { return [] }
+    let entries = portions.map({ portion => portion.entry.clone() })
+    let linked = products.stored(meals.barcodes(entries))?
+    let food_ids: Vec<i64> = []
+    for entry in entries {
+        food_ids.push(match entry.item {
+            .Food(food_id) => food_id
+            .Product(barcode) => (linked.get_cloned(barcode.text())
+                ?? fail .NotFound("Product ${barcode.text()} is not linked; lookup_product it and link_product it to its closest Food first")).food_id
+        })
+    }
+    let known = snapshots(food_ids, linked)?
+    let version = (known.get_cloned(food_ids[0]) ?? fail foods.not_found(food_ids[0])).dataset_version
+    let classes = foods.food_classes(version, meals.food_ids(entries))?
+    let prepared: Vec<StoredPortion> = []
+    for index in 0..portions.len() {
+        let food = known.get_cloned(food_ids[index]) ?? fail foods.not_found(food_ids[index])
+        let product: Option<products.StoredProduct> = if entries[index].item is .Product(barcode) { linked.get_cloned(barcode.text()) } else { .None }
+        if product is .Some(link) && !link.links(food) { fail needs_relink(link) }
+        prepared.push(StoredPortion {
+            food_id: food.food_id
+            product: if product is .Some(link) { .Some(meals.PortionProduct { barcode: link.barcode.clone(), name: link.name.clone(), brand: link.brand.clone() }) } else { .None }
+            name_da: food.name_da.clone()
+            name_en: food.name_en.clone()
+            grams: entries[index].grams
+            dataset_version: version.clone()
+            nova_class: if product is .Some(link) { link.nova_class } else { classes.get_cloned(food.food_id) }
+            values: per_100g(portions[index], food, product)?
+        })
+    }
+    prepared
+}
+
+priv fn insert_portions(meal_log_id: str, portions: [StoredPortion]) needs { sql.Db } fails { web.Failure } {
+    for position in 0..portions.len() {
+        let portion = portions[position].clone()
+        let product = portion.product.clone() ?? meals.PortionProduct { barcode: "", name: .None, brand: .None }
+        let barcode: Option<str> = if portion.product.is_some() { .Some(product.barcode.clone()) } else { .None }
+        let class: Option<i64> = if portion.nova_class is .Some(known) { .Some(known.to_i64()) } else { .None }
+        let inserted = db.returning<IdRow>(sql"INSERT INTO meal_log_portions (meal_log_id, position, grams, food_id, name_da, name_en, dataset_version,
+                product_barcode, product_name, product_brand, nova_class)
+            VALUES ($meal_log_id, ${position.to_i64()}, ${portion.grams}, ${portion.food_id}, ${portion.name_da}, ${portion.name_en}, ${portion.dataset_version},
+                $barcode, ${product.name}, ${product.brand}, $class) RETURNING id")? ?? fail .Internal("a Portion got no id")
+        for key in portion.values.keys() {
+            let stored = portion.values.get_cloned(key) ?? continue
+            let _ = db.run(sql"INSERT INTO meal_log_portion_values (portion_id, key, value, unit, source)
+                VALUES (${inserted.id}, $key, ${stored.value}, ${stored.unit}, ${stored.source})")?
+        }
+    }
+}

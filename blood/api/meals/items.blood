@@ -1,0 +1,49 @@
+namespace meals
+
+pub const MAX_PORTIONS: u64 = 50
+priv const MAX_GRAMS: f64 = 5_000.0
+
+@derive(Eq)
+pub enum Item { Food(i64), Product(products.Barcode) }
+
+pub struct MealItem { pub item: Item, pub grams: f64 }
+
+pub fn Item.describe(item: Item) -> str {
+    match item {
+        .Food(food_id) => "food_id $food_id"
+        .Product(barcode) => "barcode ${barcode.text()}"
+    }
+}
+
+pub fn Item.normalized(item: Item, grams: f64) -> str {
+    match item {
+        .Food(food_id) => "{\"food_id\":$food_id,\"grams\":${std.json.encode(grams)}}"
+        .Product(barcode) => "{\"barcode\":\"${barcode.text()}\",\"grams\":${std.json.encode(grams)}}"
+    }
+}
+
+pub fn Item.parse(food_id: Option<i64>, barcode: Option<str>) -> Item fails { web.Failure } {
+    match (food_id, barcode) {
+        (.Some(id), .None) => if id > 0 { .Food(id) } else { fail .Validation("food_id must be a positive whole number from search_foods") }
+        (.None, .Some(text)) => .Product(products.Barcode.parse(text)?)
+        _ => fail .Validation("each item needs either a food_id or the barcode of a linked Product")
+    }
+}
+
+pub fn MealItem.parse(food_id: Option<i64>, barcode: Option<str>, grams: f64) -> MealItem fails { web.Failure } {
+    let item = Item.parse(food_id, barcode)?
+    if !(grams > 0.0 && grams <= MAX_GRAMS) { fail .Validation("grams must be edible grams above 0 and at most ${MAX_GRAMS.to_i64()}") }
+    MealItem { item, grams }
+}
+
+pub fn food_ids(items: [MealItem]) -> Vec<i64> {
+    let ids: Vec<i64> = []
+    for entry in items { if entry.item is .Food(food_id) { ids.push(food_id) } }
+    ids
+}
+
+pub fn barcodes(items: [MealItem]) -> Vec<products.Barcode> {
+    let barcodes: Vec<products.Barcode> = []
+    for entry in items { if entry.item is .Product(barcode) { barcodes.push(barcode.clone()) } }
+    barcodes
+}

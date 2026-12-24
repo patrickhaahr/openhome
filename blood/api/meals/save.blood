@@ -1,0 +1,144 @@
+namespace meals
+
+priv const RECEIPTS: supplements.Receipts = supplements.Receipts { tool: "meal", noun: "Meal", fresh: "Meal", again: "save" }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ItemRequest { food_id: Option<i64>, barcode: Option<str>, grams: f64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct SaveMeal {
+    name: str
+    portions: Vec<ItemRequest> = []
+    supplement_doses: Vec<supplements.DoseCount> = []
+    request_id: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EditMeal {
+    name: std.FieldPatch<str> = .Unchanged
+    portions: std.FieldPatch<Vec<ItemRequest>> = .Unchanged
+    supplement_doses: std.FieldPatch<Vec<supplements.DoseCount>> = .Unchanged
+}
+
+@derive(std.Json)
+priv struct Saved { meal: Meal, replayed: bool }
+
+priv struct Checked { items: Vec<MealItem>, foods: Map<i64, foods.FoodSnapshot> }
+
+priv fn name_taken(name: str) -> str { "A Meal named $name already exists; choose another name, or update_meal that Meal" }
+
+priv fn parse_items(requests: [ItemRequest]) -> Vec<MealItem> fails { web.Failure } {
+    if requests.len() > MAX_PORTIONS { fail .Validation("portions must list at most $MAX_PORTIONS Food or Product items") }
+    let items: Vec<MealItem> = []
+    for request in requests { items.push(MealItem.parse(request.food_id, request.barcode, request.grams)?) }
+    for index in 0..items.len() {
+        let current = items[index].item.clone()
+        if items[0..index].any({ known => known.item == current }) {
+            fail .Validation("${current.describe()} is listed twice; list each Food or Product once with its grams added together")
+        }
+    }
+    items
+}
+
+priv fn check_count(items: u64, doses: u64) fails { web.Failure } {
+    if items + doses == 0 { fail .Validation("a Meal needs at least one Portion or Supplement Dose") }
+}
+
+priv fn check(items: Vec<MealItem>) -> Checked needs { sql.Db, db.Food, foods.Catalog } fails { web.Failure } {
+    if items.is_empty() { return Checked { items: [], foods: Map.new() } }
+    let known = foods.snapshots(food_ids(items))?
+    let codes = barcodes(items)
+    let linked = products.stored(codes)?
+    for barcode in codes {
+        if !linked.contains(barcode.text()) {
+            fail .NotFound("Product ${barcode.text()} is not linked; lookup_product it and link_product it to its closest Food before saving it in a Meal")
+        }
+    }
+    Checked { items: items.clone(), foods: known }
+}
+
+priv fn insert_items(meal_id: str, checked: Checked) needs { sql.Db } fails { web.Failure } {
+    for index in 0..checked.items.len() {
+        let grams = checked.items[index].grams
+        let position = index.to_i64()
+        let _ = match checked.items[index].item {
+            .Food(food_id) => {
+                let food = checked.foods.get_cloned(food_id) ?? fail foods.not_found(food_id)
+                db.run(sql"INSERT INTO meal_portions (meal_id, position, grams, food_id, food_name_da, food_name_en, dataset_version)
+                    VALUES ($meal_id, $position, $grams, $food_id, ${food.name_da}, ${food.name_en}, ${food.dataset_version})")?
+            }
+            .Product(barcode) => db.run(sql"INSERT INTO meal_portions (meal_id, position, grams, product_barcode)
+                VALUES ($meal_id, $position, $grams, ${barcode.text()})")?
+        }
+    }
+}
+
+priv fn normalized(name: str, items: [MealItem], doses: Vec<supplements.DoseCount>) -> str {
+    let portions: Vec<str> = []
+    for entry in items { portions.push(entry.item.normalized(entry.grams)) }
+    let listed = if doses.is_empty() { "" } else { ",\"supplement_doses\":${std.json.encode(doses)}" }
+    "{\"name\":${std.json.encode(name)},\"portions\":[${std.text.join(portions, ",")}]$listed}"
+}
+
+priv fn insert(request_id: str, request: str, id: str, name: supplements.UniqueName, checked: Checked, doses: [supplements.DoseCount]) -> Option<Meal> needs { sql.Db } fails { web.Failure } {
+    if !RECEIPTS.claim(request_id, id, request)? { return .None }
+    let _ = db.run(sql"INSERT INTO meals (id, name, name_key) VALUES ($id, ${name.name}, ${name.key})") catch { failure => fail failure.or_taken(name_taken(name.name)) }
+    insert_items(id, checked)?
+    supplements.insert_meal_doses(id, doses)?
+    let meal = find(id)? ?? fail missing()
+    RECEIPTS.keep(request_id, meal)?
+    .Some(meal)
+}
+
+priv fn save(request: SaveMeal) -> Saved needs { sql.Db, db.Food, foods.Catalog, std.sys.Random } fails { web.Failure } {
+    let request_id = web.request_id(request.request_id)?
+    let name = supplements.UniqueName.parse(request.name, "name", "Meal")?
+    let items = parse_items(request.portions)?
+    let doses = supplements.parse_doses(request.supplement_doses)?
+    check_count(items.len(), doses.len())?
+    let arguments = normalized(name.name, items, doses)
+    if RECEIPTS.replay<Meal>(request_id, arguments)? is .Some(meal) { return Saved { meal, replayed: true } }
+    let checked = check(items)?
+    let _ = supplements.resolve(doses)?
+    let id = web.new_id()?
+    let inserted = db.write({ tx => provide { sql.InTx(tx) } { insert(request_id, arguments, id, name, checked, doses)? } })?
+    if inserted is .Some(meal) { return Saved { meal, replayed: false } }
+    Saved { meal: RECEIPTS.replay<Meal>(request_id, arguments)? ?? fail RECEIPTS.unavailable(), replayed: true }
+}
+
+priv fn update(id: str, edit: EditMeal) -> Meal needs { sql.Db, db.Food, foods.Catalog } fails { web.Failure } {
+    let name: Option<supplements.UniqueName> = if web.supplied(edit.name, "name")? is .Some(text) { .Some(supplements.UniqueName.parse(text, "name", "Meal")?) } else { .None }
+    let items: Option<Vec<MealItem>> = if web.supplied(edit.portions, "portions")? is .Some(requests) { .Some(parse_items(requests)?) } else { .None }
+    let doses: Option<Vec<supplements.DoseCount>> = if web.supplied(edit.supplement_doses, "supplement_doses")? is .Some(requests) { .Some(supplements.parse_doses(requests)?) } else { .None }
+    let current = find(id)? ?? fail missing()
+    check_count(
+        if items is .Some(new) { new.len() } else { current.portions.len() }
+        if doses is .Some(new) { new.len() } else { current.supplement_doses.len() }
+    )?
+    let checked: Option<Checked> = if items is .Some(new) { .Some(check(new)?) } else { .None }
+    if doses is .Some(new) { let _ = supplements.resolve(new)? }
+    db.write({ tx => provide { sql.InTx(tx) } { rewrite(id, name, checked, doses)? } })?
+    find(id)? ?? fail missing()
+}
+
+priv fn rewrite(id: str, name: Option<supplements.UniqueName>, checked: Option<Checked>, doses: Option<Vec<supplements.DoseCount>>) needs { sql.Db } fails { web.Failure } {
+    if db.run(sql"UPDATE meals SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = $id")? == 0 { fail missing() }
+    if name is .Some(new) {
+        let _ = db.run(sql"UPDATE meals SET name = ${new.name}, name_key = ${new.key} WHERE id = $id") catch { failure => fail failure.or_taken(name_taken(new.name)) }
+    }
+    if checked is .Some(new) {
+        let _ = db.run(sql"DELETE FROM meal_portions WHERE meal_id = $id")?
+        insert_items(id, new)?
+    }
+    if doses is .Some(new) {
+        let _ = db.run(sql"DELETE FROM meal_supplement_doses WHERE meal_id = $id")?
+        supplements.insert_meal_doses(id, new)?
+    }
+}
+
+priv fn delete(id: str) needs { sql.Db } fails { web.Failure } {
+    if db.run(sql"DELETE FROM meals WHERE id = $id")? == 0 { fail missing() }
+}

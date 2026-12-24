@@ -1,0 +1,43 @@
+namespace meal_logs
+
+priv const FORM: str = "multipart/form-data; boundary=XX"
+priv const PHOTO: str = "--XX\r\nContent-Disposition: form-data; name=\"photo\"\r\n\r\npixels\r\n--XX--\r\n"
+
+priv fn sent(content_type: str, body: str) -> str {
+    let bytes = photo_field(content_type, std.bytes.of_str(body)) catch {
+        web.Failure.Validation(message) => return message
+        failure => return "$failure"
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+test "the photo field is found behind other fields and any legal boundary" {
+    assert sent(FORM, PHOTO) == "pixels"
+    assert sent("Multipart/Form-Data; charset=utf-8; Boundary=\"XX\"", PHOTO) == "pixels"
+    assert sent(FORM, "preamble\r\n--XX\r\nContent-Disposition: form-data; name=note\r\n\r\n--X\r\n$PHOTO") == "pixels"
+    assert sent(FORM, std.text.replace(PHOTO, "--XX\r\n", "--XX \t\r\nContent-Type: image/png\r\n")) == "pixels"
+    assert sent(FORM, std.text.replace(PHOTO, "pixels", "")) == ""
+    assert sent(FORM, std.text.replace(PHOTO, "pixels", "a\r\n--X\r\n\r\nb")) == "a\r\n--X\r\n\r\nb"
+}
+
+test "the photo field name may be quoted bare or after a filename" {
+    for disposition in ["name=photo", "name = photo ; x", "filename=\"name.png\"; name=\"photo\"", "NAME=other; name=\"photo\""] {
+        assert "$disposition ${sent(FORM, std.text.replace(PHOTO, "name=\"photo\"", disposition))}" == "$disposition pixels"
+    }
+    for disposition in ["name=\"pho\\\"to\"", "filename=\"photo\"", "name=\"photos\"", "name", "name=\"photo"] {
+        let reply = sent(FORM, std.text.replace(PHOTO, "name=\"photo\"", disposition))
+        assert "$disposition $reply" == "$disposition the multipart body has no file field named photo"
+    }
+}
+
+test "a truncated or malformed multipart body is refused" {
+    let refusal = "send the photo as multipart/form-data with a JPEG or PNG file field named photo"
+    for content_type in ["", "application/json", "multipart/form-data", "multipart/form-data; boundary=", "multipart/mixed; boundary=XX"] {
+        assert "$content_type ${sent(content_type, PHOTO)}" == "$content_type $refusal"
+    }
+    for body in ["", "--X", "--XX", "--XX\r\n", "--XXY\r\n\r\n\r\n--XX--", "--XX\r\nno colon\r\n\r\nx\r\n--XX--"] {
+        assert "$body ${sent(FORM, body)}" == "$body $refusal"
+    }
+    assert sent(FORM, std.text.replace(PHOTO, "\r\n--XX--\r\n", "")) == refusal
+    assert sent(FORM, "--XX--\r\n") == "the multipart body has no file field named photo"
+}

@@ -1,0 +1,13 @@
+namespace supplements
+
+priv const MAX_NAME_CHARS: u64 = 100
+
+pub struct UniqueName { pub name: str, pub key: str }
+
+pub fn UniqueName.parse(text: str, field: str, noun: str) -> UniqueName fails { web.Failure } {
+    let name = std.text.join(std.text.split_whitespace(text), " ")
+    if name == "" || name.char_count() > MAX_NAME_CHARS || web.has_control(name) {
+        fail .Validation("$field must be a $noun name of 1-$MAX_NAME_CHARS characters without control characters")
+    }
+    UniqueName { key: std.text.lower(name), name }
+}

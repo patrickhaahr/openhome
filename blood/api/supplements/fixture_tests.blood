@@ -1,0 +1,51 @@
+namespace supplements.fixture
+
+pub const SUPPLEMENTS: str = "/api/nutrition/supplements"
+
+pub fn fish_oil(request_id: str) -> str {
+    app.json("""
+        {"name":"  Omega-3   fish oil ","dose_unit":"capsule","request_id":"$request_id","amounts":[
+            {"key":"epa","value":180,"unit":"mg"},
+            {"key":"dha","value":120,"unit":"mg"},
+            {"key":"vitamin_d","value":5,"unit":"µg"},
+            {"key":"energy_kcal","value":9,"unit":"kcal"},
+            {"key":"fat","value":1,"unit":"g"}
+        ]}
+        """)
+}
+
+pub fn creatine(request_id: str) -> str {
+    """
+        {"name":"Creatine","dose_unit":"scoop","request_id":"$request_id",
+         "compounds":[{"name":"Creatine  monohydrate","value":3,"unit":"g"}]}
+        """
+}
+
+pub fn dose(id: str, doses: i64) -> str { "{\"supplement_id\":\"$id\",\"doses\":$doses}" }
+
+pub fn breakfast(request_id: str, doses: str) -> str {
+    meal_logs.fixture.with(meal_logs.fixture.meal(r#"[{"food_id":907,"grams":200}]"#, request_id), "supplement_doses", doses)
+}
+
+pub fn stack(request_id: str, eaten_at: str, doses: str) -> str {
+    "{\"eaten_at\":\"$eaten_at\",\"supplement_doses\":$doses,\"request_id\":\"$request_id\"}"
+}
+
+pub fn add(body: str) -> app.Reply needs { http.App } { app.post(SUPPLEMENTS, body) }
+
+pub fn added(body: str) -> app.Reply needs { http.App } {
+    let reply = add(body)
+    assert "${reply.status} ${if reply.status == 201 { "" } else { reply.json("") }}" == "201 "
+    assert !reply.flag("replayed")
+    meal_logs.fixture.part(reply, "supplement")
+}
+
+pub fn update(id: str, body: str) -> app.Reply needs { http.App } { app.patch("$SUPPLEMENTS/$id", body) }
+
+pub fn delete(id: str) -> app.Reply needs { http.App } { app.delete("$SUPPLEMENTS/$id") }
+
+pub fn listed() -> app.Reply needs { http.App } {
+    let reply = app.get(SUPPLEMENTS)
+    assert reply.status == 200
+    meal_logs.fixture.part(reply, "supplements")
+}

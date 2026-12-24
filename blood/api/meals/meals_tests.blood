@@ -1,0 +1,165 @@
+namespace meals.meals_tests
+
+test "a saved meal lists its ordered items by reference under a case insensitively unique name" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let meal = meals.fixture.saved(meals.fixture.protein_bowl("bowl-1"))
+
+            assert meal.text("name") == "Protein bowl"
+            assert meal.json("portions") == app.json(r#"[
+                {"food_id":1693,"barcode":null,"grams":150.0,"name_da":"Skyr, 0.2 % fedt","name_en":"Skyr, 0.2 % fat","product":null},
+                {"food_id":907,"barcode":null,"grams":120.0,"name_da":"Kylling, bryst, kød og skind, rå",
+                 "name_en":"Chicken, breast, flesh and skin, raw","product":null}
+            ]"#)
+            let banana = meals.fixture.saved(r#"{"name":"banana","portions":[{"food_id":3,"grams":120}],"request_id":"banana-1"}"#)
+            assert meals.fixture.listed().json("") == meal_logs.fixture.list([banana.json(""), meal.json("")])
+
+            let shouted = meal_logs.fixture.with(meals.fixture.protein_bowl("bowl-2"), "name", r#""PROTEIN BOWL""#)
+            assert meals.fixture.save(shouted).status == 409
+            assert meals.fixture.listed().len("") == 2
+        }
+    }
+}
+
+test "a retried save replays conflicts on changes and never recreates a deleted meal" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let request = meals.fixture.protein_bowl("bowl-1")
+            let meal = meals.fixture.saved(request)
+            let id = meal.text("id")
+
+            let replayed = meals.fixture.save(meal_logs.fixture.with(request, "name", r#""Protein bowl""#))
+            assert replayed.status == 200
+            assert replayed.json("") == app.json("{\"meal\":${meal.json("")},\"replayed\":true}")
+
+            let changed = meal_logs.fixture.with(request, "portions", r#"[{"food_id":1693,"grams":200},{"food_id":907,"grams":120}]"#)
+            assert meals.fixture.save(changed).status == 409
+            assert meals.fixture.listed().json("") == meal_logs.fixture.list([meal.json("")])
+            assert meals.fixture.update(id, r#"{"name":"Changed bowl"}"#).status == 200
+            let original = meals.fixture.save(request)
+            assert original.status == 200
+            assert original.json("meal") == meal.json("")
+
+            assert meals.fixture.delete(id).status == 204
+            meal_logs.fixture.assert_refused(meals.fixture.save(request), 409, "deleted")
+            assert meals.fixture.listed().json("") == "[]"
+
+            let again = meals.fixture.protein_bowl("rejected-first")
+            let unknown = meal_logs.fixture.with(again, "portions", r#"[{"food_id":1693,"grams":150},{"food_id":424242,"grams":120}]"#)
+            assert meals.fixture.save(unknown).status == 404
+            let _ = meals.fixture.saved(again)
+        }
+    }
+}
+
+test "a legacy receipt directs the client to read the meal first" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let meal = meals.fixture.saved(meals.fixture.protein_bowl("bowl-1"))
+            assert db.run(sql"UPDATE meal_receipts SET result = NULL WHERE request_id = 'bowl-1'")? == 1
+
+            meal_logs.fixture.assert_refused(meals.fixture.save(meals.fixture.protein_bowl("bowl-1")), 409, "no original result")
+            assert meals.fixture.listed().json("") == meal_logs.fixture.list([meal.json("")])
+        }
+    }
+}
+
+test "renaming a meal to another meals name conflicts and a change of case is allowed" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let bowl = meals.fixture.saved(meals.fixture.protein_bowl("bowl-1"))
+            let banana = meals.fixture.saved(r#"{"name":"Banana","portions":[{"food_id":3,"grams":120}],"request_id":"banana-1"}"#)
+
+            assert meals.fixture.update(banana.text("id"), r#"{"name":"protein BOWL"}"#).status == 409
+            assert meals.fixture.listed().json("") == meal_logs.fixture.list([banana.json(""), bowl.json("")])
+
+            let renamed = meals.fixture.update(bowl.text("id"), r#"{"name":"PROTEIN BOWL"}"#)
+            assert renamed.status == 200
+            assert renamed.text("name") == "PROTEIN BOWL"
+            assert renamed.json("portions") == bowl.json("portions")
+        }
+    }
+}
+
+test "invalid meals and logs by name are refused without writing" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let bowl = meals.fixture.protein_bowl("bowl-1")
+            for (field, value, expected) in [
+                ("name", r#""   ""#, 400u16)
+                ("name", "\"${std.text.repeat("x", 101)}\"", 400u16)
+                ("name", r#""Tab\tbed\u0007""#, 400u16)
+                ("portions", "[]", 400u16)
+                ("portions", r#"[{"food_id":1693,"barcode":"2001234567893","grams":10}]"#, 400u16)
+                ("portions", r#"[{"food_id":1693,"grams":100},{"food_id":1693,"grams":50}]"#, 400u16)
+                ("portions", r#"[{"food_id":1693,"grams":0}]"#, 400u16)
+                ("portions", r#"[{"food_id":1693,"grams":10,"estimates":{"vitamin_d":1}}]"#, 400u16)
+                ("request_id", r#"" ""#, 400u16)
+                ("portions", r#"[{"food_id":424242,"grams":10}]"#, 404u16)
+            ] {
+                let reply = meals.fixture.save(meal_logs.fixture.with(bowl, field, value))
+                assert "$field $value ${reply.status}" == "$field $value $expected"
+            }
+            assert meals.fixture.listed().json("") == "[]"
+
+            let meal = meals.fixture.saved(bowl)
+            for edit in [r#"{"name":null}"#, r#"{"portions":null}"#, r#"{"name":""}"#] {
+                assert "$edit ${meals.fixture.update(meal.text("id"), edit).status}" == "$edit 400"
+            }
+            assert meals.fixture.listed().json("") == meal_logs.fixture.list([meal.json("")])
+
+            let named = meals.fixture.by_name("Protein bowl", "log-1")
+            for (field, value, expected) in [
+                ("portions", r#"[{"food_id":1693,"grams":10}]"#, 400u16)
+                ("meal", "null", 400u16)
+                ("meal", r#""Lasagne""#, 404u16)
+                ("overrides", r#"[{"food_id":3,"grams":10}]"#, 400u16)
+                ("overrides", r#"[{"food_id":1693,"grams":10},{"food_id":1693,"grams":20}]"#, 400u16)
+                ("overrides", r#"[{"food_id":1693,"grams":0}]"#, 400u16)
+                ("overrides", r#"[{"food_id":1693,"grams":10,"estimates":{}}]"#, 400u16)
+            ] {
+                let reply = meal_logs.fixture.log(meal_logs.fixture.with(named, field, value))
+                assert "$field $value ${reply.status}" == "$field $value $expected"
+            }
+            let overrides_without_meal = meal_logs.fixture.with(
+                meal_logs.fixture.meal(r#"[{"food_id":1693,"grams":10}]"#, "log-1"), "overrides", r#"[{"food_id":1693,"grams":20}]"#
+            )
+            assert meal_logs.fixture.log(overrides_without_meal).status == 400
+            assert meal_logs.fixture.day("2026-10-29").json("meal_logs") == "[]"
+            let _ = meal_logs.fixture.logged(named)
+        }
+    }
+}
+
+test "while the food database is unavailable meals stay listable renamable and deletable" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let meal = meals.fixture.saved(meals.fixture.protein_bowl("bowl-1"))
+            let id = meal.text("id")
+            foods.Catalog.publish(.Importing)
+
+            meal_logs.fixture.assert_importing(
+                meals.fixture.save(r#"{"name":"Chicken","portions":[{"food_id":907,"grams":100}],"request_id":"chicken-1"}"#)
+            )
+            meal_logs.fixture.assert_importing(meals.fixture.update(id, r#"{"portions":[{"food_id":907,"grams":100}]}"#))
+            meal_logs.fixture.assert_importing(meal_logs.fixture.log(meals.fixture.by_name("Protein bowl", "log-1")))
+            assert meals.fixture.listed().json("") == meal_logs.fixture.list([meal.json("")])
+            let renamed = meals.fixture.update(id, r#"{"name":"Bowl"}"#)
+            assert renamed.status == 200
+            assert renamed.text("name") == "Bowl"
+            assert meals.fixture.delete(id).status == 204
+        }
+    }
+}

@@ -1,0 +1,41 @@
+namespace meals
+
+pub struct Resolved { pub name: str, pub items: Vec<MealItem>, pub doses: Vec<supplements.DoseCount> }
+
+pub fn resolve(name: supplements.UniqueName, overrides: [MealItem], dose_overrides: [supplements.DoseCount]) -> Resolved needs { sql.Db, db.Food, foods.Catalog } fails { web.Failure } {
+    let named: Option<Row> = db.opt(sql"SELECT id, name FROM meals WHERE name_key = ${name.key}")?
+    let meal = named ?? fail .NotFound("No Meal is named ${name.name}; list meals for its name, or log the meal's portions")
+    let stored = stored_items(meal.id)?
+    let items: Vec<MealItem> = []
+    for item in stored { items.push(MealItem { item: Item.parse(item.food_id, item.barcode)?, grams: item.grams }) }
+    for change in overrides {
+        let at = items.find_index({ entry => entry.item == change.item })
+            ?? fail .Validation("The Meal ${meal.name} has no item with ${change.item.describe()}; overrides name an item by the food_id or barcode meals lists for it")
+        items[at].grams = change.grams
+    }
+    let doses = supplements.meal_doses(meal.id)?.map({ dose => supplements.DoseCount { doses: dose.doses, supplement_id: dose.supplement_id.clone() } })
+    for change in dose_overrides {
+        let at = doses.find_index({ dose => dose.supplement_id == change.supplement_id })
+            ?? fail .Validation("The Meal ${meal.name} has no Supplement Dose with supplement_id ${change.supplement_id}; overrides name a dose by the supplement_id meals lists for it")
+        doses[at].doses = change.doses
+    }
+    check_foods(meal.name, stored)?
+    Resolved { name: meal.name, items, doses }
+}
+
+priv fn check_foods(meal: str, stored: [StoredItem]) needs { db.Food, foods.Catalog } fails { web.Failure } {
+    let ids: Vec<i64> = []
+    for item in stored { if item.food_id is .Some(food_id) { ids.push(food_id) } }
+    if ids.is_empty() { return }
+    let current = foods.names(ids)?
+    let stale: Vec<str> = []
+    for item in stored {
+        let .Some(food_id) = item.food_id else { continue }
+        let saved_en = item.food_name_en ?? ""
+        let (name_da, name_en) = current.get_cloned(food_id) ?? ("", "")
+        if name_da != (item.food_name_da ?? "") && name_en != saved_en { stale.push("Food $food_id \"$saved_en\"") }
+    }
+    if !stale.is_empty() {
+        fail web.coded(409, "meal_needs_update", "The Meal $meal names ${std.text.join(stale, ", ")} that the current Food database no longer has under that food_id; search_foods for each and update_meal its portions, then log it again")
+    }
+}

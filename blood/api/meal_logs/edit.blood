@@ -1,0 +1,87 @@
+namespace meal_logs
+
+priv struct Changes {
+    eaten_at: Option<calendar.Moment> = .None
+    note: std.FieldPatch<str> = .Unchanged
+    portions: Option<Vec<StoredPortion>> = .None
+    doses: Option<Vec<supplements.StoredDose>> = .None
+    photo: std.FieldPatch<meal_photos.Stored> = .Unchanged
+}
+
+@derive(sql.Row)
+priv struct PhotoRow { photo_id: Option<str> }
+
+priv fn set_photo(id: str, photo: meal_photos.Stored) needs { sql.Db } fails { web.Failure } {
+    let _ = db.run(sql"UPDATE meal_logs SET photo_id = ${photo.id}, photo_width = ${photo.size.width.to_i64()}, photo_height = ${photo.size.height.to_i64()},
+        photo_thumbnail_width = ${photo.thumbnail_size.width.to_i64()}, photo_thumbnail_height = ${photo.thumbnail_size.height.to_i64()} WHERE id = $id")?
+}
+
+priv fn write_changes(id: str, changes: Changes) -> Option<str> needs { sql.Db } fails { web.Failure } {
+    let previous: PhotoRow = db.opt<PhotoRow>(sql"SELECT photo_id FROM meal_logs WHERE id = $id")? ?? fail missing()
+    let _ = db.run(sql"UPDATE meal_logs SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = $id")?
+    if changes.eaten_at is .Some(at) { let _ = db.run(sql"UPDATE meal_logs SET eaten_at = ${at.text()}, day = ${at.day()} WHERE id = $id")? }
+    match changes.note {
+        .Unchanged => {}
+        .Clear => { let _ = db.run(sql"UPDATE meal_logs SET note = NULL WHERE id = $id")? }
+        .Set(note) => { let _ = db.run(sql"UPDATE meal_logs SET note = $note WHERE id = $id")? }
+    }
+    if changes.portions is .Some(portions) {
+        let _ = db.run(sql"DELETE FROM meal_log_portions WHERE meal_log_id = $id")?
+        insert_portions(id, portions)?
+    }
+    if changes.doses is .Some(doses) {
+        let _ = db.run(sql"DELETE FROM meal_log_supplement_doses WHERE meal_log_id = $id")?
+        supplements.insert_log_doses(id, doses)?
+    }
+    match changes.photo {
+        .Unchanged => return .None
+        .Clear => { let _ = db.run(sql"UPDATE meal_logs SET photo_id = NULL, photo_width = NULL, photo_height = NULL,
+            photo_thumbnail_width = NULL, photo_thumbnail_height = NULL WHERE id = $id")? }
+        .Set(photo) => set_photo(id, photo)?
+    }
+    previous.photo_id
+}
+
+priv fn apply(photo_dir: str, id: str, changes: Changes) -> MealLog needs { sql.Db, std.sys.Fs, std.Log } fails { web.Failure } {
+    let replaced = db.write({ tx => provide { sql.InTx(tx) } { write_changes(id, changes)? } }) catch {
+        failure => {
+            if changes.photo is .Set(stored) { meal_photos.remove(photo_dir, stored.id) }
+            fail failure
+        }
+    }
+    if replaced is .Some(photo_id) { meal_photos.remove(photo_dir, photo_id) }
+    find(id)?
+}
+
+priv fn update(photo_dir: str, id: str, edit: EditMealLog) -> MealLog
+    needs { sql.Db, db.Food, foods.Catalog, photo.Encoder, std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } fails { web.Failure } {
+    let eaten_at: Option<calendar.Moment> = if web.supplied(edit.eaten_at, "eaten_at")? is .Some(text) { .Some(parse_eaten_at(text)?) } else { .None }
+    let note: std.FieldPatch<str> = match edit.note {
+        .Unchanged => .Unchanged
+        .Clear => .Clear
+        .Set(text) => if parse_note(text)? is .Some(note) { .Set(note) } else { .Clear }
+    }
+    let new_portions: Option<Vec<ValidPortion>> = if web.supplied(edit.portions, "portions")? is .Some(requests) { .Some(parse_portions(requests)?) } else { .None }
+    let new_doses: Option<Vec<supplements.DoseCount>> = if web.supplied(edit.supplement_doses, "supplement_doses")? is .Some(requests) { .Some(supplements.parse_doses(requests)?) } else { .None }
+    let upload: Option<meal_photos.Upload> = if edit.photo is .Set(text) { .Some(meal_photos.Upload.from_base64(text)?) } else { .None }
+    let current = find(id)?
+    check_count(
+        if new_portions is .Some(new) { new.len() } else { current.portions.len() }
+        if new_doses is .Some(new) { new.len() } else { current.supplement_doses.len() }
+    )?
+    let portions: Option<Vec<StoredPortion>> = if new_portions is .Some(new) { .Some(prepare(new)?) } else { .None }
+    let doses: Option<Vec<supplements.StoredDose>> = if new_doses is .Some(new) { .Some(supplements.resolve(new)?) } else { .None }
+    let photo: std.FieldPatch<meal_photos.Stored> = if upload is .Some(given) { .Set(meal_photos.store(photo_dir, given)?) } else if edit.photo is .Clear { .Clear } else { .Unchanged }
+    apply(photo_dir, id, Changes { eaten_at, note, portions, doses, photo })?
+}
+
+priv fn replace_photo(photo_dir: str, id: str, upload: meal_photos.Upload) -> MealLog
+    needs { sql.Db, photo.Encoder, std.sys.Fs, std.sys.Random, std.Log } fails { web.Failure } {
+    let _ = find(id)?
+    apply(photo_dir, id, Changes { photo: .Set(meal_photos.store(photo_dir, upload)?) })?
+}
+
+priv fn delete(photo_dir: str, id: str) needs { sql.Db, std.sys.Fs, std.Log } fails { web.Failure } {
+    let deleted = db.returning<PhotoRow>(sql"DELETE FROM meal_logs WHERE id = $id RETURNING photo_id")? ?? fail missing()
+    if deleted.photo_id is .Some(photo_id) { meal_photos.remove(photo_dir, photo_id) }
+}

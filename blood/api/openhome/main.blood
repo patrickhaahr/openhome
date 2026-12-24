@@ -65,6 +65,9 @@ priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) n
             backlight.Backlight.Routes(settings.backlight_backup.clone())
             foods.Foods.Routes
             products.Products.Routes(products.PRODUCTION_URL)
+            supplements.Supplements.Routes
+            meals.Meals.Routes
+            meal_logs.MealLogs.Routes(settings.meal_photos.clone())
             web.RequireKey(settings.api_key)
             noop_push.Receiver.Routes(settings.push_token.clone())
         } {

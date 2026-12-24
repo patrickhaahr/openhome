@@ -1,0 +1,36 @@
+namespace supplements
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/nutrition/supplements") => .Some(http.Response.json(200, list()?))
+        (.Post, "/api/nutrition/supplements") => {
+            let added = add(foods.body(req)?)?
+            .Some(web.created(added.replayed, added))
+        }
+        (.Patch, "/api/nutrition/supplements/{id}") => .Some(http.Response.json(200, update(web.param(req, 0)?, foods.body(req)?)?))
+        (.Delete, "/api/nutrition/supplements/{id}") => {
+            delete(web.param(req, 0)?)?
+            .Some(http.Response.empty(204))
+        }
+        _ => .None
+    }
+}
+
+pub service Supplements {}
+
+pub layer Supplements.Routes: http.App needs { http.App, sql.Db, std.sys.Random, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/nutrition/supplements")
+            (.Post, "/api/nutrition/supplements")
+            (.Patch, "/api/nutrition/supplements/{id}")
+            (.Delete, "/api/nutrition/supplements/{id}")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

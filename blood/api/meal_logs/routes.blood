@@ -1,0 +1,68 @@
+namespace meal_logs
+
+priv const ROOM_FOR_A_PHOTO: http.RoutePolicy = http.RoutePolicy { max_body: .Some(meal_photos.BODY_LIMIT + 2 * 1024 * 1024) }
+
+priv fn limited(req: http.Request) fails { web.Failure } {
+    if req.body_bytes().len() > meal_photos.BODY_LIMIT { fail meal_photos.too_large() }
+}
+
+priv fn media(photo_dir: str, req: http.Request, variant: meal_photos.Variant) -> http.Response needs { std.sys.Fs } fails { web.Failure } {
+    http.Response.bytes(200, meal_photos.read(photo_dir, web.param(req, 0)?, variant)?).with_content_type("image/avif")
+        .with_header("cache-control", "private, max-age=31536000, immutable")
+        .with_header("x-content-type-options", "nosniff")
+}
+
+priv fn respond(photo_dir: str, req: http.Request) -> Option<http.Response>
+    needs { sql.Db, db.Food, foods.Catalog, photo.Encoder, std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/nutrition/meal-logs") => {
+            let query: ListQuery = web.strict_query(req) catch {
+                _ => fail .Validation("give either day, or both from and to (YYYY-MM-DD); no other parameters are accepted")
+            }
+            .Some(http.Response.json(200, list(query)?))
+        }
+        (.Post, "/api/nutrition/meal-logs") => {
+            limited(req)?
+            let logged = log_meal(photo_dir, foods.body(req)?)?
+            .Some(web.created(logged.replayed, logged))
+        }
+        (.Patch, "/api/nutrition/meal-logs/{id}") => {
+            limited(req)?
+            .Some(http.Response.json(200, update(photo_dir, web.param(req, 0)?, foods.body(req)?)?))
+        }
+        (.Delete, "/api/nutrition/meal-logs/{id}") => {
+            delete(photo_dir, web.param(req, 0)?)?
+            .Some(http.Response.empty(204))
+        }
+        (.Put, "/api/nutrition/meal-logs/{id}/photo") => {
+            limited(req)?
+            let upload = meal_photos.Upload.of(photo_field(req.header("content-type") ?? "", req.body_bytes())?)?
+            .Some(http.Response.json(200, replace_photo(photo_dir, web.param(req, 0)?, upload)?))
+        }
+        (.Get, "/api/nutrition/meal-photos/{id}") => .Some(media(photo_dir, req, .Photo)?)
+        (.Get, "/api/nutrition/meal-photos/{id}/thumbnail") => .Some(media(photo_dir, req, .Thumbnail)?)
+        _ => .None
+    }
+}
+
+pub service MealLogs {}
+
+pub layer MealLogs.Routes(photo_dir: str): http.App needs { http.App, sql.Db, db.Food, foods.Catalog, photo.Encoder, std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/nutrition/meal-logs")
+            (.Delete, "/api/nutrition/meal-logs/{id}")
+            (.Get, "/api/nutrition/meal-photos/{id}")
+            (.Get, "/api/nutrition/meal-photos/{id}/thumbnail")
+        ])?
+        b.add(.Post, "/api/nutrition/meal-logs", b.len().to_u32(), ROOM_FOR_A_PHOTO)?
+        b.add(.Patch, "/api/nutrition/meal-logs/{id}", b.len().to_u32(), ROOM_FOR_A_PHOTO)?
+        b.add(.Put, "/api/nutrition/meal-logs/{id}/photo", b.len().to_u32(), ROOM_FOR_A_PHOTO)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(photo_dir, req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

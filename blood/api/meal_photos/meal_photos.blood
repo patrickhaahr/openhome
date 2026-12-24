@@ -1,0 +1,99 @@
+namespace meal_photos
+
+pub const BODY_LIMIT: u64 = 15 * 1024 * 1024
+priv const MAX_BYTES: u64 = 10 * 1024 * 1024
+priv const MAX_BASE64: u64 = (MAX_BYTES + 2) / 3 * 4
+priv const LONG_SIDES: [u32; 2] = [1_600, 400]
+priv const ENCODING: photo.Settings = photo.Settings { speed: 8, quality: 60 }
+priv const DIR_NAME: str = "meal-photos"
+
+pub struct Upload { priv bytes: Vec<u8> }
+
+pub struct Stored { pub id: str, pub size: photo.Size, pub thumbnail_size: photo.Size }
+
+@derive(Copy, Eq)
+pub enum Variant { Photo, Thumbnail }
+
+@derive(std.Json)
+priv struct TooLarge { error: str, status: u16 }
+
+pub fn too_large() -> web.Failure {
+    .Answer { status: 413, body: std.json.encode(TooLarge { error: "photo must be at most 10 MB and at most 12000 px on each side", status: 413 }) }
+}
+
+priv fn undecodable() -> web.Failure { .Validation("photo must be a base64-encoded JPEG or PNG image") }
+
+pub fn dir_beside(database: str) -> Option<str> {
+    if database is "" | ":memory:" { return .None }
+    .Some(std.path.join(std.path.parent(database) ?? "", DIR_NAME))
+}
+
+pub fn Upload.of(move bytes: Vec<u8>) -> Upload fails { web.Failure } {
+    if bytes.len() > MAX_BYTES { fail too_large() }
+    if !photo.decodable(bytes) { fail undecodable() }
+    Upload { bytes: move bytes }
+}
+
+pub fn Upload.from_base64(text: str) -> Upload fails { web.Failure } {
+    let data = std.text.trim(text)
+    if data.starts_with("data:") {
+        let marker = std.text.find(data, ";base64,") ?? data.len()
+        if marker < data.len() { data = data[marker + 8..].clone() }
+    }
+    if data.len() > MAX_BASE64 { fail too_large() }
+    let digits = std.bytes.of_str(data)
+    let end = digits.len()
+    while end > 0 && digits[end - 1] == '=' { end -= 1 }
+    let bytes = std.enc.base64_decode_vec(digits[0..end], .StandardNoPad) ?? fail undecodable()
+    Upload.of(move bytes)?
+}
+
+pub fn Upload.sha256(upload: Upload) -> str { std.enc.hex_str(std.crypto.sha256(upload.bytes)) }
+
+priv fn path(dir: str, id: str, variant: Variant) -> str {
+    std.path.join(dir, match variant { .Photo => "$id.avif", .Thumbnail => "$id.thumbnail.avif" })
+}
+
+pub fn store(dir: str, upload: Upload) -> Stored needs { photo.Encoder, std.sys.Fs, std.sys.Random, std.Log } fails { web.Failure } {
+    let images = photo.Encoder.encode(upload.bytes, ENCODING, LONG_SIDES) catch {
+        photo.Failure.Undecodable => fail undecodable()
+        photo.Failure.TooLarge => fail too_large()
+        photo.Failure.Encode => fail .Internal("the photo could not be encoded")
+    }
+    let id = web.new_id()?
+    write(dir, id, images)?
+    Stored { id, size: images[0].size, thumbnail_size: images[1].size }
+}
+
+priv fn write(dir: str, id: str, images: [photo.Encoded]) needs { std.sys.Fs, std.Log } fails { web.Failure } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path(dir, id, .Photo), images[0].bytes)?
+        std.sys.Fs.write_atomic(path(dir, id, .Thumbnail), images[1].bytes)?
+    } catch {
+        error => {
+            remove(dir, id)
+            fail .Internal("the photo could not be stored: $error")
+        }
+    }
+}
+
+pub fn remove(dir: str, id: str) needs { std.sys.Fs, std.Log } {
+    for variant in [Variant.Photo, Variant.Thumbnail] {
+        std.sys.Fs.remove(path(dir, id, variant)) catch {
+            std.sys.IoError { kind: .NotFound, .. } => {}
+            error => {
+                let reason = "$error"
+                std.Log.warn("Could not remove a meal photo file", [.Str("photo_id", id), .Str("error", reason)])
+            }
+        }
+    }
+}
+
+pub fn read(dir: str, id: str, variant: Variant) -> Vec<u8> needs { std.sys.Fs } fails { web.Failure } {
+    let known = std.Uuid.parse(id) ?? fail .NotFound("Meal photo not found")
+    std.sys.Fs.read(path(dir, known.text(), variant)) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail .NotFound("Meal photo not found")
+        error => fail .Internal("the photo could not be read: $error")
+    }
+}

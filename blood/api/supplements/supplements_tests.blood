@@ -1,0 +1,157 @@
+namespace supplements.supplements_tests
+
+test "a supplement keeps per dose amounts in parameter units under a unique name" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let oil = supplements.fixture.added(supplements.fixture.fish_oil("oil-1"))
+
+            assert oil.text("name") == "Omega-3 fish oil"
+            assert oil.text("dose_unit") == "capsule"
+            assert oil.json("amounts") == app.json(r#"[
+                {"key":"epa","form":null,"value":0.18,"unit":"g"},
+                {"key":"dha","form":null,"value":0.12,"unit":"g"},
+                {"key":"vitamin_d","form":null,"value":5.0,"unit":"µg"},
+                {"key":"energy_kcal","form":null,"value":9.0,"unit":"kcal"},
+                {"key":"fat","form":null,"value":1.0,"unit":"g"},
+                {"key":"energy_kj","form":null,"value":37.656,"unit":"kJ"}
+            ]"#)
+            assert oil.json("compounds") == "[]"
+            let creatine = supplements.fixture.added(supplements.fixture.creatine("creatine-1"))
+            assert creatine.json("compounds") == app.json(r#"[{"name":"Creatine monohydrate","value":3.0,"unit":"g"}]"#)
+            assert supplements.fixture.listed().json("") == meal_logs.fixture.list([creatine.json(""), oil.json("")])
+
+            let shouted = meal_logs.fixture.with(supplements.fixture.fish_oil("oil-2"), "name", r#""OMEGA-3 FISH OIL""#)
+            assert supplements.fixture.add(shouted).status == 409
+            assert supplements.fixture.listed().len("") == 2
+        }
+    }
+}
+
+test "supplement only upper limit forms are named on their amounts" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let multivitamin = supplements.fixture.added(r#"{
+                "name":"Multivitamin","dose_unit":"tablet","request_id":"multi-1",
+                "amounts":[
+                    {"key":"vitamin_a","value":400,"unit":"µg","form":"retinol"},
+                    {"key":"vitamin_a","value":400,"unit":"µg RE","form":"beta_carotene"},
+                    {"key":"folate","value":0.2,"unit":"mg","form":"folic_acid"},
+                    {"key":"niacin_equivalent","value":16,"unit":"mg","form":"nicotinamide"},
+                    {"key":"magnesium","value":100,"unit":"mg"}
+                ]
+            }"#)
+
+            assert multivitamin.json("amounts") == app.json(r#"[
+                {"key":"vitamin_a","form":"retinol","value":400.0,"unit":"µg RE"},
+                {"key":"vitamin_a","form":"beta_carotene","value":400.0,"unit":"µg RE"},
+                {"key":"folate","form":"folic_acid","value":200.0,"unit":"µg"},
+                {"key":"niacin_equivalent","form":"nicotinamide","value":16.0,"unit":"mg NE"},
+                {"key":"magnesium","form":null,"value":100.0,"unit":"mg"}
+            ]"#)
+        }
+    }
+}
+
+test "a supplement amount needs a parameter key its unit and a form where limits differ" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            for amount in [
+                r#"{"key":"vitamin_q","value":1,"unit":"mg"}"#
+                r#"{"key":"waste","value":1,"unit":"%"}"#
+                r#"{"key":"vitamin_d","value":1,"unit":"kcal"}"#
+                r#"{"key":"vitamin_d","value":-1,"unit":"µg"}"#
+                r#"{"key":"folate","value":400,"unit":"µg"}"#
+                r#"{"key":"folate","value":400,"unit":"µg","form":"retinol"}"#
+                r#"{"key":"zinc","value":10,"unit":"mg","form":"folic_acid"}"#
+            ] {
+                let reply = supplements.fixture.add("{\"name\":\"Refused\",\"dose_unit\":\"tablet\",\"amounts\":[$amount],\"request_id\":\"refused\"}")
+                assert "$amount ${reply.status}" == "$amount 400"
+            }
+            let folate = supplements.fixture.add(
+                r#"{"name":"Folate","dose_unit":"tablet","amounts":[{"key":"folate","value":400,"unit":"µg"}],"request_id":"folate"}"#
+            )
+            assert folate.text("error").contains("folic_acid")
+            for supplement in [
+                r#"{"name":"Twice","dose_unit":"tablet","request_id":"twice","amounts":[{"key":"zinc","value":10,"unit":"mg"},{"key":"zinc","value":5,"unit":"mg"}]}"#
+                r#"{"name":"Empty","dose_unit":"tablet","request_id":"empty"}"#
+                r#"{"name":"Pill","dose_unit":"pill","request_id":"pill","amounts":[{"key":"zinc","value":10,"unit":"mg"}]}"#
+                r#"{"name":"D","dose_unit":"tablet","request_id":"d","compounds":[{"name":"Vitamin D","value":25,"unit":"µg"}]}"#
+                r#"{"name":"Probiotic","dose_unit":"capsule","request_id":"cfu","compounds":[{"name":"Lactobacillus","value":10,"unit":"billion"}]}"#
+            ] {
+                assert "$supplement ${supplements.fixture.add(supplement).status}" == "$supplement 400"
+            }
+            assert supplements.fixture.listed().json("") == "[]"
+        }
+    }
+}
+
+test "a retried addition replays conflicts on changes and never recreates a deleted supplement" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let request = supplements.fixture.fish_oil("oil-1")
+            let oil = supplements.fixture.added(request)
+            let id = oil.text("id")
+
+            let replayed = supplements.fixture.add(request)
+            assert replayed.status == 200
+            assert replayed.json("") == app.json("{\"supplement\":${oil.json("")},\"replayed\":true}")
+
+            let changed = std.text.replace(request, "\"value\":180", "\"value\":200")
+            assert changed != request
+            assert supplements.fixture.add(changed).status == 409
+
+            assert supplements.fixture.update(id, r#"{"name":"Changed oil","dose_unit":"ml"}"#).status == 200
+            let original = supplements.fixture.add(request)
+            assert original.status == 200
+            assert original.json("supplement") == oil.json("")
+
+            assert supplements.fixture.delete(id).status == 204
+            meal_logs.fixture.assert_refused(supplements.fixture.add(request), 409, "deleted")
+            assert supplements.fixture.listed().json("") == "[]"
+        }
+    }
+}
+
+test "a legacy receipt directs the client to read the supplement first" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let oil = supplements.fixture.added(supplements.fixture.fish_oil("oil-1"))
+            assert db.run(sql"UPDATE supplement_receipts SET result = NULL WHERE request_id = 'oil-1'")? == 1
+
+            meal_logs.fixture.assert_refused(supplements.fixture.add(supplements.fixture.fish_oil("oil-1")), 409, "no original result")
+            assert supplements.fixture.listed().json("") == meal_logs.fixture.list([oil.json("")])
+        }
+    }
+}
+
+test "updating a supplement renames it or replaces its amounts together" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let id = supplements.fixture.added(supplements.fixture.fish_oil("oil-1")).text("id")
+            let creatine = supplements.fixture.added(supplements.fixture.creatine("creatine-1"))
+
+            let updated = supplements.fixture.update(id, r#"{"name":"Fish oil","dose_unit":"ml","amounts":[{"key":"epa","value":0.3,"unit":"g"}]}"#)
+
+            assert updated.status == 200
+            assert updated.json("") == app.json("""
+                {"id":"$id","name":"Fish oil","dose_unit":"ml","amounts":[{"key":"epa","form":null,"value":0.3,"unit":"g"}],"compounds":[]}
+                """)
+            assert supplements.fixture.update(id, r#"{"name":"creatine"}"#).status == 409
+            assert supplements.fixture.update(creatine.text("id"), r#"{"compounds":[]}"#).status == 400
+            assert supplements.fixture.listed().json("") == meal_logs.fixture.list([creatine.json(""), updated.json("")])
+            assert supplements.fixture.update("missing", r#"{"name":"Ghost"}"#).status == 404
+        }
+    }
+}

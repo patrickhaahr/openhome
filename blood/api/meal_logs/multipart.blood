@@ -1,0 +1,78 @@
+namespace meal_logs
+
+priv fn malformed() -> web.Failure { .Validation("send the photo as multipart/form-data with a JPEG or PNG file field named photo") }
+
+priv fn boundary(content_type: str) -> str fails { web.Failure } {
+    let parameters = std.text.split(content_type, ";")
+    if std.text.lower(std.text.trim(parameters[0])) != "multipart/form-data" { fail malformed() }
+    for parameter in parameters {
+        let halves = std.text.split_once(parameter, "=") ?? continue
+        if std.text.lower(std.text.trim(halves.before)) != "boundary" { continue }
+        let value = std.text.trim_matches(std.text.trim(halves.after), "\"")
+        if value != "" { return value }
+    }
+    fail malformed()
+}
+
+priv fn position(body: [u8], from: u64, wanted: [u8]) -> u64 fails { web.Failure } {
+    let at = std.bytes.find(body, from, body.len(), wanted)
+    if at == body.len() { fail malformed() }
+    at
+}
+
+priv fn is_space(byte: u8) -> bool { byte is ' ' | '\t' | '\n' | '\r' | 12 }
+
+priv fn after_spaces(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && is_space(text[at]) { at += 1 }
+    at
+}
+
+priv fn name_in(disposition: [u8]) -> Option<str> {
+    let from = 0u64
+    loop {
+        let at = std.bytes.find(disposition, from, disposition.len(), b"name")
+        if at == disposition.len() { return .None }
+        from = at + 4
+        if at > 0 && !is_space(disposition[at - 1]) && disposition[at - 1] != ';' { continue }
+        let equals = after_spaces(disposition, from)
+        if equals == disposition.len() || disposition[equals] != '=' { return .None }
+        let start = after_spaces(disposition, equals + 1)
+        let quoted = start < disposition.len() && disposition[start] == '"'
+        if quoted { start += 1 }
+        let end = start
+        while end < disposition.len() && (if quoted { disposition[end] != '"' || disposition[end - 1] == '\\' } else { !(disposition[end] is ';' | ' ') }) { end += 1 }
+        if quoted && end == disposition.len() { return .None }
+        let name = std.text.from_utf8_slice(disposition[start..end]) ?? return .None
+        return .Some(if quoted { std.text.replace(name, "\\\"", "\"") } else { name })
+    }
+}
+
+priv fn field_name(headers: [u8]) -> Option<str> fails { web.Failure } {
+    let name: Option<str> = .None
+    let from = 0u64
+    while from < headers.len() {
+        let end = std.bytes.find(headers, from, headers.len(), b"\r\n")
+        let colon = std.bytes.find(headers, from, end, b":")
+        if colon == end || colon == from { fail malformed() }
+        let header = std.text.lower(std.text.from_utf8_lossy(headers[from..colon]))
+        if header == "content-disposition" && name.is_none() { name = name_in(headers[colon + 1..end]) }
+        from = end + 2
+    }
+    name
+}
+
+priv fn photo_field(content_type: str, body: [u8]) -> Vec<u8> fails { web.Failure } {
+    let marker = std.bytes.of_str("--${boundary(content_type)?}")
+    let closing = std.bytes.of_str("\r\n--${boundary(content_type)?}")
+    let at = position(body, 0, marker)? + marker.len()
+    loop {
+        if body[at..body.len()].starts_with(b"--") { fail .Validation("the multipart body has no file field named photo") }
+        while at < body.len() && body[at] is ' ' | '\t' { at += 1 }
+        if !body[at..body.len()].starts_with(b"\r\n") { fail malformed() }
+        let headers_end = position(body, at + 2, b"\r\n\r\n")?
+        let data_end = position(body, headers_end + 4, closing)?
+        if field_name(body[at + 2..headers_end])? is .Some("photo") { return body[headers_end + 4..data_end].to_vec() }
+        at = data_end + closing.len()
+    }
+}

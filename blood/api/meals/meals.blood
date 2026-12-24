@@ -1,0 +1,80 @@
+namespace meals
+
+@derive(std.Json, sql.Row)
+pub struct PortionProduct { pub barcode: str, pub name: Option<str>, pub brand: Option<str> }
+
+@derive(std.Json)
+priv struct MealPortion {
+    food_id: Option<i64>
+    barcode: Option<str>
+    grams: f64
+    name_da: str
+    name_en: str
+    product: Option<PortionProduct>
+}
+
+@derive(std.Json)
+priv struct Meal { id: str, name: str, portions: Vec<MealPortion>, supplement_doses: Vec<supplements.DoseSummary> }
+
+@derive(std.Json)
+priv struct Listing { meals: Vec<Meal> }
+
+@derive(sql.Row)
+priv struct Row { id: str, name: str }
+
+@derive(sql.Row)
+priv struct StoredItem {
+    grams: f64
+    food_id: Option<i64>
+    food_name_da: Option<str>
+    food_name_en: Option<str>
+    barcode: Option<str>
+    product_name: Option<str>
+    product_brand: Option<str>
+    linked_name_da: Option<str>
+    linked_name_en: Option<str>
+}
+
+priv fn missing() -> web.Failure { .NotFound("Meal not found; list meals for its id") }
+
+priv fn stored_items(meal_id: str) -> Vec<StoredItem> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT i.grams, i.food_id, i.food_name_da, i.food_name_en, i.product_barcode AS barcode, p.name AS product_name,
+            p.brand AS product_brand, p.food_name_da AS linked_name_da, p.food_name_en AS linked_name_en
+        FROM meal_portions i LEFT JOIN products p ON p.barcode = i.product_barcode
+        WHERE i.meal_id = $meal_id ORDER BY i.position")?
+}
+
+priv fn StoredItem.portion(item: StoredItem) -> MealPortion {
+    let product: Option<PortionProduct> = if item.barcode is .Some(barcode) {
+        .Some(PortionProduct { barcode: barcode.clone(), name: item.product_name.clone(), brand: item.product_brand.clone() })
+    } else { .None }
+    MealPortion {
+        food_id: item.food_id
+        barcode: item.barcode.clone()
+        grams: item.grams
+        name_da: item.food_name_da.clone() ?? (item.linked_name_da.clone() ?? "")
+        name_en: item.food_name_en.clone() ?? (item.linked_name_en.clone() ?? "")
+        product
+    }
+}
+
+priv fn filled(row: Row) -> Meal needs { sql.Db } fails { web.Failure } {
+    Meal {
+        id: row.id.clone()
+        name: row.name.clone()
+        portions: stored_items(row.id)?.map({ item => item.portion() })
+        supplement_doses: supplements.meal_doses(row.id)?
+    }
+}
+
+priv fn find(id: str) -> Option<Meal> needs { sql.Db } fails { web.Failure } {
+    let row: Option<Row> = db.opt(sql"SELECT id, name FROM meals WHERE id = $id")?
+    if row is .Some(found) { .Some(filled(found)?) } else { .None }
+}
+
+priv fn list() -> Listing needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<Row> = db.all(sql"SELECT id, name FROM meals ORDER BY name_key")?
+    let meals: Vec<Meal> = []
+    for row in rows { meals.push(filled(row)?) }
+    Listing { meals }
+}

@@ -1,0 +1,67 @@
+namespace meal_logs
+
+pub const KEY_NUTRIENTS: [str; 6] = [
+    foods.ENERGY_KCAL, foods.PROTEIN, foods.AVAILABLE_CARBOHYDRATE, foods.FAT, foods.DIETARY_FIBRE, foods.ALCOHOL
+]
+priv const PHOTO_PATH: str = "/api/nutrition/meal-photos"
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ValueSource { Food, Label, Estimate }
+
+impl sql.Param for ValueSource { fn write_sql(source: ValueSource, mut b: sql.QueryBuilder) { b.push_to_val(source) } }
+impl sql.ToVal for ValueSource { fn to_val(source: ValueSource) -> sql.Val fails { sql.Error } { db.word(source) } }
+impl sql.FromVal for ValueSource { fn from_val(value: sql.Val) -> ValueSource fails { sql.Error } { db.from_word<ValueSource>(value)? } }
+
+@derive(std.Json)
+pub struct KeyNutrients<T> {
+    pub energy_kcal: T
+    pub protein: T
+    pub available_carbohydrate: T
+    pub fat: T
+    pub dietary_fibre: T
+    pub alcohol: T
+}
+
+@derive(std.Json)
+pub struct Total {
+    pub value: Option<f64>
+    pub unit: Option<str>
+    pub unknown_portions: u64
+    pub food: Option<f64>
+    pub supplements: Option<f64>
+}
+
+@derive(std.Json)
+pub struct PortionAmount { pub value: Option<f64>, pub unit: Option<str>, pub source: Option<ValueSource> }
+
+@derive(std.Json)
+pub struct Portion {
+    pub food_id: i64
+    pub product: Option<meals.PortionProduct>
+    pub name_da: str
+    pub name_en: str
+    pub grams: f64
+    pub dataset_version: str
+    pub nova_class: Option<u8>
+    pub nutrients: KeyNutrients<PortionAmount>
+}
+
+@derive(std.Json)
+pub struct PhotoThumbnail { pub width: u32, pub height: u32, pub url: str }
+
+@derive(std.Json)
+pub struct Photo { pub id: str, pub width: u32, pub height: u32, pub url: str, pub thumbnail: PhotoThumbnail }
+
+@derive(std.Json)
+pub struct MealLog {
+    pub id: str
+    pub eaten_at: str
+    pub day: str
+    pub meal_name: Option<str>
+    pub note: Option<str>
+    pub photo: Option<Photo>
+    pub portions: Vec<Portion>
+    pub supplement_doses: Vec<supplements.StoredDose>
+    pub totals: KeyNutrients<Total>
+}

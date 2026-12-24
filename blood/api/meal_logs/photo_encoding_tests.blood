@@ -1,0 +1,159 @@
+namespace meal_logs.photo_encoding_tests
+
+priv const DISPLAY_P3: str = "0000025600000000043000006d6e74725247422058595a2007ea000c001800130024003561637370000000000000000000000000000000000000000000000000000000000000f6c3000100000000d3230000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b7258595a00000108000000146758595a0000011c000000146258595a000001300000001463686164000001440000002c72545243000001700000002067545243000001900000002062545243000001b00000002077747074000001d00000001463696370000001e40000000c64657363000001f00000003063707274000002200000003658595a2000000000000083d400003db9ffffffbb58595a200000000000004ac90000b13d00000ab958595a20000000000000283a0000110a0000c8cb73663332000000000000e52500004433ffffd6aeffff3ff30001b6a800000965000009f5ffffee7700010794706172610000000000030000000266660000f2a700000d59000013d000000a5b706172610000000000030000000266660000f2a700000d59000013d000000a5b706172610000000000030000000266660000f2a700000d59000013d000000a5b58595a20000000000000f33d000100000001169863696370000000000b0d01006d6c756300000000000000010000000c656e5553000000140000001c0044006900730070006c006100790020005000336d6c756300000000000000010000000c656e55530000001a0000001c005000750062006c0069006300200044006f006d00610069006e"
+
+test "a photo is stored upright without metadata as avif with a thumbnail" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let jpeg = meal_logs.fixture.jpeg_with_gps(2400, 1200, 6)?
+            let camera = std.bytes.of_str(meal_logs.fixture.CAMERA)
+            assert meal_logs.fixture.holds(jpeg, camera)
+
+            let meal_log = meal_logs.fixture.logged(meal_logs.fixture.with_photo(meal_logs.fixture.breakfast("photo-1"), jpeg))
+
+            let id = meal_log.text("photo/id")
+            assert meal_log.json("photo") == app.json("""
+                {"id":"$id","width":800,"height":1600,"url":"/api/nutrition/meal-photos/$id",
+                 "thumbnail":{"width":200,"height":400,"url":"/api/nutrition/meal-photos/$id/thumbnail"}}
+                """)
+            for (at, size, top, bottom) in [
+                ("photo/url", (800u32, 1600u32), (400u32, 200u32), (400u32, 1400u32))
+                ("photo/thumbnail/url", (200u32, 400u32), (100u32, 50u32), (100u32, 350u32))
+            ] {
+                let url = meal_log.text(at)
+                let avif = app.get(url)
+                assert !meal_logs.fixture.holds(avif.raw.body, b"Exif")
+                assert !meal_logs.fixture.holds(avif.raw.body, camera)
+                let picture = meal_logs.fixture.shown(url)?
+                assert (picture.w, picture.h) == size
+                let above = meal_logs.fixture.pixel(picture, top.0, top.1)
+                assert above[0] > 180 && above[2] < 80
+                let below = meal_logs.fixture.pixel(picture, bottom.0, bottom.1)
+                assert below[2] > 180 && below[0] < 80
+            }
+            assert meal_logs.fixture.photo_files() == meal_logs.fixture.files_of(id)
+            let shown = meal_logs.fixture.list([meal_log.json("")])
+            assert meal_logs.fixture.logs_on("2026-10-29").json("") == shown
+            assert meal_logs.fixture.day("2026-10-29").json("meal_logs") == shown
+        }
+    }
+}
+
+test "photos are scaled down to their long side and never up" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            for ((w, h), photo, thumbnail) in [
+                ((3200u32, 800u32), (1600u32, 400u32), (400u32, 100u32))
+                ((1000u32, 800u32), (1000u32, 800u32), (400u32, 320u32))
+                ((300u32, 200u32), (300u32, 200u32), (300u32, 200u32))
+            ] {
+                let data = "\"data:image/png;base64,${std.enc.base64_str(meal_logs.fixture.png(w, h)?, .Standard)}\""
+                let meal_log = meal_logs.fixture.logged(meal_logs.fixture.with(meal_logs.fixture.at("2026-10-29T12:00:00+01:00", "scaled-$w"), "photo", data))
+                assert (meal_log.int("photo/width"), meal_log.int("photo/height")) == (photo.0.to_i64(), photo.1.to_i64())
+                assert (meal_log.int("photo/thumbnail/width"), meal_log.int("photo/thumbnail/height")) == (thumbnail.0.to_i64(), thumbnail.1.to_i64())
+                let picture = meal_logs.fixture.shown(meal_log.text("photo/url"))?
+                assert (picture.w, picture.h) == photo
+            }
+        }
+    }
+}
+
+priv fn broken_jpeg(length: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.filled(length, 0x42)
+    bytes[0] = 0xFF
+    bytes[1] = 0xD8
+    bytes[2] = 0xFF
+    bytes[3] = 0xE0
+    bytes
+}
+
+test "an undecodable or oversized photo rejects the whole request and writes nothing" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let existing = meal_logs.fixture.logged(meal_logs.fixture.at("2026-10-28T12:00:00+01:00", "existing"))
+            let id = existing.text("id")
+            let request = meal_logs.fixture.at("2026-10-29T12:00:00+01:00", "rejected")
+            for (name, photo, expected) in [
+                ("not base64", "\"not base64!\"", 400u16)
+                ("a GIF", meal_logs.fixture.quoted(b"GIF89a\x01\x00\x01\x00"), 400u16)
+                ("a broken JPEG", meal_logs.fixture.quoted(broken_jpeg(2_000)), 400u16)
+                ("not a string", "42", 400u16)
+                ("wider than 12000 px", meal_logs.fixture.quoted(meal_logs.fixture.png(12_001, 1)?), 413u16)
+                ("over 10 MB, inside the body limit", meal_logs.fixture.quoted(broken_jpeg(10 * 1024 * 1024 + 1)), 413u16)
+                ("over the 15 MB body limit", meal_logs.fixture.quoted(broken_jpeg(12 * 1024 * 1024)), 413u16)
+            ] {
+                let logged = meal_logs.fixture.log(meal_logs.fixture.with(request, "photo", photo))
+                assert "log with $name ${logged.status} ${logged.json("status")}" == "log with $name $expected $expected"
+                let updated = meal_logs.fixture.edit(id, "{\"note\":\"changed\",\"photo\":$photo}")
+                assert "update with $name ${updated.status}" == "update with $name $expected"
+            }
+            assert meal_logs.fixture.upload(id, "photo", broken_jpeg(2_000)).status == 400
+            assert meal_logs.fixture.upload(id, "picture", meal_logs.fixture.png(10, 10)?).status == 400
+
+            assert meal_logs.fixture.logs_on("2026-10-29").json("") == "[]"
+            assert meal_logs.fixture.logs_on("2026-10-28").json("") == meal_logs.fixture.list([existing.json("")])
+            assert meal_logs.fixture.photo_files().is_empty()
+            assert meal_logs.fixture.logged(meal_logs.fixture.with_photo(request, meal_logs.fixture.png(20, 10)?)).int("photo/width") == 20
+        }
+    }
+}
+
+priv fn chunk(kind: str, data: [u8]) -> Vec<u8> {
+    let body = std.bytes.of_str(kind)
+    body.push_bytes(data)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_be(data.len().to_u32())
+    bytes.push_bytes(body)
+    bytes.push_u32_be(std.hash.crc32(body))
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn profiled_png(profile: [u8]) -> Vec<u8> fails { image.Error, std.compress.deflate.Error } {
+    let pixels: Vec<u8> = []
+    for _ in 0u32..32 * 32 { pixels.push_bytes([128, 200, 64, 255]) }
+    let plain = image.png_encode(image.Image { w: 32, h: 32, pixels })?
+    let data = b"display p3\0\0".to_vec()
+    data.push_bytes(std.compress.deflate.deflate_zlib(profile))
+    let png = plain.slice(0, 33)
+    png.push_bytes(chunk("iCCP", data))
+    png.push_bytes(plain[33..plain.len()])
+    png
+}
+
+test "wide gamut photo pixels are normalized and tagged srgb without retaining the profile" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let png = profiled_png(std.enc.hex_decode_vec(DISPLAY_P3)?)?
+            let meal_log = meal_logs.fixture.logged(meal_logs.fixture.with_photo(meal_logs.fixture.breakfast("wide-gamut"), png))
+            for at in ["photo/url", "photo/thumbnail/url"] {
+                let url = meal_log.text(at)
+                let patch = meal_logs.fixture.pixel(meal_logs.fixture.shown(url)?, 16, 16)
+                let expected: [i32; 3] = [103, 202, 19]
+                for channel in 0u64..3 { assert std.i32.abs(patch[channel].to_i32() - expected[channel]) < 6 }
+                let avif = app.get(url).raw.body
+                let tagged = std.bytes.rfind(avif, b"colrnclx").get()? + 8
+                assert avif[tagged..tagged + 7] == [0, 1, 0, 13, 0, 6, 128]
+                assert !meal_logs.fixture.holds(avif, b"prof")
+            }
+        }
+    }
+}
+
+test "photo media requires the api key" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let meal_log = meal_logs.fixture.logged(meal_logs.fixture.with_photo(meal_logs.fixture.breakfast("photo-auth"), meal_logs.fixture.png(40, 30)?))
+            assert app.send(http.TestReq.get(meal_log.text("photo/url"))).status == 401
+        }
+    }
+}

@@ -1,0 +1,82 @@
+namespace meal_logs.fixture
+
+pub const PHOTOS: str = "/meal-photos"
+pub const LOGS: str = "/api/nutrition/meal-logs"
+pub const DAY: str = "2026-10-29"
+
+pub bundle Kitchen = { app.Machine, photo.Native, photo.Encoder.Live, db.Food.Current, foods.Catalog.Live }
+pub bundle Table = { foods.Foods.Routes, supplements.Supplements.Routes, meals.Meals.Routes, Diary.Routes }
+
+pub fn part(reply: app.Reply, path: str) -> app.Reply { app.Reply { status: reply.status, body: reply.at(path), raw: reply.raw.clone() } }
+
+pub fn list(entries: [str]) -> str { "[${std.text.join(entries.to_vec(), ",")}]" }
+
+pub fn with(body: str, field: str, value: str) -> str {
+    let members: Vec<str> = []
+    if (std.json.Value.parse(body) ?? .Null) is .Object { keys, values } {
+        for index in 0..keys.len() {
+            if keys[index] != field { members.push("${std.json.encode(keys[index])}:${values[index].encode()}") }
+        }
+    }
+    members.push("${std.json.encode(field)}:$value")
+    "{${std.text.join(members, ",")}}"
+}
+
+pub fn meal(portions: str, request_id: str, eaten_at: str = "2026-10-29T08:15:00+01:00") -> str {
+    "{\"eaten_at\":\"$eaten_at\",\"portions\":$portions,\"request_id\":\"$request_id\"}"
+}
+
+pub fn breakfast(request_id: str) -> str {
+    with(meal(r#"[{"food_id":1693,"grams":150},{"food_id":907,"grams":120}]"#, request_id), "note", r#""  after the run ""#)
+}
+
+pub fn at(eaten_at: str, request_id: str) -> str { meal(r#"[{"food_id":1693,"grams":100}]"#, request_id, eaten_at) }
+
+pub fn log(body: str) -> app.Reply needs { http.App } { app.post(LOGS, body) }
+
+pub fn logged(body: str) -> app.Reply needs { http.App } {
+    let reply = log(body)
+    assert "${reply.status} ${if reply.status == 201 { "" } else { reply.json("") }}" == "201 "
+    assert !reply.flag("replayed")
+    part(reply, "meal_log")
+}
+
+pub fn edit(id: str, body: str) -> app.Reply needs { http.App } { app.patch("$LOGS/$id", body) }
+
+pub fn remove(id: str) -> app.Reply needs { http.App } { app.delete("$LOGS/$id") }
+
+pub fn logs_on(day: str) -> app.Reply needs { http.App } {
+    let reply = app.get("$LOGS?day=$day")
+    assert reply.status == 200
+    part(reply, "meal_logs")
+}
+
+pub fn day(day: str) -> app.Reply needs { http.App } {
+    let reply = app.get("/api/nutrition/days/$day")
+    assert reply.status == 200
+    reply
+}
+
+pub fn nutrient(day: app.Reply, key: str) -> app.Reply {
+    let found = Vec.from_fn(day.len("nutrients"), { index => day.text("nutrients/$index/key") }).find_index({ known => known == key })
+    assert found.is_some()
+    part(day, "nutrients/${found ?? 0}")
+}
+
+pub fn assert_importing(reply: app.Reply) {
+    assert reply.status == 503
+    assert reply.text("code") == "food_database_unavailable"
+    assert reply.text("state") == "importing"
+}
+
+pub fn assert_refused(reply: app.Reply, status: u16, reason: str) {
+    assert reply.status == status
+    assert "${reply.text("error").contains(reason)} ${reply.text("error")}" == "true ${reply.text("error")}"
+}
+
+pub fn renumbered_dataset() -> Vec<u8> fails { zip.Error } {
+    foods.fixture.workbook(foods.fixture.parameters("g/100g"), [
+        foods.fixture.SyntheticFood { id: 2, ..foods.fixture.rye_bread() }
+        foods.fixture.skyr(12.0)
+    ])?
+}

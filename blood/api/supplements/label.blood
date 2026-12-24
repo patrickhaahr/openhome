@@ -1,0 +1,122 @@
+namespace supplements
+
+priv const MAX_LABEL_ITEMS: u64 = 100
+priv const MAX_GRAMS_PER_DOSE: f64 = 100.0
+priv const MAX_KCAL_PER_DOSE: f64 = 1_000.0
+priv const KJ_PER_KCAL: f64 = 4.184
+
+priv fn mass_unit(text: str) -> Option<(str, f64)> {
+    match text {
+        "g" => .Some(("g", 1.0))
+        "mg" => .Some(("mg", 1_000.0))
+        "µg" | "μg" | "ug" | "mcg" => .Some(("µg", 1_000_000.0))
+        _ => .None
+    }
+}
+
+pub fn convert_mass(value: f64, from: str, to: str) -> Option<f64> {
+    let from = mass_unit(from) ?? return .None
+    let to = mass_unit(to) ?? return .None
+    .Some(value * to.1 / from.1)
+}
+
+priv fn unlisted(key: str) -> web.Failure {
+    .Validation("amounts: $key is not a Food database parameter key; give vitamins, minerals, fatty acids, energy and macronutrients by their key (vitamin_d, zinc, epa, energy_kcal, protein) and anything else in compounds")
+}
+
+priv fn checked_form(key: str, form: Option<str>) -> Option<str> fails { web.Failure } {
+    let .Some(at) = FORMS.find_index({ known => known.0 == key }) else {
+        if form is .Some(_) { fail .Validation("amounts.$key has no forms to tell apart; leave form out") }
+        return .None
+    }
+    let forms = FORMS[at].1
+    let given = web.trim(form ?? "")
+    if !forms.any({ known => known == given }) {
+        fail .Validation("amounts.$key needs form, one of ${std.text.join(forms.to_vec(), ", ")}: Upper Limits differ by form, so read it from the label's ingredients (folic acid, retinyl acetate, nicotinamide)")
+    }
+    .Some(given)
+}
+
+priv fn amount(request: AmountRequest) -> Amount fails { web.Failure } {
+    let key = web.trim(request.key)
+    let parameter = foods.by_key(key) ?? fail unlisted(key)
+    if !parameter.unit.per_100g() { fail unlisted(key) }
+    let symbol = parameter.unit.symbol() ?? ""
+    let unit = web.trim(request.unit)
+    let measured = request.value ?? fail .Validation("amounts.$key: value is required")
+    let value = if unit == symbol { measured } else {
+        let per_gram = parameter.unit.per_gram() ?? fail .Validation("amounts.$key: unit must be $symbol")
+        let given = mass_unit(unit) ?? fail .Validation("amounts.$key: unit must be $symbol, g, mg or µg")
+        measured * per_gram / given.1
+    }
+    let limit = match parameter.unit {
+        .Kilocalorie => MAX_KCAL_PER_DOSE
+        .Kilojoule => MAX_KCAL_PER_DOSE * KJ_PER_KCAL
+        unit => MAX_GRAMS_PER_DOSE * (unit.per_gram() ?? 1.0)
+    }
+    if !(value >= 0.0 && value <= limit) { fail .Validation("amounts.$key must be between 0 and ${limit.to_i64()} $symbol per dose") }
+    Amount { form: checked_form(key, request.form)?, key, value: products.significant(value), unit: symbol }
+}
+
+priv fn parameter_named(name: str) -> Option<foods.Parameter> {
+    let words = ""
+    for char in std.text.chars(name) { words.push(if std.text.is_alphanumeric(char) { std.text.from_scalar(char) } else { " " }) }
+    foods.by_key(std.text.join(std.text.split_whitespace(words), "_"))
+}
+
+priv fn compound(request: CompoundRequest) -> Compound fails { web.Failure } {
+    let known = UniqueName.parse(request.name, "compounds.name", "compound")?
+    let name = known.name.clone()
+    if parameter_named(known.key) is .Some(parameter) {
+        fail .Validation("compounds: $name is the Food database parameter ${parameter.key}; give it in amounts")
+    }
+    let (unit, per_gram) = mass_unit(web.trim(request.unit)) ?? fail .Validation("compounds.$name: unit must be g, mg or µg")
+    let limit = MAX_GRAMS_PER_DOSE * per_gram
+    let value = request.value ?? fail .Validation("compounds.$name: value is required")
+    if !(value >= 0.0 && value <= limit) {
+        fail .Validation("compounds.$name must be between 0 and ${limit.to_i64()} $unit per dose")
+    }
+    Compound { name, value: products.significant(value), unit }
+}
+
+priv fn energy(amounts: [Amount], key: str) -> Option<f64> {
+    for amount in amounts { if amount.key == key { return .Some(amount.value) } }
+    .None
+}
+
+priv fn checked_amounts(requests: [AmountRequest]) -> Vec<Amount> fails { web.Failure } {
+    let amounts: Vec<Amount> = []
+    for request in requests { amounts.push(amount(request)?) }
+    for index in 0..amounts.len() {
+        let current = amounts[index].clone()
+        if amounts[0..index].any({ known => known.key == current.key && known.form == current.form }) {
+            let form = if current.form is .Some(form) { " as $form" } else { "" }
+            fail .Validation("amounts list ${current.key}$form twice; give each parameter once per dose")
+        }
+    }
+    match (energy(amounts, foods.ENERGY_KCAL), energy(amounts, foods.ENERGY_KJ)) {
+        (.Some(kcal), .None) => amounts.push(Amount { key: foods.ENERGY_KJ, form: .None, value: products.significant(kcal * KJ_PER_KCAL), unit: "kJ" })
+        (.None, .Some(kj)) => amounts.push(Amount { key: foods.ENERGY_KCAL, form: .None, value: products.significant(kj / KJ_PER_KCAL), unit: "kcal" })
+        _ => {}
+    }
+    amounts
+}
+
+priv fn checked_compounds(requests: [CompoundRequest]) -> Vec<Compound> fails { web.Failure } {
+    let compounds: Vec<Compound> = []
+    for request in requests { compounds.push(compound(request)?) }
+    for index in 0..compounds.len() {
+        let name = compounds[index].name.clone()
+        if compounds[0..index].any({ known => std.text.lower(known.name) == std.text.lower(name) }) {
+            fail .Validation("compounds list $name twice; give each compound once per dose")
+        }
+    }
+    compounds
+}
+
+priv fn check_label(amounts: [Amount], compounds: [Compound]) fails { web.Failure } {
+    let items = amounts.len() + compounds.len()
+    if items == 0 || items > MAX_LABEL_ITEMS {
+        fail .Validation("a Supplement lists 1-$MAX_LABEL_ITEMS amounts and compounds per dose together")
+    }
+}

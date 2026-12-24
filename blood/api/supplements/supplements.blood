@@ -1,0 +1,58 @@
+namespace supplements
+
+priv const FORMS: [(str, [str; 2]); 4] = [
+    ("vitamin_a", ["retinol", "beta_carotene"])
+    ("folate", ["folic_acid", "methylfolate"])
+    ("niacin_equivalent", ["nicotinic_acid", "nicotinamide"])
+    ("niacin", ["nicotinic_acid", "nicotinamide"])
+]
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum DoseUnit { Tablet, Capsule, Scoop, Ml }
+
+impl sql.Param for DoseUnit { fn write_sql(unit: DoseUnit, mut b: sql.QueryBuilder) { b.push_to_val(unit) } }
+impl sql.ToVal for DoseUnit { fn to_val(unit: DoseUnit) -> sql.Val fails { sql.Error } { db.word(unit) } }
+impl sql.FromVal for DoseUnit { fn from_val(value: sql.Val) -> DoseUnit fails { sql.Error } { db.from_word<DoseUnit>(value)? } }
+
+@derive(std.Json, sql.Row)
+pub struct Amount { pub key: str, pub form: Option<str>, pub value: f64, pub unit: str }
+
+@derive(std.Json, sql.Row)
+pub struct Compound { pub name: str, pub value: f64, pub unit: str }
+
+@derive(std.Json)
+pub struct Supplement {
+    pub id: str
+    pub name: str
+    pub dose_unit: DoseUnit
+    pub amounts: Vec<Amount>
+    pub compounds: Vec<Compound>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AmountRequest { key: str, value: Option<f64>, unit: str, form: Option<str> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct CompoundRequest { name: str, value: Option<f64>, unit: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AddSupplement {
+    name: str
+    dose_unit: DoseUnit
+    amounts: Vec<AmountRequest> = []
+    compounds: Vec<CompoundRequest> = []
+    request_id: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EditSupplement {
+    name: std.FieldPatch<str> = .Unchanged
+    dose_unit: std.FieldPatch<DoseUnit> = .Unchanged
+    amounts: std.FieldPatch<Vec<AmountRequest>> = .Unchanged
+    compounds: std.FieldPatch<Vec<CompoundRequest>> = .Unchanged
+}

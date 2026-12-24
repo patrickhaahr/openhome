@@ -1,0 +1,130 @@
+namespace supplements
+
+priv const RECEIPTS: Receipts = Receipts { tool: "supplement", noun: "Supplement", fresh: "Supplement", again: "add" }
+
+@derive(std.Json)
+priv struct Listing { supplements: Vec<Supplement> }
+
+@derive(std.Json)
+priv struct Added { supplement: Supplement, replayed: bool }
+
+@derive(std.Json)
+priv struct Request { amounts: Vec<CanonicalAmount>, compounds: Vec<CanonicalCompound>, dose_unit: DoseUnit, name: str }
+
+@derive(std.Json)
+priv struct CanonicalAmount { form: Option<str>, key: str, unit: str, value: f64 }
+
+@derive(std.Json)
+priv struct CanonicalCompound { name: str, unit: str, value: f64 }
+
+@derive(sql.Row)
+priv struct Row { id: str, name: str, dose_unit: DoseUnit }
+
+priv fn missing() -> web.Failure { .NotFound("Supplement not found; list supplements for its id") }
+
+priv fn name_taken(name: str) -> str { "A Supplement named $name already exists; choose another name, or update_supplement that Supplement" }
+
+priv fn labelled(row: Row) -> Supplement needs { sql.Db } fails { web.Failure } {
+    Supplement {
+        id: row.id.clone()
+        name: row.name.clone()
+        dose_unit: row.dose_unit
+        amounts: db.all(sql"SELECT key, form, value, unit FROM supplement_amounts WHERE supplement_id = ${row.id} ORDER BY position")?
+        compounds: db.all(sql"SELECT name, value, unit FROM supplement_compounds WHERE supplement_id = ${row.id} ORDER BY position")?
+    }
+}
+
+priv fn find(id: str) -> Option<Supplement> needs { sql.Db } fails { web.Failure } {
+    let row: Option<Row> = db.opt(sql"SELECT id, name, dose_unit FROM supplements WHERE id = $id")?
+    if row is .Some(found) { .Some(labelled(found)?) } else { .None }
+}
+
+priv fn list() -> Listing needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<Row> = db.all(sql"SELECT id, name, dose_unit FROM supplements ORDER BY name_key")?
+    let supplements: Vec<Supplement> = []
+    for row in rows { supplements.push(labelled(row)?) }
+    Listing { supplements }
+}
+
+priv fn insert_label(id: str, amounts: [Amount], compounds: [Compound]) needs { sql.Db } fails { web.Failure } {
+    for position in 0..amounts.len() {
+        let amount = amounts[position].clone()
+        let _ = db.run(sql"INSERT INTO supplement_amounts (supplement_id, position, key, form, value, unit)
+            VALUES ($id, ${position.to_i64()}, ${amount.key}, ${amount.form}, ${amount.value}, ${amount.unit})")?
+    }
+    for position in 0..compounds.len() {
+        let compound = compounds[position].clone()
+        let _ = db.run(sql"INSERT INTO supplement_compounds (supplement_id, position, name, value, unit)
+            VALUES ($id, ${position.to_i64()}, ${compound.name}, ${compound.value}, ${compound.unit})")?
+    }
+}
+
+priv fn insert(request_id: str, normalized: str, id: str, name: UniqueName, dose_unit: DoseUnit, amounts: [Amount], compounds: [Compound]) -> Option<Supplement> needs { sql.Db } fails { web.Failure } {
+    if !RECEIPTS.claim(request_id, id, normalized)? { return .None }
+    let _ = db.run(sql"INSERT INTO supplements (id, name, name_key, dose_unit) VALUES ($id, ${name.name}, ${name.key}, $dose_unit)") catch { failure => fail failure.or_taken(name_taken(name.name)) }
+    insert_label(id, amounts, compounds)?
+    let supplement = find(id)? ?? fail missing()
+    RECEIPTS.keep(request_id, supplement)?
+    .Some(supplement)
+}
+
+priv fn add(request: AddSupplement) -> Added needs { sql.Db, std.sys.Random } fails { web.Failure } {
+    let request_id = web.request_id(request.request_id)?
+    let name = UniqueName.parse(request.name, "name", "Supplement")?
+    let amounts = checked_amounts(request.amounts)?
+    let compounds = checked_compounds(request.compounds)?
+    check_label(amounts, compounds)?
+    let normalized = std.json.encode(Request {
+        amounts: amounts.map({ amount => CanonicalAmount { form: amount.form.clone(), key: amount.key.clone(), unit: amount.unit.clone(), value: amount.value } })
+        compounds: compounds.map({ compound => CanonicalCompound { name: compound.name.clone(), unit: compound.unit.clone(), value: compound.value } })
+        dose_unit: request.dose_unit
+        name: name.name.clone()
+    })
+    if RECEIPTS.replay<Supplement>(request_id, normalized)? is .Some(supplement) { return Added { supplement, replayed: true } }
+    let id = web.new_id()?
+    let inserted = db.write({ tx => provide { sql.InTx(tx) } { insert(request_id, normalized, id, name, request.dose_unit, amounts, compounds)? } })?
+    if inserted is .Some(supplement) { return Added { supplement, replayed: false } }
+    Added { supplement: RECEIPTS.replay<Supplement>(request_id, normalized)? ?? fail RECEIPTS.unavailable(), replayed: true }
+}
+
+priv fn update(id: str, edit: EditSupplement) -> Supplement needs { sql.Db } fails { web.Failure } {
+    let name: Option<UniqueName> = if web.supplied(edit.name, "name")? is .Some(text) { .Some(UniqueName.parse(text, "name", "Supplement")?) } else { .None }
+    let dose_unit = web.supplied(edit.dose_unit, "dose_unit")?
+    let new_amounts: Option<Vec<Amount>> = if web.supplied(edit.amounts, "amounts")? is .Some(requests) { .Some(checked_amounts(requests)?) } else { .None }
+    let new_compounds: Option<Vec<Compound>> = if web.supplied(edit.compounds, "compounds")? is .Some(requests) { .Some(checked_compounds(requests)?) } else { .None }
+    let current = find(id)? ?? fail missing()
+    let label = Supplement {
+        id: current.id.clone()
+        name: current.name.clone()
+        dose_unit: dose_unit ?? current.dose_unit
+        amounts: new_amounts ?? current.amounts.clone()
+        compounds: new_compounds ?? current.compounds.clone()
+    }
+    check_label(label.amounts, label.compounds)?
+    db.write({ tx => provide { sql.InTx(tx) } { rewrite(name, label)? } })?
+    find(id)? ?? fail missing()
+}
+
+priv fn rewrite(name: Option<UniqueName>, label: Supplement) needs { sql.Db } fails { web.Failure } {
+    let id = label.id.clone()
+    if db.run(sql"UPDATE supplements SET dose_unit = ${label.dose_unit}, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = $id")? == 0 { fail missing() }
+    if name is .Some(new) {
+        let _ = db.run(sql"UPDATE supplements SET name = ${new.name}, name_key = ${new.key} WHERE id = $id") catch { failure => fail failure.or_taken(name_taken(new.name)) }
+    }
+    let _ = db.run(sql"DELETE FROM supplement_amounts WHERE supplement_id = $id")?
+    let _ = db.run(sql"DELETE FROM supplement_compounds WHERE supplement_id = $id")?
+    insert_label(id, label.amounts, label.compounds)?
+}
+
+priv fn delete(id: str) needs { sql.Db } fails { web.Failure } {
+    let meals: Vec<str> = db.column(sql"SELECT DISTINCT m.name FROM meal_supplement_doses d JOIN meals m ON m.id = d.meal_id
+        WHERE d.supplement_id = $id ORDER BY m.name_key")?
+    if !meals.is_empty() {
+        fail .Conflict("The Meals ${std.text.join(meals, ", ")} take this Supplement; update_meal them without it before deleting it")
+    }
+    let deleted = db.run(sql"DELETE FROM supplements WHERE id = $id") catch {
+        web.Failure.Database(.ForeignKeyViolation) => fail .Conflict("A Meal takes this Supplement; update_meal it without it before deleting it")
+        failure => fail failure
+    }
+    if deleted == 0 { fail missing() }
+}

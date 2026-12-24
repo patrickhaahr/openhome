@@ -1,0 +1,199 @@
+namespace meal_logs
+
+pub struct StoredValue { pub value: f64, pub unit: str, pub source: ValueSource }
+
+pub struct StoredPortion {
+    pub food_id: i64
+    pub product: Option<meals.PortionProduct>
+    pub name_da: str
+    pub name_en: str
+    pub grams: f64
+    pub dataset_version: str
+    pub nova_class: Option<foods.NovaClass>
+    pub values: Map<str, StoredValue>
+}
+
+pub struct StoredLog {
+    pub id: str
+    pub eaten_at: calendar.Moment
+    pub day: calendar.Day
+    pub meal_name: Option<str>
+    pub note: Option<str>
+    pub photo: Option<meal_photos.Stored>
+    pub portions: Vec<StoredPortion>
+    pub doses: Vec<supplements.StoredDose>
+}
+
+pub enum Selection { One(str), Days(calendar.Day, calendar.Day) }
+pub enum Values { All, Only(Vec<str>) }
+
+@derive(sql.Row)
+priv struct LogRow {
+    id: str
+    eaten_at: str
+    day: calendar.Day
+    meal_name: Option<str>
+    note: Option<str>
+    photo_id: Option<str>
+    photo_width: Option<i64>
+    photo_height: Option<i64>
+    photo_thumbnail_width: Option<i64>
+    photo_thumbnail_height: Option<i64>
+}
+
+@derive(sql.Row)
+priv struct PortionRow {
+    id: i64
+    grams: f64
+    food_id: i64
+    name_da: str
+    name_en: str
+    dataset_version: str
+    product_barcode: Option<str>
+    product_name: Option<str>
+    product_brand: Option<str>
+    nova_class: Option<i64>
+}
+
+@derive(sql.Row)
+priv struct ValueRow { key: str, value: f64, unit: str, source: ValueSource }
+
+priv fn unit_of(key: str) -> Option<str> { (foods.by_key(key) ?? return .None).unit.symbol() }
+
+priv fn key_nutrients<T>(value: |str| -> T) -> KeyNutrients<T> {
+    KeyNutrients {
+        energy_kcal: value(foods.ENERGY_KCAL)
+        protein: value(foods.PROTEIN)
+        available_carbohydrate: value(foods.AVAILABLE_CARBOHYDRATE)
+        fat: value(foods.FAT)
+        dietary_fibre: value(foods.DIETARY_FIBRE)
+        alcohol: value(foods.ALCOHOL)
+    }
+}
+
+pub fn totals(logs: [StoredLog]) -> KeyNutrients<Total> { key_nutrients({ key => Intake.across(key, logs).total(unit_of(key)) }) }
+
+pub fn StoredPortion.amount(portion: StoredPortion, key: str) -> Option<f64> {
+    let stored = portion.values.get_cloned(key) ?? return .None
+    .Some(stored.value * portion.grams / 100.0)
+}
+
+priv fn StoredPortion.nutrient(portion: StoredPortion, key: str) -> PortionAmount {
+    let source: Option<ValueSource> = if portion.values.get_cloned(key) is .Some(stored) { .Some(stored.source) } else { .None }
+    PortionAmount { value: rounded(portion.amount(key)), unit: unit_of(key), source }
+}
+
+priv fn StoredPortion.shown(portion: StoredPortion) -> Portion {
+    Portion {
+        food_id: portion.food_id
+        product: portion.product.clone()
+        name_da: portion.name_da.clone()
+        name_en: portion.name_en.clone()
+        grams: portion.grams
+        dataset_version: portion.dataset_version.clone()
+        nova_class: foods.class_number(portion.nova_class)
+        nutrients: key_nutrients({ key => portion.nutrient(key) })
+    }
+}
+
+priv fn shown_photo(photo: meal_photos.Stored) -> Photo {
+    let url = "$PHOTO_PATH/${photo.id}"
+    let small = photo.thumbnail_size
+    Photo {
+        id: photo.id.clone()
+        width: photo.size.width
+        height: photo.size.height
+        thumbnail: PhotoThumbnail { width: small.width, height: small.height, url: "$url/thumbnail" }
+        url
+    }
+}
+
+pub fn StoredLog.meal_log(log: StoredLog) -> MealLog {
+    MealLog {
+        id: log.id.clone()
+        eaten_at: log.eaten_at.local_text()
+        day: log.day.text()
+        meal_name: log.meal_name.clone()
+        note: log.note.clone()
+        photo: if log.photo is .Some(photo) { .Some(shown_photo(photo)) } else { .None }
+        portions: log.portions.map({ portion => portion.shown() })
+        supplement_doses: log.doses.map({ dose => dose.taken() })
+        totals: key_nutrients({ key => Intake.of(key, log.portions, log.doses).total(unit_of(key)) })
+    }
+}
+
+priv fn size(width: Option<i64>, height: Option<i64>) -> Option<photo.Size> {
+    let width = width ?? return .None
+    let height = height ?? return .None
+    .Some(photo.Size { width: width.to_u32(), height: height.to_u32() })
+}
+
+priv fn LogRow.photo(row: LogRow) -> Option<meal_photos.Stored> {
+    let id = row.photo_id.clone() ?? return .None
+    let full = size(row.photo_width, row.photo_height) ?? return .None
+    let thumbnail_size = size(row.photo_thumbnail_width, row.photo_thumbnail_height) ?? return .None
+    .Some(meal_photos.Stored { id, size: full, thumbnail_size })
+}
+
+priv fn stored_values(portion_id: i64, values: Values) -> Map<str, StoredValue> needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<ValueRow> = match values {
+        .All => db.all(sql"SELECT key, value, unit, source FROM meal_log_portion_values WHERE portion_id = $portion_id")?
+        .Only(keys) => db.all(sql"SELECT key, value, unit, source FROM meal_log_portion_values
+            WHERE portion_id = $portion_id AND ${sql.in_list(sql"key", keys)}")?
+    }
+    let stored: Map<str, StoredValue> = Map.new()
+    for row in rows { stored.insert(row.key.clone(), StoredValue { value: row.value, unit: row.unit.clone(), source: row.source }) }
+    stored
+}
+
+priv fn stored_portions(meal_log_id: str, values: Values) -> Vec<StoredPortion> needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<PortionRow> = db.all(sql"SELECT id, grams, food_id, name_da, name_en, dataset_version, product_barcode, product_name,
+        product_brand, nova_class FROM meal_log_portions WHERE meal_log_id = $meal_log_id ORDER BY position")?
+    let portions: Vec<StoredPortion> = []
+    for row in rows {
+        let product: Option<meals.PortionProduct> = if row.product_barcode is .Some(barcode) {
+            .Some(meals.PortionProduct { barcode: barcode.clone(), name: row.product_name.clone(), brand: row.product_brand.clone() })
+        } else { .None }
+        portions.push(StoredPortion {
+            food_id: row.food_id
+            product
+            name_da: row.name_da.clone()
+            name_en: row.name_en.clone()
+            grams: row.grams
+            dataset_version: row.dataset_version.clone()
+            nova_class: if row.nova_class is .Some(class) { foods.nova_class(class) } else { .None }
+            values: stored_values(row.id, values)?
+        })
+    }
+    portions
+}
+
+pub fn load(selection: Selection, values: Values) -> Vec<StoredLog> needs { sql.Db } fails { web.Failure } {
+    let chosen = match selection {
+        .One(id) => sql"id = $id"
+        .Days(from, to) => sql"day >= $from AND day <= $to"
+    }
+    let rows: Vec<LogRow> = db.all(sql"SELECT id, eaten_at, day, meal_name, note, photo_id, photo_width, photo_height,
+        photo_thumbnail_width, photo_thumbnail_height FROM meal_logs WHERE $chosen ORDER BY eaten_at, created_at, id")?
+    let logs: Vec<StoredLog> = []
+    for row in rows {
+        logs.push(StoredLog {
+            id: row.id.clone()
+            eaten_at: calendar.Moment.parse(row.eaten_at) ?? fail .Internal("a Meal Log has an unreadable eaten_at")
+            day: row.day
+            meal_name: row.meal_name.clone()
+            note: row.note.clone()
+            photo: row.photo()
+            portions: stored_portions(row.id, values)?
+            doses: supplements.log_doses(row.id)?
+        })
+    }
+    logs
+}
+
+priv fn missing() -> web.Failure { .NotFound("Meal Log not found; list meal_logs for its id") }
+
+priv fn find(id: str) -> MealLog needs { sql.Db } fails { web.Failure } {
+    let logs = load(.One(id.clone()), .Only(KEY_NUTRIENTS.to_vec()))?
+    (logs.get_view(0) ?? fail missing()).meal_log()
+}

@@ -1,0 +1,128 @@
+namespace meal_logs.photo_lifecycle_tests
+
+test "a retried log with a photo replays and another photo conflicts" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let breakfast = meal_logs.fixture.breakfast("photo-retry")
+            let body = meal_logs.fixture.with_photo(breakfast, meal_logs.fixture.png(640, 480)?)
+            let meal_log = meal_logs.fixture.logged(body)
+
+            let replayed = meal_logs.fixture.log(body)
+            assert replayed.status == 200
+            assert replayed.json("") == app.json("{\"meal_log\":${meal_log.json("")},\"replayed\":true}")
+            assert meal_logs.fixture.photo_files().len() == 2
+
+            for changed in [meal_logs.fixture.with_photo(breakfast, meal_logs.fixture.png(641, 480)?), breakfast] {
+                assert meal_logs.fixture.log(changed).status == 409
+            }
+            assert meal_logs.fixture.photo_files().len() == 2
+        }
+    }
+}
+
+priv fn while_locked(method: http.Method, path: str, body: str) -> app.Reply needs { db.Noop, http.App } fails { sql.Error } {
+    let lock = provide { db.OnNoop } { sql.Db.begin(.Immediate)? }
+    let reply = app.request(method, path, body)
+    provide { db.OnNoop } { sql.Db.rollback(lock)? }
+    reply
+}
+
+test "a database refusal with a photo writes nothing and a retry commits its files" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), db.Noop.Current } {
+            provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+                foods.fixture.import("1", first)?
+                let body = meal_logs.fixture.with_photo(meal_logs.fixture.at("2026-10-29T12:00:00+01:00", "refused-write"), meal_logs.fixture.png(600, 400)?)
+
+                let refused = while_locked(.Post, meal_logs.fixture.LOGS, body)?
+                assert refused.status == 500
+                assert refused.int("status") == 500
+
+                assert meal_logs.fixture.photo_files().is_empty()
+                assert meal_logs.fixture.logs_on("2026-10-29").json("") == "[]"
+
+                let meal_log = meal_logs.fixture.logged(body)
+                let _ = meal_logs.fixture.shown(meal_log.text("photo/url"))?
+                assert meal_logs.fixture.photo_files() == meal_logs.fixture.files_of(meal_log.text("photo/id"))
+            }
+        }
+    }
+}
+
+test "a database refusal during replacement removes its new photo and keeps the committed one" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), db.Noop.Current } {
+            provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+                foods.fixture.import("1", first)?
+                let meal_log = meal_logs.fixture.logged(
+                    meal_logs.fixture.with_photo(meal_logs.fixture.at("2026-10-29T12:00:00+01:00", "replaced-write"), meal_logs.fixture.png(600, 400)?)
+                )
+                let committed = meal_log.text("photo/id")
+                let id = meal_log.text("id")
+                let replacement = "{\"photo\":${meal_logs.fixture.quoted(meal_logs.fixture.png(500, 300)?)}}"
+
+                assert while_locked(.Patch, "${meal_logs.fixture.LOGS}/$id", replacement)?.status == 500
+
+                assert meal_logs.fixture.photo_files() == meal_logs.fixture.files_of(committed)
+                assert meal_logs.fixture.logs_on("2026-10-29").json("") == meal_logs.fixture.list([meal_log.json("")])
+                let _ = meal_logs.fixture.shown(meal_log.text("photo/url"))?
+
+                let replaced = meal_logs.fixture.edit(id, replacement)
+                assert replaced.status == 200
+                assert replaced.text("photo/id") != committed
+                assert meal_logs.fixture.photo_files() == meal_logs.fixture.files_of(replaced.text("photo/id"))
+                assert app.get(meal_log.text("photo/url")).status == 404
+                assert app.get(replaced.text("photo/url")).status == 200
+            }
+        }
+    }
+}
+
+test "a photo is attached replaced or removed and leaves with its meal log" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let meal_log = meal_logs.fixture.logged(meal_logs.fixture.breakfast("no-photo"))
+            assert meal_log.json("photo") == "null"
+            let id = meal_log.text("id")
+
+            let first = meal_logs.fixture.upload(id, "photo", meal_logs.fixture.png(1000, 800)?)
+            assert first.status == 200
+            assert first.json("portions") == meal_log.json("portions")
+            assert first.json("note") == meal_log.json("note")
+            assert (first.int("photo/width"), first.int("photo/height")) == (1000, 800)
+
+            let second = meal_logs.fixture.edit(id, "{\"photo\":${meal_logs.fixture.quoted(meal_logs.fixture.jpeg_with_gps(600, 600, 1)?)}}")
+            assert second.status == 200
+            assert second.text("photo/id") != first.text("photo/id")
+            assert meal_logs.fixture.photo_files() == meal_logs.fixture.files_of(second.text("photo/id"))
+            for at in ["photo/url", "photo/thumbnail/url"] { assert app.get(first.text(at)).status == 404 }
+
+            assert meal_logs.fixture.edit(id, r#"{"note":"late"}"#).json("photo") == second.json("photo")
+            let removed = meal_logs.fixture.edit(id, r#"{"photo":null}"#)
+            assert removed.status == 200
+            assert removed.json("photo") == "null"
+            assert meal_logs.fixture.photo_files().is_empty()
+            assert app.get(second.text("photo/url")).status == 404
+
+            let attached = meal_logs.fixture.upload(id, "photo", meal_logs.fixture.png(50, 50)?)
+            assert meal_logs.fixture.photo_files().len() == 2
+            assert meal_logs.fixture.remove(id).status == 204
+            assert meal_logs.fixture.photo_files().is_empty()
+            assert app.get(attached.text("photo/url")).status == 404
+
+            assert meal_logs.fixture.upload(id, "photo", meal_logs.fixture.png(50, 50)?).status == 404
+            assert meal_logs.fixture.photo_files().is_empty()
+            for photo in ["not-a-photo", "3f2b8c1e-0000-4000-8000-000000000000/thumbnail"] {
+                assert "$photo ${app.get("/api/nutrition/meal-photos/$photo").status}" == "$photo 404"
+            }
+            assert app.get("/api/nutrition/meal-photos/..%2Fapp.db").status == 400
+            assert (try meal_photos.read(meal_logs.fixture.PHOTOS, "../app.db", .Photo)).err() == .Some(web.Failure.NotFound("Meal photo not found"))
+        }
+    }
+}

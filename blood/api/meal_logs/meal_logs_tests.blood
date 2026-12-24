@@ -1,0 +1,157 @@
+namespace meal_logs.meal_logs_tests
+
+test "a logged meal keeps scaled snapshots with sources and totals" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let meal_log = meal_logs.fixture.logged(meal_logs.fixture.breakfast("breakfast-1"))
+
+            assert meal_log.text("eaten_at") == "2026-10-29T08:15:00+01:00"
+            assert meal_log.text("day") == "2026-10-29"
+            assert meal_log.text("note") == "after the run"
+            assert meal_log.int("portions/0/food_id") == 1693
+            assert meal_log.text("portions/0/name_en") == "Skyr, 0.2 % fat"
+            assert meal_log.json("portions/0/grams") == "150.0"
+            assert meal_log.text("portions/0/dataset_version") == "1"
+            assert meal_log.json("portions/0/nutrients") == app.json(r#"{
+                "energy_kcal":{"value":93.0,"unit":"kcal","source":"food"},
+                "protein":{"value":16.5,"unit":"g","source":"food"},
+                "available_carbohydrate":{"value":6.0,"unit":"g","source":"food"},
+                "fat":{"value":0.3,"unit":"g","source":"food"},
+                "dietary_fibre":{"value":0.0,"unit":"g","source":"food"},
+                "alcohol":{"value":0.0,"unit":"g","source":"food"}
+            }"#)
+            assert meal_log.json("portions/1/nutrients/available_carbohydrate") == app.json(r#"{"value":null,"unit":"g","source":null}"#)
+            assert meal_log.json("totals") == app.json(r#"{
+                "energy_kcal":{"value":273.0,"unit":"kcal","unknown_portions":0,"food":273.0,"supplements":null},
+                "protein":{"value":41.7,"unit":"g","unknown_portions":0,"food":41.7,"supplements":null},
+                "available_carbohydrate":{"value":6.0,"unit":"g","unknown_portions":1,"food":6.0,"supplements":null},
+                "fat":{"value":8.7,"unit":"g","unknown_portions":0,"food":8.7,"supplements":null},
+                "dietary_fibre":{"value":0.0,"unit":"g","unknown_portions":1,"food":0.0,"supplements":null},
+                "alcohol":{"value":0.0,"unit":"g","unknown_portions":1,"food":0.0,"supplements":null}
+            }"#)
+            assert meal_logs.fixture.logs_on("2026-10-29").json("") == meal_logs.fixture.list([meal_log.json("")])
+        }
+    }
+}
+
+test "nutrition day totals every parameter with units and credits the dataset" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let _ = meal_logs.fixture.logged(meal_logs.fixture.breakfast("breakfast-1"))
+            let lunch = meal_logs.fixture.logged(meal_logs.fixture.meal(r#"[{"food_id":3,"grams":100}]"#, "lunch-1", "2026-10-29T12:30:00+01:00"))
+
+            let day = meal_logs.fixture.day("2026-10-29")
+
+            assert day.text("day") == "2026-10-29"
+            assert day.text("time_zone") == "Europe/Copenhagen"
+            assert day.text("day_start") == "2026-10-29T00:00:00+01:00"
+            assert day.text("day_end") == "2026-10-30T00:00:00+01:00"
+            assert day.json("totals/energy_kcal") == app.json(r#"{"value":363.0,"unit":"kcal","unknown_portions":0,"food":363.0,"supplements":null}"#)
+            assert day.json("totals/available_carbohydrate") == app.json(r#"{"value":26.0,"unit":"g","unknown_portions":1,"food":26.0,"supplements":null}"#)
+            let keys = Vec.from_fn(day.len("nutrients"), { index => day.text("nutrients/$index/key") })
+            assert keys == [
+                "energy_kj", "energy_kcal", "protein", "available_carbohydrate", "dietary_fibre", "fat", "alcohol", "vitamin_d", "glycerol", "epa"
+            ]
+            assert meal_logs.fixture.nutrient(day, "vitamin_d").json("") == app.json(r#"{
+                "key":"vitamin_d","name_da":"D-vitamin","name_en":"Vitamin D",
+                "group":{"name_da":"Vitaminer","name_en":"Vitamins"},
+                "unit":"µg","value":0.0,"unknown_portions":2,"food":0.0,"supplements":null
+            }"#)
+            assert meal_logs.fixture.nutrient(day, "epa").num("value") == 0.012
+            assert meal_logs.fixture.nutrient(day, "glycerol").json("value") == "null"
+            assert meal_logs.fixture.nutrient(day, "glycerol").int("unknown_portions") == 3
+            assert day.len("meal_logs") == 2
+            assert day.json("meal_logs/1") == lunch.json("")
+            assert day.text("source/credit") == "© The Danish Food Composition Database, version 1"
+
+            let empty = meal_logs.fixture.day("2026-10-28")
+            assert empty.json("meal_logs") == "[]"
+            assert empty.json("totals/energy_kcal") == app.json(r#"{"value":null,"unit":"kcal","unknown_portions":0,"food":null,"supplements":null}"#)
+            assert app.get("/api/nutrition/days/2026-10-32").status == 400
+        }
+    }
+}
+
+test "a reimported food database never changes past meal logs" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let breakfast = meal_logs.fixture.logged(meal_logs.fixture.breakfast("breakfast-1"))
+            let banana = meal_logs.fixture.logged(meal_logs.fixture.meal(r#"[{"food_id":3,"grams":120}]"#, "banana-1", "2026-10-29T15:00:00+01:00"))
+            let before = meal_logs.fixture.day("2026-10-29")
+
+            foods.fixture.import("2", foods.fixture.second_dataset()?)?
+
+            assert meal_logs.fixture.logs_on("2026-10-29").json("") == meal_logs.fixture.list([breakfast.json(""), banana.json("")])
+            let after = meal_logs.fixture.day("2026-10-29")
+            assert after.json("totals") == before.json("totals")
+            assert after.json("nutrients") == before.json("nutrients")
+            let later = meal_logs.fixture.logged(meal_logs.fixture.meal(r#"[{"food_id":1693,"grams":150}]"#, "breakfast-2", "2026-10-29T20:00:00+01:00"))
+            assert later.num("portions/0/nutrients/protein/value") == 18.0
+            assert later.text("portions/0/dataset_version") == "2"
+        }
+    }
+}
+
+test "meal logs belong to the copenhagen day of their time across midnight and daylight saving" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let cases = [
+                ("2026-10-29T23:59:59+01:00", "2026-10-29T23:59:59+01:00", "2026-10-29")
+                ("2026-10-29T23:30:00Z", "2026-10-30T00:30:00+01:00", "2026-10-30")
+                ("2026-10-24T22:00:00Z", "2026-10-25T00:00:00+02:00", "2026-10-25")
+                ("2026-10-25T00:30:00Z", "2026-10-25T02:30:00+02:00", "2026-10-25")
+                ("2026-10-25T01:30:00Z", "2026-10-25T02:30:00+01:00", "2026-10-25")
+                ("2026-10-25T22:59:59Z", "2026-10-25T23:59:59+01:00", "2026-10-25")
+                ("2026-03-28T23:00:00Z", "2026-03-29T00:00:00+01:00", "2026-03-29")
+                ("2026-03-29T21:59:59Z", "2026-03-29T23:59:59+02:00", "2026-03-29")
+                ("2026-03-29T22:00:00Z", "2026-03-30T00:00:00+02:00", "2026-03-30")
+            ]
+            for (eaten_at, shown, day) in cases {
+                let meal_log = meal_logs.fixture.logged(meal_logs.fixture.at(eaten_at, "day-$eaten_at"))
+                assert "$eaten_at ${meal_log.text("eaten_at")} ${meal_log.text("day")}" == "$eaten_at $shown $day"
+            }
+
+            let sunday = meal_logs.fixture.logs_on("2026-10-25")
+            let times = Vec.from_fn(sunday.len(""), { index => sunday.text("$index/eaten_at") })
+            assert times == ["2026-10-25T00:00:00+02:00", "2026-10-25T02:30:00+02:00", "2026-10-25T02:30:00+01:00", "2026-10-25T23:59:59+01:00"]
+            let spring = meal_logs.fixture.day("2026-03-29")
+            assert spring.text("day_start") == "2026-03-29T00:00:00+01:00"
+            assert spring.text("day_end") == "2026-03-30T00:00:00+02:00"
+            assert spring.len("meal_logs") == 2
+
+            let range = app.get("/api/nutrition/meal-logs?from=2026-10-25&to=2026-10-30")
+            assert range.status == 200
+            assert range.text("from") == "2026-10-25"
+            assert range.text("to") == "2026-10-30"
+            assert range.text("time_zone") == "Europe/Copenhagen"
+            assert range.len("meal_logs") == 6
+        }
+    }
+}
+
+test "backfilled times are accepted and future or offsetless times are refused" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let a_year_ago = calendar.Moment.now().plus(-365 * 86_400)
+            let backfilled = meal_logs.fixture.logged(meal_logs.fixture.at(a_year_ago.text(), "forgotten-dinner"))
+            let day = a_year_ago.day().text()
+            assert backfilled.text("day") == day
+            assert meal_logs.fixture.logs_on(day).json("") == meal_logs.fixture.list([backfilled.json("")])
+
+            let tomorrow = calendar.Moment.now().plus(86_400).text()
+            for (eaten_at, request_id) in [(tomorrow, "tomorrow"), ("2026-10-29T08:15:00", "no-offset"), ("yesterday morning", "words")] {
+                meal_logs.fixture.assert_refused(meal_logs.fixture.log(meal_logs.fixture.at(eaten_at, request_id)), 400, "eaten_at")
+            }
+        }
+    }
+}

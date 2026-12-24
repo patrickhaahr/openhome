@@ -1,0 +1,64 @@
+namespace supplements.meals_tests
+
+test "a meal takes supplement doses by reference and logs them with dose overrides" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let oil = supplements.fixture.added(supplements.fixture.fish_oil("oil")).text("id")
+            let creatine = supplements.fixture.added(supplements.fixture.creatine("creatine")).text("id")
+            let meal = meals.fixture.saved("""
+                {"name":"Morning stack","portions":[{"food_id":1693,"grams":150}],"request_id":"stack",
+                 "supplement_doses":[${supplements.fixture.dose(oil, 2)},${supplements.fixture.dose(creatine, 1)}]}
+                """)
+            assert meal.json("supplement_doses") == app.json("""
+                [{"supplement_id":"$oil","name":"Omega-3 fish oil","dose_unit":"capsule","doses":2.0},
+                 {"supplement_id":"$creatine","name":"Creatine","dose_unit":"scoop","doses":1.0}]
+                """)
+            assert supplements.fixture.update(oil, r#"{"amounts":[{"key":"epa","value":250,"unit":"mg"}]}"#).status == 200
+
+            let morning = "{\"eaten_at\":\"2026-10-29T07:30:00+01:00\",\"meal\":\"morning STACK\",\"request_id\":\"morning\"}"
+            let log = meal_logs.fixture.logged(meal_logs.fixture.with(morning, "overrides", "[${supplements.fixture.dose(oil, 1)}]"))
+
+            assert log.text("meal_name") == "Morning stack"
+            assert log.json("portions/0/grams") == "150.0"
+            let doses = Vec.from_fn(log.len("supplement_doses"), { index =>
+                (log.text("supplement_doses/$index/name"), log.json("supplement_doses/$index/doses"))
+            })
+            assert doses == [("Omega-3 fish oil", "1.0"), ("Creatine", "1.0")]
+            assert log.json("supplement_doses/0/amounts") == app.json(r#"[{"key":"epa","form":null,"value":0.25,"unit":"g"}]"#)
+            let bad = meal_logs.fixture.with(morning, "overrides", "[${supplements.fixture.dose("missing", 1)}]")
+            assert meal_logs.fixture.log(meal_logs.fixture.with(bad, "request_id", r#""bad-override""#)).status == 400
+
+            meal_logs.fixture.assert_refused(supplements.fixture.delete(creatine), 409, "Morning stack")
+            let updated = meals.fixture.update(meal.text("id"), "{\"supplement_doses\":[${supplements.fixture.dose(oil, 2)}]}")
+            assert updated.status == 200
+            assert updated.json("portions") == meal.json("portions")
+            assert updated.len("supplement_doses") == 1
+            assert supplements.fixture.delete(creatine).status == 204
+            assert meals.fixture.delete(meal.text("id")).status == 204
+            assert supplements.fixture.delete(oil).status == 204
+        }
+    }
+}
+
+test "a meal of only supplement doses is saved and needs at least one item" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.fixture.Table, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let oil = supplements.fixture.added(supplements.fixture.fish_oil("oil")).text("id")
+
+            let meal = meals.fixture.saved(
+                "{\"name\":\"Evening stack\",\"supplement_doses\":[${supplements.fixture.dose(oil, 1)}],\"request_id\":\"evening\"}"
+            )
+
+            assert meal.json("portions") == "[]"
+            assert meals.fixture.update(meal.text("id"), r#"{"supplement_doses":[]}"#).status == 400
+            for (doses, expected) in [("[${supplements.fixture.dose("missing", 1)}]", 404u16), ("[]", 400u16)] {
+                let reply = meals.fixture.save("{\"name\":\"Rejected\",\"supplement_doses\":$doses,\"request_id\":\"rejected\"}")
+                assert "$doses ${reply.status}" == "$doses $expected"
+            }
+        }
+    }
+}

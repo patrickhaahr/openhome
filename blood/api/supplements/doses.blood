@@ -1,0 +1,132 @@
+namespace supplements
+
+priv const MAX_DOSES: f64 = 100.0
+priv const MAX_SUPPLEMENT_DOSES: u64 = 50
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct DoseCount { pub doses: f64, pub supplement_id: str }
+
+@derive(std.Json, sql.Row)
+pub struct DoseSummary { pub supplement_id: str, pub name: str, pub dose_unit: DoseUnit, pub doses: f64 }
+
+@derive(std.Json)
+pub struct StoredDose {
+    pub supplement_id: str
+    pub name: str
+    pub dose_unit: DoseUnit
+    pub doses: f64
+    pub amounts: Vec<Amount>
+    pub compounds: Vec<Compound>
+}
+
+@derive(sql.Row)
+priv struct IdRow { id: i64 }
+
+@derive(sql.Row)
+priv struct DoseRow { id: i64, supplement_id: str, name: str, dose_unit: DoseUnit, doses: f64 }
+
+pub fn check_doses(doses: f64) fails { web.Failure } {
+    if !(doses > 0.0 && doses <= MAX_DOSES) {
+        fail .Validation("doses must be above 0 and at most ${MAX_DOSES.to_i64()} of the Supplement's dose unit")
+    }
+}
+
+pub fn parse_doses(requests: [DoseCount]) -> Vec<DoseCount> fails { web.Failure } {
+    if requests.len() > MAX_SUPPLEMENT_DOSES { fail .Validation("supplement_doses must list at most $MAX_SUPPLEMENT_DOSES Supplement Doses") }
+    let doses: Vec<DoseCount> = []
+    for request in requests {
+        let supplement_id = web.trim(request.supplement_id)
+        check_doses(request.doses)?
+        if doses.any({ known => known.supplement_id == supplement_id }) {
+            fail .Validation("supplement_id $supplement_id is listed twice; list each Supplement once with its doses added together")
+        }
+        doses.push(DoseCount { doses: request.doses, supplement_id })
+    }
+    doses
+}
+
+pub fn resolve(doses: [DoseCount]) -> Vec<StoredDose> needs { sql.Db } fails { web.Failure } {
+    let resolved: Vec<StoredDose> = []
+    for dose in doses {
+        let supplement = find(dose.supplement_id)?
+            ?? fail .NotFound("Supplement ${dose.supplement_id} not found; list supplements for its id, or add_supplement it from its label first")
+        resolved.push(StoredDose {
+            supplement_id: supplement.id
+            name: supplement.name
+            dose_unit: supplement.dose_unit
+            doses: dose.doses
+            amounts: supplement.amounts
+            compounds: supplement.compounds
+        })
+    }
+    resolved
+}
+
+pub fn StoredDose.taken(dose: StoredDose) -> StoredDose {
+    StoredDose {
+        amounts: dose.amounts.map({ amount => Amount { value: foods.rounded(amount.value * dose.doses), ..amount.clone() } })
+        compounds: dose.compounds.map({ compound => Compound { value: foods.rounded(compound.value * dose.doses), ..compound.clone() } })
+        ..dose.clone()
+    }
+}
+
+pub fn dose_totals(doses: [StoredDose]) -> Vec<DoseSummary> {
+    let totals: Vec<DoseSummary> = []
+    for dose in doses {
+        match totals.find_index({ total => total.supplement_id == dose.supplement_id }) {
+            .Some(at) => totals[at].doses = foods.rounded(totals[at].doses + dose.doses)
+            .None => totals.push(DoseSummary { supplement_id: dose.supplement_id.clone(), name: dose.name.clone(), dose_unit: dose.dose_unit, doses: dose.doses })
+        }
+    }
+    totals
+}
+
+pub fn insert_meal_doses(meal_id: str, doses: [DoseCount]) needs { sql.Db } fails { web.Failure } {
+    for position in 0..doses.len() {
+        let dose = doses[position].clone()
+        let _ = db.run(sql"INSERT INTO meal_supplement_doses (meal_id, position, supplement_id, doses)
+            VALUES ($meal_id, ${position.to_i64()}, ${dose.supplement_id}, ${dose.doses})")?
+    }
+}
+
+pub fn meal_doses(meal_id: str) -> Vec<DoseSummary> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT d.supplement_id, s.name, s.dose_unit, d.doses FROM meal_supplement_doses d JOIN supplements s ON s.id = d.supplement_id
+        WHERE d.meal_id = $meal_id ORDER BY d.position")?
+}
+
+pub fn insert_log_doses(meal_log_id: str, doses: [StoredDose]) needs { sql.Db } fails { web.Failure } {
+    for position in 0..doses.len() {
+        let dose = doses[position].clone()
+        let inserted = db.returning<IdRow>(sql"INSERT INTO meal_log_supplement_doses (meal_log_id, position, supplement_id, name, dose_unit, doses)
+            VALUES ($meal_log_id, ${position.to_i64()}, ${dose.supplement_id}, ${dose.name}, ${dose.dose_unit}, ${dose.doses}) RETURNING id")?
+            ?? fail .Internal("a Supplement Dose got no id")
+        for at in 0..dose.amounts.len() {
+            let amount = dose.amounts[at].clone()
+            let _ = db.run(sql"INSERT INTO meal_log_dose_amounts (dose_id, position, key, form, value, unit)
+                VALUES (${inserted.id}, ${at.to_i64()}, ${amount.key}, ${amount.form}, ${amount.value}, ${amount.unit})")?
+        }
+        for at in 0..dose.compounds.len() {
+            let compound = dose.compounds[at].clone()
+            let _ = db.run(sql"INSERT INTO meal_log_dose_compounds (dose_id, position, name, value, unit)
+                VALUES (${inserted.id}, ${at.to_i64()}, ${compound.name}, ${compound.value}, ${compound.unit})")?
+        }
+    }
+}
+
+pub fn log_doses(meal_log_id: str) -> Vec<StoredDose> needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<DoseRow> = db.all(sql"SELECT id, supplement_id, name, dose_unit, doses FROM meal_log_supplement_doses
+        WHERE meal_log_id = $meal_log_id ORDER BY position")?
+    let doses: Vec<StoredDose> = []
+    for row in rows {
+        doses.push(StoredDose {
+            supplement_id: row.supplement_id.clone()
+            name: row.name.clone()
+            dose_unit: row.dose_unit
+            doses: row.doses
+            amounts: db.all(sql"SELECT key, form, value, unit FROM meal_log_dose_amounts WHERE dose_id = ${row.id} ORDER BY position")?
+            compounds: db.all(sql"SELECT name, value, unit FROM meal_log_dose_compounds WHERE dose_id = ${row.id} ORDER BY position")?
+        })
+    }
+    doses
+}
