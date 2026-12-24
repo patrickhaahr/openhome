@@ -26,8 +26,8 @@ pub service Receiver {}
 pub layer Receiver.Routes(token: Token): http.App needs { http.App, db.Noop, std.sys.Random, std.Log } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
-        b.add(.Get, PUSH_PATH, b.len().to_u32())?
-        b.add(.Post, PUSH_PATH, b.len().to_u32(), http.RoutePolicy { max_body: .Some(2 * MAX_WIRE_BYTES) })?
+        web.add_routes(mut b, [(.Get, PUSH_PATH)])?
+        web.add_route(mut b, .Post, PUSH_PATH, http.RoutePolicy { max_body: .Some(2 * MAX_WIRE_BYTES) })?
     }
 
     fn handle(mut req: http.Request) -> http.Response {

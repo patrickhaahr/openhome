@@ -1,0 +1,69 @@
+namespace web
+
+priv const LIMIT: http.OffloadOptions = http.OffloadOptions { max_in_flight: 512 }
+priv const MAX_RESPONSE: u64 = 64 * 1024 * 1024
+
+pub linear struct Job { priv ticket: http.OffloadJob<http.Outcome>, priv request: http.Request }
+
+priv fn drop_all(move answers: http.OffloadQueue<http.Outcome>) { answers.close_drain({ move _ => () }) }
+
+priv fn wake_with(answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>>, move wake: http.OffloadWake) {
+    let swapped = http.OffloadQueue.with_wake<http.Outcome>(LIMIT, move wake)
+    answers.with({ mut current => std.mem.swap(mut current, mut swapped) })
+    drop_all(move swapped)
+}
+
+priv fn finish(move answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>>) { drop_all(std.sync.Mutex.into_inner(move answers)) }
+
+priv fn submit(answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>>, jobs: std.sync.Channel<Job>, conn: http.ConnId, move request: http.Request) -> Result<(), (http.Overloaded, http.Request)> {
+    let admitted: Result<http.OffloadJob<http.Outcome>, http.Overloaded> = answers.with({ mut queue => try queue.try_submit(conn) })
+    match move admitted {
+        .Err(overloaded) => .Err((overloaded, move request))
+        .Ok(ticket) => match jobs.send(Job { ticket: move ticket, request: move request }) {
+            .Ok(_) => .Ok(())
+            .Err(.Closed { item } | .Full { item }) => {
+                let Job { ticket, request } = move item
+                ticket.cancel()
+                .Err((http.Overloaded { in_flight: 0, max_in_flight: LIMIT.max_in_flight, retry_after_secs: LIMIT.retry_after_secs }, move request))
+            }
+        }
+    }
+}
+
+pub layer Handoff(jobs: std.sync.Channel<Job>): http.WorkerLane {
+    let answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>> = std.sync.Mutex.new(http.OffloadQueue.new<http.Outcome>(LIMIT))
+    defer finish(move answers)
+
+    fn is_active() -> bool { true }
+    fn is_closed() -> bool { false }
+    fn max_response_bytes() -> u64 { MAX_RESPONSE }
+
+    fn claim_reactor(_reactor: u64, move wake: http.OffloadWake) -> bool {
+        wake_with(answers, move wake)
+        true
+    }
+
+    fn release_reactor(_reactor: u64) { answers.with({ mut queue => queue.close() }) }
+
+    fn try_submit(_reactor: u64, conn: http.ConnId, _meta: http.RequestMeta, move request: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        submit(answers, jobs, conn, move request)
+    }
+
+    fn drain_into(_reactor: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 { answers.with({ mut queue => queue.drain_into(mut out) }) }
+    fn in_flight() -> u64 { answers.with({ mut queue => queue.in_flight() }) }
+}
+
+pub fn work(jobs: std.sync.Channel<Job>) needs { http.App } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed => return }
+        let Job { ticket, request } = move job
+        let _ = ticket.complete(.Reply(http.App.handle(mut request)))
+    }
+}
+
+pub fn drop_jobs(move jobs: std.sync.Channel<Job>) {
+    jobs.close_drain({ move job =>
+        let Job { ticket, .. } = move job
+        ticket.cancel()
+    })
+}

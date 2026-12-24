@@ -78,7 +78,7 @@ pub layer WorkoutDetail.Routes: http.App needs { http.App, sql.Db, db.Noop, std.
         http.App.routes(mut b)?
         web.add_routes(mut b, [(.Get, "/api/training/noop-workouts")])?
         for pattern in ["/api/training/noop-workouts/{source}/{start}", "/api/training/noop-workouts/{source}/{start}/{sport}"] {
-            b.add(.Get, pattern, b.len().to_u32(), http.RoutePolicy { encoding: .Encoded })?
+            web.add_route(mut b, .Get, pattern, http.RoutePolicy { encoding: .Encoded })?
         }
     }
 

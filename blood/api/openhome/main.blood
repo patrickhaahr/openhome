@@ -3,6 +3,7 @@ namespace openhome
 priv const DRAIN_MS: u64 = 10_000
 priv const TICK_MS: u64 = 250
 priv const MAX_BODY: u64 = 2 * 1024 * 1024
+priv const WORKERS: u64 = 32
 
 @derive(Eq, Show)
 pub enum StartFailure {
@@ -26,9 +27,23 @@ pub bundle Backend = { Machine, Shared, sql.Db, db.Noop, db.Food, hosts.Hosts, p
 priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 priv const PUBLIC_SHOPS: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true }
 
-priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
-    defer stop.notify_all()
+priv enum Role { Reactor, Worker }
+
+priv layer StopOn(stop: std.sync.WaitFlag): http.Ticker {
+    fn on_tick(_now_ms: u64) -> http.TickAction { if stop.is_set() { .Stop } else { .Continue } }
+}
+
+priv fn accept(listener: std.os.Fd, jobs: std.sync.Channel<web.Job>, stop: std.sync.WaitFlag) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { LaneFailure } {
     let options = http.ServeOptions { config: http.Config { max_body: MAX_BODY }, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
+    provide { http.Exchange.FromApp, http.PipeLane.None, http.SseHub.None, web.Handoff(jobs), StopOn(stop) } {
+        http.serve_exchange_on(listener, options) catch {
+            std.sys.IoError { kind, .. } => fail .Socket { kind }
+            _ => fail .Routes
+        }
+    }
+}
+
+priv fn lane(role: Role, settings: Settings, listener: std.os.Fd, jobs: std.sync.Channel<web.Job>, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
     provide {
         web.Unrouted
         fitness.Fitness.Routes
@@ -71,23 +86,25 @@ priv fn lane(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) n
             web.RequireKey(settings.api_key)
             noop_push.Receiver.Routes(settings.push_token.clone())
         } {
-            http.serve_on(listener, options, { _ => if stop.is_set() { .Stop } else { .Continue } }) catch {
-                std.sys.IoError { kind, .. } => fail .Socket { kind }
-                _ => fail .Routes
+            match role {
+                .Reactor => accept(listener, jobs, stop)?
+                .Worker => web.work(jobs)
             }
         }
     }
 }
 
 priv fn lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
+    defer stop.notify_all()
+    let jobs = std.sync.Channel.unbounded<web.Job>()
+    defer web.drop_jobs(move jobs)
     scope {
-        let first = fork { lane(settings, listener, stop)? }
-        let second = fork { lane(settings, listener, stop)? }
-        let third = fork { lane(settings, listener, stop)? }
-        let fourth = try lane(settings, listener, stop)
-        for served in [first.join(), second.join(), third.join(), fourth] {
-            if served is .Err(failure) { fail failure }
-        }
+        let workers = Vec.new_linear<std.tasks.Task<(), LaneFailure>>()
+        for _ in 0..WORKERS { workers.push_linear(fork { lane(.Worker, settings, listener, jobs, stop)? }) }
+        let served = try lane(.Reactor, settings, listener, jobs, stop)
+        jobs.close()
+        for worker in move workers { let _ = worker.join() }
+        if served is .Err(failure) { fail failure }
     }
 }
 

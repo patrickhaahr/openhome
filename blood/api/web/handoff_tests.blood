@@ -1,0 +1,57 @@
+namespace web
+
+priv const REACTOR: u64 = 1
+
+priv layer Greeting: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b, [(.Post, "/greet/{name}")])? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        http.Response.text(200, "$body ${req.param(0) ?? ""}")
+    }
+}
+
+priv fn answered() -> http.Response needs { http.WorkerLane } {
+    let done: Vec<http.OffloadResult<http.Outcome>> = []
+    while http.WorkerLane.drain_into(REACTOR, mut done) == 0 { std.tasks.fiber_yield() }
+    for item in move done { if item.value is .Reply(response) { return response.clone() } }
+    http.Response.empty(500)
+}
+
+priv layer Reactor: http.App needs { http.App, http.WorkerLane } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let conn = http.ConnId { slot: 0, gen: 1 }
+        let meta = http.RequestMeta.from_request(req, conn, 1, 0, .Worker {})
+        let request = std.mem.replace(mut req, http.Request.from_wire(req.wire(), std.bytes.Bytes.new()))
+        match http.WorkerLane.try_submit(REACTOR, conn, meta, move request, .Empty) {
+            .Ok(_) => answered()
+            .Err((overloaded, _)) => overloaded.to_response()
+        }
+    }
+}
+
+priv fn greet(jobs: std.sync.Channel<Job>) { provide { Greeting } { work(jobs) } }
+
+test "a worker answers what the reactor hands over, until the reactor lets go" {
+    provide { std.tasks.PoolTasks } {
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer drop_jobs(move jobs)
+        scope {
+            let worker = fork { greet(jobs) }
+            provide { Handoff(jobs), Greeting, Reactor } {
+                assert http.WorkerLane.claim_reactor(REACTOR, http.OffloadWake.none())
+                for name in ["Ada", "Bo"] {
+                    let greeting = http.call_req(http.TestReq.post("/greet/$name").body_text("Hello")).body_text() ?? ""
+                    assert greeting == "Hello $name"
+                }
+                assert http.WorkerLane.in_flight() == 0
+                http.WorkerLane.release_reactor(REACTOR)
+                assert http.call_req(http.TestReq.post("/greet/Ada")).status == 503
+            }
+            jobs.close()
+            worker.join_ok()
+        }
+    }
+}

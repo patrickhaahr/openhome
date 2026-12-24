@@ -56,9 +56,9 @@ pub layer MealLogs.Routes(photo_dir: str): http.App needs { http.App, sql.Db, db
             (.Get, "/api/nutrition/meal-photos/{id}")
             (.Get, "/api/nutrition/meal-photos/{id}/thumbnail")
         ])?
-        b.add(.Post, "/api/nutrition/meal-logs", b.len().to_u32(), ROOM_FOR_A_PHOTO)?
-        b.add(.Patch, "/api/nutrition/meal-logs/{id}", b.len().to_u32(), ROOM_FOR_A_PHOTO)?
-        b.add(.Put, "/api/nutrition/meal-logs/{id}/photo", b.len().to_u32(), ROOM_FOR_A_PHOTO)?
+        web.add_route(mut b, .Post, "/api/nutrition/meal-logs", ROOM_FOR_A_PHOTO)?
+        web.add_route(mut b, .Patch, "/api/nutrition/meal-logs/{id}", ROOM_FOR_A_PHOTO)?
+        web.add_route(mut b, .Put, "/api/nutrition/meal-logs/{id}/photo", ROOM_FOR_A_PHOTO)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {

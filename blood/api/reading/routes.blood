@@ -57,7 +57,7 @@ pub layer Library.Routes(providers: integrations.Providers): http.App needs { ht
             (.Put, "/api/household-users/{owner_id}/reading/lists/{id}")
             (.Get, "/api/household-users/{owner_id}/reading/metron")
         ])?
-        b.add(.Post, "/api/household-users/{owner_id}/reading/goodreads", b.len().to_u32(), http.RoutePolicy { max_body: .Some(GOODREADS_BODY_LIMIT) })?
+        web.add_route(mut b, .Post, "/api/household-users/{owner_id}/reading/goodreads", http.RoutePolicy { max_body: .Some(GOODREADS_BODY_LIMIT) })?
     }
 
     fn handle(mut req: http.Request) -> http.Response {

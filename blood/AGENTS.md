@@ -12,14 +12,14 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 
 | Namespace | Holds |
 |---|---|
-| `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `RequireKey`, `Gzip`, `Unrouted` |
+| `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `add_routes` and `add_route`, `Handoff`, `RequireKey`, `Gzip`, `Unrouted` |
 | `db` | query wrappers that fail with `web.Failure`, `write` transactions, `Noop` and `Food` databases, migrations |
 | `calendar` | `Day` and `Moment` (JSON, order, Copenhagen day and wall clock), `today()` |
 | `photo` (its own package) | `Encoder`: JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides, one at a time; links libavif through `native.c` |
 | `sockets` (its own package) | `Lan` (UDP to a broadcast address) and `Local` (Unix sockets), which `std.sys.Net` cannot open; native symbols `connect`, `setsockopt`, `socket` |
 | `bluez` | Bluetooth LE through the BlueZ D-Bus service: `Bus`, `Peripheral`, `Channel`; tests play a device with `bluez.Radio.Fake` |
 | `html` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send |
-| `openhome` | the server: `Settings`, `DotEnv`, the serving lanes, `Jobs` |
+| `openhome` | the server: `Settings`, `DotEnv`, the reactor and its 32 workers, `Jobs` |
 | `cli` (its own package) | the `openhome` command: `Command` parses, `request` maps it to one API call, `main` prints |
 | `gates` (its own package) | the repository checks `comments`, `doc-links` and `file-size`; `host` holds the checkout's files and `git` |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
@@ -50,11 +50,12 @@ test "removed dates are gone" {
 
 ## Code
 
-- An area is plain functions with `needs`, plus one `X.Routes(config)` layer over `http.App`: `routes` forwards then calls `web.add_routes`; `handle` calls `respond`, which matches `(req.method(), req.route_pattern())` and returns `.None` for other areas.
+- An area is plain functions with `needs`, plus one `X.Routes(config)` layer over `http.App`: `routes` forwards then calls `web.add_routes`, or `web.add_route` for a route with its own policy; `handle` calls `respond`, which matches `(req.method(), req.route_pattern())` and returns `.None` for other areas.
 - Configuration for an optional integration is `Option<Config>`; a missing one answers 503 with the source's message.
 - Expected failures are `web.Failure` values. `failure.or_taken("..")` turns a unique violation into a 409; `web.coded(status, code, message)` adds a machine-readable code; anything unexpected is `.Internal(detail)`, logged and hidden.
-- Every serving lane builds its own `X.Routes(config)`, so state that outlives a request (caches, schedules) lives in a `pub shareable service` whose `.Live` layer holds `std.sync.Shared<std.sync.Mutex<State>>`. Never keep the lock across an upstream request.
-- A background job is one function that makes a single pass, logs its own failures and returns the nanoseconds until the next pass. `openhome.Jobs` owns the loops and cancels them when the lanes have drained: that aborts HTTP requests but not `std.sys.Clock.sleep`, so a pass that sleeps between items checks `std.tasks.scope_cancelled()`.
+- One reactor holds the connections and `web.Handoff` passes each request to a worker, so a slow upstream holds up only its own request. Routes added past `web.add_route` run on the reactor and hold up everyone.
+- Every worker builds its own `X.Routes(config)`, so state that outlives a request (caches, schedules) lives in a `pub shareable service` whose `.Live` layer holds `std.sync.Shared<std.sync.Mutex<State>>`. Never keep the lock across an upstream request.
+- A background job is one function that makes a single pass, logs its own failures and returns the nanoseconds until the next pass. `openhome.Jobs` owns the loops and cancels them when the workers have drained: that aborts HTTP requests but not `std.sys.Clock.sleep`, so a pass that sleeps between items checks `std.tasks.scope_cancelled()`.
 - Readers that need the same refresh share it through `std.sync.SingleFlight` (`weather` is the example).
 - Devices in the home get `http.ClientFetch(HOME_NETWORK)`, everything else `http.Client.Live`, which refuses `http://` and private addresses. Links people paste go through `wishlist.Shops`, which allows `http://` but never a private address. `Backend` leaves out `std.sys.Env`: only the main thread may read the environment.
 - Several upstream requests at once: `http.Client.execute_all(requests, 0)`. Read-write database work: `db.write({ tx => provide { sql.InTx(tx) } { .. } })?`.
@@ -75,6 +76,7 @@ test "removed dates are gone" {
 - `all { .. }` does not guarantee which arm starts first. Linear values (tasks, watchers) are consumed on every path; a `for` loop cannot consume them.
 - One `provide` cannot hold two independent layers of the same service (`ambiguous_provider`); nest a second `provide`.
 - A package that provides a layer over an `extern service` needs `ffi` itself, except in `main` and tests; that is why `photo` and `sockets` own their layers.
+- `blood build` makes a release build; `--dev` makes the fast one.
 - A route conflict answers every test request with 500 and no log line. Two causes: a `Routes` layer stacked on an app that already has those routes (start inner stacks from `web.Unrouted`), and two names for one position (`{id}` beside `{list_id}/items/{id}`).
 - `blood check` can say `ok` while the test build refuses code: only a test run with `refused=0` proves an area.
 - A slice `text[a..b]` passed to a function whose result is kept fails with `view_escapes`; pass a `.clone()`.
@@ -95,7 +97,7 @@ test "removed dates are gone" {
 - `http.ParamValue` accepts `movie` and `Movie` unless each variant has a `rename`; `http.Query` reads `1` and `0` as booleans.
 - `{param}` never matches an empty segment, `%2F`, a control character or a trailing dot or space, so such a request is answered before the area sees it; `http.RoutePolicy { encoding: .Encoded }` hands the segment over undecoded. `RoutePolicy { max_body: .. }` lifts the server's body limit for one route.
 - `..base` moves the fields it takes: write `..base.clone()` to keep `base`. `a ?? b` on borrowed fields fails with `view_escapes`.
-- A `priv layer` cannot be provided from another file, a shareable layer cannot need a service that is not shareable, and a parameter named like a function hides it.
+- A `priv layer` cannot be provided from another file, a shareable layer cannot need a service that is not shareable (so `http.WorkerPool` cannot serve handlers that need `sql.Db`), and a parameter named like a function hides it.
 - A closure over a field inside a `fork`'s closure is refused; give the task its own method. A closure called from several branches can fail with `UseUninit`; return a list instead.
 - `Semaphore.acquire_timeout` waits in real time, and sleeping on the pinned clock returns at once: a test of a queue needs `std.sys.Clock.Live` or a scaled clock.
 - A run with refused code or a failed assertion in a forked task can hang: start it with `timeout`.

@@ -1,9 +1,11 @@
 namespace web
 
+pub fn add_route(mut b: http.RouterBuilder, method: http.Method, pattern: str, policy: http.RoutePolicy) fails { http.RouteConflict } {
+    b.add(method, pattern, b.len().to_u32(), http.RoutePolicy { body_plan: .Worker {}, ..policy })?
+}
+
 pub fn add_routes(mut b: http.RouterBuilder, routes: [(http.Method, str)]) fails { http.RouteConflict } {
-    for route in routes {
-        b.add(route.0, route.1, b.len().to_u32())?
-    }
+    for route in routes { add_route(mut b, route.0, route.1, http.RoutePolicy {})? }
 }
 
 pub fn unmatched(req: http.Request) -> http.Response {
