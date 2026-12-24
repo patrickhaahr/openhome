@@ -1,0 +1,174 @@
+namespace cli.tests
+
+priv const ID: str = "d1aa0940-f8cb-4642-92d3-68d940c4b0d7"
+priv const OTHER: str = "5ca4504e-a219-4cb7-b02b-a131d70166b0"
+
+@derive(std.Json)
+priv struct Report {
+    action: Option<str> = .Some("wake")
+    host: str = "nika"
+    operation_id: Option<str> = .Some(ID)
+    phase: str = "pending"
+    status: str = "offline"
+}
+
+priv fn hosts(args: [str]) -> Output needs { Shell } {
+    let words: Vec<str> = ["hosts"]
+    for arg in args { words.push(arg.clone()) }
+    keyed(words)
+}
+
+priv fn reply(status: u16, report: Report) -> Reply { Reply { status, body: std.json.encode(report) } }
+
+test "status preserves unknown and offline" {
+    provide { Machine } {
+        for status in ["unknown", "offline", "online"] {
+            let report = std.json.encode(Report { status: status.clone(), action: .None, phase: "idle", operation_id: .None })
+            serve(200, report)
+            let output = hosts(["nika", "status"])
+            assert output.code == 0
+            assert output.stdout == "$report\n"
+            assert line(received()) == "GET $SERVER/api/hosts/nika/status"
+            assert bearer(received()) == "Bearer $KEY"
+        }
+    }
+}
+
+test "host and action must be known and disruptive actions must be confirmed" {
+    let cases: Vec<Vec<str>> = [
+        ["unknown", "wake"]
+        ["nika", "exec"]
+        ["nika", "reboot"]
+        ["zaza", "shutdown"]
+        ["nika", "wake", "--wait", "0"]
+    ]
+    provide { Machine } {
+        serve(202, "{}")
+        for args in cases { assert hosts(args).code == 2 }
+        assert no_request()
+    }
+}
+
+test "each dispatch posts once with no body and returns pending" {
+    provide { Machine } {
+        for action in ["wake", "shutdown", "reboot"] {
+            let report = std.json.encode(Report { host: "zaza", status: "unknown", action: .Some(action.clone()) })
+            serve(202, report)
+            let args: Vec<str> = ["zaza", action.clone()]
+            if action != "wake" { args.push("--confirm") }
+            let output = hosts(args)
+            assert output.code == 0
+            assert output.stdout == "$report\n"
+            assert line(received()) == "POST $SERVER/api/hosts/zaza/$action"
+            assert received().body is .Empty
+        }
+    }
+}
+
+test "wait only succeeds for the dispatched action" {
+    provide { Machine } {
+        for (action, phase, id, success) in [
+            ("wake", "completed", ID, true)
+            ("wake", "timed_out", ID, false)
+            ("wake", "failed", ID, false)
+            ("reboot", "completed", ID, false)
+            ("wake", "completed", OTHER, false)
+        ] {
+            let polled = Report { action: .Some(action.clone()), status: "online", phase: phase.clone(), operation_id: .Some(id.clone()) }
+            Server.answer_with([reply(202, Report {}), reply(200, polled)])
+            let output = hosts(["nika", "wake", "--wait"])
+            assert (output.code == 0) == success
+            assert output.stdout == if success { "${std.json.encode(polled)}\n" } else { "" }
+            let requests = Server.requests()
+            assert requests.len() == 2
+            assert line(requests[0]) == "POST $SERVER/api/hosts/nika/wake"
+            assert line(requests[1]) == "GET $SERVER/api/hosts/nika/status"
+            for request in requests { assert bearer(request) == "Bearer $KEY" }
+        }
+    }
+}
+
+test "wait stops at the local deadline" {
+    provide { Machine } {
+        Server.answer_with([reply(202, Report {}), reply(200, Report {})])
+        let output = hosts(["nika", "wake", "--wait", "1"])
+        assert output.code != 0
+        assert output.stderr.contains("timed out")
+        assert output.stdout == ""
+        let requests = Server.requests()
+        assert requests.len() == 2
+        assert line(requests[1]) == "GET $SERVER/api/hosts/nika/status"
+    }
+}
+
+test "unexpected dispatch status or mismatched response fails" {
+    let cases: Vec<(u16, str)> = [
+        (200, std.json.encode(Report {}))
+        (409, "{}")
+        (202, std.json.encode(Report { host: "zaza" }))
+        (202, std.json.encode(Report { operation_id: .Some("") }))
+        (202, r#"{"action":"wake","host":"nika","phase":"pending","status":"offline"}"#)
+    ]
+    provide { Machine } {
+        for (status, sent) in cases {
+            serve(status, sent)
+            let output = hosts(["nika", "wake"])
+            assert output.code != 0
+            assert output.stdout == ""
+            assert Server.requests().len() == 1
+        }
+    }
+}
+
+test "vivi supports status and confirmed power changes but never wake" {
+    provide { Machine } {
+        serve(200, std.json.encode(Report { host: "vivi", status: "online", phase: "idle", action: .None, operation_id: .None }))
+        assert hosts(["vivi", "status"]).code == 0
+        assert line(received()) == "GET $SERVER/api/hosts/vivi/status"
+
+        serve(202, "{}")
+        let woken = hosts(["vivi", "wake"])
+        assert woken.code != 0
+        assert woken.stderr.contains("Vivi")
+        assert no_request()
+
+        for action in ["reboot", "shutdown"] {
+            serve(202, std.json.encode(Report { host: "vivi", status: "online", action: .Some(action.clone()) }))
+            assert hosts(["vivi", action.clone()]).code == 2
+            assert hosts(["vivi", action.clone(), "--confirm"]).code == 0
+            assert line(received()) == "POST $SERVER/api/hosts/vivi/$action"
+        }
+    }
+}
+
+test "lili shutdown can only be scheduled and never awaited" {
+    provide { Machine } {
+        let scheduled = std.json.encode(Report { host: "lili", action: .Some("shutdown") })
+        serve(202, scheduled)
+        let woken = hosts(["lili", "wake"])
+        assert woken.code != 0
+        assert woken.stderr.contains("Lili")
+        let awaited = hosts(["lili", "shutdown", "--confirm", "--wait", "1"])
+        assert awaited.code != 0
+        assert awaited.stderr.contains("--wait")
+        assert no_request()
+        let output = hosts(["lili", "shutdown", "--confirm"])
+        assert output.code == 0
+        assert output.stdout == "$scheduled\n"
+        assert line(received()) == "POST $SERVER/api/hosts/lili/shutdown"
+    }
+}
+
+test "lili reboot retries only status after a temporary outage" {
+    let dispatched = Report { host: "lili", action: .Some("reboot") }
+    let completed = Report { host: "lili", action: .Some("reboot"), phase: "completed", status: "online" }
+    provide { Machine } {
+        Server.answer_with([reply(202, dispatched), Reply { status: 502, body: "" }, reply(200, completed)])
+        assert hosts(["lili", "reboot", "--confirm", "--wait", "8"]).code == 0
+        let requests = Server.requests()
+        assert requests.len() == 3
+        assert line(requests[0]) == "POST $SERVER/api/hosts/lili/reboot"
+        assert line(requests[1]) == "GET $SERVER/api/hosts/lili/status"
+        assert line(requests[2]) == "GET $SERVER/api/hosts/lili/status"
+    }
+}

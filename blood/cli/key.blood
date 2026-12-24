@@ -1,0 +1,39 @@
+namespace cli
+
+priv const MISSING: str = "API Key is not configured"
+
+priv fn unreadable(path: std.path.OsPath, detail: str) -> Failure { .Refused("failed to read API Key file ${path.display_safe()}: $detail") }
+
+priv fn variable(name: str) -> Option<std.path.OsPath> needs { std.sys.Env } {
+    .Some(std.path.OsPath.from_bytes(std.sys.Env.var_bytes(name)?))
+}
+
+priv fn conventional() -> Option<std.path.OsPath> needs { std.sys.Env } {
+    if variable("XDG_CONFIG_HOME") is .Some(home) && !home.is_empty() { return .Some(home.join_str("openhome/api-key")) }
+    let home = variable("HOME")?
+    if home.is_empty() { .None } else { .Some(home.join_str(".config/openhome/api-key")) }
+}
+
+priv fn trimmed(text: str) -> str fails { Failure } {
+    let key = text.trim()
+    if key == "" { fail .Refused("API Key is empty") }
+    key
+}
+
+pub fn api_key() -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    if variable("OPENHOME_API_KEY_FILE") is .Some(path) {
+        return trimmed(std.sys.Fs.read_text_os(path) catch {
+            std.sys.IoError { kind, .. } => fail unreadable(path, "$kind")
+            std.Malformed { .. } => fail unreadable(path, "stream did not contain valid UTF-8")
+        })?
+    }
+    if std.sys.Env.var_bytes("OPENHOME_API_KEY") is .Some(key) {
+        return trimmed(key.to_str() catch { _ => fail .Refused("OPENHOME_API_KEY is not valid UTF-8") })?
+    }
+    let path = conventional() ?? fail .Refused(MISSING)
+    trimmed(std.sys.Fs.read_text_os(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail .Refused(MISSING)
+        std.sys.IoError { kind, .. } => fail unreadable(path, "$kind")
+        std.Malformed { .. } => fail unreadable(path, "stream did not contain valid UTF-8")
+    })?
+}

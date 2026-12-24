@@ -1,0 +1,6 @@
+Package {
+    name: "openhome-cli"
+    version: "0.1.0"
+    entry: "cli.main"
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

@@ -1,0 +1,41 @@
+namespace cli.tests
+
+priv const BOARD: str = r#"{"board":{"departures":[{"destination":"Vestamager","expected_at":"2026-11-30T21:05:00Z","line":"34","planned_at":"2026-11-30T21:05:00Z"}],"fetched_at":"2026-11-30T21:00:00Z","stop":{"id":1000,"name":"Amagerhallen"}},"state":"available"}"#
+
+test "departures gets the default board and prints json" {
+    provide { Machine } {
+        serve(200, r#"{"state":"available","board":{"stop":{"id":1000,"name":"Amagerhallen"},"fetched_at":"2026-11-30T21:00:00Z","departures":[{"line":"34","destination":"Vestamager","planned_at":"2026-11-30T21:05:00Z","expected_at":"2026-11-30T21:05:00Z"}]}}"#)
+        let output = keyed(["departures"])
+        assert output.code == 0
+        assert output.stdout == "$BOARD\n"
+        assert line(received()) == "GET $SERVER/api/departures"
+        assert bearer(received()) == "Bearer $KEY"
+    }
+}
+
+test "departures stop flag asks for that stop" {
+    provide { Machine } {
+        serve(200, BOARD)
+        assert keyed(["departures", "--stop", "1000"]).code == 0
+        assert line(received()) == "GET $SERVER/api/departures?stop=1000"
+    }
+}
+
+test "non numeric stop is rejected before any request" {
+    provide { Machine } {
+        serve(200, BOARD)
+        let output = keyed(["departures", "--stop", "abc"])
+        assert no_request()
+        assert output.code != 0
+        assert output.stdout == ""
+    }
+}
+
+test "departures help says the first departure is the next bus" {
+    provide { Machine } {
+        let output = openhome(["departures", "--help"])
+        assert output.code == 0
+        assert output.stdout.contains("soonest first")
+        assert output.stdout.contains("the first one is the next bus")
+    }
+}

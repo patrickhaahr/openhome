@@ -1,0 +1,32 @@
+namespace gates.doc_links
+
+priv layer LocalFilesIgnored: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let environment = cmd.env ?? []
+        let code: u8 = if environment.any({ entry => entry.starts_with("GIT_DIR=") }) { 128 }
+            else if cmd.args.any({ arg => arg.ends_with(".local") }) { 0 }
+            else { 1 }
+        std.sys.Output { status: .Code(code), stdout: "", stderr: "" }
+    }
+    ..
+}
+
+test "keeps relative paths and drops urls anchors and fences" {
+    let markdown = "[a](docs/a.md#x) [b](https://x.y) [c](#top) [d](mailto:a@b) ```\n[e](gone.md)\n``` [f](../f.md \"t\")"
+    assert targets(markdown) == ["docs/a.md", "../f.md"]
+}
+
+test "resolves links relative to the source file" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, LocalFilesIgnored } {
+        std.sys.Fs.make_dir_all("/repo/sub")?
+        std.sys.write_text("/repo/here.md", "")?
+        assert broken("/repo/sub/doc.md", "[ok](../here.md) [gone](missing.md)") == ["missing.md"]
+    }
+}
+
+test "git ignored targets live on one host only even inside a commit hook" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, LocalFilesIgnored } {
+        std.sys.Env.Test.set("GIT_DIR", "/set-by-a-hook")
+        assert broken("/repo/doc.md", "[key](keys/host.local) [gone](gone.md)") == ["gone.md"]
+    }
+}

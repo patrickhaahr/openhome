@@ -1,0 +1,79 @@
+namespace cli
+
+priv const POLL_MS: u64 = 2_000
+priv const POLL_PATIENCE_MS: u64 = 10_000
+
+priv fn Host.name(host: Host) -> str {
+    match host { .Nika => "nika", .Zaza => "zaza", .Vivi => "vivi", .Lili => "lili" }
+}
+
+priv fn says(body: std.json.Value, member: str, text: str) -> bool {
+    let value = body.get_view(member) ?? return false
+    value.as_str() == .Some(text.clone())
+}
+
+priv fn poll(api: Api, path: str, deadline: u64, action: str) -> Answer needs { std.sys.Clock, http.Client } fails { Failure } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail .Refused("timed out waiting for $action") }
+    let left_ms = (deadline - now + 999_999) / 1_000_000
+    Api { patience_ms: std.num.min(left_ms, POLL_PATIENCE_MS), ..api.clone() }.send(http.ClientRequest.get(path))?
+}
+
+priv fn pause(deadline: u64) needs { std.sys.Clock } {
+    let left = std.u64.saturating_sub(deadline, std.sys.Clock.now())
+    std.sys.Clock.sleep(std.time.nanos(std.num.min(left, POLL_MS * 1_000_000)))
+}
+
+priv fn completion(api: Api, host: Host, action: str, operation: str, seconds: u64) -> std.json.Value needs { std.sys.Clock, http.Client } fails { Failure } {
+    let deadline = std.sys.Clock.now() + seconds * 1_000_000_000
+    loop {
+        let answer = poll(api, "/api/hosts/${host.name()}/status", deadline, action) catch {
+            failure => {
+                if host != .Lili || action != "reboot" || !failure.is_temporary_outage() { fail failure }
+                pause(deadline)
+                continue
+            }
+        }
+        let body = answer.body
+        if answer.status != 200 || !says(body, "host", host.name()) || !says(body, "action", action) || !says(body, "operation_id", operation) {
+            fail .Refused("unexpected operation while waiting for $action")
+        }
+        if says(body, "phase", "completed") { return body }
+        if says(body, "phase", "timed_out") { fail .Refused("$action timed out") }
+        if says(body, "phase", "failed") { fail .Refused("$action failed") }
+        if !says(body, "phase", "pending") { fail .Refused("unexpected operation phase") }
+        pause(deadline)
+    }
+}
+
+priv fn dispatch(api: Api, host: Host, action: str, wait: Wait) -> std.json.Value needs { std.sys.Clock, http.Client } fails { Failure } {
+    let answer = api.send(http.ClientRequest.post("/api/hosts/${host.name()}/$action"))?
+    let body = answer.body
+    if answer.status != 202 || !says(body, "host", host.name()) || !says(body, "action", action) || !says(body, "phase", "pending") {
+        fail .Refused("unexpected dispatch response")
+    }
+    let operation = match body.get_view("operation_id") { .Some(id) => id.as_str() ?? "", .None => "" }
+    if operation.trim() == "" { fail .Refused("missing operation ID in dispatch response") }
+    match wait.seconds {
+        .Some(seconds) => completion(api, host, action, operation, seconds.value)?
+        .None => body
+    }
+}
+
+pub fn control(api: Api, command: HostAction) -> std.json.Value needs { std.sys.Clock, http.Client } fails { Failure } {
+    let host = command.host
+    match command.operation {
+        .Status => {
+            let answer = api.send(http.ClientRequest.get("/api/hosts/${host.name()}/status"))?
+            if answer.status != 200 || !says(answer.body, "host", host.name()) { fail .Refused("unexpected host status response") }
+            answer.body
+        }
+        .Wake(_) if host == .Vivi || host == .Lili => fail .Refused("Wake-on-LAN is unavailable for Vivi and Lili")
+        .Wake(wait) => dispatch(api, host, "wake", wait)?
+        .Shutdown(confirmed) if host == .Lili && confirmed.wait.seconds.is_some() => {
+            fail .Refused("Lili runs OpenHome and cannot confirm its own shutdown. Omit --wait.")
+        }
+        .Shutdown(confirmed) => dispatch(api, host, "shutdown", confirmed.wait)?
+        .Reboot(confirmed) => dispatch(api, host, "reboot", confirmed.wait)?
+    }
+}

@@ -20,6 +20,8 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `bluez` | Bluetooth LE through the BlueZ D-Bus service: `Bus`, `Peripheral`, `Channel`; tests play a device with `bluez.Radio.Fake` |
 | `html` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send |
 | `openhome` | the server: `Settings`, `DotEnv`, the serving lanes, `Jobs` |
+| `cli` (its own package) | the `openhome` command: `Command` parses, `request` maps it to one API call, `main` prints |
+| `gates` (its own package) | the repository checks `comments`, `doc-links` and `file-size`; `host` holds the checkout's files and `git` |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
 
 ## Tests
@@ -98,3 +100,5 @@ test "removed dates are gone" {
 - `Semaphore.acquire_timeout` waits in real time, and sleeping on the pinned clock returns at once: a test of a queue needs `std.sys.Clock.Live` or a scaled clock.
 - A run with refused code or a failed assertion in a forked task can hang: start it with `timeout`.
 - `None` encodes as `null`; `@std.Json(omit_empty: true)` leaves it out. Missing `Option` fields decode as `.None`.
+- `std.cli` also owns the namespace `cli`, so a free function there named like one of its own (`run`) is ambiguous. `default_missing` accepts only `--wait=N`, not `--wait N`.
+- `Fs.stat` does not follow links: call `Fs.resolve` first.

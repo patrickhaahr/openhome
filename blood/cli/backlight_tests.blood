@@ -1,0 +1,63 @@
+namespace cli.tests
+
+priv fn color(rgb: str, brightness: u8) -> str {
+    let text = r#"{"brightness":BRIGHTNESS,"mode":"color","rgb":RGB}"#
+    std.text.replace(std.text.replace(text, "BRIGHTNESS", "$brightness"), "RGB", rgb)
+}
+
+test "backlight commands map to the backlight api" {
+    let azure = r#"{"blue":255,"green":128,"red":10}"#
+    let red = r#"{"blue":0,"green":0,"red":255}"#
+    let selection = "PUT $SERVER/api/backlight/selection"
+    let cases: Vec<(Vec<str>, str, str)> = [
+        (["status"], "GET $SERVER/api/backlight", "")
+        (["off"], selection.clone(), r#"{"mode":"off"}"#)
+        (["automatic"], "POST $SERVER/api/backlight/automatic", "{}")
+        (["tv"], selection.clone(), r#"{"mode":"tv-sync"}"#)
+        (["tv", "--brightness", "30"], selection.clone(), r#"{"brightness":30,"mode":"tv-sync"}"#)
+        (["red"], selection.clone(), color(red, 100))
+        (["red", "--brightness", "20"], selection.clone(), color(red, 20))
+        (["color", "0a80ff"], selection.clone(), color(azure, 100))
+        (["color", "#0A80FF"], selection.clone(), color(azure, 100))
+        (["color", "10, 128,255"], selection.clone(), color(azure, 100))
+        (["color", "10,128,255", "--brightness", "0"], selection.clone(), color(azure, 0))
+    ]
+    provide { Machine } {
+        for (args, request, sent) in cases {
+            serve(200, r#"{"intended":{"mode":"off"}}"#)
+            let words: Vec<str> = ["backlight"]
+            words.append_cloned(args)
+            let output = keyed(words)
+            assert output.code == 0
+            assert output.stdout == "{\"intended\":{\"mode\":\"off\"}}\n"
+            assert line(received()) == request
+            assert body(received()) == sent
+        }
+    }
+}
+
+test "invalid colors and brightness fail before any request" {
+    let cases: Vec<Vec<str>> = [
+        ["color", "ff88"]
+        ["color", "gg8800"]
+        ["color", "#ff88001"]
+        ["color", "256,0,0"]
+        ["color", "255,0"]
+        ["color", "255,0,0,0"]
+        ["color", "-1,0,0"]
+        ["color", "fé000"]
+        ["color", ""]
+        ["color", "ff8800", "--brightness", "101"]
+        ["red", "--brightness", "101"]
+        ["tv", "--brightness", "101"]
+    ]
+    provide { Machine } {
+        for args in cases {
+            serve(200, "{}")
+            let words: Vec<str> = ["backlight"]
+            words.append_cloned(args)
+            assert keyed(words).code == 2
+            assert no_request()
+        }
+    }
+}

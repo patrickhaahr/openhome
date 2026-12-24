@@ -1,0 +1,59 @@
+namespace gates.file_size.tests
+
+test "tracked file matched by gitignore is checked" {
+    provide { Host } {
+        let repo = Repo.path()
+        write(repo, ".gitignore", "*.log\n")?
+        write(repo, "tracked.log", oversized())?
+        write(repo, "untracked.log", oversized())?
+        git(repo, ["add", "-f", "tracked.log"])?
+        assert tree(repo, []) == ["tracked.log"]
+    }
+}
+
+test "untracked file is checked unless info exclude ignores it" {
+    provide { Host } {
+        let repo = Repo.path()
+        write(repo, "excluded.txt", oversized())?
+        write(repo, "untracked.txt", oversized())?
+        write(repo, ".git/info/exclude", "excluded.txt\n")?
+        assert tree(repo, []) == ["untracked.txt"]
+    }
+}
+
+test "path arguments narrow the check and may be missing or ignored" {
+    provide { Host } {
+        let repo = Repo.path()
+        write(repo, ".gitignore", "ignored.txt\n")?
+        for path in ["one/over.txt", "two/over.txt", "ignored.txt"] { write(repo, path, oversized())? }
+        assert tree(repo, ["one", "missing", "ignored.txt"]) == ["one/over.txt"]
+        assert tree(repo, ["missing"]) == []
+    }
+}
+
+test "tracked file deleted from the working tree is skipped" {
+    provide { Host } {
+        let repo = Repo.path()
+        write(repo, "gone.txt", oversized())?
+        git(repo, ["add", "."])?
+        std.sys.Fs.remove_tree(std.path.join(repo, "gone.txt"))?
+        assert tree(repo, []) == []
+    }
+}
+
+test "checking writes no objects" {
+    provide { Host } {
+        let repo = Repo.path()
+        write(repo, "over.txt", oversized())?
+        let before = git(repo, ["count-objects"])?
+        assert tree(repo, []) == ["over.txt"]
+        assert git(repo, ["count-objects"])? == before
+    }
+}
+
+test "path outside the repository fails instead of passing" {
+    provide { Host } {
+        let repo = Repo.path()
+        assert gates.file_size.check(repo, .Tree(["../outside"]), MAX_TOKENS) == 128
+    }
+}

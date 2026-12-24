@@ -1,0 +1,94 @@
+namespace cli
+
+pub enum Failure {
+    Unreachable(str)
+    Status(u16)
+    Refused(str)
+}
+
+pub struct Api { pub base: str, pub key: str, pub patience_ms: u64 }
+
+pub struct Answer { pub status: u16, pub body: std.json.Value }
+
+priv fn status_line(status: u16) -> str {
+    let reason = match status {
+        413 => "Payload Too Large"
+        422 => "Unprocessable Entity"
+        _ => http.reason(status)
+    }
+    "$status ${if reason == "" { "<unknown status code>" } else { reason }}"
+}
+
+pub fn Failure.message(failure: Failure) -> str {
+    match failure {
+        .Unreachable(detail) => "request failed: $detail"
+        .Status(status) => {
+            let line = status_line(status)
+            match status / 100 {
+                4 => "API returned $line: HTTP status client error ($line)"
+                5 => "API returned $line: HTTP status server error ($line)"
+                _ => "API returned $line"
+            }
+        }
+        .Refused(message) => message.clone()
+    }
+}
+
+pub fn Failure.is_temporary_outage(failure: Failure) -> bool {
+    match failure {
+        .Unreachable(_) => true
+        .Status(status) => status >= 500
+        .Refused(_) => false
+    }
+}
+
+priv fn refused(error: http.ClientError) -> Failure {
+    match error {
+        .Request { kind: .BodyRead(detail), .. } => .Refused("API returned malformed JSON: $detail")
+        .Response { kind: .BodyTooLarge { max, .. }, .. } => .Refused("API returned malformed JSON: more than $max bytes")
+        _ => .Unreachable("$error")
+    }
+}
+
+pub fn Api.send(api: Api, move request: http.ClientRequest) -> Answer needs { http.Client } fails { Failure } {
+    let patience = api.patience_ms
+    request.url = "${api.base}${request.url}"
+    let timeout = http.ClientTimeout { connect_ms: patience, headers_ms: patience, idle_ms: patience, total_ms: patience }
+    let authorized = (move request).with_bearer(api.key) catch { error => fail .Unreachable("$error") }
+    let response = http.Client.execute((move authorized).with_timeout(timeout)) catch { error => fail refused(error) }
+    if !response.is_ok() { fail .Status(response.status) }
+    let body = std.json.Value.parse_bytes(response.body) catch { error => fail .Refused("API returned malformed JSON: not a value at byte ${error.at}") }
+    Answer { status: response.status, body }
+}
+
+priv fn push_sorted(mut out: str, value: std.json.Value) {
+    match value {
+        .List { .. } => {
+            out.push("[")
+            for index in 0..value.len() {
+                if index > 0 { out.push(",") }
+                push_sorted(mut out, value.at_view(index) ?? return)
+            }
+            out.push("]")
+        }
+        .Object { keys, .. } => {
+            let names: Vec<str> = Vec.from_fn(keys.len(), { index => keys[index].clone() })
+            names.sort()
+            out.push("{")
+            for index in 0..names.len() {
+                if index > 0 { out.push(",") }
+                out.push(std.json.encode(names[index]))
+                out.push(":")
+                push_sorted(mut out, value.get_view(names[index]) ?? return)
+            }
+            out.push("}")
+        }
+        _ => out.push(value.encode())
+    }
+}
+
+pub fn sorted_json(value: std.json.Value) -> str {
+    let out = ""
+    push_sorted(mut out, value)
+    out
+}

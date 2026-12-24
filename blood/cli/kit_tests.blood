@@ -1,0 +1,98 @@
+namespace cli.tests
+
+pub const SERVER: str = "http://openhome.test"
+pub const KEY: str = "test-api-key"
+
+pub struct Reply { status: u16, body: str }
+
+priv struct Script { replies: Vec<Reply>, requests: Vec<http.ClientRequest>, bodies: Vec<str> }
+
+pub shareable service Server {
+    fn answer_with(replies: Vec<Reply>)
+    fn requests() -> Vec<http.ClientRequest>
+}
+
+pub layer Server.Scripted: http.Client, Server {
+    let script: std.sync.Shared<std.sync.Mutex<Script>> = std.sync.Shared.new_mutex(Script { replies: [], requests: [], bodies: [] })
+    let issuer: http.BodyMintCap = http.next_client_issuer()
+
+    fn answer_with(replies: Vec<Reply>) {
+        std.sync.Shared.with_mutex(script, { mut script =>
+            script.replies = replies.clone()
+            script.requests = []
+        })
+    }
+
+    fn requests() -> Vec<http.ClientRequest> { std.sync.Shared.with_mutex(script, { mut script => script.requests.clone() }) }
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let (status, slot) = std.sync.Shared.with_mutex(script, { mut script =>
+            let at = script.requests.len()
+            script.requests.push(req.clone())
+            if at < script.replies.len() {
+                script.bodies.push(script.replies[at].body.clone())
+                (script.replies[at].status, script.bodies.len() - 1)
+            } else {
+                (0u16, 0u64)
+            }
+        })
+        if status == 0 { fail .Request { method: req.method, url: req.url.clone(), kind: .Connect("connection refused") } }
+        http.OpenedResponse.new(status, http.ClientHeaders.new(), http.BodyHandle.mint(issuer, slot.to_u32(), 1))
+    }
+
+    fn read_body(mut handle: http.BodyHandle, _max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let .Some((slot, _)) = http.BodyHandle.parts(issuer, handle) else { fail http.invalid_body_handle_error(.Get, "", "foreign body") }
+        let body = std.sync.Shared.with_mutex(script, { mut script => script.bodies[slot.to_u64()].clone() })
+        http.ClientBodyChunk { data: std.bytes.of_str(body), done: true }
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        let _ = http.BodyHandle.unpack(issuer, move handle)
+    }
+
+    fn execute_all(_reqs: [http.ClientRequest], _max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> { [] }
+}
+
+pub bundle Machine = { std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, Server.Scripted }
+
+pub bundle Shell = { std.sys.Clock, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, http.Client, Server }
+
+pub struct Output { code: u8, stdout: str, stderr: str }
+
+pub fn openhome(args: [str]) -> Output needs { Shell } {
+    std.sys.Env.Test.clear_args()
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    for arg in args { std.sys.Env.Test.push_arg(arg) }
+    let code = cli.openhome()
+    Output { code, stdout: std.sys.Stdio.Capture.stdout_text() ?? "", stderr: std.sys.Stdio.Capture.stderr_text() ?? "" }
+}
+
+pub fn keyed(args: [str]) -> Output needs { Shell } {
+    std.sys.Env.Test.set("OPENHOME_API_KEY", KEY)
+    let line: Vec<str> = ["--url", SERVER]
+    for arg in args { line.push(arg.clone()) }
+    openhome(line)
+}
+
+pub fn serve(status: u16, body: str) needs { Server } { Server.answer_with([Reply { status, body: body.clone() }]) }
+
+pub fn body(request: http.ClientRequest) -> str {
+    match request.body {
+        .Empty => ""
+        .Bytes(data) => data.to_str() ?? ""
+        .Text(data) | .Json(data) => data.clone()
+    }
+}
+
+pub fn line(request: http.ClientRequest) -> str { "${http.method_name(request.method)} ${request.url}" }
+
+pub fn bearer(request: http.ClientRequest) -> str { request.headers.get("Authorization") ?? "" }
+
+pub fn received() -> http.ClientRequest needs { Server } {
+    let requests = Server.requests()
+    assert requests.len() == 1
+    requests[0].clone()
+}
+
+pub fn no_request() -> bool needs { Server } { Server.requests().is_empty() }

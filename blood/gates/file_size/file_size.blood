@@ -1,0 +1,119 @@
+namespace gates.file_size
+
+pub const MAX_TOKENS: u64 = 5000
+
+priv const GENERATED_DIRECTORIES: [str; 10] =
+    ["node_modules", "vendor", "dist", "build", "out", "target", ".sqlx", ".tanstack", "__generated__", "generated"]
+priv const GENERATED_ENDINGS: [str; 10] =
+    [".lock", ".lockb", "-lock.json", "-lock.yaml", ".sum", ".min.js", ".min.css", ".map", ".snap", ".svg"]
+priv const GENERATED_INFIXES: [str; 3] = [".gen.", "_generated.", ".pb."]
+priv const GENERATED_NOTES: [str; 3] = ["@generated", "do not edit", "code generated"]
+priv const EXEMPT_ATTRIBUTES: [str; 3] = [": file-size-guard: unset", ": linguist-generated: set", ": linguist-vendored: set"]
+
+priv const ADVICE: str = """
+
+    Split each file by responsibility, then stage the parts and commit again:
+      1. List the file's top-level units (types, functions, components, sections).
+      2. Group units that change together; each group becomes one new file named
+         for its responsibility (e.g. parse.ts, render.ts, api/routes/<resource>.rs).
+      3. Keep the original path as the entry point that re-exports or composes the
+         parts, so callers and imports stay unchanged.
+      4. Move tests next to the code they exercise.
+      5. Run the repo's check command before committing.
+    Keep names, comments and formatting intact; the cap measures structure.
+    Generated files are skipped: mark one `linguist-generated` in .gitattributes.
+    """
+
+pub enum Scope { Staged, Tree(Vec<str>) }
+
+priv struct Sized { path: str, bytes: u64 }
+
+priv fn is_generated_path(path: str) -> bool {
+    GENERATED_DIRECTORIES.any({ name => "/$path".contains("/$name/") })
+        || GENERATED_ENDINGS.any({ ending => path.ends_with(ending) })
+        || GENERATED_INFIXES.any({ infix => path.contains(infix) })
+}
+
+priv fn says_generated(content: str) -> bool {
+    let end: u64 = 0
+    for _ in 0..5 { end = std.num.min(content.len(), std.text.skip_bytes(content, end, { byte => byte != '\n' }) + 1) }
+    let head = std.text.ascii_lower_str(content[0..end].clone())
+    GENERATED_NOTES.any({ note => head.contains(note) })
+}
+
+priv fn paths_of(listing: str) -> Vec<str> fails { gates.host.Failed } {
+    if listing.contains("\u{FFFD}") { fail gates.host.Failed { message: "a file name is not UTF-8", code: 1 } }
+    let paths: Vec<str> = listing.split("\0")
+    paths.truncate(paths.len() - 1)
+    paths
+}
+
+priv fn staged_files(root: str) -> Vec<Sized> needs { gates.host.Repository } fails { gates.host.Failed } {
+    let fields = paths_of(gates.host.git_output(root, ["diff", "--cached", "--raw", "--no-abbrev", "-z", "--diff-filter=ACMRT", "--no-renames"])?)?
+    let files: Vec<Sized> = []
+    for index in 0..fields.len() / 2 {
+        let entry: Vec<str> = fields[2 * index].split(" ")
+        if !entry[1].starts_with("100") { continue }
+        let size = gates.host.git_output(root, ["cat-file", "-s", entry[3].clone()])?
+        let bytes = std.text.parse_u64(size.trim()) catch { _ => fail gates.host.Failed { message: "unexpected object size: $size", code: 1 } }
+        files.push(Sized { path: fields[2 * index + 1].clone(), bytes })
+    }
+    files
+}
+
+priv fn tree_files(root: str, paths: Vec<str>) -> Vec<Sized> needs { gates.host.Repository } fails { gates.host.Failed } {
+    let args: Vec<str> = ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--"]
+    for path in paths { args.push(path.clone()) }
+    let files: Vec<Sized> = []
+    for path in paths_of(gates.host.git_output(root, args)?)? {
+        let found = std.sys.Fs.stat(std.path.join(root, path)) catch { _ => continue }
+        if found.kind == .File { files.push(Sized { path: path.clone(), bytes: found.len }) }
+    }
+    files
+}
+
+priv fn content(root: str, scope: Scope, path: str) -> str needs { gates.host.Repository } fails { gates.host.Failed } {
+    if scope is .Staged { return gates.host.git_output(root, ["cat-file", "blob", ":0:$path"])? }
+    std.text.from_utf8_lossy(gates.host.read(std.path.join(root, path))?)
+}
+
+priv fn is_binary(root: str, scope: Scope, path: str) -> bool needs { gates.host.Repository } fails { gates.host.Failed } {
+    let command = match scope {
+        .Staged => {
+            let empty = gates.host.git_output(root, ["hash-object", "-t", "tree", "/dev/null"])?
+            gates.host.git(root, ["--literal-pathspecs", "diff", "--cached", "--numstat", empty.trim(), "--", path.clone()])
+        }
+        .Tree(_) => gates.host.git(root, ["diff", "--no-index", "--numstat", "--", "/dev/null", "./$path"])
+    }
+    gates.host.run(command)?.stdout.starts_with("-\t")
+}
+
+priv fn is_exempt(root: str, scope: Scope, path: str) -> bool needs { gates.host.Repository } fails { gates.host.Failed } {
+    if is_generated_path(path) { return true }
+    let attributes = gates.host.git_output(root, ["check-attr", "file-size-guard", "linguist-generated", "linguist-vendored", "--", path.clone()])?
+    if attributes.lines().any({ line => EXEMPT_ATTRIBUTES.any({ attribute => line.ends_with(attribute) }) }) { return true }
+    says_generated(content(root, scope, path)?) || is_binary(root, scope, path)?
+}
+
+priv fn offenders(directory: str, scope: Scope, max_tokens: u64) -> str needs { gates.host.Repository } fails { gates.host.Failed } {
+    let root = gates.host.root(directory)?
+    let files = match scope { .Staged => staged_files(root)?, .Tree(paths) => tree_files(root, paths)? }
+    let listed = ""
+    for file in files {
+        if file.bytes <= max_tokens * 4 || is_exempt(root, scope, file.path)? { continue }
+        listed.push("  ${file.path} (~${file.bytes / 4} tokens)\n")
+    }
+    listed
+}
+
+pub fn check(directory: str, scope: Scope, max_tokens: u64) -> u8 needs { gates.host.Repository } {
+    let listed = offenders(directory, scope, max_tokens) catch {
+        failed => {
+            std.sys.Stdio.eprintln(failed.message)
+            return failed.code
+        }
+    }
+    if listed == "" { return 0 }
+    std.sys.Stdio.eprintln("Files over $max_tokens tokens (bytes/4):\n$listed${ADVICE.trim_end()}")
+    1
+}

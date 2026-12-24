@@ -1,0 +1,72 @@
+namespace gates.file_size.tests
+
+pub const MAX_TOKENS: u64 = 5000
+
+pub bundle Shell = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+
+priv fn variable(name: str, value: str) -> std.sys.EnvEntryBytes {
+    std.sys.EnvEntryBytes { key: std.bytes.Bytes.from_vec(std.bytes.of_str(name)), value: std.bytes.Bytes.from_vec(std.bytes.of_str(value)) }
+}
+
+pub layer OutsideHooks: std.sys.Env needs { std.sys.Env } {
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> {
+        let kept = std.sys.Env.vars_bytes()
+        kept.retain({ entry => !std.bytes.starts_with(entry.key.view_of(), b"GIT_") })
+        kept.push(variable("GIT_CONFIG_GLOBAL", "/dev/null"))
+        kept.push(variable("GIT_CONFIG_NOSYSTEM", "1"))
+        kept
+    }
+    ..
+}
+
+pub service Repo { fn path() -> str }
+
+priv fn initialized(scratch: std.r#test.TempDir) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    git(scratch.path(), ["init", "-q"])?
+}
+
+pub layer Repo.Fresh: Repo needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let scratch: std.r#test.TempDir = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let _initialized: str = initialized(scratch)?
+    fn path() -> str { scratch.path().clone() }
+}
+
+pub bundle Host = { std.sys.SystemEnv, OutsideHooks, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, Repo.Fresh }
+
+pub fn lines(count: u64) -> str { std.text.repeat("line\n", count) }
+pub fn oversized() -> str { lines(4420) }
+
+pub fn git(repo: str, args: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("git")
+    command.cwd = repo.clone()
+    command.env = .Some(["$name=$value" for (name, value) in std.sys.Env.vars()])
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.Process.run(command)?.stdout
+}
+
+pub fn write(repo: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let target = std.path.join(repo, path)
+    std.sys.Fs.make_dir_all(std.path.parent(target) ?? repo.clone())?
+    std.sys.write_text(target, text)?
+}
+
+pub fn offenders(directory: str, scope: gates.file_size.Scope, max_tokens: u64) -> Vec<str> needs { Shell } {
+    std.sys.Stdio.Capture.clear_stderr()
+    let code = gates.file_size.check(directory, scope, max_tokens)
+    let report = std.sys.Stdio.Capture.stderr_text() ?? ""
+    let found: Vec<str> = []
+    for line in report.lines() {
+        if line.starts_with("  ") && line.ends_with(" tokens)") {
+            let end = std.text.rfind(line, " (~") ?? 2
+            found.push(line[2..end].clone())
+        }
+    }
+    found.sort()
+    assert code == if found.is_empty() { 0 } else { 1 }
+    assert !found.is_empty() || report == ""
+    found
+}
+
+pub fn staged(repo: str) -> Vec<str> needs { Shell } { offenders(repo, .Staged, MAX_TOKENS) }
+pub fn tree(repo: str, paths: Vec<str>) -> Vec<str> needs { Shell } { offenders(repo, .Tree(paths.clone()), MAX_TOKENS) }

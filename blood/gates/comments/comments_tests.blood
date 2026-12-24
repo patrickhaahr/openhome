@@ -1,0 +1,72 @@
+namespace gates.comments
+
+priv fn texts(path: str, source: str) -> Vec<str> { [comment.text.clone() for comment in scan(path, source)] }
+
+priv fn counted(pairs: Vec<(str, u64)>) -> Map<str, u64> {
+    let counts: Map<str, u64> = Map.new()
+    for (path, count) in pairs { counts.insert(path.clone(), count) }
+    counts
+}
+
+test "comment markers inside strings are code" {
+    assert texts("a.rs", "let u = \"http://x\"; // real\n") == ["// real"]
+    assert texts("a.rs", "let u = r#\"a // b \"# ;\n") == []
+    assert texts("a.rs", "fn f<'a>(x: &'a str) -> char { '/' }\n") == []
+    assert texts("a.ts", "const a = `x $${b ? '//' : `//`} y`; // c\n") == ["// c"]
+    assert texts("a.ts", "const r = /\\/\\//g; /* c */\n") == ["/* c */"]
+    assert texts("a.kt", "val s = \"\"\"\n// not\n\"\"\"\n") == []
+    assert texts("a.blood", "let r = r#\"// a\"#\nlet q = '\"' // real\nlet t = \"\"\"\n// not\n\"\"\"\n") == ["// real"]
+    assert texts("a.py", "x = \"# no\"  # yes\n") == ["# yes"]
+    assert texts("a.sh", "echo $# $${#a}  # yes\n") == ["# yes"]
+    assert texts("a.sql", "SELECT '--' -- yes\n") == ["-- yes"]
+}
+
+test "unterminated quote in jsx text keeps line numbers" {
+    let after_quote = scan("a.tsx", "const a = <p>Don't stop</p>;\nconst b = 1;\n// c\n")
+    assert after_quote.len() == 1 && after_quote[0].line == 3
+    let after_slash = scan("a.tsx", "const a = <p>{x} / {y}</p>;\n// d\n")
+    assert after_slash.len() == 1 && after_slash[0].line == 2
+}
+
+test "nested rust block comment is one comment" {
+    assert texts("a.rs", "/* a /* b */ c */ x\n") == ["/* a /* b */ c */"]
+}
+
+test "directives and safety notes are not comments" {
+    assert texts("a.ts", "#!/usr/bin/env node\n// eslint-disable-next-line x\n// @ts-expect-error y\n// SAFETY: z\n") == []
+    assert texts("a.py", "import x  # noqa: F401\n") == []
+    assert texts("a.ts", "// @vitest-environment happy-dom\n// noinspection X\n") == []
+    assert texts("a.rs", "// SAFETY: a\n// b\nunsafe {}\n// c\n") == ["// c"]
+}
+
+test "doc and trailing comments are classified" {
+    let found = scan("a.rs", "/// d\nfn f() {} // t\n")
+    assert found.len() == 2
+    assert found[0].kind == .Doc && found[0].own_lines
+    assert found[1].kind == .Line && !found[1].own_lines
+}
+
+test "strips own line and trailing comments and the gap they leave" {
+    let source = "//! m\n\nuse a;\n\n// why\n\nfn f() {} // t\n"
+    assert strip("a.rs", source, [1, 5, 7]) == "use a;\n\nfn f() {}\n"
+}
+
+test "leaves other blank lines alone" {
+    let source = "a = 1\n\n\ndef f():\n    # c\n    return 1\n"
+    assert strip("a.py", source, [5]) == "a = 1\n\n\ndef f():\n    return 1\n"
+}
+
+test "strips jsx expression comments with their braces" {
+    let source = "<div>\n  {/* c */}\n  <b>{x}</b> {/* t */}\n</div>\n"
+    assert strip("a.tsx", source, [2, 3]) == "<div>\n  <b>{x}</b>\n</div>\n"
+}
+
+test "new and grown files fail" {
+    let result = verdict(counted([("a.rs", 2)]), counted([("a.rs", 3), ("b.rs", 1)]))
+    assert result.grown == [Growth { path: "a.rs", count: 3, allowed: 2 }, Growth { path: "b.rs", count: 1, allowed: 0 }]
+}
+
+test "shrunk files ask for a baseline update" {
+    let result = verdict(counted([("a.rs", 2), ("gone.rs", 1)]), counted([("a.rs", 1)]))
+    assert result == Verdict { grown: [], shrunk: ["a.rs", "gone.rs"] }
+}

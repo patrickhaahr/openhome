@@ -1,0 +1,153 @@
+namespace gates.comments
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Line, Block, Doc }
+
+@derive(Eq, Show)
+pub struct Comment { path: str, line: u64, end_line: u64, kind: Kind, own_lines: bool, text: str }
+
+@derive(Eq, Show)
+pub struct Growth { path: str, count: u64, allowed: u64 }
+
+@derive(Eq, Show)
+pub struct Verdict { grown: Vec<Growth>, shrunk: Vec<str> }
+
+@derive(Copy)
+priv struct Span { kind: Kind, start: u64, end: u64, line: u64, end_line: u64 }
+
+priv const TOOLS: [str; 11] = ["eslint", "oxlint", "biome", "prettier", "stylelint", "ktlint", "shellcheck", "istanbul", "c8", "v8", "jshint"]
+priv const DIRECTIVES: [str; 27] = [
+    "tslint-", "tslint ", "@ts-expect-error", "@ts-ignore", "@ts-nocheck", "@ts-check", "@vite-ignore", "@jsxImportSource", "@refresh",
+    "/<reference ", "/ <reference ", "noqa", "type:ignore", "type: ignore", "pyright:", "mypy:", "fmt:off", "fmt: off", "fmt:on", "fmt: on",
+    "fmt:skip", "fmt: skip", "pylint:", "NOLINT", "clang-format ", "@vitest-environment", "noinspection ",
+]
+
+priv fn byte_at(s: [u8], at: u64) -> u8 { if at < s.len() { s[at] } else { 0 } }
+
+priv fn is_alphanumeric_before(s: [u8], at: u64) -> bool {
+    if at == 0 { return false }
+    let start = at - 1
+    while start > 0 && s[start] & 0xC0 == 0x80 { start -= 1 }
+    let decoded = std.bytes.decode_utf8_at(s, start) catch { _ => return false }
+    std.text.is_alphanumeric(decoded.c)
+}
+
+priv fn is_region(body: str) -> bool {
+    let rest = body.strip_prefix("region") ?? (body.strip_prefix("endregion") ?? return false)
+    let next = byte_at(rest, 0)
+    !std.text.is_ascii_alnum(next) && next != '_' && next < 128
+}
+
+priv fn is_directive(body: str) -> bool {
+    let first_line = body[0..std.text.skip_bytes(body, 0, { byte => byte != '\n' })]
+    TOOLS.any({ tool => body.starts_with("$tool-") || body.starts_with("$tool ") })
+        || DIRECTIVES.any({ directive => body.starts_with(directive) })
+        || body.starts_with("language=")
+        || is_region(body)
+        || (first_line.starts_with("-*-") && first_line[3..].contains("-*-"))
+}
+
+priv fn body_of(text: str) -> str {
+    let s: [u8] = text
+    let start: u64 = if text.starts_with("//") {
+        if byte_at(s, 2) == '/' || byte_at(s, 2) == '!' { 3 } else { 2 }
+    } else if text.starts_with("/*") {
+        let stars = std.text.skip_bytes(text, 1, { byte => byte == '*' })
+        if byte_at(s, stars) == '!' { stars + 1 } else { stars }
+    } else if text.starts_with("#") {
+        1
+    } else if text.starts_with("--") {
+        2
+    } else {
+        0
+    }
+    let end = std.num.max(start, std.text.rskip_bytes(text, text.len(), { byte => byte == '*' || byte == '/' }))
+    text[start..end].trim()
+}
+
+priv fn blank(byte: u8) -> bool { byte == ' ' || byte == '\t' }
+
+priv fn with_jsx_braces(source: str, span: Span) -> Span {
+    let s: [u8] = source
+    let last = if span.start > 0 && s[span.start - 1] == '\n' { span.start - 1 } else { span.start }
+    let open = std.text.rskip_bytes(source, last, blank)
+    let close = std.text.skip_bytes(source, span.end, blank)
+    if open == 0 || s[open - 1] != '{' || byte_at(s, close) != '}' { return span }
+    Span { start: open - 1, end: close + 1, ..span }
+}
+
+priv fn stands_alone(source: str, span: Span) -> bool {
+    let line_start = std.text.rskip_bytes(source, span.start, { byte => byte != '\n' })
+    let line_end = std.text.skip_bytes(source, span.end, { byte => byte != '\n' })
+    std.text.trim_view(source[line_start..span.start]).is_empty() && std.text.trim_view(source[span.end..line_end]).is_empty()
+}
+
+priv fn spans_of(extension: str, source: str) -> Vec<Span> {
+    if syntax_of(extension) is .Some(syntax) { return c_like(source, syntax) }
+    match prefixed_of(extension) {
+        .Some(language) => prefixed(source, language)
+        .None => []
+    }
+}
+
+pub fn scan(path: str, source: str) -> Vec<Comment> {
+    let extension = std.path.extension(path) ?? ""
+    let comments: Vec<Comment> = []
+    let safety_line: u64 = 0
+    for found in spans_of(extension, source) {
+        let span = if extension == "tsx" && found.kind == .Block { with_jsx_braces(source, found) } else { found }
+        let text = source[span.start..span.end]
+        let body = body_of(text)
+        if body.starts_with("SAFETY:") || (span.line == safety_line && span.kind == .Line) {
+            safety_line = span.end_line + 1
+            continue
+        }
+        if is_directive(body) || text.starts_with("#!") { continue }
+        let doc = (extension == "rs" && (text.starts_with("///") || text.starts_with("//!"))) || (extension != "css" && text.starts_with("/**"))
+        comments.push(Comment {
+            path: path.clone(), line: span.line, end_line: span.end_line, kind: if doc { .Doc } else { span.kind }
+            own_lines: stands_alone(source, span), text: text.clone()
+        })
+    }
+    comments
+}
+
+pub fn strip(path: str, source: str, lines: [u64]) -> str {
+    let rows: Vec<str> = source.split("\n")
+    let dropped: Set<u64> = Set.new()
+    for comment in scan(path, source) {
+        if !lines.any({ line => line == comment.line }) { continue }
+        if comment.own_lines {
+            for line in comment.line..comment.end_line + 1 { dropped.insert(line) }
+        } else if (try std.text.rfind(rows[comment.line - 1], comment.text)) is .Ok(at) {
+            rows[comment.line - 1] = rows[comment.line - 1][0..at].trim_end()
+        }
+    }
+    let kept = ""
+    let blank_before = true
+    let after_drop = false
+    for index in 0..rows.len() {
+        if dropped.contains(index + 1) {
+            after_drop = true
+            continue
+        }
+        let is_blank = std.text.trim_view(rows[index]).is_empty()
+        if after_drop && blank_before && is_blank { continue }
+        after_drop = false
+        blank_before = is_blank
+        kept.push("\n${rows[index]}")
+    }
+    kept[std.text.skip_bytes(kept, 0, { byte => byte == '\n' })..].clone()
+}
+
+pub fn verdict(baseline: Map<str, u64>, current: Map<str, u64>) -> Verdict {
+    let grown: Vec<Growth> = []
+    for (path, count) in current.entries() {
+        let allowed = baseline.get_cloned(path) ?? 0
+        if count > allowed { grown.push(Growth { path: path.clone(), count, allowed }) }
+    }
+    grown.sort_by_key({ growth => growth.path.clone() })
+    let shrunk = [path.clone() for (path, allowed) in baseline.entries() if (current.get_cloned(path) ?? 0) < allowed]
+    shrunk.sort()
+    Verdict { grown, shrunk }
+}

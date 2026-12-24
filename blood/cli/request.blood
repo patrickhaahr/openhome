@@ -1,0 +1,57 @@
+namespace cli
+
+@derive(std.Json)
+priv struct Nothing {}
+
+@derive(std.Json)
+priv struct Remote { command: str }
+
+@derive(std.Json)
+priv struct Pause { minutes: u64 }
+
+@derive(std.Json)
+priv struct Hold { seconds: u16 }
+
+@derive(std.Json)
+priv struct Selection {
+    @std.Json(omit_empty: true) brightness: Option<u8>
+    mode: str
+    @std.Json(omit_empty: true) rgb: Option<Rgb>
+}
+
+priv const RED: Rgb = Rgb { red: 255, green: 0, blue: 0 }
+
+priv fn solid(rgb: Rgb, brightness: Percent) -> Selection { Selection { mode: "color", rgb: .Some(rgb), brightness: .Some(brightness.value) } }
+
+priv fn post<T: std.Json>(path: str, body: T) -> http.ClientRequest { http.ClientRequest.post(path).with_json(body) }
+priv fn select(selection: Selection) -> http.ClientRequest { http.ClientRequest.put("/api/backlight/selection").with_json(selection) }
+
+priv fn backlight(action: Backlight) -> http.ClientRequest {
+    match action {
+        .Status => http.ClientRequest.get("/api/backlight")
+        .Off => select(Selection { mode: "off", brightness: .None, rgb: .None })
+        .Automatic => post("/api/backlight/automatic", Nothing {})
+        .Tv { brightness } => select(Selection { mode: "tv-sync", brightness: brightness.map({ move level => level.value }), rgb: .None })
+        .Red { brightness } => select(solid(RED, brightness))
+        .Color { rgb, brightness } => select(solid(rgb, brightness))
+        .Inactivity { seconds: .None } => http.ClientRequest.get("/api/backlight/inactivity")
+        .Inactivity { seconds: .Some(seconds) } => post("/api/backlight/inactivity", Hold { seconds: seconds.value })
+    }
+}
+
+priv fn infrared(action: Infrared) -> http.ClientRequest {
+    match action {
+        .Status => http.ClientRequest.get("/api/ir")
+        .Edifier { command } => post("/api/ir/edifier", Remote { command: command.clone() })
+        .Lgtv { command } => post("/api/ir/lgtv", Remote { command: command.clone() })
+    }
+}
+
+priv fn protection(action: Protection) -> http.ClientRequest {
+    match action {
+        .Status => http.ClientRequest.get("/api/adguard/status")
+        .Enable => post("/api/adguard/enable", Nothing {})
+        .Disable => post("/api/adguard/disable", Nothing {})
+        .Pause { minutes } => post("/api/adguard/pause", Pause { minutes })
+    }
+}

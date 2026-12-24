@@ -1,0 +1,114 @@
+namespace gates.comments
+
+priv const BASELINE: str = "scripts/comment-baseline.json"
+priv const EXCLUDED: [str; 3] = ["/vendor/", "dashboard/.intent/", "routeTree.gen.ts"]
+
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } fails { gates.host.Failed } {
+    let bytes = gates.host.read(path)?
+    let text = std.text.from_utf8(bytes) catch { _ => return .None }
+    .Some(if text.contains("\r") { text.replace("\r\n", "\n").replace("\r", "\n") } else { text })
+}
+
+priv fn is_scannable(root: str, path: str) -> bool needs { std.sys.Fs } {
+    let extension = std.path.extension(path) ?? ""
+    (syntax_of(extension).is_some() || prefixed_of(extension).is_some())
+        && !EXCLUDED.any({ part => path.contains(part) })
+        && gates.host.is_file(std.path.join(root, path))
+}
+
+priv fn comments_under(root: str, paths: Vec<str>) -> Vec<Comment> needs { gates.host.Repository } fails { gates.host.Failed } {
+    let args: Vec<str> = ["ls-files", "--cached", "--others", "--exclude-standard", "--"]
+    for path in paths { args.push(path.clone()) }
+    let comments: Vec<Comment> = []
+    for path in gates.host.git_output(root, args)?.lines() {
+        if is_scannable(root, path) && text_of(std.path.join(root, path))? is .Some(source) {
+            for comment in scan(path, source) { comments.push(comment.clone()) }
+        }
+    }
+    comments
+}
+
+priv fn counts(root: str) -> Map<str, u64> needs { gates.host.Repository } fails { gates.host.Failed } {
+    let counts: Map<str, u64> = Map.new()
+    for comment in comments_under(root, [])? {
+        counts.insert(comment.path.clone(), (counts.get_cloned(comment.path) ?? 0) + 1)
+    }
+    counts
+}
+
+priv fn baseline(root: str) -> Map<str, u64> needs { std.sys.Fs } fails { gates.host.Failed } {
+    let bytes = gates.host.read(std.path.join(root, BASELINE))?
+    std.json.decode_bytes<Map<str, u64>>(bytes) catch {
+        error => fail gates.host.Failed { message: "$BASELINE: $error", code: 1 }
+    }
+}
+
+priv fn json_line(comment: Comment) -> str {
+    let kind = match comment.kind { .Line => "line", .Block => "block", .Doc => "doc" }
+    "{\"path\": ${quoted(comment.path)}, \"line\": ${comment.line}, \"end_line\": ${comment.end_line}, \"kind\": \"$kind\", \"own_lines\": ${comment.own_lines}, \"text\": ${quoted(comment.text)}}\n"
+}
+
+priv fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_non_ascii: true })
+    out.into_str_lossy()
+}
+
+pub fn list(root: str, paths: Vec<str>) needs { gates.host.Repository } fails { gates.host.Failed } {
+    let report = ""
+    for comment in comments_under(root, paths)? { report.push(json_line(comment)) }
+    gates.host.print(report)?
+}
+
+pub fn check(root: str) -> u8 needs { gates.host.Repository } fails { gates.host.Failed } {
+    let result = verdict(baseline(root)?, counts(root)?)
+    let report = ""
+    for growth in result.grown { report.push("${growth.path}: ${growth.count} comments, baseline allows ${growth.allowed}\n") }
+    if !result.grown.is_empty() {
+        report.push("Comments are banned (docs/adr/0018-no-code-comments.md): put the why in names, types or tests.\n")
+        report.push("Doc comments on schemars or clap types are runtime text: move them into #[schemars(description = ...)] or #[arg(help = ...)].\n")
+        report.push("Record decisions in docs/adr/ and hacks as GitHub issues; see .agents/skills/delete-comment/SKILL.md.\n")
+    } else if !result.shrunk.is_empty() {
+        report.push("${result.shrunk.len()} files hold fewer comments than the baseline; run `just comment-baseline`.\n")
+    }
+    gates.host.print(report)?
+    if report == "" { 0 } else { 1 }
+}
+
+pub fn update(root: str) -> u8 needs { gates.host.Repository } fails { gates.host.Failed } {
+    let current = counts(root)?
+    let report = ""
+    for growth in verdict(baseline(root)?, current).grown {
+        report.push("${growth.path}: ${growth.count} comments, baseline allows ${growth.allowed}; the baseline only shrinks\n")
+    }
+    if report != "" {
+        gates.host.print(report)?
+        return 1
+    }
+    let paths = current.keys()
+    paths.sort()
+    let sorted: Map<str, u64> = Map.new()
+    for path in paths { sorted.insert(path.clone(), current.get_cloned(path) ?? 0) }
+    let text = std.json.encode_pretty_with(sorted, std.json.PrettyOptions { indent: 1, escape_non_ascii: true })
+    gates.host.write(std.path.join(root, BASELINE), "$text\n")?
+    0
+}
+
+pub fn strip_at(root: str, locations: Vec<str>) needs { std.sys.Fs } fails { gates.host.Failed } {
+    let lines_by_path: Map<str, Vec<u64>> = Map.new()
+    for location in locations {
+        let colon = std.text.rfind(location, ":") catch { _ => fail gates.host.Failed { message: "not path:line: $location", code: 1 } }
+        let line = std.text.parse_u64(location[colon + 1..]) catch { _ => fail gates.host.Failed { message: "not path:line: $location", code: 1 } }
+        lines_by_path.push_entry(location[0..colon].clone(), line)
+    }
+    let applied = ""
+    for path in lines_by_path.keys() {
+        if path.contains("migrations/") { applied.push(if applied == "" { path.clone() } else { ", $path" }) }
+    }
+    if applied != "" { fail gates.host.Failed { message: "refusing to edit applied migrations (sqlx checksums them): $applied", code: 1 } }
+    for (path, lines) in lines_by_path.entries() {
+        let target = std.path.join(root, path)
+        let source = text_of(target)? ?? fail gates.host.Failed { message: "$path is not UTF-8", code: 1 }
+        gates.host.write(std.sys.Fs.resolve(target) ?? target, strip(path, source, lines))?
+    }
+}

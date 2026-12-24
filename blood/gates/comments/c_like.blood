@@ -1,0 +1,198 @@
+namespace gates.comments
+
+priv enum Apostrophe { Scalar, Characters, Text }
+
+priv struct Syntax { nested: bool, templates: bool, triple_quotes: bool, apostrophe: Apostrophe }
+
+@derive(Copy, Eq)
+priv enum Brace { Template, Plain }
+
+priv fn syntax_of(extension: str) -> Option<Syntax> {
+    match extension {
+        "rs" => .Some(Syntax { nested: true, templates: false, triple_quotes: false, apostrophe: .Scalar })
+        "blood" => .Some(Syntax { nested: true, templates: false, triple_quotes: true, apostrophe: .Scalar })
+        "ts" | "tsx" | "js" | "mjs" | "cjs" => .Some(Syntax { nested: false, templates: true, triple_quotes: false, apostrophe: .Text })
+        "kt" => .Some(Syntax { nested: false, templates: false, triple_quotes: true, apostrophe: .Characters })
+        "kts" => .Some(Syntax { nested: false, templates: false, triple_quotes: true, apostrophe: .Text })
+        "css" | "qml" | "cpp" | "c" | "h" | "java" => .Some(Syntax { nested: false, templates: false, triple_quotes: false, apostrophe: .Text })
+        _ => .None
+    }
+}
+
+priv fn newlines(s: [u8], from: u64, to: u64) -> u64 { std.bytes.count_byte(s[from..std.num.min(to, s.len())], '\n') }
+
+priv fn past(source: str, needle: str, from: u64) -> u64 {
+    let found = std.text.find_from(source, needle, from) catch { _ => return source.len() }
+    found + needle.len()
+}
+
+priv fn block_end(source: str, start: u64, nested: bool) -> u64 {
+    let depth: u64 = 1
+    let at = start + 2
+    while at < source.len() && depth > 0 {
+        if nested && std.text.matches_at(source, at, "/*") {
+            depth += 1
+            at += 2
+        } else if std.text.matches_at(source, at, "*/") {
+            depth -= 1
+            at += 2
+        } else {
+            at += 1
+        }
+    }
+    at
+}
+
+priv fn raw_string_end(source: str, start: u64) -> Option<u64> {
+    let s: [u8] = source
+    let open = std.text.skip_bytes(source, start + 1, { byte => byte == '#' })
+    if byte_at(s, open) != '"' || is_alphanumeric_before(s, start) || (start > 0 && s[start - 1] == '_') { return .None }
+    .Some(past(source, "\"${std.text.repeat("#", open - start - 1)}", open + 1))
+}
+
+priv fn scalar_end(s: [u8], start: u64) -> u64 {
+    let at = start + 1
+    while byte_at(s, at) & 0xC0 == 0x80 { at += 1 }
+    at
+}
+
+priv fn hex_end(s: [u8], start: u64) -> u64 {
+    let at = start
+    while std.text.is_ascii_hexdigit(byte_at(s, at)) { at += 1 }
+    at
+}
+
+priv fn scalar_literal_end(s: [u8], start: u64) -> u64 {
+    let first = start + 1
+    if byte_at(s, first) != '\\' {
+        let end = scalar_end(s, first)
+        return if byte_at(s, first) != '\'' && byte_at(s, first) != '\n' && byte_at(s, end) == '\'' { end + 1 } else { first }
+    }
+    let escaped = first + 1
+    let digits = hex_end(s, escaped + 1)
+    if byte_at(s, escaped) == 'x' && digits >= escaped + 3 && byte_at(s, escaped + 3) == '\'' { return escaped + 4 }
+    let braced = hex_end(s, escaped + 2)
+    if byte_at(s, escaped) == 'u' && byte_at(s, escaped + 1) == '{' && braced > escaped + 2 && byte_at(s, braced) == '}' && byte_at(s, braced + 1) == '\'' {
+        return braced + 2
+    }
+    let end = scalar_end(s, escaped)
+    if escaped < s.len() && s[escaped] != '\n' && byte_at(s, end) == '\'' { end + 1 } else { first }
+}
+
+priv fn characters_end(s: [u8], start: u64) -> u64 {
+    let at = start + 1
+    while at < s.len() && s[at] != '\n' {
+        if s[at] == '\'' { return if at > start + 1 { at + 1 } else { start + 1 } }
+        if s[at] == '\\' {
+            if byte_at(s, at + 1) == '\n' { return start + 1 }
+            at += 1
+        }
+        at += 1
+    }
+    start + 1
+}
+
+priv fn quoted_end(s: [u8], start: u64, multiline: bool) -> u64 {
+    let at = start + 1
+    while at < s.len() && s[at] != s[start] {
+        if s[at] == '\\' { at += 1 } else if s[at] == '\n' && !multiline { return at }
+        at += 1
+    }
+    if byte_at(s, at) == '\n' { at } else { at + 1 }
+}
+
+priv fn template_end(source: str, start: u64, mut line: u64, mut braces: Vec<Brace>) -> u64 {
+    let s: [u8] = source
+    let at = start
+    while at < s.len() && s[at] != '`' {
+        if s[at] == '\\' {
+            at += 2
+            continue
+        }
+        if std.text.matches_at(source, at, "$${") {
+            braces.push(.Template)
+            return at + 2
+        }
+        if s[at] == '\n' { line += 1 }
+        at += 1
+    }
+    at + 1
+}
+
+priv const BEFORE_REGEX: str = "(,=:[!&|?{};+-*%<>~^\n"
+priv const KEYWORDS_BEFORE_REGEX: [str; 9] = ["return", "typeof", "case", "in", "of", "void", "throw", "yield", "await"]
+
+priv fn regex_allowed(source: str, start: u64) -> bool {
+    let end = std.text.rskip_bytes(source, start, { byte => byte == ' ' || byte == '\t' })
+    if end == 0 { return true }
+    let s: [u8] = source
+    if std.bytes.count_byte(BEFORE_REGEX, s[end - 1]) > 0 { return true }
+    KEYWORDS_BEFORE_REGEX.any({ keyword => std.bytes.ends_with(s[0..end], keyword) })
+}
+
+priv fn regex_end(s: [u8], start: u64) -> u64 {
+    let at = start + 1
+    let in_class = false
+    while at < s.len() && s[at] != '\n' {
+        if s[at] == '\\' {
+            at += 2
+            continue
+        }
+        if s[at] == '[' { in_class = true } else if s[at] == ']' { in_class = false } else if s[at] == '/' && !in_class { break }
+        at += 1
+    }
+    if byte_at(s, at) == '\n' { at } else { at + 1 }
+}
+
+priv fn c_like(source: str, syntax: Syntax) -> Vec<Span> {
+    let s: [u8] = source
+    let spans: Vec<Span> = []
+    let braces: Vec<Brace> = []
+    let at: u64 = 0
+    let line: u64 = 1
+    while at < s.len() {
+        let c = s[at]
+        let next = byte_at(s, at + 1)
+        if c == '\n' {
+            line += 1
+            at += 1
+        } else if c == '/' && next == '/' {
+            let end = std.text.skip_bytes(source, at, { byte => byte != '\n' })
+            spans.push(Span { kind: .Line, start: at, end, line, end_line: line })
+            at = end
+        } else if c == '/' && next == '*' {
+            let end = block_end(source, at, syntax.nested)
+            let first = line
+            line += newlines(s, at, end)
+            spans.push(Span { kind: .Block, start: at, end, line: first, end_line: line })
+            at = end
+        } else if syntax.nested && c == 'r' && raw_string_end(source, at) is .Some(end) {
+            line += newlines(s, at, end)
+            at = end
+        } else if syntax.triple_quotes && std.text.matches_at(source, at, "\"\"\"") {
+            let end = std.text.skip_bytes(source, past(source, "\"\"\"", at + 3), { byte => byte == '"' })
+            line += newlines(s, at, end)
+            at = end
+        } else if syntax.templates && (c == '`' || (c == '}' && !braces.is_empty() && braces[braces.len() - 1] == .Template)) {
+            if c == '}' { braces.truncate(braces.len() - 1) }
+            at = template_end(source, at + 1, mut line, mut braces)
+        } else if syntax.templates && c == '{' && !braces.is_empty() {
+            braces.push(.Plain)
+            at += 1
+        } else if syntax.templates && c == '}' && !braces.is_empty() {
+            braces.truncate(braces.len() - 1)
+            at += 1
+        } else if c == '"' || (c == '\'' && syntax.apostrophe is .Text) {
+            let end = quoted_end(s, at, syntax.nested)
+            line += newlines(s, at, end)
+            at = end
+        } else if c == '\'' {
+            at = if syntax.apostrophe is .Scalar { scalar_literal_end(s, at) } else { characters_end(s, at) }
+        } else if syntax.templates && c == '/' && next != '>' && !(at > 0 && s[at - 1] == '<') && regex_allowed(source, at) {
+            at = regex_end(s, at)
+        } else {
+            at += 1
+        }
+    }
+    spans
+}

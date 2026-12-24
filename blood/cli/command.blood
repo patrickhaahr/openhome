@@ -1,0 +1,159 @@
+namespace cli
+
+@derive(cli.Command)
+@cli.Command(name: "openhome", about: "Control OpenHome through its API")
+pub struct Invocation {
+    @cli.Command(value_name: "URL", env: "OPENHOME_API_URL", default: "https://openhome.haahr.me")
+    pub url: str
+    pub action: Action
+}
+
+@derive(cli.Command)
+pub enum Action {
+    @cli.Command(help: "Verify access to the `OpenHome` API")
+    Health
+    @cli.Command(help: "Read host status and control power")
+    Hosts(HostAction)
+    @cli.Command(help: "Show the upcoming bus departures, soonest first, so the first one is the next bus")
+    Departures {
+        @cli.Command(help: "Stop number to read instead of the household's default stop")
+        stop: Option<u32>
+    }
+    @cli.Command(help: "Show current conditions and the hourly and daily forecast at home")
+    Weather
+    @cli.Command(help: "Switch the lights on or off")
+    Lights {
+        @cli.Command(positional: true, help: "The light state to switch to")
+        state: LightState
+    }
+    @cli.Command(help: "Inspect and control IR remotes")
+    Ir(Infrared)
+    @cli.Command(help: "Inspect and control `AdGuard` Protection")
+    Adguard(Protection)
+    @cli.Command(help: "Inspect or configure the TV Backlight")
+    Backlight(Backlight)
+}
+
+@derive(cli.Value, Copy)
+pub enum LightState { On, Off }
+
+@derive(cli.Command)
+pub enum Infrared {
+    @cli.Command(help: "Show the IR remotes and their available commands")
+    Status
+    @cli.Command(help: "Send a command to the Edifier speaker")
+    Edifier {
+        @cli.Command(positional: true, help: "Command name, passed through to the API")
+        command: str
+    }
+    @cli.Command(help: "Send a command to the LG TV")
+    Lgtv {
+        @cli.Command(positional: true, help: "Command name, passed through to the API")
+        command: str
+    }
+}
+
+@derive(cli.Command)
+pub enum Protection {
+    @cli.Command(help: "Show whether `AdGuard` Protection is filtering")
+    Status
+    @cli.Command(help: "Enable `AdGuard` Protection")
+    Enable
+    @cli.Command(help: "Disable `AdGuard` Protection")
+    Disable
+    @cli.Command(help: "Pause `AdGuard` Protection for a number of minutes")
+    Pause {
+        @cli.Command(positional: true, help: "Minutes before protection resumes automatically")
+        minutes: u64
+    }
+}
+
+@derive(cli.Command)
+pub enum Backlight {
+    @cli.Command(help: "Show the intended selection, the device observation and the available effects")
+    Status
+    @cli.Command(help: "Switch the Backlight off")
+    Off
+    @cli.Command(help: "Clear manual overrides and apply the current routine target (TV Sync outside Bedtime)")
+    Automatic
+    @cli.Command(help: "Follow what is on screen with TV Sync, the default mode")
+    Tv {
+        @cli.Command(help: "Brightness from 0 to 100; omit to restore the saved profile brightness")
+        brightness: Option<Percent>
+    }
+    @cli.Command(help: "Show solid red, at brightness 100 unless --brightness is given")
+    Red {
+        @cli.Command(help: "Brightness from 0 to 100", default: "100")
+        brightness: Percent
+    }
+    @cli.Command(help: "Show a solid color, at brightness 100 unless --brightness is given")
+    Color {
+        @cli.Command(positional: true, help: "Hex like 0080ff or '#0080ff' (quote the #), or red,green,blue like 0,128,255")
+        rgb: Rgb
+        @cli.Command(help: "Brightness from 0 to 100", default: "100")
+        brightness: Percent
+    }
+    @cli.Command(help: "Read the native inactivity hold, or keep the last tone for this many seconds")
+    Inactivity { seconds: Option<HoldSeconds> }
+}
+
+@derive(cli.Command)
+pub struct HostAction {
+    @cli.Command(positional: true)
+    pub host: Host
+    pub operation: Operation
+}
+
+@derive(cli.Value, Copy, Eq)
+pub enum Host { Nika, Zaza, Vivi, Lili }
+
+@derive(cli.Command)
+pub enum Operation {
+    @cli.Command(help: "Read power and operation status")
+    Status
+    @cli.Command(help: "Wake Nika or Zaza (Nika may need a local disk passphrase)")
+    Wake(Wait)
+    @cli.Command(help: "Power off the host. Shutting down Lili stops OpenHome until physical power-on.")
+    Shutdown(Confirmed)
+    @cli.Command(help: "Restart the host (Nika may need a local disk passphrase)")
+    Reboot(Confirmed)
+}
+
+@derive(cli.Command)
+pub struct Confirmed {
+    @cli.Command(help: "Confirm disruption. Vivi hosts Vaultwarden and DNS and may need physical access to power back on.")
+    pub confirm: Consent
+    pub wait: Wait
+}
+
+@derive(cli.Command)
+pub struct Wait {
+    @cli.Command(long: "wait", value_name: "SECONDS", default_missing: "180", help: "Wait for completion after dispatch (1 to 180 seconds, default 180)")
+    pub seconds: Option<WaitSeconds>
+}
+
+priv fn completed(move words: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes> {
+    let line: Vec<std.bytes.Bytes> = []
+    let asks_help = words.len() > 0 && words[0].view_of() == b"help"
+    let index: u64 = if asks_help { 1 } else { 0 }
+    while index < words.len() {
+        let word = words[index].clone()
+        if word.view_of() == b"--wait" && index + 1 < words.len() && !std.bytes.starts_with(words[index + 1].view_of(), b"-") {
+            index += 1
+            word.push_str("=")
+            word.push_bytes(words[index].view_of())
+        }
+        line.push(word)
+        index += 1
+    }
+    if asks_help { line.push(std.bytes.Bytes.from_vec(b"--help")) }
+    line
+}
+
+priv fn command_line() -> Vec<std.bytes.Bytes> needs { std.sys.Env } { completed(std.os.args_bytes()) }
+
+pub layer Line: std.sys.Env needs { std.sys.Env } {
+    let words: Vec<std.bytes.Bytes> = command_line()
+    fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { words.get_cloned(i) }
+    ..
+}

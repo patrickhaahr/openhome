@@ -1,0 +1,76 @@
+namespace cli
+
+@derive(Copy, std.Json)
+pub struct Rgb { pub blue: u8, pub green: u8, pub red: u8 }
+
+@derive(Copy)
+pub struct Percent { pub value: u8 }
+
+@derive(Copy)
+pub struct HoldSeconds { pub value: u16 }
+
+@derive(Copy)
+pub struct WaitSeconds { pub value: u64 }
+
+pub struct Consent { priv given: bool }
+
+priv fn only(texts: Vec<str>) -> str { texts.get_cloned(0) ?? "" }
+
+priv fn within(text: str, low: u64, high: u64) -> u64 fails { cli.ValueError } {
+    let value = cli.read_u64(text)?
+    if value < low || value > high { fail cli.ValueError { text: text.clone(), detail: "$value is not in $low..=$high" } }
+    value
+}
+
+priv fn channel(text: str) -> Option<u8> {
+    let value = std.num.parse_u64(text.trim()) ?? return .None
+    if value > 255 { .None } else { .Some(value.to_u8()) }
+}
+
+priv fn channels(text: str) -> Option<Vec<u8>> {
+    if !text.contains(",") { return .Some(std.text.from_hex(std.text.strip_prefix(text, "#") ?? text.clone()) ?? return .None) }
+    let values: Vec<u8> = []
+    for part in text.split(",") { values.push(channel(part)?) }
+    .Some(values)
+}
+
+impl cli.Value for Rgb {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = only(texts)
+        let values = channels(text) ?? []
+        if values.len() != 3 {
+            let detail = "expected hex like 0080ff or #0080ff, or red,green,blue like 0,128,255; got ${std.json.encode(text)}"
+            fail cli.ValueError { text, detail }
+        }
+        Rgb { red: values[0], green: values[1], blue: values[2] }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+impl cli.Value for Percent {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } { Percent { value: within(only(texts), 0, 100)?.to_u8() } }
+    fn choices() -> Vec<str> { [] }
+}
+
+impl cli.Value for HoldSeconds {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } { HoldSeconds { value: within(only(texts), 120, 1800)?.to_u16() } }
+    fn choices() -> Vec<str> { [] }
+}
+
+impl cli.Value for WaitSeconds {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } { WaitSeconds { value: within(only(texts), 1, 180)? } }
+    fn choices() -> Vec<str> { [] }
+}
+
+impl cli.Value for Consent {
+    fn kind() -> cli.Kind { .Flag }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        if texts.is_empty() || texts[0] == "false" { fail cli.ValueError { text: "", detail: "this action is disruptive and needs --confirm" } }
+        Consent { given: true }
+    }
+    fn choices() -> Vec<str> { [] }
+}

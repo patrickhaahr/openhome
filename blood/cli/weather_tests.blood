@@ -1,0 +1,18 @@
+namespace cli.tests
+
+test "weather gets the home forecast and preserves each state" {
+    provide { Machine } {
+        for reply in [
+            r#"{"forecast":{"current":{"temperature_c":9.3}},"state":"fresh"}"#
+            r#"{"forecast":{"current":null,"days":[{"high_c":12.6}]},"state":"stale"}"#
+            r#"{"reason":"provider-unavailable","state":"unavailable"}"#
+        ] {
+            serve(200, reply)
+            let output = keyed(["weather"])
+            assert output.code == 0
+            assert line(received()) == "GET $SERVER/api/weather"
+            assert bearer(received()) == "Bearer $KEY"
+            assert output.stdout == "$reply\n"
+        }
+    }
+}

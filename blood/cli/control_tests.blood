@@ -1,0 +1,127 @@
+namespace cli.tests
+
+test "lights on posts an empty json object to the on endpoint" {
+    provide { Machine } {
+        serve(200, r#"{"message":"on"}"#)
+        let output = keyed(["lights", "on"])
+        assert output.code == 0
+        assert output.stdout == "{\"message\":\"on\"}\n"
+        assert line(received()) == "POST $SERVER/api/lights/on"
+        assert bearer(received()) == "Bearer $KEY"
+        assert received().body.default_content_type() == .Some("application/json")
+        assert body(received()) == "{}"
+    }
+}
+
+test "lights off posts an empty json object to the off endpoint" {
+    provide { Machine } {
+        serve(200, r#"{"message":"off"}"#)
+        let output = keyed(["lights", "off"])
+        assert output.code == 0
+        assert output.stdout == "{\"message\":\"off\"}\n"
+        assert line(received()) == "POST $SERVER/api/lights/off"
+        assert body(received()) == "{}"
+    }
+}
+
+test "ir status gets the ir status endpoint" {
+    provide { Machine } {
+        serve(200, r#"{"remotes":[]}"#)
+        let output = keyed(["ir", "status"])
+        assert output.code == 0
+        assert output.stdout == "{\"remotes\":[]}\n"
+        assert line(received()) == "GET $SERVER/api/ir"
+        assert bearer(received()) == "Bearer $KEY"
+    }
+}
+
+test "ir edifier sends the named command" {
+    provide { Machine } {
+        serve(200, r#"{"message":"sent"}"#)
+        let output = keyed(["ir", "edifier", "volume-up"])
+        assert output.code == 0
+        assert output.stdout == "{\"message\":\"sent\"}\n"
+        assert line(received()) == "POST $SERVER/api/ir/edifier"
+        assert body(received()) == r#"{"command":"volume-up"}"#
+    }
+}
+
+test "ir lgtv sends the named command" {
+    provide { Machine } {
+        serve(200, r#"{"message":"sent"}"#)
+        let output = keyed(["ir", "lgtv", "power"])
+        assert output.code == 0
+        assert output.stdout == "{\"message\":\"sent\"}\n"
+        assert line(received()) == "POST $SERVER/api/ir/lgtv"
+        assert body(received()) == r#"{"command":"power"}"#
+    }
+}
+
+test "ir command names are passed through to the api" {
+    provide { Machine } {
+        serve(200, r#"{"message":"sent"}"#)
+        assert keyed(["ir", "edifier", "Some-New-Command"]).code == 0
+        assert body(received()) == r#"{"command":"Some-New-Command"}"#
+    }
+}
+
+test "empty ir command is left for the api to reject" {
+    provide { Machine } {
+        serve(400, r#"{"error":"command is required"}"#)
+        let output = keyed(["ir", "edifier", ""])
+        assert output.code != 0
+        assert output.stdout == ""
+        assert body(received()) == r#"{"command":""}"#
+        assert output.stderr.contains("400 Bad Request")
+    }
+}
+
+test "missing ir command is rejected before any request" {
+    provide { Machine } {
+        serve(200, r#"{"message":"sent"}"#)
+        let output = keyed(["ir", "edifier"])
+        assert no_request()
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr != ""
+    }
+}
+
+test "missing lights state is rejected before any request" {
+    provide { Machine } {
+        serve(200, r#"{"message":"on"}"#)
+        let output = keyed(["lights"])
+        assert no_request()
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr != ""
+    }
+}
+
+test "ir api error writes diagnostics and fails" {
+    provide { Machine } {
+        serve(502, r#"{"error":"IR device unreachable"}"#)
+        let output = keyed(["ir", "lgtv", "power"])
+        assert Server.requests().len() == 1
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr.contains("502 Bad Gateway")
+    }
+}
+
+test "backlight inactivity reads or sets the native hold through the api" {
+    let cases: Vec<(Vec<str>, str, str)> = [
+        (["backlight", "inactivity"], "GET", "")
+        (["backlight", "inactivity", "--seconds", "300"], "POST", r#"{"seconds":300}"#)
+    ]
+    provide { Machine } {
+        for (args, method, sent) in cases {
+            serve(200, r#"{"enabled":true,"same_tone_seconds":300}"#)
+            let output = keyed(args)
+            assert output.code == 0
+            assert line(received()) == "$method $SERVER/api/backlight/inactivity"
+            assert body(received()) == sent
+            assert output.stdout.contains(r#""same_tone_seconds":300"#)
+        }
+    }
+}

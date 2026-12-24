@@ -1,0 +1,47 @@
+namespace cli
+
+priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+priv const FOLLOWED: http.RedirectConfig = http.RedirectConfig { max_redirects: 10, allow_https_downgrade: true }
+
+priv fn redirected(api: Api, move request: http.ClientRequest) -> std.json.Value needs { http.Client } fails { Failure } {
+    provide { http.Client.Redirects(FOLLOWED) } { api.send(move request)?.body }
+}
+
+priv fn base_of(url: str) -> str { url[0..std.text.rskip_bytes(url, url.len(), { byte => byte == '/' })].clone() }
+
+priv fn perform(invocation: Invocation) -> std.json.Value needs { std.sys.Clock, std.sys.Env, std.sys.Fs, http.Client } fails { Failure } {
+    let api = Api { base: base_of(invocation.url), key: api_key()?, patience_ms: 10_000 }
+    match invocation.action {
+        .Health => redirected(api, http.ClientRequest.get("/api/health"))?
+        .Hosts(command) => control(Api { patience_ms: 20_000, ..api }, command)?
+        .Departures { stop: .None } => redirected(api, http.ClientRequest.get("/api/departures"))?
+        .Departures { stop: .Some(stop) } => redirected(api, http.ClientRequest.get("/api/departures?stop=$stop"))?
+        .Weather => redirected(api, http.ClientRequest.get("/api/weather"))?
+        .Lights { state: .On } => redirected(api, post("/api/lights/on", Nothing {}))?
+        .Lights { state: .Off } => redirected(api, post("/api/lights/off", Nothing {}))?
+        .Ir(action) => redirected(api, infrared(action))?
+        .Adguard(action) => redirected(api, protection(action))?
+        .Backlight(action) => redirected(Api { patience_ms: 90_000, ..api }, backlight(action))?
+    }
+}
+
+pub fn openhome() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } {
+    let invocation = try { provide { Line } { cli.try_parse_env_as<Invocation>("openhome", "")? } } catch { usage => return cli.report(usage) }
+    let reply = perform(invocation) catch {
+        failure => {
+            std.sys.Stdio.eprintln("error: ${failure.message()}")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out("${sorted_json(reply)}\n") catch {
+        error => {
+            std.sys.Stdio.eprintln("error: failed to write response: ${error.kind}")
+            return 1
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(HOME_NETWORK) } { openhome() }
+}

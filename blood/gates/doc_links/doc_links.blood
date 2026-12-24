@@ -1,0 +1,74 @@
+namespace gates.doc_links
+
+priv const FENCE: str = "```"
+priv const SKIPPED: [str; 5] = ["/upstream/", "/vendor/", "/.pio/", "/node_modules/", "dashboard/.intent/"]
+
+priv fn without_fences(markdown: str) -> str {
+    let prose = ""
+    let at: u64 = 0
+    while (try std.text.find_from(markdown, FENCE, at)) is .Ok(open) && (try std.text.find_from(markdown, FENCE, open + FENCE.len())) is .Ok(close) {
+        prose.push(markdown[at..open])
+        at = close + FENCE.len()
+    }
+    prose.push(markdown[at..])
+    prose
+}
+
+priv fn closes(prose: str, after_target: u64) -> bool {
+    if std.text.matches_at(prose, after_target, ")") { return true }
+    let title = std.text.skip_bytes(prose, after_target, { byte => std.bytes.is_space(byte) })
+    if title == after_target || !std.text.matches_at(prose, title, "\"") { return false }
+    let end = std.text.skip_bytes(prose, title + 1, { byte => byte != '"' })
+    std.text.matches_at(prose, end, "\")")
+}
+
+priv fn is_url(target: str) -> bool {
+    let end = std.text.skip_bytes(target, 0, { byte => std.text.is_ascii_lower(byte) || std.text.is_ascii_digit(byte) || byte == '+' || byte == '.' || byte == '-' })
+    end > 0 && std.text.is_ascii_lower(target.byte(0)) && std.text.matches_at(target, end, ":")
+}
+
+pub fn targets(markdown: str) -> Vec<str> {
+    let prose = without_fences(markdown)
+    let found: Vec<str> = []
+    let at: u64 = 0
+    while (try std.text.find_from(prose, "](", at)) is .Ok(open) {
+        let start = open + 2
+        at = start
+        let end = std.text.skip_bytes(prose, start, { byte => byte != ')' && !std.bytes.is_space(byte) })
+        if end == start || !closes(prose, end) { continue }
+        at = end
+        let target = prose[start..end]
+        if is_url(target) || target.starts_with("#") { continue }
+        found.push(target[0..std.text.skip_bytes(target, 0, { byte => byte != '#' })].clone())
+    }
+    found
+}
+
+priv fn is_ignored(directory: str, target: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let command = gates.host.git(directory, ["check-ignore", "-q", target.clone()])
+    let environment = command.env ?? []
+    environment.retain({ entry => !entry.starts_with("GIT_") })
+    command.env = .Some(environment)
+    let output = std.sys.Process.run_status(command) catch { _ => return false }
+    output.status == .Code(0)
+}
+
+pub fn broken(source: str, markdown: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let directory = std.path.parent(source) ?? "."
+    let found = targets(markdown)
+    found.retain({ target => target != "" && gates.host.kind(std.path.join(directory, target)).is_none() && !is_ignored(directory, target) })
+    found
+}
+
+pub fn check(directory: str) -> u8 needs { gates.host.Repository } fails { gates.host.Failed } {
+    let root = gates.host.root(directory)?
+    let report = ""
+    for path in gates.host.git_output(root, ["ls-files", "--cached", "--others", "--exclude-standard", "*.md"])?.lines() {
+        let source = std.path.join(root, path)
+        if SKIPPED.any({ part => "/$path".contains(part) }) || !gates.host.is_file(source) { continue }
+        let markdown = std.text.from_utf8_lossy(gates.host.read(source)?)
+        for target in broken(source, markdown) { report.push("broken link $path: $target\n") }
+    }
+    gates.host.print(report)?
+    if report == "" { 0 } else { 1 }
+}

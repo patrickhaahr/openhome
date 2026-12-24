@@ -1,0 +1,51 @@
+namespace gates.host
+
+pub struct Failed { message: str, code: u8 }
+
+pub bundle Repository = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+
+pub fn kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let target = std.sys.Fs.resolve(path) catch { _ => return .None }
+    let found = std.sys.Fs.stat(target) catch { _ => return .None }
+    .Some(found.kind)
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { kind(path) == .Some(.File) }
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.read(path) catch { error => fail Failed { message: "cannot read $path: ${error.kind}", code: 1 } }
+}
+
+pub fn write(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    std.sys.write_text(path, text) catch { error => fail Failed { message: "cannot write $path: ${error.kind}", code: 1 } }
+}
+
+pub fn print(text: str) needs { std.sys.Stdio } fails { Failed } {
+    std.sys.Stdio.write_out(text) catch { error => fail Failed { message: "cannot write to stdout: ${error.kind}", code: 1 } }
+}
+
+pub fn git(directory: str, args: [str]) -> std.sys.Command needs { std.sys.Env } {
+    let command = std.sys.command("git")
+    command.cwd = directory.clone()
+    command.env = .Some(["$name=$value" for (name, value) in std.sys.Env.vars()])
+    for arg in args { std.sys.arg(mut command, arg) }
+    command
+}
+
+pub fn run(command: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { Failed } {
+    std.sys.Process.run_status(command) catch { error => fail Failed { message: "cannot run ${command.program}: ${error.kind}", code: 1 } }
+}
+
+pub fn git_output(directory: str, args: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { Failed } {
+    let output = run(git(directory, args))?
+    match output.status {
+        .Code(0) => output.stdout
+        .Code(code) => fail Failed { message: output.stderr.trim(), code }
+        _ => fail Failed { message: "git was stopped", code: 1 }
+    }
+}
+
+pub fn root(directory: str) -> str needs { std.sys.Env, std.sys.Process } fails { Failed } {
+    let output = git_output(directory, ["rev-parse", "--show-toplevel"])?
+    output.strip_suffix("\n") ?? output
+}

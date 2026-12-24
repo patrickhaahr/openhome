@@ -1,0 +1,166 @@
+namespace cli.tests
+
+priv const HEALTH: [str; 3] = ["--url", SERVER, "health"]
+
+priv fn conventional_key(key: str) needs { std.sys.Env.TestControl, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Env.Test.set("XDG_CONFIG_HOME", "/config")
+    std.sys.Fs.make_dir_all("/config/openhome")?
+    std.sys.write_text("/config/openhome/api-key", "$key\n")?
+}
+
+test "health sends authenticated request and prints json" {
+    provide { Machine } {
+        serve(200, r#"{"status":"ok"}"#)
+        let output = keyed(["health"])
+        assert output.code == 0
+        assert output.stdout == "{\"status\":\"ok\"}\n"
+        assert line(received()) == "GET $SERVER/api/health"
+        assert bearer(received()) == "Bearer $KEY"
+    }
+}
+
+test "explicit url overrides environment url" {
+    provide { Machine } {
+        serve(200, r#"{"source":"flag"}"#)
+        std.sys.Env.Test.set("OPENHOME_API_URL", "http://environment.test")
+        let output = keyed(["health"])
+        assert line(received()) == "GET $SERVER/api/health"
+        assert output.code == 0
+        assert output.stdout == "{\"source\":\"flag\"}\n"
+    }
+}
+
+test "environment url overrides production default" {
+    provide { Machine } {
+        serve(200, r#"{"source":"environment"}"#)
+        std.sys.Env.Test.set("OPENHOME_API_URL", "http://environment.test")
+        std.sys.Env.Test.set("OPENHOME_API_KEY", KEY)
+        let output = openhome(["health"])
+        assert line(received()) == "GET http://environment.test/api/health"
+        assert output.code == 0
+        assert output.stdout == "{\"source\":\"environment\"}\n"
+    }
+}
+
+test "help reports the production default url" {
+    provide { Machine } {
+        let output = openhome(["--help"])
+        assert output.code == 0
+        assert output.stdout.contains("https://openhome.haahr.me")
+    }
+}
+
+test "production default targets the public host" {
+    provide { Machine } {
+        std.sys.Env.Test.set("OPENHOME_API_KEY", KEY)
+        assert openhome(["health"]).code != 0
+        assert line(received()) == "GET https://openhome.haahr.me/api/health"
+    }
+}
+
+test "api key file overrides environment key" {
+    provide { Machine } {
+        serve(200, r#"{"status":"ok"}"#)
+        std.sys.write_text("/api-key", "file-key\n")?
+        std.sys.Env.Test.set("OPENHOME_API_KEY_FILE", "/api-key")
+        assert keyed(["health"]).code == 0
+        assert bearer(received()) == "Bearer file-key"
+    }
+}
+
+test "environment key overrides conventional key file" {
+    provide { Machine } {
+        serve(200, r#"{"status":"ok"}"#)
+        conventional_key("conventional-key")?
+        assert keyed(["health"]).code == 0
+        assert bearer(received()) == "Bearer $KEY"
+    }
+}
+
+test "conventional key file is used as fallback" {
+    provide { Machine } {
+        serve(200, r#"{"status":"ok"}"#)
+        conventional_key("conventional-key")?
+        assert openhome(HEALTH).code == 0
+        assert bearer(received()) == "Bearer conventional-key"
+    }
+}
+
+test "missing key fails before request" {
+    provide { Machine } {
+        serve(200, r#"{"status":"ok"}"#)
+        std.sys.Fs.make_dir_all("/config")?
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/config")
+        let output = openhome(HEALTH)
+        assert no_request()
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr.contains("API Key")
+    }
+}
+
+test "unreadable key file fails before request without exposing other keys" {
+    provide { Machine } {
+        serve(200, r#"{"status":"ok"}"#)
+        std.sys.Env.Test.set("OPENHOME_API_KEY_FILE", "/missing-key")
+        let output = keyed(["health"])
+        assert no_request()
+        assert output.code != 0
+        assert output.stderr.contains("read API Key file")
+        assert !output.stderr.contains(KEY)
+    }
+}
+
+test "empty key fails before request" {
+    provide { Machine } {
+        serve(200, r#"{"status":"ok"}"#)
+        std.sys.Env.Test.set("OPENHOME_API_KEY", "  \n")
+        let output = openhome(HEALTH)
+        assert no_request()
+        assert output.code != 0
+        assert output.stderr.contains("API Key is empty")
+    }
+}
+
+test "api failure writes diagnostics and fails" {
+    provide { Machine } {
+        serve(401, "{\"error\":\"$KEY\"}")
+        let output = keyed(["health"])
+        assert Server.requests().len() == 1
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr.contains("401 Unauthorized")
+        assert !output.stderr.contains(KEY)
+    }
+}
+
+test "non utf8 environment key fails before request" {
+    provide { Machine } {
+        serve(200, r#"{"status":"ok"}"#)
+        std.sys.Env.Test.set_bytes("OPENHOME_API_KEY", b"\xff")?
+        let output = openhome(HEALTH)
+        assert no_request()
+        assert output.code != 0
+        assert output.stderr.contains("not valid UTF-8")
+    }
+}
+
+test "malformed success response writes diagnostics and fails" {
+    provide { Machine } {
+        serve(200, "not-json")
+        let output = keyed(["health"])
+        assert Server.requests().len() == 1
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr.contains("malformed JSON")
+    }
+}
+
+test "transport failure writes diagnostics and fails" {
+    provide { Machine } {
+        let output = keyed(["health"])
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr.contains("request failed")
+    }
+}

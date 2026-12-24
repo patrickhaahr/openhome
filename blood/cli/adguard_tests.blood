@@ -1,0 +1,89 @@
+namespace cli.tests
+
+test "adguard status gets the status endpoint" {
+    provide { Machine } {
+        serve(200, r#"{"protection_enabled":true}"#)
+        let output = keyed(["adguard", "status"])
+        assert output.code == 0
+        assert output.stdout == "{\"protection_enabled\":true}\n"
+        assert line(received()) == "GET $SERVER/api/adguard/status"
+        assert bearer(received()) == "Bearer $KEY"
+    }
+}
+
+test "adguard enable posts to the enable endpoint" {
+    provide { Machine } {
+        serve(200, r#"{"protection_enabled":true}"#)
+        let output = keyed(["adguard", "enable"])
+        assert output.code == 0
+        assert output.stdout == "{\"protection_enabled\":true}\n"
+        assert line(received()) == "POST $SERVER/api/adguard/enable"
+        assert body(received()) == "{}"
+    }
+}
+
+test "adguard disable posts to the disable endpoint" {
+    provide { Machine } {
+        serve(200, r#"{"protection_enabled":false}"#)
+        let output = keyed(["adguard", "disable"])
+        assert output.code == 0
+        assert output.stdout == "{\"protection_enabled\":false}\n"
+        assert line(received()) == "POST $SERVER/api/adguard/disable"
+        assert body(received()) == "{}"
+    }
+}
+
+test "adguard pause sends the requested minutes" {
+    provide { Machine } {
+        serve(200, r#"{"protection_enabled":false}"#)
+        let output = keyed(["adguard", "pause", "30"])
+        assert output.code == 0
+        assert output.stdout == "{\"protection_enabled\":false}\n"
+        assert line(received()) == "POST $SERVER/api/adguard/pause"
+        assert body(received()) == r#"{"minutes":30}"#
+    }
+}
+
+test "adguard pause zero minutes is left for the api to reject" {
+    provide { Machine } {
+        serve(400, r#"{"error":"minutes must be between 1 and 1440"}"#)
+        let output = keyed(["adguard", "pause", "0"])
+        assert output.code != 0
+        assert output.stdout == ""
+        assert body(received()) == r#"{"minutes":0}"#
+        assert output.stderr.contains("400 Bad Request")
+    }
+}
+
+test "missing pause minutes is rejected before any request" {
+    provide { Machine } {
+        serve(200, r#"{"protection_enabled":true}"#)
+        let output = keyed(["adguard", "pause"])
+        assert no_request()
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr != ""
+    }
+}
+
+test "invalid pause minutes is rejected before any request" {
+    provide { Machine } {
+        serve(200, r#"{"protection_enabled":true}"#)
+        let output = keyed(["adguard", "pause", "abc"])
+        assert no_request()
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr != ""
+    }
+}
+
+test "adguard api error writes diagnostics and fails" {
+    provide { Machine } {
+        serve(503, r#"{"error":"AdGuard is not configured"}"#)
+        let output = keyed(["adguard", "status"])
+        assert Server.requests().len() == 1
+        assert output.code != 0
+        assert output.stdout == ""
+        assert output.stderr.contains("503 Service Unavailable")
+    }
+}

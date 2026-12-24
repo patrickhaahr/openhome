@@ -1,0 +1,66 @@
+namespace gates
+
+@derive(cli.Command)
+@cli.Command(name: "openhome-gates", about: "Check the OpenHome repository")
+pub enum Gate {
+    @cli.Command(help: "Hold code comments to scripts/comment-baseline.json (ADR 0018)")
+    Comments(Comments)
+    @cli.Command(help: "Fail on Markdown links to files that do not exist")
+    DocLinks
+    @cli.Command(help: "Fail on files over the token limit: staged ones, or the working tree")
+    FileSize {
+        @cli.Command(help: "Check the working tree instead of the staged files")
+        tree: bool
+        @cli.Command(positional: true, help: "Limit --tree to these paths")
+        paths: Vec<str>
+    }
+}
+
+@derive(cli.Command)
+pub enum Comments {
+    @cli.Command(help: "Fail when a file holds more or fewer comments than the baseline")
+    Check
+    @cli.Command(help: "Rewrite the baseline to the current counts, which may only shrink")
+    Update
+    @cli.Command(help: "Print comments as JSON lines")
+    List {
+        @cli.Command(positional: true)
+        paths: Vec<str>
+    }
+    @cli.Command(help: "Delete the comments that start at these path:line locations")
+    Strip {
+        @cli.Command(positional: true)
+        locations: Vec<str>
+    }
+}
+
+priv fn perform(gate: Gate) -> u8 needs { gates.host.Repository } fails { gates.host.Failed } {
+    match gate {
+        .Comments(.Check) => gates.comments.check(gates.host.root(".")?)?
+        .Comments(.Update) => gates.comments.update(gates.host.root(".")?)?
+        .Comments(.List { paths }) => {
+            gates.comments.list(gates.host.root(".")?, paths)?
+            0
+        }
+        .Comments(.Strip { locations }) => {
+            gates.comments.strip_at(gates.host.root(".")?, locations)?
+            0
+        }
+        .DocLinks => gates.doc_links.check(".")?
+        .FileSize { tree, paths } => {
+            gates.file_size.check(".", if tree { .Tree(paths.clone()) } else { .Staged }, gates.file_size.MAX_TOKENS)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let gate = cli.try_parse_env_as<Gate>("openhome-gates", "") catch { usage => return cli.report(usage) }
+        perform(gate) catch {
+            failed => {
+                std.sys.Stdio.eprintln(failed.message)
+                failed.code
+            }
+        }
+    }
+}

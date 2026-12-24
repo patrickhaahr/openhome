@@ -1,0 +1,5 @@
+Package {
+    name: "openhome-gates"
+    version: "0.1.0"
+    entry: "gates.main"
+}
