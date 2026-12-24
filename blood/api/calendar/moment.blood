@@ -30,7 +30,7 @@ pub fn Moment.from_unix_ms(ms: i64) -> Option<Moment> {
 }
 
 pub fn Moment.parse(text: str) -> Option<Moment> {
-    let instant = std.time.parse_rfc3339(text) ?? return .None
+    let instant = std.time.parse_rfc3339(text.replace(" ", "T")) ?? return .None
     .Some(from_ns(instant.ns))
 }
 

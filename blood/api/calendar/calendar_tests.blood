@@ -29,5 +29,7 @@ test "moments keep the fraction the source printed" {
         assert Moment.parse(text).get()?.text() == text
     }
     assert Moment.parse("2026-12-24T13:00:00.5+01:00").get()?.text() == "2026-12-24T12:00:00.500Z"
+    assert Moment.parse("2026-12-24 13:00:00+01:00").get()?.text() == "2026-12-24T12:00:00Z"
+    for text in ["2026-12-24", "2026-12-24 13:00:00", "2026-12-24  13:00:00+01:00", "2026-12-24T13:00:00 +01:00"] { assert Moment.parse(text).is_none() }
     assert "${Moment.from_unix_ms(-1).get()?}" == "1969-12-31T23:59:59.999Z"
 }

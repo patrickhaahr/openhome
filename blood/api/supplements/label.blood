@@ -43,11 +43,10 @@ priv fn amount(request: AmountRequest) -> Amount fails { web.Failure } {
     if !parameter.unit.per_100g() { fail unlisted(key) }
     let symbol = parameter.unit.symbol() ?? ""
     let unit = web.trim(request.unit)
-    let measured = request.value ?? fail .Validation("amounts.$key: value is required")
-    let value = if unit == symbol { measured } else {
+    let value = if unit == symbol { request.value } else {
         let per_gram = parameter.unit.per_gram() ?? fail .Validation("amounts.$key: unit must be $symbol")
         let given = mass_unit(unit) ?? fail .Validation("amounts.$key: unit must be $symbol, g, mg or µg")
-        measured * per_gram / given.1
+        request.value * per_gram / given.1
     }
     let limit = match parameter.unit {
         .Kilocalorie => MAX_KCAL_PER_DOSE
@@ -72,11 +71,10 @@ priv fn compound(request: CompoundRequest) -> Compound fails { web.Failure } {
     }
     let (unit, per_gram) = mass_unit(web.trim(request.unit)) ?? fail .Validation("compounds.$name: unit must be g, mg or µg")
     let limit = MAX_GRAMS_PER_DOSE * per_gram
-    let value = request.value ?? fail .Validation("compounds.$name: value is required")
-    if !(value >= 0.0 && value <= limit) {
+    if !(request.value >= 0.0 && request.value <= limit) {
         fail .Validation("compounds.$name must be between 0 and ${limit.to_i64()} $unit per dose")
     }
-    Compound { name, value: products.significant(value), unit }
+    Compound { name, value: products.significant(request.value), unit }
 }
 
 priv fn energy(amounts: [Amount], key: str) -> Option<f64> {
