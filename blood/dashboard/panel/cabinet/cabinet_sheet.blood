@@ -1,0 +1,132 @@
+namespace panel.cabinet
+
+priv const NOWHERE: str = "-"
+
+priv fn draw_worth(mut v: ui.View<panel.Msg>, cabinet: Cabinet, owner: str, theme: panel.kit.Theme, width: f32) {
+    let read = cabinet.read.value() ?? return
+    let value = read.binder_values.find({ value => value.owner_id == owner })
+    v.row("worth", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: panel.kit.TOUCH }, align: .Center, gap: 14.0 }) { mut v =>
+        let room = width - 174.0
+        v.col("figures", ui.Box { w: .Fixed { pt: room }, gap: 1.0 }) { mut v =>
+            if value is .Some(value) {
+                panel.kit.say(mut v, "total", money(total_worth(value.value, cabinet.currency), cabinet.currency), panel.kit.HEADING.sized(25.0), theme.ink, room)
+                let count = cabinet.owned(owner).len()
+                let unpriced = value.value.unpriced_entries
+                let lacking = if unpriced == 0 { "" } else { " · $unpriced without a price" }
+                panel.kit.say(mut v, "cards", "$count different cards$lacking", panel.kit.NOTE, theme.soft, room)
+            }
+        }
+        let currencies: [panel.kit.Choice<panel.Msg>; 3] = [
+            panel.kit.choice("kr", cabinet.currency == .Dkk, .Binder(.Count(.Dkk)))
+            panel.kit.choice("€", cabinet.currency == .Eur, .Binder(.Count(.Eur)))
+            panel.kit.choice("$", cabinet.currency == .Usd, .Binder(.Count(.Usd)))
+        ]
+        panel.kit.segments(mut v, "currency", currencies, theme, 160.0)
+    }
+}
+
+priv fn draw_pages(mut v: ui.View<panel.Msg>, cabinet: Cabinet, owner: str, frames: panel.mail.Frames, theme: panel.kit.Theme, room: ui.Size) {
+    let read = cabinet.read.value() ?? return
+    let owned = cabinet.owned(owner)
+    if owned.is_empty() {
+        panel.kit.paragraph(mut v, "empty", "This binder is empty. Add the first card with its code.", panel.kit.BODY, theme.soft, room.w)
+        return
+    }
+    let book = Book.fitting(room)
+    let last = (cabinet.spreads(owner) - 1).to_f32()
+    let turn = std.num.clamp(v.spring("leaf", std.num.clamp(cabinet.spread.to_f32() - cabinet.swipe.dx / (book.w * 0.8), 0.0, last), cabinet.swipe.hand()), 0.0, last)
+    let away = if cabinet.lifted.is_up { cabinet.lifted.entry.clone() } else { NOWHERE.clone() }
+    v.stack("book", ui.Box { w: .Fixed { pt: book.w }, h: .Fixed { pt: book.h } }) { mut v =>
+        panel.kit.sketch(mut v, "pages", book.w, book.h, { mut pen => draw_book(mut pen, book, turn, read.entries, owned, away, frames) })
+        v.on_drag({ event => .Some(.Binder(.Leaf(panel.kit.stroke_of(event)))) })
+        let touched = if cabinet.swipe.dx == 0.0 { panel.pen.rgb(0xffffff) } else { ui.Color.clear() }
+        for place in 0..2 * POCKETS {
+            let index = cabinet.spread * 2 * POCKETS + place
+            if index >= owned.len() { break }
+            let entry = read.entries[owned[index]]
+            let spot = book.pocket(place)
+            v.stack_ix(place, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                panel.kit.glass(mut v, "lift", "${entry.card.printing.name}${if entry.language == .Ja { ", Japanese" } else { "" }}", spot.w, spot.h, 4.0, touched, .Binder(.Lift(entry.id.clone())))
+                v.on_drag({ event => .Some(.Binder(.Leaf(panel.kit.stroke_of(event)))) })
+            }
+        }
+    }
+    v.row("pager", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: panel.kit.TOUCH }, align: .Center, gap: 14.0 }) { mut v =>
+        panel.kit.icon_button(mut v, "back", "Previous pages", .Back, theme, .Binder(.Turn(-1)), if cabinet.spread > 0 { .Ready } else { .Off })
+        panel.kit.say(mut v, "page", "Pages ${cabinet.spread * 2 + 1} and ${cabinet.spread * 2 + 2} of ${cabinet.spreads(owner) * 2}", panel.kit.STRONG, theme.ink, room.w - 120.0, .Center)
+        panel.kit.icon_button(mut v, "on", "Next pages", .Forward, theme, .Binder(.Turn(1)), if cabinet.spread + 1 < cabinet.spreads(owner) { .Ready } else { .Off })
+    }
+}
+
+priv fn draw_finds(mut v: ui.View<panel.Msg>, finds: [cards.Card], chosen: str, frames: panel.mail.Frames, theme: panel.kit.Theme, room: f32) {
+    let each = std.num.min((room - 36.0) / 4.0, 120.0)
+    let high = each / CARD_ASPECT
+    v.row("finds", ui.Box { gap: 12.0 }) { mut v =>
+        for index in 0..std.num.min(finds.len(), 4) {
+            let card = finds[index]
+            let is_chosen = card.printing.id == chosen
+            v.stack_ix(index, ui.Box { w: .Fixed { pt: each }, h: .Fixed { pt: high } }) { mut v =>
+                panel.kit.sketch(mut v, "card", each, high, { mut pen =>
+                    if is_chosen { pen.box(-4.0, -4.0, each + 8.0, high + 8.0, theme.accent, panel.pen.Look { radius: 11.0 }) }
+                    draw_card(mut pen, card, frames, 0.0, 0.0, each, high)
+                })
+                panel.kit.glass(mut v, "take", "${card.printing.name} ${card.printing.id}", each, high, 7.0, theme.ink, .Binder(.Take(card.printing.id.clone())))
+                v.describe(if is_chosen { ui.SELECTED } else { 0 }, "")
+            }
+        }
+    }
+}
+
+priv fn draw_addition(mut v: ui.View<panel.Msg>, cabinet: Cabinet, draft: CardDraft, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if cabinet.form.is_saving() { .Busy } else { .Ready }
+    panel.kit.card(mut v, "addition", theme, width, { mut v, room =>
+        panel.kit.heading(mut v, "head", "A card for ${people.name(people.one())}", theme, room)
+        v.row("code-row", ui.Box { gap: 12.0, align: .End }) { mut v =>
+            panel.kit.field(mut v, "code", "Card code, as OP01-001", draft.code, theme, room - 122.0, { move text => .Binder(.Code(move text)) })
+            panel.kit.button(mut v, "find", "Find it", .Soft, theme, .Binder(.Search), if draft.code == "" { .Off } else { ability }, 110.0)
+        }
+        if cabinet.finds.failure() is .Some(failure) { panel.kit.paragraph(mut v, "lost", failure.words(), panel.kit.NOTE, theme.alarm, room) }
+        if cabinet.finds.value() is .Some(finds) {
+            if finds.cards.is_empty() { panel.kit.paragraph(mut v, "none", "The catalogue does not list this card yet.", panel.kit.NOTE, theme.soft, room) } else { draw_finds(mut v, finds.cards, draft.card, frames, theme, room) }
+        }
+        if draft.card != "" {
+            v.row("details", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                let languages: [panel.kit.Choice<panel.Msg>; 2] = [
+                    panel.kit.choice("English", draft.language == .En, .Binder(.Language(.En)))
+                    panel.kit.choice("Japanese", draft.language == .Ja, .Binder(.Language(.Ja)))
+                ]
+                panel.kit.segments(mut v, "language", languages, theme, 220.0)
+                v.space()
+                draw_count(mut v, draft.copies, { count => .Binder(.Copies(count)) }, theme, ability)
+            }
+        }
+        if cabinet.form.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
+            panel.kit.button(mut v, "save", if cabinet.form.is_saving() { "Saving…" } else { "Put it in the binder" }, .Strong, theme, .Binder(.Save), if draft.card == "" { .Off } else { ability })
+            panel.kit.button(mut v, "drop", "Cancel", .Soft, theme, .Binder(.Drop), ability)
+        }
+    })
+}
+
+fn draw_count(mut v: ui.View<panel.Msg>, count: i64, send: |i64| -> panel.Msg, theme: panel.kit.Theme, ability: panel.kit.Ability) {
+    v.row("count", ui.Box { w: .Hug, h: .Fixed { pt: panel.kit.TOUCH }, align: .Center }) { mut v =>
+        panel.kit.icon_button(mut v, "fewer", "One fewer", .Minus, theme, send(count - 1), if count > 1 { ability } else { .Off })
+        panel.kit.say(mut v, "figure", "$count", panel.kit.HEADING, theme.ink, 58.0, .Center)
+        panel.kit.icon_button(mut v, "more", "One more", .Plus, theme, send(count + 1), ability)
+    }
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, cabinet: Cabinet, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, room: ui.Size) {
+    if cabinet.form.draft() is .Some(draft) {
+        draw_addition(mut v, cabinet, draft, people, frames, theme, room.w)
+        return
+    }
+    v.row("top", ui.Box { h: .Fixed { pt: panel.kit.TOUCH }, align: .Center }) { mut v =>
+        v.stack("people-place", ui.Box { w: .Fixed { pt: room.w - 60.0 } }) { mut v => people.draw(mut v, theme, false) }
+        v.space()
+        if cabinet.read.value().is_some() { panel.kit.icon_button(mut v, "add", "Add a card", .Plus, theme, .Binder(.Add), .Ready, .Strong) }
+    }
+    panel.kit.draw_waiting(mut v, cabinet.read, "Opening the binder…", theme, room.w, .Binder(.Check))
+    draw_worth(mut v, cabinet, people.one(), theme, room.w)
+    draw_pages(mut v, cabinet, people.one(), frames, theme, room)
+}

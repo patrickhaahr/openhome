@@ -20,10 +20,10 @@ pub struct BinderEntry {
 }
 
 @derive(std.Json)
-priv struct OwnerValue { owner_id: str, @std.Json(flatten: true) value: prices.BinderValue }
+pub struct OwnerValue { pub owner_id: str, @std.Json(flatten: true) pub value: prices.BinderValue }
 
 @derive(std.Json)
-priv struct Entries { entries: Vec<BinderEntry>, binder_values: Vec<OwnerValue> }
+pub struct Entries { pub entries: Vec<BinderEntry>, pub binder_values: Vec<OwnerValue> }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)

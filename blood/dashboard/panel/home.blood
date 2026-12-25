@@ -20,6 +20,7 @@ pub enum Msg {
     Living(panel.living.Msg)
     Study(panel.study.Msg)
     Photos(panel.loft.Msg)
+    Binder(panel.cabinet.Msg)
 }
 
 pub struct Home {
@@ -39,6 +40,7 @@ pub struct Home {
     pub den: panel.living.Den = panel.living.Den {}
     pub study: panel.study.Study = panel.study.Study {}
     pub loft: panel.loft.Loft = panel.loft.Loft {}
+    pub cabinet: panel.cabinet.Cabinet = panel.cabinet.Cabinet {}
 }
 
 @derive(std.Json)
@@ -58,6 +60,7 @@ priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
     needs.append_move(home.den.needs(home.is_in(.Living)))
     needs.append_move(home.study.needs(home.is_in(.Lists), home.people))
     needs.append_move(home.loft.needs(home.is_in(.Photos)))
+    needs.append_move(home.cabinet.needs(home.is_in(.Binder)))
     needs.push(panel.mail.Need { ask: .People, every_s: 3600 })
     needs
 }
@@ -65,6 +68,7 @@ priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
 priv fn Home.wants(home: Home) -> Vec<str> {
     let wanted = home.loft.wants(home.is_in(.Photos))
     if home.is_in(.Lists) { wanted.append_move(home.study.wants(home.people)) }
+    if home.is_in(.Binder) { wanted.append_move(home.cabinet.wants(home.people.one())) }
     wanted
 }
 
@@ -85,6 +89,7 @@ priv fn Home.hear(mut home: Home, request: u32, answer: panel.mail.Answer) {
         .Living(ask) => home.den.hear(ask, answer, now_ms, mut home.mail)
         .Study(ask) => home.study.hear(ask, answer, now_ms, mut home.mail)
         .Photos(ask) => home.loft.hear(ask, answer, now_ms)
+        .Binder(ask) => home.cabinet.hear(ask, answer, now_ms, mut home.mail)
     }
 }
 
@@ -105,6 +110,8 @@ priv fn Home.heed(mut home: Home, word: PageWord, mut cmds: ui.Cmds<Msg>) {
         .Kept { .. } => ()
     }
 }
+
+priv fn Home.stamp(home: Home) -> str { "house-${home.now_ms()}-${home.now_ns}" }
 
 pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let now_ms = home.now_ms()
@@ -127,10 +134,8 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Living(msg) => home.den.on(msg, now_ms, mut home.mail)
         .Photos(msg) => home.loft.on(msg, now_ms, mut home.mail)
         .Person(id) => home.people.chosen = id.clone()
-        .Study(msg) => {
-            let stamp = "house-$now_ms-${home.now_ns}"
-            home.study.on(msg, home.people, stamp, mut home.mail)
-        }
+        .Study(msg) => home.study.on(msg, home.people, home.stamp(), mut home.mail)
+        .Binder(msg) => home.cabinet.on(msg, home.people.one(), home.stamp(), mut home.mail)
     }
     home.follow()
     cmds

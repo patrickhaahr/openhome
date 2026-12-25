@@ -10,7 +10,7 @@ pub struct Card {
 }
 
 @derive(std.Json)
-priv struct Search { card_code: str, cards: Vec<Card> }
+pub struct Search { pub card_code: str, pub cards: Vec<Card> }
 
 priv struct Stored { printing: Printing, usd: Option<f64>, observed_on: Option<str> }
 

@@ -2,10 +2,6 @@ namespace panel.loft
 
 priv const REEL_GAP: f32 = 36.0
 
-priv fn between(from: ui.Rect, to: ui.Rect, share: f32) -> ui.Rect {
-    ui.Rect.new(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share, from.w + (to.w - from.w) * share, from.h + (to.h - from.h) * share)
-}
-
 priv fn fitted(aspect: f32, stage: panel.Stage) -> ui.Rect {
     let scale = std.num.min(stage.w / aspect, stage.h)
     ui.Rect.new((stage.w - scale * aspect) * 0.5, (stage.h - scale) * 0.5, scale * aspect, scale)
@@ -19,7 +15,7 @@ priv fn draw_shown(mut pen: panel.pen.Pen, item: dashboard.photos.WallItem, fram
     let start = from ?? ui.Rect.new(whole.x + whole.w * 0.35, whole.y + whole.h * 0.35, whole.w * 0.3, whole.h * 0.3)
     let shrink = 1.0 - std.num.clamp(dy / stage.h, 0.0, 0.5) * 0.7
     let pulled = ui.Rect.new(whole.x + whole.w * (1.0 - shrink) * 0.5, whole.y + whole.h * (1.0 - shrink) * 0.5 + dy, whole.w * shrink, whole.h * shrink)
-    let place = between(start, pulled, openness)
+    let place = panel.kit.between(start, pulled, openness)
     let look = panel.pen.Look { radius: 12.0 * (1.0 - openness) + 0.2 * std.num.min(dy, 60.0) }
     if small is .Some(small) { pen.picture(small.slot, place.x + dx, place.y, place.w, place.h, panel.pen.rgb(0xffffff), look) }
     if large is .Some(large) { pen.picture(large.slot, place.x + dx, place.y, place.w, place.h, panel.pen.rgb(0xffffff), look) }

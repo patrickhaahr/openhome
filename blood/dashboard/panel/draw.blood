@@ -10,7 +10,7 @@ priv fn Home.facts(home: Home, air: panel.heaven.Air, seconds: f32) -> Facts {
         photos: home.loft.prints(home.frames)
         shelf: home.study.dates.shelf()
         screen: panel.house.Screen { glow: home.den.glow(seconds), is_december: home.now().day().month() == 12 }
-        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign()), (.Living, home.den.sign()), (.Lists, home.study.dates.sign()), (.Photos, home.loft.sign())]
+        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign()), (.Living, home.den.sign()), (.Lists, home.study.dates.sign()), (.Photos, home.loft.sign()), (.Binder, home.cabinet.sign())]
     }
 }
 
@@ -42,6 +42,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
         .Living => panel.living.draw(mut v, home.den, now, theme, width)
         .Lists => panel.study.draw(mut v, home.study, home.people, home.frames, theme, width)
         .Photos => panel.loft.draw(mut v, home.loft, home.frames, now.day(), theme, ui.Size { w: content.w, h: content.h })
+        .Binder => panel.cabinet.draw(mut v, home.cabinet, home.people, home.frames, theme, ui.Size { w: content.w, h: content.h })
         _ => panel.kit.say(mut v, "soon", "This room is still empty.", panel.kit.BODY, theme.soft)
     }
 }
@@ -75,13 +76,13 @@ priv fn Camera.gliding(mut v: ui.View<Msg>, to: Camera) -> Camera {
 }
 
 priv fn Home.draw_keys(home: Home, mut v: ui.View<Msg>) {
-    if !(home.is_in(.Photos) && home.loft.viewer.is_open) {
-        v.key(.Escape, ui.Mods {}, .Leave)
+    if home.is_in(.Photos) && home.loft.viewer.is_open {
+        v.key(.Escape, ui.Mods {}, .Photos(.Shut))
+        v.key(.Left, ui.Mods {}, .Photos(.Step(-1)))
+        v.key(.Right, ui.Mods {}, .Photos(.Step(1)))
         return
     }
-    v.key(.Escape, ui.Mods {}, .Photos(.Shut))
-    v.key(.Left, ui.Mods {}, .Photos(.Step(-1)))
-    v.key(.Right, ui.Mods {}, .Photos(.Step(1)))
+    v.key(.Escape, ui.Mods {}, if home.is_in(.Binder) && home.cabinet.lifted.is_up { .Binder(.PutBack) } else { .Leave })
 }
 
 pub fn draw(home: Home, mut v: ui.View<Msg>) {
@@ -110,6 +111,7 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
             let slide = if stage.is_tall { ui.canvas.Pt { x: 0.0, y: stage.h - stand.sheet.y } } else { ui.canvas.Pt { x: stage.w - stand.sheet.x, y: 0.0 } }
             panel.kit.sheet(mut v, room.title(), home.note(room), theme, stand.sheet, focus, slide, Msg.Leave, { mut v, _ => home.draw_room(mut v, room, theme, content) })
             if room == .Photos { panel.loft.draw_viewer(mut v, home.loft, home.frames, home.now().day(), stage, content) }
+            if room == .Binder { panel.cabinet.draw_lifted(mut v, home.cabinet, home.people, home.frames, theme, stage, content) }
         }
     }
     if is_inside { home.draw_keys(mut v) }

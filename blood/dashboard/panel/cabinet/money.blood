@@ -1,0 +1,46 @@
+namespace panel.cabinet
+
+pub fn Currency.sign(currency: Currency) -> str { match currency { .Dkk => "kr", .Eur => "€", .Usd => "$" } }
+
+pub fn money(amount: prices.Cents, currency: Currency) -> str {
+    let cents = amount.whole_cents()
+    let rest = cents % 100
+    let figure = "${panel.kit.grouped(cents / 100)}.${if rest < 10 { "0" } else { "" }}$rest"
+    if currency == .Dkk { "$figure kr" } else { "${currency.sign()}$figure" }
+}
+
+pub fn worth(value: prices.CardValue, currency: Currency) -> prices.Cents { match currency { .Dkk => value.dkk, .Eur => value.eur, .Usd => value.usd } }
+
+pub fn total_worth(value: prices.BinderValue, currency: Currency) -> prices.Cents { match currency { .Dkk => value.dkk, .Eur => value.eur, .Usd => value.usd } }
+
+pub fn price_words(card: cards.Card, currency: Currency) -> str {
+    if card.valuation.card_value is .Some(value) { return money(worth(value, currency), currency) }
+    match card.valuation.value_unavailable {
+        .Some(.JapanesePrinting) => "No price for a Japanese card"
+        .Some(.NoExchangeRates) => "No exchange rate yet"
+        _ => "No price in the catalogue"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Observed { pub day: i64, pub worth: f32 }
+
+pub fn observed_worths(history: prices.PriceHistory, currency: Currency) -> Vec<Observed> {
+    let worths: Vec<Observed> = []
+    for point in history.prices {
+        let amount: Option<prices.Cents> = match currency { .Dkk => point.dkk, .Eur => point.eur, .Usd => .Some(point.usd) }
+        if amount is .Some(amount) { worths.push(Observed { day: point.observed_on.since_epoch(), worth: amount.whole_cents().to_f32() / 100.0 }) }
+    }
+    worths
+}
+
+pub fn unbroken(worths: [Observed]) -> Vec<(u64, u64)> {
+    let runs: Vec<(u64, u64)> = []
+    let first: u64 = 0
+    for index in 0..worths.len() {
+        if index + 1 < worths.len() && worths[index + 1].day == worths[index].day + 1 { continue }
+        runs.push((first, index))
+        first = index + 1
+    }
+    runs
+}

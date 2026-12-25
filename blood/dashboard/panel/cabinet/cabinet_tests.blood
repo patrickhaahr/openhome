@@ -1,0 +1,96 @@
+namespace panel.cabinet
+
+priv const ENTRIES: str = "/api/binder/entries"
+priv const FIRST: str = "/api/household-users/ada/binder/entries/entry-0"
+
+priv fn card(number: u64, dkk: i64) -> cards.Card fails { NotFound } {
+    let day = calendar.Day.parse("2026-05-31").get()?
+    let value = prices.CardValue { usd: prices.Cents.from_whole_cents(dkk / 7), eur: prices.Cents.from_whole_cents(dkk / 8), dkk: prices.Cents.from_whole_cents(dkk), observed_on: day, rate_date: day, stale: false }
+    let printing = cards.Printing { id: "OP01-00$number", card_code: "OP01-00$number", name: "Card $number", set_id: .None, set_name: .Some("Tides"), rarity: .Some("R"), color: .Some("Red"), card_type: .Some("Character"), life: .None, cost: .Some("2"), power: .Some("3000"), counter_amount: .None, attribute: .None, sub_types: .None, text: .None }
+    cards.Card { printing, valuation: prices.Valuation.priced(value), image_path: "" }
+}
+
+priv fn holdings(count: u64, quantity: i64) -> str fails { NotFound } {
+    let entries: Vec<binder.BinderEntry> = []
+    for number in 0..count { entries.push(binder.BinderEntry { id: "entry-$number", owner_id: "ada", card: card(number, 131_750)?, language: .En, quantity, note: .None, date_added: "2026-05-01" }) }
+    let value = prices.BinderValue { dkk: prices.Cents.from_whole_cents(131_750), unpriced_entries: 1, ..prices.BinderValue {} }
+    std.json.encode(binder.Entries { entries, binder_values: [binder.OwnerValue { owner_id: "ada", value }] })
+}
+
+priv fn open(count: u64) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Binder)?
+    screen.answer("GET", "/api/household-users", 200, r#"[{"id":"ada","name":"Ada"},{"id":"bo","name":"Bo"}]"#)?
+    screen.answer("GET", ENTRIES, 200, holdings(count, 1)?)?
+    screen.pass(1)
+    screen
+}
+
+test "leaves turn only to pages that exist, by the arrows and by hand" {
+    let screen = open(20)?
+    assert screen.shows("Pages 1 and 2 of 4") && screen.shows("1,317.50 kr") && screen.shows("20 different cards · 1 without a price")
+    let _ = screen.button("Card 17")?
+    assert (try screen.button("Card 18")) is .Err(_)
+    screen.tell(.Binder(.Leaf(panel.kit.Stroke { dx: -20.0, dy: 0.0, hold: .End })))
+    assert screen.shows("Pages 1 and 2 of 4")
+    screen.tell(.Binder(.Leaf(panel.kit.Stroke { dx: -120.0, dy: 9.0, hold: .End })))
+    screen.pass(1)
+    let _ = screen.button("Card 18")?
+    screen.press("Next pages")?
+    assert screen.shows("Pages 3 and 4 of 4")
+    screen.press("Previous pages")?
+    screen.press("Previous pages")?
+    assert screen.shows("Pages 1 and 2 of 4")
+}
+
+test "a lifted card shows its price in the chosen currency and its history once" {
+    let screen = open(2)?
+    screen.press("€")?
+    screen.press("Card 0")?
+    assert screen.shows("€164.68") && screen.shows("Market price of 31 May")
+    screen.answer("GET", "/api/binder/cards/OP01-000/prices", 200, r#"{"card_id":"OP01-000","prices":[{"observed_on":"2026-05-01","usd":1.0,"eur":0.9,"dkk":7.0,"rate_date":"2026-05-01"},{"observed_on":"2026-05-31","usd":2.0,"eur":1.8,"dkk":14.0,"rate_date":"2026-05-31"}]}"#)?
+    screen.press("Put the card back")?
+    screen.pass(1)
+    assert screen.count("GET", "/api/binder/cards/OP01-000/prices") == 0
+    assert !screen.home.cabinet.lifted.is_up
+}
+
+test "a day without an observation is a gap in the line, never a flat stretch" {
+    let history: prices.PriceHistory = std.json.decode(r#"{"card_id":"x","prices":[{"observed_on":"2026-05-01","usd":1.0,"eur":null,"dkk":null,"rate_date":null},{"observed_on":"2026-05-02","usd":1.5,"eur":1.4,"dkk":10.0,"rate_date":"2026-05-02"},{"observed_on":"2026-05-05","usd":2.0,"eur":1.8,"dkk":14.0,"rate_date":"2026-05-05"}]}"#)?
+    assert unbroken(observed_worths(history, .Usd)) == [(0, 1), (2, 2)]
+    assert [point.worth for point in observed_worths(history, .Dkk)] == [10.0, 14.0]
+    assert unbroken(observed_worths(history, .Dkk)) == [(0, 0), (1, 1)]
+}
+
+test "the count of a card is saved once, and the card leaves only after confirmation" {
+    let screen = open(2)?
+    screen.press("Card 0")?
+    for _ in 0..2u32 { screen.press("One more")? }
+    assert screen.count("PATCH", FIRST) == 1
+    assert screen.open_errand("PATCH", FIRST).get()?.body == .Some(r#"{"quantity":2}"#)
+    screen.answer("PATCH", FIRST, 422, r#"{"error":"Too many"}"#)?
+    assert screen.shows("Not saved. Too many")
+    screen.press("Take this card out")?
+    screen.press("Keep it")?
+    assert screen.count("DELETE", FIRST) == 0
+    screen.press("Take this card out")?
+    screen.press("Take it out")?
+    screen.answer("DELETE", FIRST, 204, "")?
+    assert !screen.home.cabinet.lifted.is_up
+}
+
+test "a card is found by its code and added for the chosen person" {
+    let screen = open(0)?
+    screen.press("Bo")?
+    screen.press("Add a card")?
+    screen.tell(.Binder(.Code("op01-003 ")))
+    screen.press("Find it")?
+    let found: Vec<cards.Card> = [card(3, 700)?]
+    screen.answer("GET", "/api/binder/cards?card_code=OP01-003", 200, std.json.encode(cards.Search { card_code: "OP01-003", cards: found }))?
+    assert screen.button("Put it in the binder")?.is_disabled
+    screen.press("Card 3 OP01-003")?
+    screen.press("Japanese")?
+    screen.press("One more")?
+    screen.press("Put it in the binder")?
+    let body = screen.open_errand("POST", ENTRIES).get()?.body.get()?
+    assert body.starts_with(r#"{"owner_id":"bo","card_id":"OP01-003","quantity":2,"language":"ja","request_id":"house-"#)
+}

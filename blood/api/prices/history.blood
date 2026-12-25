@@ -1,16 +1,16 @@
 namespace prices
 
 @derive(std.Json)
-priv struct PricePoint {
-    observed_on: calendar.Day
-    usd: Cents
-    eur: Option<Cents>
-    dkk: Option<Cents>
-    rate_date: Option<calendar.Day>
+pub struct PricePoint {
+    pub observed_on: calendar.Day
+    pub usd: Cents
+    pub eur: Option<Cents>
+    pub dkk: Option<Cents>
+    pub rate_date: Option<calendar.Day>
 }
 
 @derive(std.Json)
-pub struct PriceHistory { priv card_id: str, priv prices: Vec<PricePoint> }
+pub struct PriceHistory { pub card_id: str, pub prices: Vec<PricePoint> }
 
 @derive(sql.Row)
 priv struct PointRow { observed_on: calendar.Day, price_usd_cents: i64 }

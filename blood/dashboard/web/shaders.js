@@ -158,6 +158,8 @@ void main() {
 }`,
 }
 
+const OWN_FIELD_MARK = 64
+
 export const QUADS = {
   vertex: `${VERTEX}
 layout(location = 0) in vec4 rect;
@@ -184,7 +186,7 @@ void main() {
   extent = rect.zw * 0.5;
   vec2 corner = unitCorner(gl_VertexID) * 2.0 - 1.0;
   local = corner * (extent + pad);
-  gl_Position = onScreen(rect.xy + extent + local);
+  gl_Position = (info.y & ${OWN_FIELD_MARK}u) != 0u ? vec4(2.0, 2.0, 2.0, 1.0) : onScreen(rect.xy + extent + local);
   if ((info.y & 32u) != 0u) {
     clipBySlot(info.y >> 16);
   } else {

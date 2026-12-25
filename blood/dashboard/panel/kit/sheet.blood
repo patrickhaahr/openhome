@@ -5,6 +5,10 @@ priv const HEAD: f32 = 84.0
 
 pub fn content_of(spot: ui.Rect) -> ui.Rect { ui.Rect.new(spot.x + SHEET_PAD, spot.y + HEAD + 10.0, spot.w - 2.0 * SHEET_PAD, spot.h - HEAD - 10.0 - SHEET_PAD) }
 
+pub fn between(from: ui.Rect, to: ui.Rect, share: f32) -> ui.Rect {
+    ui.Rect.new(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share, from.w + (to.w - from.w) * share, from.h + (to.h - from.h) * share)
+}
+
 pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, title: str, note: str, theme: Theme, spot: ui.Rect, openness: f32, slide: ui.canvas.Pt, move close: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
     let width = spot.w - 2.0 * SHEET_PAD
     let place = ui.Insets { left: spot.x + slide.x * (1.0 - openness), top: spot.y + slide.y * (1.0 - openness), right: 0.0, bottom: 0.0 }

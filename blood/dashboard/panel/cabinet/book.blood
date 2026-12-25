@@ -1,0 +1,107 @@
+namespace panel.cabinet
+
+pub const CARD_ASPECT: f32 = 63.0 / 88.0
+pub const BOOK_TOP: f32 = 124.0
+pub const CORNER: f32 = 0.05
+priv const COVER: f32 = 9.0
+priv const SPINE: f32 = 18.0
+priv const EDGE: f32 = 9.0
+priv const POCKET_GAP: f32 = 6.0
+priv const PAGER: f32 = 62.0
+priv const RING: f32 = 13.0
+
+@derive(Copy)
+pub struct Book { pub w: f32, pub h: f32, pub page_w: f32, pub card_w: f32, pub card_h: f32 }
+
+pub fn Book.fitting(room: ui.Size) -> Book {
+    let page_w = (room.w - 2.0 * COVER - SPINE) * 0.5
+    let widest = (page_w - 2.0 * EDGE - 2.0 * POCKET_GAP) / 3.0
+    let tallest = (std.num.max(room.h - BOOK_TOP - PAGER, 260.0) - 2.0 * (COVER + EDGE + POCKET_GAP)) / 3.0
+    let card_h = std.num.min(widest / CARD_ASPECT, tallest)
+    Book { w: room.w, h: 3.0 * card_h + 2.0 * (COVER + EDGE + POCKET_GAP), page_w, card_w: card_h * CARD_ASPECT, card_h }
+}
+
+pub fn Book.pocket(book: Book, place: u64) -> ui.Rect {
+    let (column, row) = ((place % 3).to_f32(), (place % POCKETS / 3).to_f32())
+    let across = 3.0 * book.card_w + 2.0 * POCKET_GAP
+    let page_x = if place < POCKETS { COVER } else { COVER + book.page_w + SPINE }
+    ui.Rect.new(page_x + (book.page_w - across) * 0.5 + column * (book.card_w + POCKET_GAP), COVER + EDGE + row * (book.card_h + POCKET_GAP), book.card_w, book.card_h)
+}
+
+priv fn colour_of(card: cards.Card) -> (u32, u32) {
+    let colour = card.printing.color ?? ""
+    if colour.starts_with("Red") { return (0xd8493f, 0x7f1f24) }
+    if colour.starts_with("Green") { return (0x3f9c6d, 0x17523b) }
+    if colour.starts_with("Blue") { return (0x3d7fc4, 0x1a3b73) }
+    if colour.starts_with("Purple") { return (0x8a5bb8, 0x41265f) }
+    if colour.starts_with("Yellow") { return (0xe3b341, 0x8a5a14) }
+    (0x5a5f6e, 0x23262f)
+}
+
+pub fn draw_blank_card(mut pen: panel.pen.Pen, card: cards.Card, x: f32, y: f32, w: f32, h: f32) {
+    let (light, deep) = colour_of(card)
+    pen.box(x, y, w, h, panel.pen.rgb(light), panel.pen.Look { end: .Some(panel.pen.rgb(deep)), radius: w * CORNER })
+    pen.box(x + w * 0.06, y + w * 0.06, w * 0.88, h * 0.62, panel.pen.rgb(0xffffff, 0.16), panel.pen.Look { radius: w * 0.03 })
+    pen.disc(x + w * 0.5, y + h * 0.34, w * 0.2, w * 0.2, panel.pen.rgb(0xffffff, 0.22))
+    pen.box(x + w * 0.06, y + h * 0.72, w * 0.88, h * 0.13, panel.pen.rgb(0xfffaf0, 0.92), panel.pen.Look { radius: w * 0.02 })
+    pen.write(panel.type.fitted(card.printing.name, panel.type.STRONG_FACE, w * 0.085, w * 0.8), x + w * 0.5, y + h * 0.785, w * 0.085, panel.type.STRONG_FACE, panel.pen.rgb(0x20181a), .Center)
+    pen.write(card.printing.card_code.clone(), x + w * 0.92, y + h * 0.93, w * 0.075, panel.type.STRONG_FACE, panel.pen.rgb(0xffffff), .Right)
+}
+
+pub fn draw_card(mut pen: panel.pen.Pen, card: cards.Card, frames: panel.mail.Frames, x: f32, y: f32, w: f32, h: f32) {
+    if frames.at(picture_url(card)) is .Some(hung) { pen.picture(hung.slot, x, y, w, h, panel.pen.rgb(0xffffff), panel.pen.Look { radius: w * CORNER }) } else { draw_blank_card(mut pen, card, x, y, w, h) }
+}
+
+priv fn draw_badge(mut pen: panel.pen.Pen, entry: binder.BinderEntry, spot: ui.Rect) {
+    if entry.quantity > 1 {
+        pen.disc(spot.x + spot.w - 9.0, spot.y + 9.0, 12.0, 12.0, panel.pen.rgb(0x2a1a22))
+        pen.write("${entry.quantity}", spot.x + spot.w - 9.0, spot.y + 9.0, 13.0, panel.type.STRONG_FACE, panel.pen.rgb(0xffe2a8), .Center)
+    }
+    if entry.language == .Ja {
+        pen.box(spot.x + 4.0, spot.y + 4.0, 24.0, 15.0, panel.pen.rgb(0xfffaf0), panel.pen.Look { radius: 4.0 })
+        pen.write("JA", spot.x + 16.0, spot.y + 11.5, 11.0, panel.type.STRONG_FACE, panel.pen.rgb(0xa92c37), .Center)
+    }
+}
+
+priv fn draw_page(mut pen: panel.pen.Pen, book: Book, first: u64, entries: [binder.BinderEntry], owned: [u64], away: str, frames: panel.mail.Frames) {
+    let is_right = first % (2 * POCKETS) >= POCKETS
+    let left = if is_right { COVER + book.page_w + SPINE } else { COVER }
+    let (outer, inner) = (panel.pen.rgb(0x3f3140), panel.pen.rgb(0x2c212e))
+    pen.box(left, COVER, book.page_w, book.h - 2.0 * COVER, if is_right { inner } else { outer }, panel.pen.Look { end: .Some(if is_right { outer } else { inner }), turn: 0.0, radius: 5.0 })
+    for place in 0..POCKETS {
+        let spot = book.pocket(first % (2 * POCKETS) + place)
+        pen.box(spot.x - 1.5, spot.y - 1.5, spot.w + 3.0, spot.h + 3.0, panel.pen.rgb(0xffffff, 0.07), panel.pen.Look { radius: 5.0 })
+        pen.box(spot.x, spot.y, spot.w, spot.h, panel.pen.rgb(0x17101a, 0.55), panel.pen.Look { radius: 4.0 })
+        if first + place >= owned.len() { continue }
+        let entry = entries[owned[first + place]]
+        if entry.id == away { continue }
+        draw_card(mut pen, entry.card, frames, spot.x, spot.y, spot.w, spot.h)
+        draw_badge(mut pen, entry, spot)
+        pen.box(spot.x, spot.y, spot.w, spot.h * 0.32, panel.pen.rgb(0xffffff, 0.1), panel.pen.Look { end: .Some(panel.pen.rgb(0xffffff, 0.0)), radius: 4.0 })
+    }
+}
+
+pub fn draw_book(mut pen: panel.pen.Pen, book: Book, turn: f32, entries: [binder.BinderEntry], owned: [u64], away: str, frames: panel.mail.Frames) {
+    let base = std.num.max(turn.floor(), 0.0)
+    let part = std.num.clamp(turn - base, 0.0, 1.0)
+    let spread = base.to_u64() * 2 * POCKETS
+    pen.box(4.0, 12.0, book.w - 8.0, book.h - 6.0, panel.pen.rgb(0x1a0c12, 0.35), panel.pen.Look { blur: 18.0, radius: 12.0 })
+    pen.box(0.0, 0.0, book.w, book.h, panel.pen.rgb(0x7c2f3b), panel.pen.Look { end: .Some(panel.pen.rgb(0x571c28)), radius: 12.0 })
+    pen.box(book.w * 0.5 - SPINE * 0.5, 0.0, SPINE, book.h, panel.pen.rgb(0x43131d))
+    draw_page(mut pen, book, spread, entries, owned, away, frames)
+    draw_page(mut pen, book, spread + if part > 0.004 { 3 * POCKETS } else { POCKETS }, entries, owned, away, frames)
+    for ring in 0..3u32 {
+        let y = book.h * (0.2 + 0.3 * ring.to_f32())
+        for side in [-1.0f32, 1.0] { pen.disc(book.w * 0.5 + side * RING, y, 5.0, 5.0, panel.pen.rgb(0x0d070b, 0.8)) }
+        pen.box(book.w * 0.5 - RING - 2.0, y + 1.0, 2.0 * RING + 4.0, 6.0, panel.pen.rgb(0x0d070b, 0.45), panel.pen.Look { radius: 3.0, blur: 3.0 })
+        pen.box(book.w * 0.5 - RING - 2.0, y - 3.0, 2.0 * RING + 4.0, 6.0, panel.pen.rgb(0xf4f6fa), panel.pen.Look { end: .Some(panel.pen.rgb(0x8d93a2)), radius: 3.0 })
+    }
+    if part <= 0.004 { return }
+    let lean = std.f32.cos(part * std.f32.PI)
+    let shade = std.f32.sin(part * std.f32.PI)
+    pen.within(pen.frame.moved(book.w * 0.5, 0.0).stretched(std.num.max(std.f32.abs(lean), 0.01), 1.0).moved(-book.w * 0.5, 0.0)) { mut pen =>
+        draw_page(mut pen, book, spread + if lean > 0.0 { POCKETS } else { 2 * POCKETS }, entries, owned, away, frames)
+        let left = if lean > 0.0 { COVER + book.page_w + SPINE } else { COVER }
+        pen.box(left, COVER, book.page_w, book.h - 2.0 * COVER, panel.pen.rgb(0x0a0408, 0.36 * shade), panel.pen.Look { radius: 5.0 })
+    }
+}

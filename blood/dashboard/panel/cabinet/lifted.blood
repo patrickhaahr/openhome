@@ -1,0 +1,180 @@
+namespace panel.cabinet
+
+@derive(Copy)
+priv struct Table { card: ui.Rect, plate: ui.Rect }
+
+priv const CORNER_STRIPS: u32 = 6
+
+priv fn Table.fitting(stage: panel.Stage) -> Table {
+    if stage.is_tall {
+        let high = stage.h * 0.4
+        let wide = high * CARD_ASPECT
+        let plate_w = std.num.min(stage.w - 32.0, 560.0)
+        return Table { card: ui.Rect.new((stage.w - wide) * 0.5, 40.0, wide, high), plate: ui.Rect.new((stage.w - plate_w) * 0.5, high + 64.0, plate_w, stage.h - high - 80.0) }
+    }
+    let high = std.num.min(stage.h * 0.76, 620.0)
+    let wide = high * CARD_ASPECT
+    let plate_w = std.num.min(stage.w - wide - 150.0, 470.0)
+    let left = (stage.w - wide - plate_w - 48.0) * 0.5
+    Table { card: ui.Rect.new(left, (stage.h - high) * 0.5, wide, high), plate: ui.Rect.new(left + wide + 48.0, (stage.h - high) * 0.5, plate_w, high) }
+}
+
+priv fn is_shiny(entry: binder.BinderEntry) -> bool {
+    let printing = entry.card.printing
+    if printing.id != printing.card_code { return true }
+    let rarity = printing.rarity ?? return false
+    ["R", "SR", "SEC", "L", "SP CARD"].any({ shiny => shiny == rarity })
+}
+
+priv fn draw_shine(mut pen: panel.pen.Pen, w: f32, h: f32, lean: f32, seconds: f32, is_foil: bool) {
+    let sweep = lean * 0.9 + if is_foil { 0.12 * std.f32.sin(seconds * 0.7) } else { 0.0 }
+    if is_foil {
+        for band in 0..7u32 {
+            let hue = std.f32.rem_euclid(band.to_f32() * 52.0 + sweep * 260.0, 360.0)
+            let along = (band.to_f32() - 3.0) * 0.3 + sweep
+            pen.box(along * w - w * 0.13, -h * 0.8, w * 0.26, h * 1.6, panel.living.tint(hue, 0.85).with_alpha(0.08), panel.pen.Look { turn: 0.5, blur: w * 0.12, finish: .Light })
+        }
+    }
+    pen.box((sweep * 1.4 - 0.25) * w - w * 0.09, -h * 0.8, w * 0.18, h * 1.6, panel.pen.rgb(0xffffff, 0.12), panel.pen.Look { turn: 0.5, blur: w * 0.1, finish: .Light })
+}
+
+priv fn through_card(mut pen: panel.pen.Pen, w: f32, h: f32, draw: |mut panel.pen.Pen| -> ()) {
+    let radius = w * CORNER
+    let strip = radius / CORNER_STRIPS.to_f32()
+    pen.through_window(-w * 0.5, -h * 0.5 + radius, w, h - 2.0 * radius, draw)
+    for index in 0..CORNER_STRIPS {
+        let away = radius - (index.to_f32() + 0.5) * strip
+        let inset = radius - std.f32.sqrt(radius * radius - away * away)
+        pen.through_window(-w * 0.5 + inset, -h * 0.5 + index.to_f32() * strip, w - 2.0 * inset, strip, draw)
+        pen.through_window(-w * 0.5 + inset, h * 0.5 - (index + 1).to_f32() * strip, w - 2.0 * inset, strip, draw)
+    }
+}
+
+priv fn draw_floating(mut pen: panel.pen.Pen, entry: binder.BinderEntry, frames: panel.mail.Frames, spot: ui.Rect, openness: f32, lean: ui.canvas.Pt, seconds: f32) {
+    let (w, h) = (spot.w, spot.h)
+    let middle = pen.frame.moved(spot.x + w * 0.5, spot.y + h * 0.5 + 5.0 * openness * std.f32.sin(seconds * 1.1))
+    pen.within(middle) { mut pen => pen.box(-w * 0.46 - lean.x * 22.0, -h * 0.46 + 26.0 - lean.y * 14.0, w * 0.92, h * 0.94, panel.pen.rgb(0x000000, 0.5 * openness), panel.pen.Look { blur: 34.0, radius: w * 0.05 }) }
+    let tipped = panel.pen.Frame { right_x: 1.0 - 0.07 * std.f32.abs(lean.x), right_y: 0.05 * lean.x * lean.y + 0.018 * lean.x, down_x: -0.02 * lean.y, down_y: 1.0 - 0.05 * std.f32.abs(lean.y), x: middle.x, y: middle.y }
+    pen.within(tipped) { mut pen =>
+        draw_card(mut pen, entry.card, frames, -w * 0.5, -h * 0.5, w, h)
+        if openness > 0.5 { through_card(mut pen, w, h, { mut pen => draw_shine(mut pen, w, h, lean.x * 0.6 + lean.y * 0.25, seconds, is_shiny(entry)) }) }
+    }
+}
+
+priv fn facts_of(entry: binder.BinderEntry) -> str {
+    let printing = entry.card.printing
+    let facts: Vec<str> = []
+    if printing.rarity is .Some(rarity) { facts.push(rarity.clone()) }
+    facts.push(std.text.trim("${printing.color ?? ""} ${panel.kit.lowered(printing.card_type ?? "")}"))
+    if printing.cost is .Some(cost) { facts.push("cost $cost") }
+    if printing.power is .Some(power) { facts.push("power $power") }
+    std.text.join(facts.filter({ fact => fact != "" }), " · ")
+}
+
+priv fn draw_history(mut v: ui.View<panel.Msg>, cabinet: Cabinet, theme: panel.kit.Theme, room: f32) {
+    let history = cabinet.prices.value() ?? return
+    let worths = observed_worths(history, cabinet.currency)
+    if worths.len() < 2 { return }
+    let (first, days) = (worths[0].day, worths[worths.len() - 1].day - worths[0].day)
+    panel.kit.sketch(mut v, "history", room, 74.0, { mut pen =>
+        let plot = panel.kit.Plot.around(6.0, 10.0, room - 12.0, 54.0, [point.worth for point in worths])
+        let points: Vec<ui.canvas.Pt> = [ui.canvas.Pt { x: plot.across((point.day - first).to_f32() / days.to_f32()), y: plot.level(point.worth) } for point in worths]
+        for (from, to) in unbroken(worths) {
+            if from == to { pen.disc(points[from].x, points[from].y, 3.4, 3.4, theme.accent) } else { panel.kit.draw_trend(mut pen, plot, points.view_of()[from..to + 1], theme.accent, 0.18) }
+        }
+    })
+    v.describe(0, "Price history with ${worths.len()} prices")
+}
+
+priv fn draw_note(mut v: ui.View<panel.Msg>, cabinet: Cabinet, entry: binder.BinderEntry, theme: panel.kit.Theme, room: f32, ability: panel.kit.Ability) {
+    if cabinet.lifted.note is .Some(text) {
+        v.row("note-edit", ui.Box { gap: 10.0, align: .End }) { mut v =>
+            panel.kit.field(mut v, "note", "Note", text, theme, room - 100.0, { move text => .Binder(.Note(move text)) })
+            panel.kit.button(mut v, "keep-note", "Keep", .Soft, theme, .Binder(.KeepNote), ability, 90.0)
+        }
+        return
+    }
+    if entry.note is .Some(note) { panel.kit.paragraph(mut v, "note-text", "“$note”", panel.kit.BODY.sized(16.0), theme.ink, room, 3) }
+    let languages: [panel.kit.Choice<panel.Msg>; 2] = [
+        panel.kit.choice("English", entry.language == .En, .Binder(.Speak(.En)))
+        panel.kit.choice("Japanese", entry.language == .Ja, .Binder(.Speak(.Ja)))
+    ]
+    let written = if entry.note is .Some(note) { note.clone() } else { "" }
+    v.row("manner", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        panel.kit.segments(mut v, "spoken", languages, theme, 210.0)
+        panel.kit.button(mut v, "write", if written == "" { "Write a note" } else { "Change note" }, .Soft, theme, .Binder(.Note(written.clone())), ability)
+    }
+}
+
+priv fn draw_plate(mut v: ui.View<panel.Msg>, cabinet: Cabinet, entry: binder.BinderEntry, people: panel.People, theme: panel.kit.Theme, plate: ui.Rect) {
+    let printing = entry.card.printing
+    let room = plate.w - 48.0
+    let ability: panel.kit.Ability = if cabinet.deed.is_doing() { .Busy } else { .Ready }
+    let paper = v.style(ui.Style { bg: .Some(theme.paper), radius: 28.0, shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.35, clip_children: true })
+    v.scroll("plate", ui.Box { w: .Fixed { pt: plate.w }, h: .Fixed { pt: plate.h }, gap: 14.0, pad: ui.Insets.all(24.0), style: paper }) { mut v =>
+        v.row("head", ui.Box { gap: 10.0 }) { mut v =>
+            v.col("names", ui.Box { w: .Fixed { pt: room - 56.0 }, gap: 3.0 }) { mut v =>
+                panel.kit.paragraph(mut v, "name", printing.name, panel.kit.HEADING.sized(25.0), theme.ink, room - 56.0, 3)
+                panel.kit.say(mut v, "code", "${printing.id} · ${printing.set_name ?? ""}", panel.kit.NOTE, theme.soft, room - 56.0)
+            }
+            panel.kit.icon_button(mut v, "back", "Put the card back", .Close, theme, .Binder(.PutBack))
+        }
+        panel.kit.paragraph(mut v, "facts", facts_of(entry), panel.kit.NOTE, theme.soft, room, 2)
+        if printing.text is .Some(text) { panel.kit.paragraph(mut v, "text", text, panel.kit.BODY.sized(16.0), theme.ink, room, 5) }
+        let is_priced = entry.card.valuation.card_value.is_some()
+        panel.kit.say(mut v, "price", price_words(entry.card, cabinet.currency), if is_priced { panel.kit.FIGURE.sized(34.0) } else { panel.kit.STRONG }, if is_priced { theme.ink } else { theme.soft }, room)
+        if entry.card.valuation.card_value is .Some(value) { panel.kit.say(mut v, "seen", "Market price of ${panel.kit.short_date(value.observed_on)}${if value.stale { ", an old one" } else { "" }}", panel.kit.NOTE, theme.soft, room) }
+        draw_history(mut v, cabinet, theme, room)
+        draw_note(mut v, cabinet, entry, theme, room, ability)
+        if cabinet.deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        if cabinet.lifted.is_leaving {
+            panel.kit.paragraph(mut v, "sure", "Take this card out of ${people.name(entry.owner_id)}’s binder for good?", panel.kit.NOTE, theme.ink, room)
+            v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
+                panel.kit.button(mut v, "keep", "Keep it", .Soft, theme, .Binder(.Doubt(false)), ability)
+                panel.kit.button(mut v, "remove", "Take it out", .Alarm, theme, .Binder(.Remove), ability)
+            }
+        } else {
+            v.row("ways", ui.Box { w: .Fixed { pt: room }, gap: 12.0, align: .Center }) { mut v =>
+                draw_count(mut v, entry.quantity, { count => .Binder(.Own { count }) }, theme, ability)
+                panel.kit.say(mut v, "owned", "in the binder", panel.kit.NOTE, theme.soft)
+                v.space()
+                panel.kit.icon_button(mut v, "doubt", "Take this card out", .Bin, theme, .Binder(.Doubt(true)), ability, .Alarm)
+            }
+        }
+    }
+}
+
+priv fn Cabinet.pocket_of(cabinet: Cabinet, owner: str, id: str, content: ui.Rect) -> Option<ui.Rect> {
+    let read = cabinet.read.value()?
+    let place = cabinet.owned(owner).find_index({ index => read.entries[index].id == id })?
+    if place / (2 * POCKETS) != cabinet.spread { return .None }
+    let spot = Book.fitting(ui.Size { w: content.w, h: content.h }).pocket(place % (2 * POCKETS))
+    .Some(ui.Rect.new(content.x + spot.x, content.y + BOOK_TOP + spot.y, spot.w, spot.h))
+}
+
+pub fn draw_lifted(mut v: ui.View<panel.Msg>, cabinet: Cabinet, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, stage: panel.Stage, content: ui.Rect) {
+    let lifted = cabinet.lifted
+    let openness = std.num.clamp(v.spring("lift", if lifted.is_up { 1.0 } else { 0.0 }, ui.motion.GLIDE), 0.0, 1.0)
+    let hand = if lifted.is_held { ui.motion.INSTANT } else { ui.motion.POP }
+    let lean = ui.canvas.Pt { x: v.spring("lean-x", lifted.tilt.x, hand), y: v.spring("lean-y", lifted.tilt.y, hand) }
+    if openness < 0.004 { return }
+    let entry = cabinet.entry(lifted.entry) ?? return
+    let table = Table.fitting(stage)
+    let from = cabinet.pocket_of(people.one(), lifted.entry, content) ?? ui.Rect.new(table.card.x + table.card.w * 0.4, table.card.y + table.card.h * 0.4, table.card.w * 0.2, table.card.h * 0.2)
+    let spot = panel.kit.between(from, table.card, openness)
+    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
+    v.stack("lifted", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: lifted.is_up }) }) { mut v =>
+        panel.kit.glass(mut v, "away", "Back to the binder", stage.w, stage.h, 0.0, ui.Color.clear(), .Binder(.PutBack))
+        panel.kit.sketch(mut v, "card", stage.w, stage.h, { mut pen =>
+            pen.box(0.0, 0.0, stage.w, stage.h, panel.pen.rgb(0x120a10, 0.78 * openness))
+            draw_floating(mut pen, entry, frames, spot, openness, lean, seconds)
+        })
+        if !lifted.is_up { return }
+        v.stack("hold-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: table.card.x, top: table.card.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("hold", ui.Box { w: .Fixed { pt: table.card.w }, h: .Fixed { pt: table.card.h } })
+            v.on_drag({ event => .Some(.Binder(.Tilt(panel.kit.stroke_of(event)))) })
+        }
+        v.stack("plate-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: table.plate.x + (1.0 - openness) * 60.0, top: table.plate.y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: openness }) }) { mut v => draw_plate(mut v, cabinet, entry, people, theme, table.plate) }
+        v.describe_dialog()
+    }
+}

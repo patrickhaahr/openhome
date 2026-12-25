@@ -82,8 +82,8 @@ pub fn glass<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32, rad
         skip_text_measure: true
         color: .Some(ui.Color.clear())
         bg: .Some(ui.Color.clear())
-        hover_bg: .Some(tint.with_alpha(0.1))
-        pressed_bg: .Some(tint.with_alpha(0.24))
+        hover_bg: .Some(tint.scale_alpha(0.1))
+        pressed_bg: .Some(tint.scale_alpha(0.24))
         radius
     })
     v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: h }, style, move msg)
