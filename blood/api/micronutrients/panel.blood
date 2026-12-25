@@ -1,0 +1,135 @@
+namespace micronutrients
+
+@derive(std.Json)
+pub struct Unavailable { pub missing: Vec<nutrition.Missing>, pub reason: str }
+
+@derive(Copy)
+pub struct Adult { pub sex: nutrition.Sex, pub age: i64, pub band: AgeBand }
+
+@derive(std.Json)
+pub struct Citation { pub name: str, pub citation: str }
+
+pub const SOURCES: [Citation; 3] = [
+    Citation { name: "NNR 2023", citation: "Nordic Nutrition Recommendations 2023, Nordic Council of Ministers, doi:10.6027/nord2023-003" }
+    Citation { name: "EFSA Upper Limits", citation: "EFSA, Overview on Tolerable Upper Intake Levels, Version 11 (August 2025)" }
+    Citation { name: "EFSA 2010", citation: "EFSA NDA Panel, Dietary Reference Values for fats, EFSA Journal 8(3):1461 (EPA+DHA)" }
+]
+
+@derive(std.Json)
+pub struct UpperLimitStatus {
+    pub applies_to: Share
+    pub limit: f64
+    pub amount: Option<f64>
+    pub seven_day_average: Option<f64>
+    pub averaged_days: u64
+    pub status: LimitStatus
+    pub source: str
+}
+
+@derive(std.Json)
+pub struct NutrientStatus {
+    pub key: str
+    pub name: str
+    pub group: Group
+    pub unit: str
+    pub amount: Option<f64>
+    pub food: Option<f64>
+    pub supplements: Option<f64>
+    pub unknown_portions: u64
+    pub recommended_intake: f64
+    pub adequate_intake: bool
+    pub percent_of_recommended: Option<f64>
+    pub source: str
+    pub upper_limits: Vec<UpperLimitStatus>
+    pub upper_limit_status: Option<LimitStatus>
+}
+
+@derive(std.Json)
+pub struct TrailingWindow { pub from: calendar.Day, pub to: calendar.Day, pub logged_days: u64 }
+
+@derive(std.Json)
+@std.Json(tag: "state", rename_all: "snake_case")
+pub enum Micronutrients {
+    Available {
+        sex: nutrition.Sex
+        age: i64
+        age_band: str
+        reference_energy_mj: f64
+        trailing_window: TrailingWindow
+        nutrients: Vec<NutrientStatus>
+        sources: Vec<Citation>
+    }
+    Unavailable { missing: Vec<nutrition.Missing>, reason: str }
+}
+
+pub fn adult_on(person: nutrition.Person, day: calendar.Day) -> Result<Adult, Unavailable> {
+    let missing: Vec<nutrition.Missing> = []
+    if person.sex.is_none() { missing.push(.Sex) }
+    if person.birth_date.is_none() { missing.push(.BirthDate) }
+    if nutrition.list_needs(missing) is .Some(needed) { return .Err(Unavailable { missing, reason: "The micronutrient panel needs $needed" }) }
+    let sex = person.sex ?? .Female
+    let birth_date = person.birth_date ?? day
+    let .Some(age) = nutrition.age_on(birth_date, day) else {
+        return .Err(Unavailable { missing: [], reason: "The micronutrient panel needs a day on or after the Profile's birth date, not $day" })
+    }
+    let .Some(band) = AgeBand.of(age) else {
+        return .Err(Unavailable { missing: [], reason: "The micronutrient panel covers adults from 18; on $day the Profile's birth date gives $age" })
+    }
+    .Ok(Adult { sex, age, band })
+}
+
+priv fn rounded(value: Option<f64>) -> Option<f64> { value.map({ move known => foods.rounded(known) }) }
+
+priv fn nutrient_status(diary: Diary, nutrient: u64, adult: Adult, day: calendar.Day) -> NutrientStatus {
+    let reference = REFERENCES[nutrient].clone()
+    let intake = intake_on(diary, nutrient, day) ?? DayIntake { amount: .None, food: .None, supplements: .None, unknown_portions: 0, limited: [] }
+    let recommended = reference.daily.amount(adult.sex, adult.band)
+    let limit_days = limit_days(diary, nutrient, day)
+    let worst: Option<LimitStatus> = .None
+    for limit in limit_days { worst = .Some(std.num.max(worst ?? .Clear, limit.status)) }
+    NutrientStatus {
+        key: reference.key
+        name: reference.name
+        group: reference.group
+        unit: reference.unit
+        amount: rounded(intake.amount)
+        food: rounded(intake.food)
+        supplements: rounded(intake.supplements)
+        unknown_portions: intake.unknown_portions
+        recommended_intake: foods.rounded(recommended)
+        adequate_intake: reference.strength is .Adequate
+        percent_of_recommended: intake.amount.map({ move amount => (amount / recommended * 1000.0).round() / 10.0 })
+        source: reference.source
+        upper_limits: Vec.from_fn(limit_days.len(), { index =>
+            let limit = REFERENCES[nutrient].upper_limits[index].clone()
+            let on_day = limit_days[index]
+            UpperLimitStatus {
+                applies_to: limit.share
+                limit: limit.value
+                amount: rounded(on_day.amount)
+                seven_day_average: rounded(on_day.average)
+                averaged_days: on_day.averaged_days
+                status: on_day.status
+                source: limit.source
+            }
+        })
+        upper_limit_status: worst
+    }
+}
+
+pub fn panel(person: nutrition.Person, day: calendar.Day) -> Micronutrients needs { sql.Db } fails { web.Failure } {
+    let adult = match adult_on(person, day) {
+        .Ok(adult) => adult
+        .Err(unavailable) => return .Unavailable { missing: unavailable.missing.clone(), reason: unavailable.reason.clone() }
+    }
+    let diary = Diary.load(day, day)?
+    .Available {
+        sex: adult.sex
+        age: adult.age
+        age_band: adult.band.label()
+        reference_energy_mj: REFERENCE_ENERGY_MJ.get(adult.sex, adult.band)
+        trailing_window: TrailingWindow { from: day.plus(1 - TRAILING_DAYS), to: day, logged_days: diary.days.len() }
+        nutrients: Vec.from_fn(REFERENCES.len(), { nutrient => nutrient_status(diary, nutrient, adult, day) })
+        sources: SOURCES.to_vec()
+    }
+}

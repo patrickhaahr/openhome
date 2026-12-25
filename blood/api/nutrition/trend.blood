@@ -1,0 +1,38 @@
+namespace nutrition
+
+priv const SMOOTHING: f64 = 0.1
+
+@derive(sql.Row)
+priv struct WeightRow { day: str, weight_kg: f64 }
+
+@derive(Copy)
+pub struct Weight { day: calendar.Day, kg: f64 }
+
+pub struct TrendWeight { points: Vec<Weight> }
+
+priv fn weigh_ins(to: calendar.Day) -> Vec<Weight> needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<WeightRow> = db.all(sql"SELECT CAST(date AS TEXT) AS day, weight_kg FROM body_weight WHERE date <= $to ORDER BY date")?
+    let weights: Vec<Weight> = []
+    for row in rows { if calendar.Day.parse(row.day) is .Some(day) { weights.push(Weight { day, kg: row.weight_kg }) } }
+    weights
+}
+
+priv fn trend_weight(weigh_ins: [Weight]) -> TrendWeight {
+    let points: Vec<Weight> = []
+    for weighed in weigh_ins {
+        let trend = if points.is_empty() { weighed.kg } else { points[points.len() - 1].kg }
+        points.push(Weight { day: weighed.day, kg: trend + SMOOTHING * (weighed.kg - trend) })
+    }
+    TrendWeight { points }
+}
+
+pub fn TrendWeight.on(trend: TrendWeight, day: calendar.Day) -> Option<f64> {
+    let latest: Option<f64> = .None
+    for point in trend.points { if point.day <= day { latest = .Some(point.kg) } }
+    latest
+}
+
+pub fn TrendWeight.first_between(trend: TrendWeight, from: calendar.Day, to: calendar.Day) -> Option<Weight> {
+    for point in trend.points { if point.day >= from && point.day <= to { return .Some(point) } }
+    .None
+}

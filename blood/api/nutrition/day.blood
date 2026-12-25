@@ -1,0 +1,117 @@
+namespace nutrition
+
+@derive(std.Json)
+pub struct FormAmount { pub form: str, pub value: f64 }
+
+@derive(std.Json)
+pub struct NutrientTotal {
+    pub key: str
+    pub name_da: Option<str>
+    pub name_en: Option<str>
+    pub group: Option<foods.ParameterGroup>
+    @std.Json(flatten: true) pub total: meal_logs.Total
+    @std.Json(omit_empty: true) pub supplement_forms: Vec<FormAmount>
+}
+
+@derive(std.Json)
+pub struct NutritionDay {
+    pub day: calendar.Day
+    pub time_zone: str
+    pub day_start: str
+    pub day_end: str
+    pub totals: meal_logs.KeyNutrients<meal_logs.Total>
+    pub targets: Targets
+    pub micronutrients: micronutrients.Micronutrients
+    pub nutrients: Vec<NutrientTotal>
+    pub compounds: Vec<supplements.Compound>
+    pub supplement_doses: Vec<supplements.DoseSummary>
+    pub nova: foods.NovaShare
+    pub meal_logs: Vec<meal_logs.MealLog>
+    pub source: foods.Source
+    pub label_source: products.LabelSource
+}
+
+priv const TIME_ZONE: str = "Europe/Copenhagen"
+
+priv fn intake_total(key: str, unit: Option<str>, logs: [meal_logs.StoredLog]) -> NutrientTotal {
+    let intake = meal_logs.Intake.across(key, logs)
+    let forms = intake.forms.keys()
+    forms.sort()
+    NutrientTotal {
+        key: key.clone()
+        name_da: .None
+        name_en: .None
+        group: .None
+        total: intake.total(unit)
+        supplement_forms: forms.map({ form => FormAmount { form: form.clone(), value: foods.rounded(intake.forms.get_cloned(form) ?? 0.0) } })
+    }
+}
+
+priv fn units(logs: [meal_logs.StoredLog]) -> Map<str, str> {
+    let units: Map<str, str> = Map.new()
+    for log in logs {
+        for portion in log.portions { portion.values.for_each({ key, value => let _ = units.ensure(key.clone(), value.unit.clone()) }) }
+    }
+    for log in logs {
+        for dose in log.doses { for amount in dose.amounts { let _ = units.ensure(amount.key.clone(), amount.unit.clone()) } }
+    }
+    units
+}
+
+priv fn nutrient_totals(parameters: [foods.NutrientParameter], logs: [meal_logs.StoredLog]) -> Vec<NutrientTotal> {
+    let totals: Vec<NutrientTotal> = []
+    let unlisted = units(logs)
+    for parameter in parameters {
+        let _ = unlisted.remove(parameter.key)
+        totals.push(NutrientTotal {
+            name_da: .Some(parameter.name_da.clone())
+            name_en: .Some(parameter.name_en.clone())
+            group: .Some(parameter.group.clone())
+            ..intake_total(parameter.key, parameter.unit, logs)
+        })
+    }
+    let keys = unlisted.keys()
+    keys.sort()
+    for key in keys { totals.push(intake_total(key, unlisted.get_cloned(key), logs)) }
+    totals
+}
+
+priv fn compounds(doses: [supplements.StoredDose]) -> Vec<supplements.Compound> {
+    let taken: Vec<supplements.Compound> = []
+    for dose in doses {
+        for compound in dose.compounds {
+            let value = compound.value * dose.doses
+            match taken.find_index({ known => known.name.lower() == compound.name.lower() }) {
+                .Some(at) => taken[at].value += supplements.convert_mass(value, compound.unit, taken[at].unit) ?? value
+                .None => taken.push(supplements.Compound { value, ..compound.clone() })
+            }
+        }
+    }
+    taken.map({ compound => supplements.Compound { value: foods.rounded(compound.value), ..compound.clone() } })
+}
+
+priv fn nutrition_day(day: calendar.Day) -> NutritionDay needs { sql.Db, db.Food, foods.Catalog, std.sys.Clock } fails { web.Failure } {
+    let (parameters, source) = foods.nutrient_parameters()?
+    let logs = meal_logs.load(.Days(day, day), .All)?
+    let doses: Vec<supplements.StoredDose> = []
+    for log in logs { doses.append_cloned(log.doses) }
+    let totals = meal_logs.totals(logs)
+    let person = person()?
+    let plans = plan(day, day, person, trend_weight(weigh_ins(day)?), goal_history()?)?
+    NutritionDay {
+        day
+        time_zone: TIME_ZONE
+        day_start: day.start().local_text()
+        day_end: day.plus(1).start().local_text()
+        targets: targets(day, plans[0], totals)
+        totals
+        micronutrients: micronutrients.panel(person, day)?
+        nutrients: nutrient_totals(parameters, logs)
+        compounds: compounds(doses)
+        supplement_doses: supplements.dose_totals(doses)
+        nova: nova_energy(logs).summary()
+        meal_logs: logs.map({ log => log.meal_log() })
+        source
+        label_source: products.LABEL_SOURCE.clone()
+    }
+}

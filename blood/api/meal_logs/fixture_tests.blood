@@ -5,7 +5,7 @@ pub const LOGS: str = "/api/nutrition/meal-logs"
 pub const DAY: str = "2026-10-29"
 
 pub bundle Kitchen = { app.Machine, photo.Native, photo.Encoder.Live, db.Food.Current, foods.Catalog.Live }
-pub bundle Table = { foods.Foods.Routes, supplements.Supplements.Routes, meals.Meals.Routes, Diary.Routes }
+pub bundle Table = { foods.Foods.Routes, supplements.Supplements.Routes, meals.Meals.Routes, nutrition.Nutrition.Routes }
 
 pub fn part(reply: app.Reply, path: str) -> app.Reply { app.Reply { status: reply.status, body: reply.at(path), raw: reply.raw.clone() } }
 

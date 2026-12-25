@@ -1,0 +1,35 @@
+namespace nutrition
+
+priv fn respond(req: http.Request) -> Option<http.Response> needs { sql.Db, db.Food, foods.Catalog, std.sys.Clock } fails { web.Failure } {
+    match (req.method(), req.route_pattern() ?? return .None) {
+        (.Get, "/api/nutrition/days/{day}") => .Some(http.Response.json(200, nutrition_day(meal_logs.parse_day(web.param(req, 0)?, "day")?)?))
+        (.Get, "/api/nutrition/summary") => {
+            let query: SummaryQuery = web.strict_query(req) catch {
+                _ => fail .Validation("give from and to (YYYY-MM-DD) and aggregation day, week or month; no other parameters are accepted")
+            }
+            .Some(http.Response.json(200, nutrition_summary(query)?))
+        }
+        (.Get, "/api/nutrition/goal") => .Some(http.Response.json(200, nutrition_goal()?))
+        (.Put, "/api/nutrition/goal") => .Some(http.Response.json(200, set_nutrition_goal(foods.body(req)?)?))
+        _ => .None
+    }
+}
+
+pub service Nutrition {}
+
+pub layer Nutrition.Routes: http.App needs { http.App, sql.Db, db.Food, foods.Catalog, std.sys.Clock, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/api/nutrition/days/{day}")
+            (.Get, "/api/nutrition/summary")
+            (.Get, "/api/nutrition/goal")
+            (.Put, "/api/nutrition/goal")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer: Option<http.Response> = respond(req) catch { failure => .Some(failure.response()) }
+        (move answer) ?? http.App.handle(mut req)
+    }
+}

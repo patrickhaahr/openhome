@@ -1,0 +1,144 @@
+namespace micronutrients.panel_tests
+
+test "the panel is unavailable without the profile sex and birth date or below adult age" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            let unknown = micronutrients.fixture.panel("2026-04-08")
+            assert unknown.text("state") == "unavailable"
+            assert unknown.json("missing") == r#"["sex","birth_date"]"#
+            assert unknown.text("reason") == "The micronutrient panel needs the Profile's sex (male or female) and birth date"
+
+            nutrition.fixture.profile(r#"{"sex":"Female"}"#)
+            let ageless = micronutrients.fixture.panel("2026-04-08")
+            assert ageless.json("missing") == r#"["birth_date"]"#
+            assert ageless.text("reason") == "The micronutrient panel needs the Profile's birth date"
+
+            nutrition.fixture.profile(r#"{"birth_date":"2008-06-01"}"#)
+            let minor = micronutrients.fixture.panel("2026-04-08")
+            assert minor.text("state") == "unavailable"
+            assert minor.json("missing") == "[]"
+            assert minor.text("reason") == "The micronutrient panel covers adults from 18; on 2026-04-08 the Profile's birth date gives 17"
+
+            let adult = micronutrients.fixture.panel("2026-06-01")
+            assert nutrition.fixture.fields(adult, ["state", "sex", "age", "age_band"]) == r#"["available","female",18,"18-24"]"#
+        }
+    }
+}
+
+test "sex and the age band on the day choose the recommended intakes" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            let woman = micronutrients.fixture.panel("2026-04-08")
+            assert nutrition.fixture.fields(woman, ["state", "age", "age_band"]) == r#"["available",30,"25-50"]"#
+            assert woman.num("reference_energy_mj") == 9.0
+            for (key, expected) in [
+                ("vitamin_c", "[95.0,false]")
+                ("vitamin_d", "[10.0,false]")
+                ("iron", "[15.0,false]")
+                ("magnesium", "[300.0,true]")
+                ("vitamin_b1", "[0.9,false]")
+                ("niacin_equivalent", "[14.4,false]")
+            ] {
+                assert "$key ${micronutrients.fixture.reference(woman, key)}" == "$key $expected"
+            }
+            assert meal_logs.fixture.nutrient(woman, "vitamin_b1").text("unit") == "mg"
+            assert meal_logs.fixture.nutrient(woman, "niacin_equivalent").text("unit") == "mg NE"
+
+            nutrition.fixture.profile(r#"{"sex":"male"}"#)
+            let man = micronutrients.fixture.panel("2026-04-08")
+            assert man.text("sex") == "male"
+            assert man.num("reference_energy_mj") == 11.3
+            for (key, expected) in [("vitamin_c", "[110.0,false]"), ("iron", "[9.0,false]"), ("magnesium", "[350.0,true]"), ("vitamin_b1", "[1.13,false]")] {
+                assert "$key ${micronutrients.fixture.reference(man, key)}" == "$key $expected"
+            }
+
+            nutrition.fixture.profile(r#"{"birth_date":"1955-04-10"}"#)
+            let seventy = micronutrients.fixture.panel("2026-04-09")
+            assert nutrition.fixture.fields(seventy, ["age", "age_band"]) == r#"[70,"51-70"]"#
+            assert micronutrients.fixture.reference(seventy, "vitamin_d") == "[10.0,false]"
+            let older = micronutrients.fixture.panel("2026-04-10")
+            assert nutrition.fixture.fields(older, ["age", "age_band"]) == r#"[71,"71+"]"#
+            assert older.num("reference_energy_mj") == 10.1
+            assert micronutrients.fixture.reference(older, "vitamin_d") == "[20.0,false]"
+            assert micronutrients.fixture.reference(older, "vitamin_a") == "[750.0,false]"
+            assert micronutrients.fixture.reference(older, "vitamin_b1") == "[1.01,false]"
+        }
+    }
+}
+
+test "each nutrient is a percentage of its recommended intake split into food and supplements" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            let vitamin_d = micronutrients.fixture.supplement("Vitamin D3", r#"[{"key":"vitamin_d","value":10,"unit":"µg"}]"#)
+            nutrition.fixture.eat("2026-04-08", [(1001, 200.0), (1002, 100.0)], [(vitamin_d, 1.0)])
+
+            let panel = micronutrients.fixture.panel("2026-04-08")
+            assert micronutrients.fixture.coverage(meal_logs.fixture.nutrient(panel, "vitamin_c")) == "[100.0,100.0,null,105.3]"
+            assert micronutrients.fixture.coverage(meal_logs.fixture.nutrient(panel, "vitamin_d")) == "[20.0,10.0,10.0,200.0]"
+            assert micronutrients.fixture.coverage(meal_logs.fixture.nutrient(panel, "folate")) == "[60.0,60.0,null,18.2]"
+            let vitamin_k = meal_logs.fixture.nutrient(panel, "vitamin_k")
+            assert micronutrients.fixture.coverage(vitamin_k) == "[null,null,null,null]"
+            assert vitamin_k.int("unknown_portions") == 2
+            assert vitamin_k.flag("adequate_intake")
+            assert vitamin_k.text("source") == "NNR 2023 Table 13"
+
+            let empty = micronutrients.fixture.panel("2026-04-09")
+            assert empty.text("state") == "available"
+            assert micronutrients.fixture.coverage(meal_logs.fixture.nutrient(empty, "vitamin_c")) == "[null,null,null,null]"
+        }
+    }
+}
+
+test "preformed vitamin a counts retinol from food and supplements but not beta carotene" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            let beta_carotene = micronutrients.fixture.supplement("Beta-carotene", r#"[{"key":"vitamin_a","form":"beta_carotene","value":2000,"unit":"µg"}]"#)
+            let retinol = micronutrients.fixture.supplement("Retinol", r#"[{"key":"vitamin_a","form":"retinol","value":1500,"unit":"µg"}]"#)
+            nutrition.fixture.eat("2026-05-20", [(1004, 50.0)], [(beta_carotene, 1.0)])
+            nutrition.fixture.eat("2026-05-21", [(1004, 50.0)], [(retinol, 1.0)])
+
+            let provitamin = micronutrients.fixture.nutrient("2026-05-20", "vitamin_a")
+            assert micronutrients.fixture.coverage(provitamin) == "[4000.0,2000.0,2000.0,571.4]"
+            assert micronutrients.fixture.limits(provitamin) == [r#"["preformed_vitamin_a",3000.0,2000.0,2000.0,1,"none"]"#]
+            assert micronutrients.fixture.limits(micronutrients.fixture.nutrient("2026-05-21", "vitamin_a"))
+                == [r#"["preformed_vitamin_a",3000.0,3500.0,2750.0,2,"caution"]"#]
+        }
+    }
+}
+
+test "epa and dha from food and supplements add up against the efsa adequate intake" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            let fish_oil = micronutrients.fixture.supplement(
+                "Fish oil"
+                r#"[{"key":"epa","value":180,"unit":"mg"},{"key":"dha","value":120,"unit":"mg"}]"#
+                r#"[{"name":"Creatine monohydrate","value":3,"unit":"g"}]"#
+            )
+            nutrition.fixture.eat("2026-04-08", [(1002, 10.0)], [(fish_oil, 1.0)])
+
+            let day = meal_logs.fixture.day("2026-04-08")
+            let panel = meal_logs.fixture.part(day, "micronutrients")
+            let omega_3 = meal_logs.fixture.nutrient(panel, "epa_dha")
+            assert nutrition.fixture.fields(omega_3, ["name", "unit", "recommended_intake", "adequate_intake", "upper_limits", "upper_limit_status"])
+                == r#"["EPA+DHA","mg",250.0,true,[],null]"#
+            assert micronutrients.fixture.coverage(omega_3) == "[470.0,170.0,300.0,188.0]"
+
+            assert day.json("compounds") == app.json(r#"[{"name":"Creatine monohydrate","value":3.0,"unit":"g"}]"#)
+            assert !nutrition.fixture.each(panel, "nutrients", ["key"]).contains(r#"["creatine_monohydrate"]"#)
+        }
+    }
+}

@@ -1,0 +1,66 @@
+namespace nutrition.goals_tests
+
+priv fn set_goal(body: str) -> app.Reply needs { http.App } { app.put(nutrition.fixture.GOAL, body) }
+
+test "a goal change applies from the day it is set and past days keep their targets" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let today = nutrition.fixture.day_from_today(0)
+            let yesterday = nutrition.fixture.day_from_today(-1)
+            nutrition.fixture.man_of_today()
+            nutrition.fixture.weigh(nutrition.fixture.day_from_today(-20), 80.0)
+
+            assert nutrition.fixture.goal().json("") == app.json(r#"{
+                "goal":{"direction":"lose","rate_kg_per_week":0.5,"effective_from":null},
+                "history":[]
+            }"#)
+            let before = nutrition.fixture.targets(yesterday)
+            assert before.num("calorie_target_kcal") == 2120.0
+
+            let set = set_goal(r#"{"direction":"maintain","rate_kg_per_week":0}"#)
+            assert set.status == 200
+            let maintain = app.json("{\"direction\":\"maintain\",\"rate_kg_per_week\":0.0,\"effective_from\":\"$today\"}")
+            assert set.json("goal") == maintain
+            assert set.json("history") == "[$maintain]"
+
+            let now = nutrition.fixture.targets(today)
+            assert now.json("goal") == maintain
+            assert now.num("estimated_expenditure_kcal") == 2670.0
+            assert now.num("calorie_target_kcal") == 2670.0
+            assert nutrition.fixture.targets(yesterday).json("") == before.json("")
+
+            let changed = set_goal(r#"{"direction":"lean_bulk","rate_kg_per_week":0.25}"#)
+            assert changed.status == 200
+            assert changed.len("history") == 1
+            assert nutrition.fixture.targets(today).num("calorie_target_kcal") == 2945.0
+            assert nutrition.fixture.goal().text("goal/direction") == "lean_bulk"
+        }
+    }
+}
+
+test "only the offered goals can be set" {
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, web.RequireKey(app.KEY) } {
+            for invalid in [
+                r#"{"direction":"lose","rate_kg_per_week":0.3}"#
+                r#"{"direction":"lose","rate_kg_per_week":1.0}"#
+                r#"{"direction":"lean_bulk","rate_kg_per_week":0.5}"#
+                r#"{"direction":"maintain","rate_kg_per_week":0.25}"#
+                r#"{"direction":"cut","rate_kg_per_week":0.5}"#
+                r#"{"direction":"lose"}"#
+                r#"{"direction":"lose","rate_kg_per_week":0.5,"extra":true}"#
+            ] {
+                assert "$invalid ${set_goal(invalid).status}" == "$invalid 400"
+            }
+            assert nutrition.fixture.goal().json("history") == "[]"
+
+            for (direction, rate) in [("lose", "0.25"), ("lose", "0.75"), ("maintain", "0.0"), ("lean_bulk", "0.1")] {
+                let status = set_goal("{\"direction\":\"$direction\",\"rate_kg_per_week\":$rate}").status
+                assert "$direction $rate $status" == "$direction $rate 200"
+            }
+            assert set_goal(r#"{"direction":"maintain"}"#).status == 200
+        }
+    }
+}

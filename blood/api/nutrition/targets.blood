@@ -1,0 +1,100 @@
+namespace nutrition
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum MacroStatus { Met, Below }
+
+@derive(std.Json)
+pub struct ProteinTarget { pub target_g: f64, pub eaten_g: f64, pub status: MacroStatus }
+
+@derive(std.Json)
+pub struct FatFloor { pub floor_g: f64, pub eaten_g: f64, pub status: MacroStatus }
+
+@derive(std.Json)
+pub struct CarbsTarget { pub target_g: f64, pub eaten_g: f64 }
+
+@derive(std.Json)
+pub struct MacroTargets { pub protein: ProteinTarget, pub fat: FatFloor, pub carbs: CarbsTarget }
+
+@derive(std.Json)
+pub struct ExpenditureBasis {
+    pub window_start: calendar.Day
+    pub window_end: calendar.Day
+    pub logged_days: i64
+    pub data_estimate_kcal: Option<f64>
+    pub prior_kcal: f64
+    pub blend_weight: f64
+}
+
+@derive(std.Json)
+@std.Json(tag: "state", rename_all: "snake_case")
+pub enum Targets {
+    Available {
+        week_start: calendar.Day
+        week_fixed: bool
+        trend_weight_kg: f64
+        bmr_kcal: f64
+        estimated_expenditure_kcal: f64
+        expenditure_basis: ExpenditureBasis
+        goal: Goal
+        calorie_target_kcal: f64
+        bmr_floor_applied: bool
+        eaten_kcal: f64
+        remaining_kcal: f64
+        macros: MacroTargets
+    }
+    Unavailable { missing: Vec<Missing>, reason: str }
+}
+
+pub fn round_to(value: f64, steps_per_unit: f64) -> f64 { (value * steps_per_unit).round() / steps_per_unit }
+
+priv fn status(eaten: f64, target: f64) -> MacroStatus { if eaten >= target { .Met } else { .Below } }
+
+priv fn unavailable(day: calendar.Day, missing: [Missing]) -> str {
+    let weight = "a Body Weight on or before $day"
+    match (list_needs(missing), missing.any({ what => what is .BodyWeight })) {
+        (.Some(needed), true) => "Targets need $needed, and $weight"
+        (.Some(needed), false) => "Targets need $needed"
+        (.None, true) => "Targets need $weight"
+        (.None, false) => "Targets are unavailable for this day"
+    }
+}
+
+priv fn targets(day: calendar.Day, plan: Plan, totals: meal_logs.KeyNutrients<meal_logs.Total>) -> Targets {
+    let plan = match plan {
+        .Available(plan) => plan
+        .Unavailable(missing) => return .Unavailable { missing: missing.clone(), reason: unavailable(day, missing) }
+    }
+    let week = plan.week
+    let calorie_target_kcal = plan.calorie_target_kcal.round()
+    let eaten_kcal = (totals.energy_kcal.value ?? 0.0).round()
+    let protein_target = round_to(plan.protein_target_g, 10.0)
+    let protein_eaten = round_to(totals.protein.value ?? 0.0, 10.0)
+    let fat_floor = round_to(plan.fat_floor_g, 10.0)
+    let fat_eaten = round_to(totals.fat.value ?? 0.0, 10.0)
+    .Available {
+        week_start: week.monday
+        week_fixed: week.fixed
+        trend_weight_kg: round_to(plan.trend_weight_kg, 100.0)
+        bmr_kcal: week.bmr_kcal.round()
+        estimated_expenditure_kcal: week.expenditure_kcal.round()
+        expenditure_basis: ExpenditureBasis {
+            window_start: Week.window_start(week.monday)
+            window_end: week.monday.plus(-1)
+            logged_days: week.logged_days
+            data_estimate_kcal: week.data_estimate_kcal.map({ move kcal => kcal.round() })
+            prior_kcal: week.prior_kcal.round()
+            blend_weight: round_to(week.blend_weight, 10_000.0)
+        }
+        goal: plan.goal
+        calorie_target_kcal
+        bmr_floor_applied: plan.bmr_floor_applied
+        eaten_kcal
+        remaining_kcal: calorie_target_kcal - eaten_kcal
+        macros: MacroTargets {
+            protein: ProteinTarget { target_g: protein_target, eaten_g: protein_eaten, status: status(protein_eaten, protein_target) }
+            fat: FatFloor { floor_g: fat_floor, eaten_g: fat_eaten, status: status(fat_eaten, fat_floor) }
+            carbs: CarbsTarget { target_g: round_to(plan.carbs_target_g, 10.0), eaten_g: round_to(totals.available_carbohydrate.value ?? 0.0, 10.0) }
+        }
+    }
+}

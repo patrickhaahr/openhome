@@ -1,0 +1,76 @@
+namespace nutrition.fixture
+
+pub const CHICKEN: i64 = 907
+pub const BANANA: i64 = 3
+pub const GOAL: str = "/api/nutrition/goal"
+
+pub bundle Server = { meal_logs.fixture.Table, fitness.Fitness.Routes }
+
+pub fn day_from_today(offset: i64) -> str needs { std.sys.Clock } { calendar.today().plus(offset).text() }
+
+pub fn days(from: str, to: str) -> Vec<str> {
+    let first = calendar.Day.parse(from) ?? return []
+    let last = calendar.Day.parse(to) ?? return []
+    let days: Vec<str> = []
+    for offset in 0..=first.until(last) { days.push(first.plus(offset).text()) }
+    days
+}
+
+pub fn fields(reply: app.Reply, paths: [str]) -> str { meal_logs.fixture.list(paths.to_vec().map({ path => reply.json(path) })) }
+
+pub fn each(reply: app.Reply, path: str, paths: [str]) -> Vec<str> {
+    Vec.from_fn(reply.len(path), { index => fields(meal_logs.fixture.part(reply, "$path/$index"), paths) })
+}
+
+pub fn profile(body: str) needs { http.App } { assert app.patch("/api/profile", body).status == 200 }
+
+pub fn man() needs { http.App } { profile(r#"{"height_cm":180,"sex":"male","birth_date":"1996-01-15"}"#) }
+
+pub fn man_of_today() needs { http.App, std.sys.Clock } {
+    let birth_date = calendar.today().plus(-120).plus_months(-30 * 12).text()
+    profile("{\"height_cm\":180,\"sex\":\"male\",\"birth_date\":\"$birth_date\"}")
+}
+
+pub fn weigh(date: str, weight_kg: f64) needs { http.App } {
+    assert app.post("/api/body_weight", "{\"date\":\"$date\",\"weight_kg\":$weight_kg}").status == 201
+}
+
+pub fn eat(day: str, portions: [(i64, f64)], doses: [(str, f64)]) needs { http.App } {
+    let eaten = portions.to_vec().map({ portion => "{\"food_id\":${portion.0},\"grams\":${portion.1}}" })
+    let taken = doses.to_vec().map({ dose => "{\"supplement_id\":\"${dose.0}\",\"doses\":${dose.1}}" })
+    let logged = app.post(meal_logs.fixture.LOGS, """
+        {"eaten_at":"${day}T12:00:00+02:00","portions":${meal_logs.fixture.list(eaten)},
+         "supplement_doses":${meal_logs.fixture.list(taken)},"request_id":"meal-$day"}
+        """)
+    assert "${logged.status} ${if logged.status == 201 { "" } else { logged.json("") }}" == "201 "
+}
+
+pub fn eat_kcal(day: str, kcal: f64) needs { http.App } { eat(day, [(CHICKEN, kcal / 1.5)], []) }
+
+pub fn eat_daily(from: str, to: str, kcal: f64) needs { http.App } { for day in days(from, to) { eat_kcal(day, kcal) } }
+
+pub fn classify(food_id: i64, nova_class: u8) needs { http.App } {
+    assert app.put("/api/nutrition/foods/$food_id/nova-class", "{\"nova_class\":$nova_class}").status == 200
+}
+
+pub fn try_summary(from: str, to: str, aggregation: str) -> app.Reply needs { http.App } {
+    app.get("/api/nutrition/summary?from=$from&to=$to&aggregation=$aggregation")
+}
+
+pub fn summary(from: str, to: str, aggregation: str) -> app.Reply needs { http.App } {
+    let reply = try_summary(from, to, aggregation)
+    assert "${reply.status} ${if reply.status == 200 { "" } else { reply.json("") }}" == "200 "
+    reply
+}
+
+pub fn targets(day: str) -> app.Reply needs { http.App } { meal_logs.fixture.part(meal_logs.fixture.day(day), "targets") }
+
+pub fn goal() -> app.Reply needs { http.App } {
+    let reply = app.get(GOAL)
+    assert reply.status == 200
+    reply
+}
+
+pub fn frozen_weeks() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql.column<str>(sql"SELECT monday FROM nutrition_weeks ORDER BY monday")?
+}

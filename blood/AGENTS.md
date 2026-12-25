@@ -85,7 +85,7 @@ test "removed dates are gone" {
 - A layer operation or a layer's `defer` cannot call a generic function (`layer_step`); wrap it in a non-generic one.
 - `Option.map` closures need `{ move x => .. }`. `??` needs a plain value on its right, not another `Option`.
 - Bind `"$error"` and other interpolated strings to a local before passing them to `std.Log`.
-- `INSERT .. VALUES ((SELECT ..), ..)` fails at run time: write `INSERT .. SELECT`. bsqlite never uses an index for `IN (..)`: query once per id on large tables.
+- `INSERT .. VALUES ((SELECT ..), ..)` fails at run time: write `INSERT .. SELECT`. bsqlite never uses an index for `IN (..)`: on a large table join `WITH k (key) AS MATERIALIZED (SELECT value FROM json_each($list))` instead, and write `CROSS JOIN` to keep the join order (`meal_logs.load` is the example).
 - A missing `std.FieldPatch` member fails to decode unless the field has `= .Unchanged`.
 - `namespace` is a keyword; string constants cannot be match patterns (use guards); `"""` strings process escapes.
 - A slice (`[T]`) has `any`, `all` and `find_index` but no `map`; take `Vec<T>` when you need `map`.

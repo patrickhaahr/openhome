@@ -1,0 +1,147 @@
+namespace nutrition.weeks_tests
+
+priv fn monday() -> str needs { std.sys.Clock } { calendar.today().monday().text() }
+priv fn sunday() -> str needs { std.sys.Clock } { calendar.today().monday().plus(6).text() }
+
+test "the current week freezes on first read and future weeks stay provisional" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.man_of_today()
+            nutrition.fixture.weigh(nutrition.fixture.day_from_today(-20), 80.0)
+            let next_monday = nutrition.fixture.day_from_today(7)
+
+            let provisional = nutrition.fixture.targets(next_monday)
+            assert !provisional.flag("week_fixed")
+            assert provisional.num("bmr_kcal") == 1780.0
+            assert provisional.num("estimated_expenditure_kcal") == 2670.0
+            assert provisional.num("calorie_target_kcal") == 2120.0
+            assert nutrition.fixture.frozen_weeks()? == []
+
+            let frozen = nutrition.fixture.targets(sunday())
+            assert frozen.flag("week_fixed")
+            assert frozen.num("calorie_target_kcal") == 2120.0
+            assert nutrition.fixture.frozen_weeks()? == [monday()]
+
+            nutrition.fixture.weigh(nutrition.fixture.day_from_today(-5), 90.0)
+            nutrition.fixture.eat_kcal(nutrition.fixture.day_from_today(-3), 2000.0)
+            let again = nutrition.fixture.targets(sunday())
+            assert again.flag("week_fixed")
+            assert again.num("bmr_kcal") == 1780.0
+            assert again.num("estimated_expenditure_kcal") == 2670.0
+            assert again.num("calorie_target_kcal") == 2120.0
+            assert again.num("trend_weight_kg") == 81.0
+            assert again.num("macros/protein/target_g") == 178.2
+            assert again.num("macros/fat/floor_g") == 56.7
+
+            let future = nutrition.fixture.targets(next_monday)
+            assert !future.flag("week_fixed")
+            assert future.int("expenditure_basis/logged_days") == 1
+            assert future.num("expenditure_basis/prior_kcal") == 2685.0
+            assert future.num("calorie_target_kcal") != 2120.0
+            assert nutrition.fixture.frozen_weeks()? == [monday()]
+        }
+    }
+}
+
+test "the first weigh in bound is the latest requested day not the whole week" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.man()
+            nutrition.fixture.weigh("2026-04-09", 80.0)
+
+            let unweighed = nutrition.fixture.targets("2026-04-06")
+            assert unweighed.text("state") == "unavailable"
+            assert unweighed.json("missing") == r#"["body_weight"]"#
+            assert nutrition.fixture.frozen_weeks()? == []
+
+            let summary = nutrition.fixture.summary("2026-04-06", "2026-04-12", "day")
+            assert nutrition.fixture.each(summary, "periods", ["energy/calorie_target_kcal"])
+                == ["[null]", "[null]", "[null]", "[2120.0]", "[2120.0]", "[2120.0]", "[2120.0]"]
+            assert nutrition.fixture.frozen_weeks()? == ["2026-04-06"]
+
+            assert nutrition.fixture.targets("2026-04-06").json("") == unweighed.json("")
+            let thursday = nutrition.fixture.targets("2026-04-09")
+            assert thursday.text("state") == "available"
+            assert thursday.flag("week_fixed")
+            assert thursday.num("trend_weight_kg") == 80.0
+            assert thursday.num("bmr_kcal") == 1780.0
+        }
+    }
+}
+
+test "a stored week reads without the profile and future weeks stay unavailable" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.man_of_today()
+            nutrition.fixture.weigh(nutrition.fixture.day_from_today(-20), 80.0)
+
+            let before = nutrition.fixture.targets(nutrition.fixture.day_from_today(0))
+            assert before.flag("week_fixed")
+            assert before.num("calorie_target_kcal") == 2120.0
+
+            nutrition.fixture.profile(r#"{"height_cm":null,"sex":null,"birth_date":null}"#)
+            assert nutrition.fixture.targets(nutrition.fixture.day_from_today(0)).json("") == before.json("")
+
+            let future = nutrition.fixture.targets(nutrition.fixture.day_from_today(7))
+            assert future.text("state") == "unavailable"
+            assert future.json("missing") == r#"["height","sex","birth_date"]"#
+            assert future.text("reason") == "Targets need the Profile's height, sex (male or female) and birth date"
+            assert nutrition.fixture.frozen_weeks()? == [monday()]
+        }
+    }
+}
+
+priv fn seed_week(monday: str, trend_weight_day: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO nutrition_weeks (monday, expenditure_kcal, bmr_kcal, prior_kcal,
+            data_estimate_kcal, logged_days, blend_weight, trend_weight_kg, trend_weight_day)
+        VALUES ($monday, 3000, 1600, 2650, NULL, 0, 0.0, 80, $trend_weight_day)".exec()?
+}
+
+test "the stored row wins over the computation and later backfills" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let today = nutrition.fixture.day_from_today(0)
+            nutrition.fixture.man_of_today()
+            nutrition.fixture.weigh(nutrition.fixture.day_from_today(-20), 80.0)
+            seed_week(monday(), nutrition.fixture.day_from_today(-20))?
+
+            let kept = ["week_fixed", "bmr_kcal", "estimated_expenditure_kcal", "calorie_target_kcal"]
+            assert nutrition.fixture.fields(nutrition.fixture.targets(today), kept) == "[true,1600.0,3000.0,2450.0]"
+
+            nutrition.fixture.eat_kcal(nutrition.fixture.day_from_today(-3), 5000.0)
+            nutrition.fixture.weigh(nutrition.fixture.day_from_today(-5), 90.0)
+            assert nutrition.fixture.fields(nutrition.fixture.targets(today), kept) == "[true,1600.0,3000.0,2450.0]"
+            let last = nutrition.fixture.targets(sunday())
+            assert last.num("estimated_expenditure_kcal") == 3000.0
+            assert last.flag("week_fixed")
+            assert nutrition.fixture.frozen_weeks()? == [monday()]
+        }
+    }
+}
+
+test "new years week stays one monday to sunday record" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.profile(r#"{"height_cm":180,"sex":"male","birth_date":"1995-12-29"}"#)
+            nutrition.fixture.weigh("2025-12-01", 80.0)
+
+            let targets = nutrition.fixture.targets("2026-01-02")
+            assert targets.text("week_start") == "2025-12-29"
+            assert targets.flag("week_fixed")
+            assert targets.num("bmr_kcal") == 1780.0
+            assert targets.num("estimated_expenditure_kcal") == 2670.0
+            assert targets.num("calorie_target_kcal") == 2120.0
+            assert nutrition.fixture.frozen_weeks()? == ["2025-12-29"]
+        }
+    }
+}

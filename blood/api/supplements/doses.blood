@@ -24,7 +24,13 @@ pub struct StoredDose {
 priv struct IdRow { id: i64 }
 
 @derive(sql.Row)
-priv struct DoseRow { id: i64, supplement_id: str, name: str, dose_unit: DoseUnit, doses: f64 }
+priv struct DoseRow { id: i64, meal_log_id: str, supplement_id: str, name: str, dose_unit: DoseUnit, doses: f64 }
+
+@derive(sql.Row)
+priv struct AmountRow { dose_id: i64, key: str, form: Option<str>, value: f64, unit: str }
+
+@derive(sql.Row)
+priv struct CompoundRow { dose_id: i64, name: str, value: f64, unit: str }
 
 pub fn check_doses(doses: f64) fails { web.Failure } {
     if !(doses > 0.0 && doses <= MAX_DOSES) {
@@ -114,19 +120,32 @@ pub fn insert_log_doses(meal_log_id: str, doses: [StoredDose]) needs { sql.Db } 
     }
 }
 
-pub fn log_doses(meal_log_id: str) -> Vec<StoredDose> needs { sql.Db } fails { web.Failure } {
-    let rows: Vec<DoseRow> = db.all(sql"SELECT id, supplement_id, name, dose_unit, doses FROM meal_log_supplement_doses
-        WHERE meal_log_id = $meal_log_id ORDER BY position")?
-    let doses: Vec<StoredDose> = []
-    for row in rows {
-        doses.push(StoredDose {
-            supplement_id: row.supplement_id.clone()
-            name: row.name.clone()
+pub fn log_doses(logs: sql.Query) -> Map<str, Vec<StoredDose>> needs { sql.Db } fails { web.Failure } {
+    let taken: Map<str, Vec<StoredDose>> = Map.new()
+    let rows: Vec<DoseRow> = db.all(sql"SELECT d.id AS id, d.meal_log_id AS meal_log_id, d.supplement_id AS supplement_id, d.name AS name,
+            d.dose_unit AS dose_unit, d.doses AS doses
+        FROM meal_logs m CROSS JOIN meal_log_supplement_doses d ON d.meal_log_id = m.id
+        WHERE $logs ORDER BY d.meal_log_id, d.position")?
+    if rows.is_empty() { return taken }
+    let amount_rows: Vec<AmountRow> = db.all(sql"SELECT a.dose_id AS dose_id, a.key AS key, a.form AS form, a.value AS value, a.unit AS unit
+        FROM meal_logs m CROSS JOIN meal_log_supplement_doses d ON d.meal_log_id = m.id CROSS JOIN meal_log_dose_amounts a ON a.dose_id = d.id
+        WHERE $logs ORDER BY a.dose_id, a.position")?
+    let compound_rows: Vec<CompoundRow> = db.all(sql"SELECT c.dose_id AS dose_id, c.name AS name, c.value AS value, c.unit AS unit
+        FROM meal_logs m CROSS JOIN meal_log_supplement_doses d ON d.meal_log_id = m.id CROSS JOIN meal_log_dose_compounds c ON c.dose_id = d.id
+        WHERE $logs ORDER BY c.dose_id, c.position")?
+    let amounts: Map<i64, Vec<Amount>> = Map.new()
+    for row in move amount_rows { amounts.push_entry(row.dose_id, Amount { key: row.key, form: row.form, value: row.value, unit: row.unit }) }
+    let compounds: Map<i64, Vec<Compound>> = Map.new()
+    for row in move compound_rows { compounds.push_entry(row.dose_id, Compound { name: row.name, value: row.value, unit: row.unit }) }
+    for row in move rows {
+        taken.push_entry(row.meal_log_id, StoredDose {
+            amounts: amounts.take_or_default(row.id)
+            compounds: compounds.take_or_default(row.id)
+            supplement_id: row.supplement_id
+            name: row.name
             dose_unit: row.dose_unit
             doses: row.doses
-            amounts: db.all(sql"SELECT key, form, value, unit FROM meal_log_dose_amounts WHERE dose_id = ${row.id} ORDER BY position")?
-            compounds: db.all(sql"SELECT name, value, unit FROM meal_log_dose_compounds WHERE dose_id = ${row.id} ORDER BY position")?
         })
     }
-    doses
+    taken
 }

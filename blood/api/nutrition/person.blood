@@ -1,0 +1,63 @@
+namespace nutrition
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Sex { Female, Male }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Missing { Height, Sex, BirthDate, BodyWeight }
+
+@derive(Copy)
+pub struct Person { pub height_cm: Option<f64>, pub sex: Option<Sex>, pub birth_date: Option<calendar.Day> }
+
+@derive(Copy)
+pub struct Body { height_cm: f64, sex: Sex, birth_date: calendar.Day }
+
+pub fn person() -> Person needs { sql.Db } fails { web.Failure } {
+    let profile = fitness.profile()?
+    let sex: Option<Sex> = match web.trim(profile.sex ?? "").lower() {
+        "male" => .Some(.Male)
+        "female" => .Some(.Female)
+        _ => .None
+    }
+    Person { height_cm: profile.height_cm, sex, birth_date: calendar.Day.parse(profile.birth_date ?? "") }
+}
+
+pub fn age_on(birth_date: calendar.Day, day: calendar.Day) -> Option<i64> {
+    let years = (day.year() - birth_date.year()).to_i64()
+    let before_birthday = day.month() < birth_date.month() || (day.month() == birth_date.month() && day.day_of_month() < birth_date.day_of_month())
+    let age = if before_birthday { years - 1 } else { years }
+    if age >= 0 { .Some(age) } else { .None }
+}
+
+pub fn list_needs(missing: [Missing]) -> Option<str> {
+    let names: Vec<str> = []
+    for what in missing {
+        match what {
+            .Height => names.push("height")
+            .Sex => names.push("sex (male or female)")
+            .BirthDate => names.push("birth date")
+            .BodyWeight => {}
+        }
+    }
+    let last = names.pop() ?? return .None
+    .Some(if names.is_empty() { "the Profile's $last" } else { "the Profile's ${std.text.join(names, ", ")} and $last" })
+}
+
+pub fn Person.body(person: Person) -> Result<Body, Vec<Missing>> {
+    if person.height_cm is .Some(height_cm) && height_cm > 0.0 && person.sex is .Some(sex) && person.birth_date is .Some(birth_date) {
+        return .Ok(Body { height_cm, sex, birth_date })
+    }
+    let missing: Vec<Missing> = []
+    if (person.height_cm ?? 0.0) <= 0.0 { missing.push(.Height) }
+    if person.sex.is_none() { missing.push(.Sex) }
+    if person.birth_date.is_none() { missing.push(.BirthDate) }
+    .Err(missing)
+}
+
+priv fn bmr(body: Body, weight_kg: f64, day: calendar.Day) -> Option<f64> {
+    let age = age_on(body.birth_date, day) ?? return .None
+    let offset = match body.sex { .Male => 5.0, .Female => -161.0 }
+    .Some(10.0 * weight_kg + 6.25 * body.height_cm - 5.0 * age.to_f64() + offset)
+}

@@ -1,0 +1,12 @@
+namespace micronutrients
+
+test "every parameter reference is in its vocabulary unit" {
+    let mismatched: Vec<str> = []
+    for reference in REFERENCES {
+        if reference.measure is .Parameter(key) {
+            let unit: Option<str> = if foods.by_key(key) is .Some(parameter) { parameter.unit.symbol() } else { .None }
+            if unit != .Some(reference.unit.clone()) { mismatched.push(reference.key.clone()) }
+        }
+    }
+    assert mismatched == []
+}

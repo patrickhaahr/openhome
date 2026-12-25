@@ -1,0 +1,118 @@
+namespace micronutrients
+
+priv const SHORTFALL_BELOW_PERCENT: f64 = 70.0
+priv const SHORTFALL_MIN_LOGGED_DAYS: u64 = 7
+
+@derive(std.Json)
+pub struct NutrientCoverage {
+    pub key: str
+    pub percent_of_recommended: Option<f64>
+    pub averaged_days: u64
+    pub days_above_upper_limit: Option<u64>
+    pub seven_day_average_above_upper_limit: Option<bool>
+}
+
+@derive(std.Json)
+pub struct PeriodCoverage { pub logged_days: u64, pub nutrients: Vec<NutrientCoverage> }
+
+@derive(std.Json)
+pub struct RangeNutrient {
+    @std.Json(flatten: true) pub coverage: NutrientCoverage
+    pub name: str
+    pub group: Group
+    pub unit: str
+    pub adequate_intake: bool
+    pub lasting_shortfall: bool
+}
+
+@derive(std.Json)
+pub struct ShortfallRule { pub below_percent: f64, pub min_logged_days: u64 }
+
+@derive(std.Json)
+@std.Json(tag: "state", rename_all: "snake_case")
+pub enum Coverage {
+    Available { logged_days: u64, shortfall: ShortfallRule, nutrients: Vec<RangeNutrient>, sources: Vec<Citation> }
+    Unavailable { missing: Vec<nutrition.Missing>, reason: str }
+}
+
+@derive(Copy)
+priv struct NutrientTally { percent_sum: f64 = 0.0, averaged_days: u64 = 0, days_above: u64 = 0, cut_down: bool = false }
+
+pub struct Tally { logged_days: u64, nutrients: Vec<NutrientTally> }
+
+priv fn NutrientTally.mean(tally: NutrientTally) -> Option<f64> {
+    if tally.averaged_days > 0 { .Some(tally.percent_sum / tally.averaged_days.to_f64()) } else { .None }
+}
+
+pub fn Tally.empty() -> Tally { Tally { logged_days: 0, nutrients: Vec.from_fn(REFERENCES.len(), { _ => NutrientTally {} }) } }
+
+pub fn Tally.add(mut tally: Tally, diary: Diary, person: nutrition.Person, day: calendar.Day) {
+    let .Ok(adult) = adult_on(person, day) else { return }
+    let logged = diary.is_logged(day)
+    if logged { tally.logged_days += 1 }
+    for nutrient in 0..REFERENCES.len() {
+        let limits = limit_days(diary, nutrient, day)
+        let above = false
+        for index in 0..limits.len() {
+            if limits[index].amount is .Some(amount) && amount > REFERENCES[nutrient].upper_limits[index].value { above = true }
+        }
+        let counted = tally.nutrients[nutrient]
+        if intake_on(diary, nutrient, day) is .Some(intake) && intake.amount is .Some(amount) {
+            counted.percent_sum += amount / REFERENCES[nutrient].daily.amount(adult.sex, adult.band) * 100.0
+            counted.averaged_days += 1
+        }
+        if above { counted.days_above += 1 }
+        if logged && limits.any({ limit => limit.status is .CutDown }) { counted.cut_down = true }
+        tally.nutrients[nutrient] = counted
+    }
+}
+
+pub fn Tally.include(mut tally: Tally, other: Tally) {
+    tally.logged_days += other.logged_days
+    for nutrient in 0..REFERENCES.len() {
+        let sum = tally.nutrients[nutrient]
+        let more = other.nutrients[nutrient]
+        tally.nutrients[nutrient] = NutrientTally {
+            percent_sum: sum.percent_sum + more.percent_sum
+            averaged_days: sum.averaged_days + more.averaged_days
+            days_above: sum.days_above + more.days_above
+            cut_down: sum.cut_down || more.cut_down
+        }
+    }
+}
+
+priv fn nutrient_coverage(tally: Tally, nutrient: u64) -> NutrientCoverage {
+    let counted = tally.nutrients[nutrient]
+    let limited = !REFERENCES[nutrient].upper_limits.is_empty()
+    NutrientCoverage {
+        key: REFERENCES[nutrient].key.clone()
+        percent_of_recommended: counted.mean().map({ move mean => nutrition.round_to(mean, 10.0) })
+        averaged_days: counted.averaged_days
+        days_above_upper_limit: if limited { .Some(counted.days_above) } else { .None }
+        seven_day_average_above_upper_limit: if limited { .Some(counted.cut_down) } else { .None }
+    }
+}
+
+pub fn Tally.period(tally: Tally) -> PeriodCoverage {
+    PeriodCoverage { logged_days: tally.logged_days, nutrients: Vec.from_fn(REFERENCES.len(), { nutrient => nutrient_coverage(tally, nutrient) }) }
+}
+
+pub fn Tally.range(tally: Tally) -> Coverage {
+    .Available {
+        logged_days: tally.logged_days
+        shortfall: ShortfallRule { below_percent: SHORTFALL_BELOW_PERCENT, min_logged_days: SHORTFALL_MIN_LOGGED_DAYS }
+        nutrients: Vec.from_fn(REFERENCES.len(), { nutrient =>
+            let reference = REFERENCES[nutrient].clone()
+            let counted = tally.nutrients[nutrient]
+            RangeNutrient {
+                coverage: nutrient_coverage(tally, nutrient)
+                name: reference.name
+                group: reference.group
+                unit: reference.unit
+                adequate_intake: reference.strength is .Adequate
+                lasting_shortfall: counted.averaged_days >= SHORTFALL_MIN_LOGGED_DAYS && counted.mean() is .Some(mean) && mean < SHORTFALL_BELOW_PERCENT
+            }
+        })
+        sources: SOURCES.to_vec()
+    }
+}

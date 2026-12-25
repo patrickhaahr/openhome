@@ -1,0 +1,183 @@
+namespace nutrition.targets_tests
+
+test "targets are unavailable until the profile and a body weight allow them" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            let nothing = nutrition.fixture.targets("2026-04-08")
+            assert nothing.text("state") == "unavailable"
+            assert nothing.json("missing") == r#"["height","sex","birth_date","body_weight"]"#
+            assert nothing.text("reason") == "Targets need the Profile's height, sex (male or female) and birth date, and a Body Weight on or before 2026-04-08"
+
+            nutrition.fixture.profile(r#"{"height_cm":180,"sex":"other"}"#)
+            assert nutrition.fixture.targets("2026-04-08").json("missing") == r#"["sex","birth_date","body_weight"]"#
+
+            nutrition.fixture.profile(r#"{"sex":"Male","birth_date":"1996-01-15"}"#)
+            nutrition.fixture.weigh("2026-04-09", 80.0)
+            let weightless = nutrition.fixture.targets("2026-04-08")
+            assert weightless.json("missing") == r#"["body_weight"]"#
+            assert weightless.text("reason") == "Targets need a Body Weight on or before 2026-04-08"
+
+            let targets = nutrition.fixture.targets("2026-04-09")
+            assert targets.text("state") == "available"
+            assert targets.num("trend_weight_kg") == 80.0
+            assert targets.num("calorie_target_kcal") == 2120.0
+        }
+    }
+}
+
+test "without logged days the expenditure is the bmr prior and macros follow trend weight" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.man()
+            nutrition.fixture.weigh("2026-03-01", 80.0)
+
+            assert nutrition.fixture.targets("2026-04-08").json("") == app.json(r#"{
+                "state":"available",
+                "week_start":"2026-04-06",
+                "week_fixed":true,
+                "trend_weight_kg":80.0,
+                "bmr_kcal":1780.0,
+                "estimated_expenditure_kcal":2670.0,
+                "expenditure_basis":{
+                    "window_start":"2026-03-09",
+                    "window_end":"2026-04-05",
+                    "logged_days":0,
+                    "data_estimate_kcal":null,
+                    "prior_kcal":2670.0,
+                    "blend_weight":0.0
+                },
+                "goal":{"direction":"lose","rate_kg_per_week":0.5,"effective_from":null},
+                "calorie_target_kcal":2120.0,
+                "bmr_floor_applied":false,
+                "eaten_kcal":0.0,
+                "remaining_kcal":2120.0,
+                "macros":{
+                    "protein":{"target_g":176.0,"eaten_g":0.0,"status":"below"},
+                    "fat":{"floor_g":56.0,"eaten_g":0.0,"status":"below"},
+                    "carbs":{"target_g":228.0,"eaten_g":0.0}
+                }
+            }"#)
+
+            nutrition.fixture.eat_kcal("2026-04-08", 1500.0)
+            let targets = nutrition.fixture.targets("2026-04-08")
+            assert targets.num("calorie_target_kcal") == 2120.0
+            assert targets.num("eaten_kcal") == 1500.0
+            assert targets.num("remaining_kcal") == 620.0
+            assert targets.json("macros") == app.json(r#"{
+                "protein":{"target_g":176.0,"eaten_g":210.0,"status":"met"},
+                "fat":{"floor_g":56.0,"eaten_g":70.0,"status":"met"},
+                "carbs":{"target_g":228.0,"eaten_g":0.0}
+            }"#)
+        }
+    }
+}
+
+test "fewer than fourteen logged days blend the data estimate with the prior" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.man()
+            nutrition.fixture.weigh("2026-03-01", 80.0)
+            nutrition.fixture.eat_daily("2026-03-23", "2026-03-29", 2000.0)
+            nutrition.fixture.eat_kcal("2026-03-08", 5000.0)
+            nutrition.fixture.eat_kcal("2026-04-06", 5000.0)
+
+            let targets = nutrition.fixture.targets("2026-04-08")
+
+            assert targets.json("expenditure_basis") == app.json(r#"{
+                "window_start":"2026-03-09",
+                "window_end":"2026-04-05",
+                "logged_days":7,
+                "data_estimate_kcal":2000.0,
+                "prior_kcal":2670.0,
+                "blend_weight":0.5
+            }"#)
+            assert targets.num("estimated_expenditure_kcal") == 2335.0
+            assert targets.num("calorie_target_kcal") == 1785.0
+        }
+    }
+}
+
+test "fourteen logged days make the expenditure intake corrected by the trend weight change" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.man()
+            nutrition.fixture.weigh("2026-03-01", 80.0)
+            for day in nutrition.fixture.days("2026-03-09", "2026-04-05") { nutrition.fixture.weigh(day, 79.0) }
+            nutrition.fixture.eat_daily("2026-03-12", "2026-03-31", 2500.0)
+
+            let targets = nutrition.fixture.targets("2026-04-08")
+
+            assert targets.json("expenditure_basis") == app.json(r#"{
+                "window_start":"2026-03-09",
+                "window_end":"2026-04-05",
+                "logged_days":20,
+                "data_estimate_kcal":2761.0,
+                "prior_kcal":2656.0,
+                "blend_weight":1.0
+            }"#)
+            assert targets.num("trend_weight_kg") == 79.05
+            assert targets.num("bmr_kcal") == 1771.0
+            assert targets.num("estimated_expenditure_kcal") == 2761.0
+            assert targets.num("calorie_target_kcal") == 2211.0
+            assert targets.num("macros/protein/target_g") == 173.9
+            assert targets.num("macros/fat/floor_g") == 55.3
+            assert targets.num("macros/carbs/target_g") == 254.2
+        }
+    }
+}
+
+test "a week keeps its target when meals are backfilled after its first read" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.man()
+            nutrition.fixture.weigh("2026-03-01", 80.0)
+            let before = nutrition.fixture.targets("2026-04-08")
+            assert before.num("calorie_target_kcal") == 2120.0
+
+            nutrition.fixture.eat_daily("2026-03-10", "2026-03-23", 2000.0)
+
+            assert nutrition.fixture.targets("2026-04-08").json("") == before.json("")
+            let sunday = nutrition.fixture.targets("2026-04-12")
+            assert sunday.num("estimated_expenditure_kcal") == 2670.0
+            assert sunday.num("calorie_target_kcal") == 2120.0
+            let next = nutrition.fixture.targets("2026-04-13")
+            assert next.int("expenditure_basis/logged_days") == 8
+            assert next.num("estimated_expenditure_kcal") == 2287.0
+            assert next.num("calorie_target_kcal") == 1780.0
+        }
+    }
+}
+
+test "the calorie target never falls below bmr and carbs never below zero" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.profile(r#"{"height_cm":152,"sex":"female","birth_date":"1946-01-15"}"#)
+            nutrition.fixture.weigh("2026-03-01", 120.0)
+            nutrition.fixture.eat_daily("2026-03-16", "2026-03-29", 1200.0)
+
+            let targets = nutrition.fixture.targets("2026-04-08")
+
+            assert targets.num("estimated_expenditure_kcal") == 1200.0
+            assert targets.num("bmr_kcal") == 1589.0
+            assert targets.num("calorie_target_kcal") == 1589.0
+            assert targets.flag("bmr_floor_applied")
+            assert targets.json("macros") == app.json(r#"{
+                "protein":{"target_g":264.0,"eaten_g":0.0,"status":"below"},
+                "fat":{"floor_g":84.0,"eaten_g":0.0,"status":"below"},
+                "carbs":{"target_g":0.0,"eaten_g":0.0}
+            }"#)
+        }
+    }
+}

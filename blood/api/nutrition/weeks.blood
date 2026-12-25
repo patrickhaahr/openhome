@@ -1,0 +1,77 @@
+namespace nutrition
+
+pub const KCAL_PER_KG: f64 = 7700.0
+priv const WINDOW_DAYS: i64 = 28
+priv const FULL_BLEND_DAYS: i64 = 14
+priv const ACTIVITY_FACTOR: f64 = 1.5
+
+@derive(Copy, sql.Row)
+pub struct Week {
+    pub monday: calendar.Day
+    pub expenditure_kcal: f64
+    pub bmr_kcal: f64
+    pub prior_kcal: f64
+    pub data_estimate_kcal: Option<f64>
+    pub logged_days: i64
+    pub blend_weight: f64
+    pub trend_weight_kg: f64
+    pub trend_weight_day: calendar.Day
+    pub fixed: bool
+}
+
+pub fn Week.window_start(monday: calendar.Day) -> calendar.Day { monday.plus(-WINDOW_DAYS) }
+
+priv fn starting_weight(monday: calendar.Day, last_read: calendar.Day, trend: TrendWeight) -> Option<Weight> {
+    let window_end = monday.plus(-1)
+    if trend.on(window_end) is .Some(kg) { .Some(Weight { day: window_end, kg }) } else { trend.first_between(monday, last_read) }
+}
+
+priv fn data_estimate(monday: calendar.Day, trend: TrendWeight, logged: [f64]) -> Option<f64> {
+    if logged.is_empty() { return .None }
+    let window_end = monday.plus(-1)
+    let before = Week.window_start(monday).plus(-1)
+    let start = if trend.on(before) is .Some(kg) { Weight { day: before, kg } } else { trend.first_between(before, window_end) ?? return .None }
+    let end = trend.on(window_end) ?? return .None
+    let days = start.day.until(window_end)
+    if days < 1 { return .None }
+    let eaten = 0.0
+    for kcal in logged { eaten += kcal }
+    .Some(eaten / logged.len().to_f64() - (end - start.kg) * KCAL_PER_KG / days.to_f64())
+}
+
+priv fn compute_week(monday: calendar.Day, last_read: calendar.Day, body: Body, trend: TrendWeight, energy: Map<calendar.Day, f64>) -> Option<Week> {
+    let weight = starting_weight(monday, last_read, trend) ?? return .None
+    let bmr_kcal = bmr(body, weight.kg, monday) ?? return .None
+    let prior_kcal = bmr_kcal * ACTIVITY_FACTOR
+    let logged: Vec<f64> = []
+    for offset in 0..WINDOW_DAYS { if energy.get_cloned(Week.window_start(monday).plus(offset)) is .Some(kcal) { logged.push(kcal) } }
+    let logged_days = logged.len().to_i64()
+    let data_estimate_kcal = data_estimate(monday, trend, logged)
+    let blend_weight = if data_estimate_kcal.is_none() { 0.0 } else { std.num.min(logged_days, FULL_BLEND_DAYS).to_f64() / FULL_BLEND_DAYS.to_f64() }
+    let expenditure_kcal = if data_estimate_kcal is .Some(data) { blend_weight * data + (1.0 - blend_weight) * prior_kcal } else { prior_kcal }
+    if !(bmr_kcal > 0.0 && expenditure_kcal > 0.0) { return .None }
+    .Some(Week {
+        monday, expenditure_kcal, bmr_kcal, prior_kcal, data_estimate_kcal, logged_days, blend_weight
+        trend_weight_kg: weight.kg, trend_weight_day: weight.day, fixed: false
+    })
+}
+
+priv fn stored_weeks(first: calendar.Day, last: calendar.Day) -> Vec<Week> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT monday, expenditure_kcal, bmr_kcal, prior_kcal, data_estimate_kcal, logged_days, blend_weight,
+        trend_weight_kg, trend_weight_day, 1 AS fixed FROM nutrition_weeks WHERE monday BETWEEN $first AND $last")?
+}
+
+priv fn insert_weeks(weeks: [Week]) needs { sql.Db } fails { web.Failure } {
+    if weeks.is_empty() { return }
+    db.write({ tx =>
+        provide { sql.InTx(tx) } {
+            for week in weeks {
+                let _ = db.run(sql"INSERT INTO nutrition_weeks (monday, expenditure_kcal, bmr_kcal, prior_kcal, data_estimate_kcal,
+                        logged_days, blend_weight, trend_weight_kg, trend_weight_day)
+                    VALUES (${week.monday}, ${week.expenditure_kcal}, ${week.bmr_kcal}, ${week.prior_kcal}, ${week.data_estimate_kcal},
+                        ${week.logged_days}, ${week.blend_weight}, ${week.trend_weight_kg}, ${week.trend_weight_day})
+                    ON CONFLICT (monday) DO NOTHING")?
+            }
+        }
+    })?
+}

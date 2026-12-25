@@ -68,6 +68,8 @@ priv fn food(food_id: i64) -> Food needs { sql.Db, db.Food, Catalog } fails { we
     food
 }
 
+pub fn NovaEnergy.none() -> NovaEnergy { NovaEnergy {} }
+
 pub fn NovaEnergy.of(class: Option<NovaClass>, energy_kcal: Option<f64>) -> NovaEnergy {
     let .Some(known) = class else { return NovaEnergy { unclassified_portions: 1 } }
     let kcal = energy_kcal ?? 0.0

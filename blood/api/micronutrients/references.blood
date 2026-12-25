@@ -1,0 +1,128 @@
+namespace micronutrients
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Share { Total, Supplements, PreformedVitaminA, SupplementalFolate, NicotinicAcid, Nicotinamide }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Group { Vitamins, Minerals, FattyAcids }
+
+@derive(Copy, Eq)
+pub enum Strength { Recommended, Adequate }
+
+pub enum Measure { Parameter(str), EpaDha }
+
+pub struct UpperLimit { pub share: Share, pub value: f64, pub source: str }
+
+pub struct Reference {
+    pub key: str
+    pub name: str
+    pub group: Group
+    pub measure: Measure
+    pub unit: str
+    pub daily: DailyIntake
+    pub strength: Strength
+    pub source: str
+    pub upper_limits: Vec<UpperLimit>
+}
+
+priv const EFSA_MINERALS: str = "EFSA Upper Limits overview v11 Table 1"
+priv const EFSA_VITAMINS: str = "EFSA Upper Limits overview v11 Table 3"
+
+priv fn all(value: f64) -> ByBand { ByBand { female: [value, value, value, value], male: [value, value, value, value] } }
+
+priv fn limit(share: Share, value: f64, source: str) -> UpperLimit { UpperLimit { share, value, source: source.clone() } }
+
+priv fn vitamin(key: str, name: str, unit: str, strength: Strength, daily: DailyIntake, upper_limits: [UpperLimit]) -> Reference {
+    Reference {
+        key: key.clone()
+        name: name.clone()
+        group: .Vitamins
+        measure: .Parameter(key.clone())
+        unit: unit.clone()
+        daily
+        strength
+        source: match (daily, strength) {
+            (.PerMegajoule(_), _) => "NNR 2023 Table 12 per MJ, Table 8 energy at PAL 1.6"
+            (_, .Recommended) => "NNR 2023 Table 12"
+            (_, .Adequate) => "NNR 2023 Table 13"
+        }
+        upper_limits: upper_limits.to_vec()
+    }
+}
+
+priv fn mineral(key: str, name: str, unit: str, strength: Strength, daily: ByBand, upper_limits: [UpperLimit]) -> Reference {
+    Reference {
+        key: key.clone()
+        name: name.clone()
+        group: .Minerals
+        measure: .Parameter(key.clone())
+        unit: unit.clone()
+        daily: .PerDay(daily)
+        strength
+        source: match strength { .Recommended => "NNR 2023 Table 14", .Adequate => "NNR 2023 Table 15" }
+        upper_limits: upper_limits.to_vec()
+    }
+}
+
+pub const REFERENCES: [Reference; 27] = [
+    vitamin("vitamin_a", "Vitamin A", "µg RE", .Recommended
+        .PerDay(ByBand { female: [700.0, 700.0, 700.0, 650.0], male: [800.0, 800.0, 800.0, 750.0] })
+        [limit(.PreformedVitaminA, 3000.0, EFSA_VITAMINS)])
+    vitamin("vitamin_d", "Vitamin D", "µg", .Recommended
+        .PerDay(ByBand { female: [10.0, 10.0, 10.0, 20.0], male: [10.0, 10.0, 10.0, 20.0] })
+        [limit(.Total, 100.0, EFSA_VITAMINS)])
+    vitamin("vitamin_e", "Vitamin E", "mg α-TE", .Adequate
+        .PerDay(ByBand { female: [10.0, 10.0, 9.0, 9.0], male: [11.0, 11.0, 11.0, 11.0] })
+        [limit(.Total, 300.0, EFSA_VITAMINS)])
+    vitamin("vitamin_k", "Vitamin K", "µg", .Adequate
+        .PerDay(ByBand { female: [65.0, 65.0, 60.0, 60.0], male: [75.0, 75.0, 70.0, 70.0] }), [])
+    vitamin("vitamin_b1", "Thiamin", "mg", .Recommended, .PerMegajoule(0.1), [])
+    vitamin("vitamin_b2", "Riboflavin", "mg", .Recommended, .PerDay(all(1.6)), [])
+    vitamin("niacin_equivalent", "Niacin", "mg NE", .Recommended, .PerMegajoule(1.6)
+        [limit(.NicotinicAcid, 10.0, EFSA_VITAMINS), limit(.Nicotinamide, 900.0, EFSA_VITAMINS)])
+    vitamin("vitamin_b6", "Vitamin B6", "mg", .Recommended
+        .PerDay(ByBand { female: [1.6, 1.6, 1.6, 1.6], male: [1.8, 1.8, 1.8, 1.7] })
+        [limit(.Total, 12.0, EFSA_VITAMINS)])
+    vitamin("folate", "Folate", "µg", .Recommended, .PerDay(all(330.0)), [limit(.SupplementalFolate, 1000.0, EFSA_VITAMINS)])
+    vitamin("vitamin_b12", "Vitamin B12", "µg", .Adequate, .PerDay(all(4.0)), [])
+    vitamin("biotin", "Biotin", "µg", .Adequate, .PerDay(all(40.0)), [])
+    vitamin("pantothenic_acid", "Pantothenic acid", "mg", .Adequate, .PerDay(all(5.0)), [])
+    vitamin("vitamin_c", "Vitamin C", "mg", .Recommended
+        .PerDay(ByBand { female: [95.0, 95.0, 95.0, 95.0], male: [110.0, 110.0, 110.0, 110.0] }), [])
+    vitamin("choline", "Choline", "mg", .Adequate, .PerDay(all(400.0)), [])
+    mineral("calcium", "Calcium", "mg", .Recommended
+        ByBand { female: [1000.0, 950.0, 950.0, 950.0], male: [1000.0, 950.0, 950.0, 950.0] }
+        [limit(.Total, 2500.0, EFSA_MINERALS)])
+    mineral("phosphorus", "Phosphorus", "mg", .Adequate
+        ByBand { female: [550.0, 520.0, 520.0, 520.0], male: [550.0, 520.0, 520.0, 520.0] }, [])
+    mineral("magnesium", "Magnesium", "mg", .Adequate
+        ByBand { female: [300.0, 300.0, 300.0, 300.0], male: [350.0, 350.0, 350.0, 350.0] }
+        [limit(.Supplements, 250.0, EFSA_MINERALS)])
+    mineral("potassium", "Potassium", "mg", .Adequate, all(3500.0), [])
+    mineral("iron", "Iron", "mg", .Recommended, ByBand { female: [15.0, 15.0, 8.0, 7.0], male: [9.0, 9.0, 9.0, 9.0] }, [])
+    mineral("zinc", "Zinc", "mg", .Recommended
+        ByBand { female: [9.7, 9.7, 9.5, 9.3], male: [12.7, 12.7, 12.4, 12.1] }
+        [limit(.Total, 25.0, EFSA_MINERALS)])
+    mineral("copper", "Copper", "mg", .Recommended, all(0.9), [limit(.Total, 5.0, EFSA_MINERALS)])
+    mineral("iodine", "Iodine", "µg", .Adequate, all(150.0), [limit(.Total, 600.0, EFSA_MINERALS)])
+    mineral("selenium", "Selenium", "µg", .Adequate
+        ByBand { female: [75.0, 75.0, 75.0, 75.0], male: [90.0, 90.0, 90.0, 85.0] }
+        [limit(.Total, 255.0, EFSA_MINERALS)])
+    mineral("manganese", "Manganese", "mg", .Adequate, all(3.0), [])
+    mineral("molybdenum", "Molybdenum", "µg", .Adequate, all(65.0), [limit(.Total, 600.0, EFSA_MINERALS)])
+    mineral("fluoride", "Fluoride", "µg", .Adequate
+        ByBand { female: [3200.0, 3200.0, 3100.0, 3000.0], male: [3800.0, 3700.0, 3700.0, 3500.0] }, [])
+    Reference {
+        key: "epa_dha"
+        name: "EPA+DHA"
+        group: .FattyAcids
+        measure: .EpaDha
+        unit: "mg"
+        daily: .PerDay(all(250.0))
+        strength: .Adequate
+        source: "EFSA 2010 Dietary Reference Values for fats"
+        upper_limits: []
+    }
+]

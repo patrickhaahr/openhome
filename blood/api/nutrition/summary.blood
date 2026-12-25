@@ -1,0 +1,238 @@
+namespace nutrition
+
+priv const MAX_SUMMARY_DAYS: i64 = 365
+priv const KCAL_PER_G_ALCOHOL: f64 = 7.0
+priv const WEEK_DAYS: i64 = 7
+
+@derive(Copy, Eq, std.Json, http.ParamValue)
+@std.Json(rename_all: "snake_case")
+pub enum Aggregation {
+    @http.ParamValue(rename: "day") Day
+    @http.ParamValue(rename: "week") Week
+    @http.ParamValue(rename: "month") Month
+}
+
+@derive(http.Query)
+priv struct SummaryQuery { from: str, to: str, aggregation: Aggregation }
+
+@derive(std.Json)
+pub struct NutritionSummary {
+    pub from: calendar.Day
+    pub to: calendar.Day
+    pub aggregation: Aggregation
+    pub time_zone: str
+    pub logged_days: u64
+    pub missing_days: u64
+    pub micronutrients: micronutrients.Coverage
+    pub sources: Vec<foods.Source>
+    pub label_source: Option<products.LabelSource>
+    pub periods: Vec<Period>
+}
+
+@derive(std.Json)
+pub struct Period {
+    pub start: calendar.Day
+    pub end: calendar.Day
+    pub days: u64
+    pub partial: bool
+    pub logged_days: u64
+    pub missing_days: u64
+    pub intake_days: u64
+    pub known_days: KnownDays
+    pub energy: EnergySummary
+    pub protein: ProteinSummary
+    pub macro_energy: MacroEnergy
+    pub nova: foods.NovaShare
+    pub weight: WeightSummary
+    pub weight_change: WeightChange
+    pub micronutrients: Option<micronutrients.PeriodCoverage>
+}
+
+@derive(std.Json)
+pub struct KnownDays { pub energy: u64, pub protein: u64, pub carbohydrate: u64, pub fat: u64, pub alcohol: u64 }
+
+@derive(std.Json)
+pub struct EnergySummary { pub eaten_kcal: Option<f64>, pub calorie_target_kcal: Option<f64>, pub estimated_expenditure_kcal: Option<f64> }
+
+@derive(std.Json)
+pub struct ProteinSummary { pub eaten_g: Option<f64>, pub target_g: Option<f64> }
+
+@derive(std.Json)
+pub struct MacroEnergy { pub protein_kcal: Option<f64>, pub carbohydrate_kcal: Option<f64>, pub fat_kcal: Option<f64>, pub alcohol_kcal: Option<f64> }
+
+@derive(std.Json)
+pub struct WeightSummary { pub trend_weight_kg: Option<f64>, pub scale_weight_kg: Option<f64>, pub weigh_ins: u64 }
+
+@derive(std.Json)
+pub struct WeightChange { pub kg_per_week: Option<f64>, pub goal_kg_per_week: f64 }
+
+@derive(Copy)
+priv struct Mean { sum: f64 = 0.0, count: u64 = 0 }
+
+priv fn Mean.add(mut mean: Mean, value: Option<f64>) {
+    if value is .Some(known) {
+        mean.sum += known
+        mean.count += 1
+    }
+}
+
+priv fn Mean.times(mean: Mean, factor: f64, steps_per_unit: f64) -> Option<f64> {
+    if mean.count > 0 { .Some(round_to(mean.sum / mean.count.to_f64() * factor, steps_per_unit)) } else { .None }
+}
+
+priv struct Inputs {
+    trend: TrendWeight
+    goals: Vec<Goal>
+    weigh_ins: Vec<Weight>
+    eaten: Map<calendar.Day, Vec<meal_logs.StoredLog>>
+}
+
+priv fn bounds(aggregation: Aggregation, day: calendar.Day) -> (calendar.Day, calendar.Day) {
+    match aggregation {
+        .Day => (day, day)
+        .Week => (day.monday(), day.monday().plus(6))
+        .Month => {
+            let first = day.plus(1 - day.day_of_month().to_i64())
+            (first, first.plus_months(1).plus(-1))
+        }
+    }
+}
+
+priv fn nova_energy(logs: [meal_logs.StoredLog]) -> foods.NovaEnergy {
+    let energy = foods.NovaEnergy.none()
+    for log in logs { for portion in log.portions { energy = energy.plus(foods.NovaEnergy.of(portion.nova_class, portion.amount(foods.ENERGY_KCAL))) } }
+    energy
+}
+
+priv fn Inputs.weekly_change(inputs: Inputs, end: calendar.Day, days: i64) -> Option<f64> {
+    let span = std.num.max(days, WEEK_DAYS)
+    let change = (inputs.trend.on(end) ?? return .None) - (inputs.trend.on(end.plus(-span)) ?? return .None)
+    .Some(round_to(change * WEEK_DAYS.to_f64() / span.to_f64(), 100.0))
+}
+
+priv fn Inputs.period(inputs: Inputs, aggregation: Aggregation, start: calendar.Day, plans: [Plan], move coverage: Option<micronutrients.PeriodCoverage>) -> Period {
+    let days = plans.len()
+    let end = start.plus(days.to_i64() - 1)
+    let logged_days: u64 = 0
+    let nova = foods.NovaEnergy.none()
+    let (energy, protein, carbs, fat, alcohol) = (Mean {}, Mean {}, Mean {}, Mean {}, Mean {})
+    let (calorie_target, expenditure, protein_target, scale, goal) = (Mean {}, Mean {}, Mean {}, Mean {}, Mean {})
+    for index in 0..days {
+        let day = start.plus(index.to_i64())
+        if inputs.eaten.get_view(day) is .Some(eaten) {
+            let logs = eaten.view_of()
+            logged_days += 1
+            nova = nova.plus(nova_energy(logs))
+            energy.add(meal_logs.Intake.across(foods.ENERGY_KCAL, logs).amount())
+            protein.add(meal_logs.Intake.across(foods.PROTEIN, logs).amount())
+            carbs.add(meal_logs.Intake.across(foods.AVAILABLE_CARBOHYDRATE, logs).amount())
+            fat.add(meal_logs.Intake.across(foods.FAT, logs).amount())
+            alcohol.add(meal_logs.Intake.across(foods.ALCOHOL, logs).amount())
+        }
+        if plans[index] is .Available(plan) {
+            calorie_target.add(.Some(plan.calorie_target_kcal))
+            expenditure.add(.Some(plan.week.expenditure_kcal))
+            protein_target.add(.Some(plan.protein_target_g))
+        }
+        goal.add(.Some(goal_on(inputs.goals, day).weekly_change_kg()))
+    }
+    for weighed in inputs.weigh_ins { if weighed.day >= start && weighed.day <= end { scale.add(.Some(weighed.kg)) } }
+    let (first, last) = bounds(aggregation, start)
+    Period {
+        start
+        end
+        days
+        partial: first < start || last > end
+        logged_days
+        missing_days: days - logged_days
+        intake_days: energy.count
+        known_days: KnownDays { energy: energy.count, protein: protein.count, carbohydrate: carbs.count, fat: fat.count, alcohol: alcohol.count }
+        energy: EnergySummary {
+            eaten_kcal: energy.times(1.0, 1.0)
+            calorie_target_kcal: calorie_target.times(1.0, 1.0)
+            estimated_expenditure_kcal: expenditure.times(1.0, 1.0)
+        }
+        protein: ProteinSummary { eaten_g: protein.times(1.0, 10.0), target_g: protein_target.times(1.0, 10.0) }
+        macro_energy: MacroEnergy {
+            protein_kcal: protein.times(KCAL_PER_G_PROTEIN, 1.0)
+            carbohydrate_kcal: carbs.times(KCAL_PER_G_CARBS, 1.0)
+            fat_kcal: fat.times(KCAL_PER_G_FAT, 1.0)
+            alcohol_kcal: alcohol.times(KCAL_PER_G_ALCOHOL, 1.0)
+        }
+        nova: nova.summary()
+        weight: WeightSummary {
+            trend_weight_kg: inputs.trend.on(end).map({ move kg => round_to(kg, 100.0) })
+            scale_weight_kg: scale.times(1.0, 100.0)
+            weigh_ins: scale.count
+        }
+        weight_change: WeightChange { kg_per_week: inputs.weekly_change(end, days.to_i64()), goal_kg_per_week: goal.times(1.0, 100.0) ?? 0.0 }
+        micronutrients: coverage
+    }
+}
+
+priv fn range(query: SummaryQuery) -> (calendar.Day, calendar.Day) needs { std.sys.Clock } fails { web.Failure } {
+    let from = meal_logs.parse_day(query.from, "from")?
+    let to = meal_logs.parse_day(query.to, "to")?
+    let days = from.until(to)
+    if days < 0 || days >= MAX_SUMMARY_DAYS { fail .Validation("from and to must cover 1 to $MAX_SUMMARY_DAYS calendar days, with from <= to") }
+    let today = calendar.today()
+    if to > today { fail .Validation("to must not be after today ($today) in $TIME_ZONE") }
+    (from, to)
+}
+
+priv fn nutrition_summary(query: SummaryQuery) -> NutritionSummary needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let (from, to) = range(query)?
+    let person = person()?
+    let weigh_ins = weigh_ins(to)?
+    let trend = trend_weight(weigh_ins)
+    let goals = goal_history()?
+    let plans = plan(from, to, person, trend, goals)?
+    let adult = micronutrients.adult_on(person, to)
+    let diary: Option<micronutrients.Diary> = if adult.is_ok() { .Some(micronutrients.Diary.load(from, to)?) } else { .None }
+    let logs = meal_logs.load(.Days(from, to), .Only(meal_logs.KEY_NUTRIENTS.to_vec()))?
+    let versions: Vec<str> = []
+    let labelled = false
+    for log in logs {
+        for portion in log.portions {
+            if !versions.contains(portion.dataset_version) { versions.push(portion.dataset_version.clone()) }
+            if portion.product.is_some() { labelled = true }
+        }
+    }
+    versions.sort()
+    let eaten: Map<calendar.Day, Vec<meal_logs.StoredLog>> = Map.new()
+    for log in move logs { eaten.push_entry(log.day, log) }
+    let inputs = Inputs { trend, goals, weigh_ins, eaten }
+    let range_tally = micronutrients.Tally.empty()
+    let periods: Vec<Period> = []
+    let start = from
+    while start <= to {
+        let (_, last) = bounds(query.aggregation, start)
+        let end = std.num.min(last, to)
+        let coverage: Option<micronutrients.PeriodCoverage> = .None
+        if diary is .Some(diary) {
+            let tally = micronutrients.Tally.empty()
+            for offset in 0..=start.until(end) { tally.add(diary, person, start.plus(offset)) }
+            range_tally.include(tally)
+            coverage = .Some(tally.period())
+        }
+        periods.push(inputs.period(query.aggregation, start, plans[from.until(start).to_u64()..from.until(end).to_u64() + 1], move coverage))
+        start = end.plus(1)
+    }
+    let logged_days: u64 = 0
+    for period in periods { logged_days += period.logged_days }
+    NutritionSummary {
+        from
+        to
+        aggregation: query.aggregation
+        time_zone: TIME_ZONE
+        logged_days
+        missing_days: from.until(to).to_u64() + 1 - logged_days
+        micronutrients: match adult {
+            .Ok(_) => range_tally.range()
+            .Err(unavailable) => .Unavailable { missing: unavailable.missing.clone(), reason: unavailable.reason.clone() }
+        }
+        sources: versions.map({ version => foods.source(version) })
+        label_source: if labelled { .Some(products.LABEL_SOURCE.clone()) } else { .None }
+        periods
+    }
+}

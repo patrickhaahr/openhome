@@ -1,0 +1,91 @@
+namespace nutrition
+
+priv const PROTEIN_G_PER_KG: f64 = 2.2
+priv const FAT_FLOOR_G_PER_KG: f64 = 0.7
+priv const KCAL_PER_G_PROTEIN: f64 = 4.0
+priv const KCAL_PER_G_CARBS: f64 = 4.0
+priv const KCAL_PER_G_FAT: f64 = 9.0
+
+@derive(Copy)
+pub struct DayPlan {
+    pub week: Week
+    pub trend_weight_kg: f64
+    pub goal: Goal
+    pub calorie_target_kcal: f64
+    pub bmr_floor_applied: bool
+    pub protein_target_g: f64
+    pub fat_floor_g: f64
+    pub carbs_target_g: f64
+}
+
+pub enum Plan { Available(DayPlan), Unavailable(Vec<Missing>) }
+
+priv fn plan_day(week: Week, trend_weight_kg: f64, goal: Goal) -> DayPlan {
+    let adjusted = week.expenditure_kcal + goal.weekly_change_kg() * KCAL_PER_KG / 7.0
+    let calorie_target_kcal = if adjusted < week.bmr_kcal { week.bmr_kcal } else { adjusted }
+    let protein_target_g = PROTEIN_G_PER_KG * trend_weight_kg
+    let fat_floor_g = FAT_FLOOR_G_PER_KG * trend_weight_kg
+    let carbs_target_g = (calorie_target_kcal - KCAL_PER_G_PROTEIN * protein_target_g - KCAL_PER_G_FAT * fat_floor_g) / KCAL_PER_G_CARBS
+    DayPlan {
+        week, trend_weight_kg, goal, calorie_target_kcal, bmr_floor_applied: adjusted < week.bmr_kcal, protein_target_g, fat_floor_g
+        carbs_target_g: if carbs_target_g > 0.0 { carbs_target_g } else { 0.0 }
+    }
+}
+
+priv fn logged_energy(from: calendar.Day, to: calendar.Day) -> Map<calendar.Day, f64> needs { sql.Db } fails { web.Failure } {
+    let eaten: Map<calendar.Day, (Option<f64>, Option<f64>)> = Map.new()
+    for log in meal_logs.load(.Days(from, to), .Only([foods.ENERGY_KCAL]))? {
+        let intake = meal_logs.Intake.of(foods.ENERGY_KCAL, log)
+        let (food, supplements) = eaten.get_cloned(log.day) ?? (.None, .None)
+        eaten.insert(log.day, (meal_logs.sum(food, intake.food), meal_logs.sum(supplements, intake.supplements)))
+    }
+    let energy: Map<calendar.Day, f64> = Map.new()
+    eaten.for_each({ day, amounts => if meal_logs.sum(amounts.0, amounts.1) is .Some(kcal) { energy.insert(day, kcal) } })
+    energy
+}
+
+priv fn weeks_between(from: calendar.Day, to: calendar.Day, today: calendar.Day, body: Result<Body, Vec<Missing>>, trend: TrendWeight) -> Map<calendar.Day, Week>
+    needs { sql.Db } fails { web.Failure } {
+    let first_monday = from.monday()
+    let last_monday = to.monday()
+    let weeks: Map<calendar.Day, Week> = Map.new()
+    for week in stored_weeks(first_monday, last_monday)? { weeks.insert(week.monday, week) }
+    let .Ok(body) = body else { return weeks }
+    let unstored: Vec<calendar.Day> = []
+    for index in 0..=first_monday.until(last_monday) / 7 {
+        let monday = first_monday.plus(index * 7)
+        if !weeks.contains(monday) { unstored.push(monday) }
+    }
+    if unstored.is_empty() { return weeks }
+    let energy = logged_energy(Week.window_start(unstored[0]), unstored[unstored.len() - 1].plus(-1))?
+    let eligible: Vec<Week> = []
+    for monday in unstored {
+        if compute_week(monday, std.num.min(monday.plus(6), to), body, trend, energy) is .Some(week) {
+            if monday <= today { eligible.push(week) } else { weeks.insert(monday, week) }
+        }
+    }
+    if eligible.is_empty() { return weeks }
+    insert_weeks(eligible)?
+    for week in stored_weeks(first_monday, last_monday)? { weeks.insert(week.monday, week) }
+    weeks
+}
+
+priv fn plan(from: calendar.Day, to: calendar.Day, person: Person, trend: TrendWeight, goals: [Goal]) -> Vec<Plan>
+    needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let body = person.body()
+    let weeks = weeks_between(from, to, calendar.today(), body, trend)?
+    let plans: Vec<Plan> = []
+    for offset in 0..=from.until(to) {
+        let day = from.plus(offset)
+        let week = weeks.get_cloned(day.monday())
+        let trend_weight = trend.on(day)
+        if week is .Some(week) && trend_weight is .Some(kg) {
+            plans.push(.Available(plan_day(week, kg, goal_on(goals, day))))
+            continue
+        }
+        let missing: Vec<Missing> = if week.is_none() && body is .Err(unknown) { unknown.clone() } else { [] }
+        if trend_weight.is_none() { missing.push(.BodyWeight) }
+        plans.push(.Unavailable(missing))
+    }
+    plans
+}

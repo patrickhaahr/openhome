@@ -1,0 +1,45 @@
+namespace nutrition.racing_tests
+
+priv service Rival {
+    fn read(targets: str)
+    fn seen() -> Vec<str>
+}
+
+priv layer Rival.Kept: Rival {
+    let kept: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn read(targets: str) { std.sync.Shared.with_mutex(kept, { mut seen => seen.push(targets.clone()) }) }
+    fn seen() -> Vec<str> { std.sync.Shared.with_mutex(kept, { mut seen => seen.clone() }) }
+}
+
+priv layer Overtaken(day: str): sql.Db needs { sql.Db, http.App, Rival } {
+    let begun: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0)
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        if begun.with({ count => count.fetch_add(1, .Relaxed) }) == 0 { Rival.read(nutrition.fixture.targets(day).json("")) }
+        sql.Db.begin(mode)?
+    }
+    ..
+}
+
+test "concurrent first reads agree on the stored winner" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), Rival.Kept } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.man_of_today()
+            nutrition.fixture.weigh(nutrition.fixture.day_from_today(-20), 80.0)
+            let monday = calendar.today().monday()
+            let sunday = monday.plus(6).text()
+
+            provide { Overtaken(sunday) } {
+                provide { web.Unrouted, nutrition.Nutrition.Routes, web.RequireKey(app.KEY) } {
+                    let targets = nutrition.fixture.targets(sunday)
+                    assert targets.flag("week_fixed")
+                    assert targets.num("estimated_expenditure_kcal") == 2670.0
+                    assert Rival.seen() == [targets.json("")]
+                }
+            }
+            assert nutrition.fixture.frozen_weeks()? == [monday.text()]
+        }
+    }
+}

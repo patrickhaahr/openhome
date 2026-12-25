@@ -1,0 +1,66 @@
+namespace micronutrients.fixture
+
+priv const VITAMINS: (str, str) = ("Vitaminer", "Vitamins")
+priv const MINERALS: (str, str) = ("Mineraler og uorganiske stoffer", "Minerals and inorganic substances")
+priv const PUFA: (str, str) = ("Flerumættede fedtsyrer", "Polyunsaturated fatty acids")
+
+priv fn parameter(id: i64, names: (str, str), unit: str, sort_key: i64, group: (str, str)) -> foods.fixture.SyntheticParameter {
+    foods.fixture.SyntheticParameter {
+        id, name_da: names.0.clone(), name_en: names.1.clone(), unit: unit.clone(), sort_key
+        group_da: group.0.clone(), group_en: group.1.clone()
+    }
+}
+
+priv fn food(id: i64, name: str, move values: Vec<(i64, f64)>) -> foods.fixture.SyntheticFood {
+    foods.fixture.SyntheticFood { id, name_da: name.clone(), name_en: name.clone(), group: (1, "Syntetisk", "Synthetic"), values }
+}
+
+pub fn dataset() -> Vec<u8> fails { zip.Error } {
+    foods.fixture.workbook([
+        parameter(356, ("Energi (kcal)", "Energy (kcal)"), "kcal/100 g", 1030, ("Makronæringstoffer m.m.", "Macro nutrients etc."))
+        parameter(12, ("A-vitamin", "Vitamin A"), "RE (µg/100g)", 2010, VITAMINS)
+        parameter(225, ("Retinol", "Retinol"), "µg/100g", 2020, VITAMINS)
+        parameter(126, ("D-vitamin", "Vitamin D"), "µg/100g", 2110, VITAMINS)
+        parameter(37, ("Thiamin (B1-vitamin)", "Thiamin (Vitamin B1)"), "mg/100g", 2410, VITAMINS)
+        parameter(203, ("Niacinækvivalent", "Niacin equivalent"), "NE", 2430, VITAMINS)
+        parameter(143, ("Folat", "Folate"), "µg/100g", 2470, VITAMINS)
+        parameter(47, ("C-vitamin", "Vitamin C"), "mg/100g", 2510, VITAMINS)
+        parameter(184, ("Magnesium", "Magnesium"), "mg/100g", 3140, MINERALS)
+        parameter(87, ("C20:5,n-3", "C20:5,n-3"), "g/100g", 9110, PUFA)
+        parameter(99, ("C22:6,n-3", "C22:6,n-3"), "g/100g", 9120, PUFA)
+    ], [
+        food(1001, "Orange", [(356, 47.0), (47, 50.0), (143, 30.0)])
+        food(1002, "Salmon", [(356, 200.0), (126, 10.0), (87, 0.5), (99, 1.2)])
+        food(1003, "Pumpkin seeds", [(356, 560.0), (184, 600.0), (203, 10.0)])
+        food(1004, "Liver pate", [(356, 300.0), (12, 4000.0), (225, 4000.0)])
+        food(1005, "Wholemeal bread", [(356, 250.0), (37, 0.3), (143, 300.0)])
+    ])?
+}
+
+pub fn woman() needs { http.App } { nutrition.fixture.profile(r#"{"sex":"female","birth_date":"1996-01-15"}"#) }
+
+pub fn supplement(name: str, amounts: str, compounds: str = "[]") -> str needs { http.App } {
+    supplements.fixture.added("""
+        {"name":"$name","dose_unit":"capsule","request_id":"supplement-$name","amounts":$amounts,"compounds":$compounds}
+        """).text("id")
+}
+
+pub fn panel(day: str) -> app.Reply needs { http.App } { meal_logs.fixture.part(meal_logs.fixture.day(day), "micronutrients") }
+
+pub fn nutrient(day: str, key: str) -> app.Reply needs { http.App } { meal_logs.fixture.nutrient(panel(day), key) }
+
+pub fn reference(panel: app.Reply, key: str) -> str {
+    nutrition.fixture.fields(meal_logs.fixture.nutrient(panel, key), ["recommended_intake", "adequate_intake"])
+}
+
+pub fn coverage(nutrient: app.Reply) -> str {
+    nutrition.fixture.fields(nutrient, ["amount", "food", "supplements", "percent_of_recommended"])
+}
+
+pub fn limits(nutrient: app.Reply) -> Vec<str> {
+    nutrition.fixture.each(nutrient, "upper_limits", ["applies_to", "limit", "amount", "seven_day_average", "averaged_days", "status"])
+}
+
+pub fn limit_flags(coverage: app.Reply, key: str) -> str {
+    nutrition.fixture.fields(meal_logs.fixture.nutrient(coverage, key), ["days_above_upper_limit", "seven_day_average_above_upper_limit"])
+}

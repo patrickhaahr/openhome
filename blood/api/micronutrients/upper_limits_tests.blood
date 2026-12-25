@@ -1,0 +1,112 @@
+namespace micronutrients.upper_limits_tests
+
+priv const VITAMIN_D_150: str = r#"[{"key":"vitamin_d","value":150,"unit":"µg"}]"#
+
+test "a day above an upper limit is a caution and a seven day average above it says cut down" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            let strong = micronutrients.fixture.supplement("Vitamin D 150", VITAMIN_D_150)
+            for day in ["2026-03-29", "2026-03-30", "2026-03-31"] { nutrition.fixture.eat(day, [(1002, 10.0)], []) }
+            nutrition.fixture.eat("2026-04-01", [], [(strong.clone(), 1.0)])
+
+            let above = micronutrients.fixture.nutrient("2026-04-01", "vitamin_d")
+            assert micronutrients.fixture.limits(above) == [r#"["total",100.0,150.0,38.25,4,"caution"]"#]
+            assert above.text("upper_limit_status") == "caution"
+            assert micronutrients.fixture.limits(micronutrients.fixture.nutrient("2026-04-02", "vitamin_d"))
+                == [r#"["total",100.0,null,38.25,4,"none"]"#]
+
+            nutrition.fixture.eat("2026-04-05", [], [(strong.clone(), 1.0)])
+            nutrition.fixture.eat("2026-04-07", [], [(strong.clone(), 1.0)])
+            assert micronutrients.fixture.limits(micronutrients.fixture.nutrient("2026-04-08", "vitamin_d"))
+                == [r#"["total",100.0,null,150.0,2,"none"]"#]
+
+            nutrition.fixture.eat("2026-04-06", [], [(strong.clone(), 1.0)])
+            let panel = micronutrients.fixture.panel("2026-04-08")
+            assert panel.json("trailing_window") == app.json(r#"{"from":"2026-04-02","to":"2026-04-08","logged_days":3}"#)
+            let habitual = meal_logs.fixture.nutrient(panel, "vitamin_d")
+            assert micronutrients.fixture.limits(habitual) == [r#"["total",100.0,null,150.0,3,"cut_down"]"#]
+            assert habitual.text("upper_limit_status") == "cut_down"
+            assert micronutrients.fixture.limits(micronutrients.fixture.nutrient("2026-04-07", "vitamin_d"))
+                == [r#"["total",100.0,150.0,150.0,4,"cut_down"]"#]
+        }
+    }
+}
+
+test "a single logged day above an upper limit is only a caution" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            let strong = micronutrients.fixture.supplement("Vitamin D 150", VITAMIN_D_150)
+            nutrition.fixture.eat("2026-04-08", [], [(strong.clone(), 1.0)])
+
+            let vitamin_d = micronutrients.fixture.nutrient("2026-04-08", "vitamin_d")
+            assert micronutrients.fixture.limits(vitamin_d) == [r#"["total",100.0,150.0,150.0,1,"caution"]"#]
+            assert vitamin_d.text("upper_limit_status") == "caution"
+
+            let week = nutrition.fixture.summary("2026-04-06", "2026-04-12", "week")
+            assert micronutrients.fixture.limit_flags(meal_logs.fixture.part(week, "periods/0/micronutrients"), "vitamin_d") == "[1,false]"
+        }
+    }
+}
+
+test "supplement only upper limits ignore food sources" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            nutrition.fixture.eat("2026-04-08", [(1003, 100.0), (1005, 400.0)], [])
+
+            let food = micronutrients.fixture.panel("2026-04-08")
+            assert meal_logs.fixture.nutrient(food, "magnesium").num("amount") == 600.0
+            assert micronutrients.fixture.limits(meal_logs.fixture.nutrient(food, "magnesium")) == [r#"["supplements",250.0,0.0,0.0,1,"none"]"#]
+            assert meal_logs.fixture.nutrient(food, "folate").num("amount") == 1200.0
+            assert micronutrients.fixture.limits(meal_logs.fixture.nutrient(food, "folate")) == [r#"["supplemental_folate",1000.0,0.0,0.0,1,"none"]"#]
+            assert micronutrients.fixture.limits(meal_logs.fixture.nutrient(food, "niacin_equivalent")) == [
+                r#"["nicotinic_acid",10.0,0.0,0.0,1,"none"]"#
+                r#"["nicotinamide",900.0,0.0,0.0,1,"none"]"#
+            ]
+
+            let magnesium = micronutrients.fixture.supplement("Magnesium", r#"[{"key":"magnesium","value":300,"unit":"mg"}]"#)
+            let folic_acid = micronutrients.fixture.supplement("Folic acid", r#"[{"key":"folate","form":"folic_acid","value":1100,"unit":"µg"}]"#)
+            let niacin = micronutrients.fixture.supplement("Niacin", r#"[{"key":"niacin_equivalent","form":"nicotinic_acid","value":20,"unit":"mg"}]"#)
+            nutrition.fixture.eat("2026-04-09", [(1003, 100.0)], [(magnesium, 1.0), (folic_acid, 1.0), (niacin, 1.0)])
+
+            let both = micronutrients.fixture.panel("2026-04-09")
+            assert micronutrients.fixture.coverage(meal_logs.fixture.nutrient(both, "magnesium")) == "[900.0,600.0,300.0,300.0]"
+            assert micronutrients.fixture.limits(meal_logs.fixture.nutrient(both, "magnesium")) == [r#"["supplements",250.0,300.0,150.0,2,"caution"]"#]
+            assert micronutrients.fixture.limits(meal_logs.fixture.nutrient(both, "folate"))
+                == [r#"["supplemental_folate",1000.0,1100.0,550.0,2,"caution"]"#]
+            let niacin = meal_logs.fixture.nutrient(both, "niacin_equivalent")
+            assert micronutrients.fixture.limits(niacin) == [
+                r#"["nicotinic_acid",10.0,20.0,10.0,2,"caution"]"#
+                r#"["nicotinamide",900.0,0.0,0.0,2,"none"]"#
+            ]
+            assert niacin.text("upper_limit_status") == "caution"
+        }
+    }
+}
+
+test "nutrients without an upper limit are never flagged" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            let tablet = micronutrients.fixture.supplement("Vitamin C", r#"[{"key":"vitamin_c","value":1000,"unit":"mg"}]"#)
+            for day in ["2026-04-06", "2026-04-07", "2026-04-08"] { nutrition.fixture.eat(day, [(1002, 100.0)], [(tablet.clone(), 2.0)]) }
+
+            let panel = micronutrients.fixture.panel("2026-04-08")
+            let vitamin_c = meal_logs.fixture.nutrient(panel, "vitamin_c")
+            assert vitamin_c.num("percent_of_recommended") == 2105.3
+            assert vitamin_c.json("upper_limits") == "[]"
+            assert vitamin_c.json("upper_limit_status") == "null"
+            assert meal_logs.fixture.nutrient(panel, "vitamin_d").text("upper_limit_status") == "none"
+        }
+    }
+}

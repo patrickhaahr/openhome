@@ -1,0 +1,141 @@
+namespace micronutrients.coverage_tests
+
+priv fn period_coverage(coverage: app.Reply, key: str) -> str {
+    nutrition.fixture.fields(meal_logs.fixture.nutrient(coverage, key)
+        ["percent_of_recommended", "averaged_days", "days_above_upper_limit", "seven_day_average_above_upper_limit"])
+}
+
+priv fn shortfall(range: app.Reply, key: str) -> str {
+    nutrition.fixture.fields(meal_logs.fixture.nutrient(range, key), ["percent_of_recommended", "lasting_shortfall"])
+}
+
+priv fn range(from: str, to: str) -> app.Reply needs { http.App } {
+    meal_logs.fixture.part(nutrition.fixture.summary(from, to, "week"), "micronutrients")
+}
+
+test "summary coverage averages the recommended intake over logged days only" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            let vitamin_d = micronutrients.fixture.supplement("Vitamin D3", r#"[{"key":"vitamin_d","value":20,"unit":"µg"},{"key":"protein","value":12,"unit":"g"}]"#)
+            nutrition.fixture.eat("2026-04-06", [(1001, 200.0)], [])
+            nutrition.fixture.eat("2026-04-08", [(1001, 100.0)], [])
+            nutrition.fixture.eat("2026-04-10", [], [(vitamin_d, 1.0)])
+
+            let week = nutrition.fixture.summary("2026-04-06", "2026-04-12", "week")
+            assert nutrition.fixture.each(week, "periods", ["logged_days", "missing_days", "intake_days"]) == ["[3,4,2]"]
+            assert week.num("periods/0/energy/eaten_kcal") == 71.0
+            let day = nutrition.fixture.summary("2026-04-10", "2026-04-10", "day")
+            assert day.json("periods/0/energy/eaten_kcal") == "null"
+            assert day.num("periods/0/protein/eaten_g") == 12.0
+            assert day.num("periods/0/macro_energy/protein_kcal") == 48.0
+            let coverage = meal_logs.fixture.part(week, "periods/0/micronutrients")
+            assert coverage.int("logged_days") == 3
+            assert period_coverage(coverage, "vitamin_c") == "[78.9,2,null,null]"
+            assert period_coverage(coverage, "folate") == "[13.6,2,0,false]"
+            assert period_coverage(coverage, "vitamin_k") == "[null,0,null,null]"
+            assert period_coverage(coverage, "vitamin_d") == "[200.0,1,0,false]"
+
+            let days = nutrition.fixture.summary("2026-04-06", "2026-04-08", "day")
+            let percents = Vec.from_fn(days.len("periods"), { index =>
+                let period = meal_logs.fixture.part(days, "periods/$index/micronutrients")
+                "${period.int("logged_days")} ${meal_logs.fixture.nutrient(period, "vitamin_c").json("percent_of_recommended")}"
+            })
+            assert percents == ["1 105.3", "0 null", "1 52.6"]
+
+            let range = meal_logs.fixture.part(week, "micronutrients")
+            assert range.text("state") == "available"
+            assert range.int("logged_days") == 3
+            assert nutrition.fixture.fields(meal_logs.fixture.nutrient(range, "vitamin_c")
+                ["name", "group", "unit", "adequate_intake", "percent_of_recommended", "averaged_days"])
+                == r#"["Vitamin C","vitamins","mg",false,78.9,2]"#
+            assert meal_logs.fixture.nutrient(range, "epa_dha").text("unit") == "mg"
+        }
+    }
+}
+
+test "a lasting shortfall is a range mean below 70 percent over at least 7 logged days" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            for day in ["2026-04-01", "2026-04-02", "2026-04-03", "2026-04-05", "2026-04-06", "2026-04-08"] {
+                nutrition.fixture.eat(day, [(1001, 100.0)], [])
+            }
+            let six_days = range("2026-04-01", "2026-04-10")
+            assert six_days.json("shortfall") == app.json(r#"{"below_percent":70.0,"min_logged_days":7}"#)
+            assert !meal_logs.fixture.nutrient(six_days, "vitamin_c").flag("lasting_shortfall")
+
+            nutrition.fixture.eat("2026-04-09", [(1001, 100.0)], [])
+            let seven_days = range("2026-04-01", "2026-04-10")
+            assert shortfall(seven_days, "vitamin_c") == "[52.6,true]"
+            assert shortfall(seven_days, "folate") == "[9.1,true]"
+            assert shortfall(seven_days, "vitamin_d") == "[null,false]"
+
+            nutrition.fixture.eat("2026-04-10", [(1001, 900.0)], [])
+            assert shortfall(range("2026-04-01", "2026-04-10"), "vitamin_c") == "[105.3,false]"
+        }
+    }
+}
+
+test "summary counts days above upper limits and cut down windows as the day view does" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            micronutrients.fixture.woman()
+            let strong = micronutrients.fixture.supplement("Vitamin D 150", r#"[{"key":"vitamin_d","value":150,"unit":"µg"}]"#)
+            let magnesium = micronutrients.fixture.supplement("Magnesium", r#"[{"key":"magnesium","value":300,"unit":"mg"}]"#)
+            nutrition.fixture.eat("2026-04-06", [(1002, 10.0)], [])
+            nutrition.fixture.eat("2026-04-07", [], [(strong.clone(), 1.0)])
+            nutrition.fixture.eat("2026-04-08", [(1003, 100.0)], [])
+            nutrition.fixture.eat("2026-04-09", [], [(strong.clone(), 1.0)])
+            nutrition.fixture.eat("2026-04-15", [(1003, 100.0)], [(magnesium, 1.0)])
+            assert micronutrients.fixture.nutrient("2026-04-07", "vitamin_d").text("upper_limit_status") == "caution"
+            assert micronutrients.fixture.nutrient("2026-04-09", "vitamin_d").text("upper_limit_status") == "cut_down"
+
+            let summary = nutrition.fixture.summary("2026-04-06", "2026-04-26", "week")
+            let weeks = Vec.from_fn(summary.len("periods"), { index =>
+                let period = meal_logs.fixture.part(summary, "periods/$index")
+                let coverage = meal_logs.fixture.part(period, "micronutrients")
+                "${period.text("start")} ${micronutrients.fixture.limit_flags(coverage, "vitamin_d")} ${micronutrients.fixture.limit_flags(coverage, "magnesium")}"
+            })
+            assert weeks == ["2026-04-06 [2,true] [0,false]", "2026-04-13 [0,false] [1,false]", "2026-04-20 [0,false] [0,false]"]
+
+            let range = meal_logs.fixture.part(summary, "micronutrients")
+            assert micronutrients.fixture.limit_flags(range, "vitamin_d") == "[2,true]"
+            assert micronutrients.fixture.limit_flags(range, "magnesium") == "[1,false]"
+            assert micronutrients.fixture.limit_flags(range, "vitamin_c") == "[null,null]"
+        }
+    }
+}
+
+test "summary coverage is unavailable with the reason while the rest still works" {
+    let dataset = micronutrients.fixture.dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", dataset)?
+            nutrition.fixture.eat("2026-04-08", [(1001, 200.0)], [])
+
+            let unknown = nutrition.fixture.summary("2026-04-06", "2026-04-12", "week")
+            assert unknown.json("micronutrients") == app.json(r#"{
+                "state":"unavailable",
+                "missing":["sex","birth_date"],
+                "reason":"The micronutrient panel needs the Profile's sex (male or female) and birth date"
+            }"#)
+            assert unknown.json("periods/0/micronutrients") == "null"
+            assert unknown.num("periods/0/energy/eaten_kcal") == 94.0
+
+            nutrition.fixture.profile(r#"{"sex":"female","birth_date":"2010-01-01"}"#)
+            let minor = nutrition.fixture.summary("2026-04-06", "2026-04-12", "week")
+            assert minor.text("micronutrients/state") == "unavailable"
+            assert minor.json("micronutrients/missing") == "[]"
+            assert minor.text("micronutrients/reason")
+                == "The micronutrient panel covers adults from 18; on 2026-04-12 the Profile's birth date gives 16"
+            assert minor.json("periods/0/micronutrients") == "null"
+        }
+    }
+}

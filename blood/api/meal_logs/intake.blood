@@ -7,44 +7,41 @@ pub struct Intake {
     pub forms: Map<str, f64>
 }
 
-priv fn sum(a: Option<f64>, b: Option<f64>) -> Option<f64> { if a.is_none() && b.is_none() { .None } else { .Some((a ?? 0.0) + (b ?? 0.0)) } }
+pub fn sum(a: Option<f64>, b: Option<f64>) -> Option<f64> { if a.is_none() && b.is_none() { .None } else { .Some((a ?? 0.0) + (b ?? 0.0)) } }
 
 priv fn rounded(value: Option<f64>) -> Option<f64> { if value is .Some(known) { .Some(foods.rounded(known)) } else { .None } }
 
-pub fn Intake.of(key: str, portions: [StoredPortion], doses: [supplements.StoredDose]) -> Intake {
-    let intake = Intake { food: .None, unknown_portions: 0, supplements: .None, forms: Map.new() }
-    for portion in portions {
-        match portion.amount(key) {
-            .Some(amount) => intake.food = sum(intake.food, .Some(amount))
-            .None => intake.unknown_portions += 1
-        }
-    }
-    for dose in doses {
-        for amount in dose.amounts {
-            if amount.key != key { continue }
-            let taken = amount.value * dose.doses
-            intake.supplements = sum(intake.supplements, .Some(taken))
-            if amount.form is .Some(form) { intake.forms.insert(form.clone(), (intake.forms.get_cloned(form) ?? 0.0) + taken) }
-        }
-    }
-    intake
+pub fn Intake.none() -> Intake { Intake { food: .None, unknown_portions: 0, supplements: .None, forms: Map.new() } }
+
+pub fn Intake.add_food(mut intake: Intake, amount: Option<f64>) { if amount.is_some() { intake.food = sum(intake.food, amount) } else { intake.unknown_portions += 1 } }
+
+pub fn Intake.add_supplement(mut intake: Intake, amount: f64, form: Option<str>) {
+    intake.supplements = sum(intake.supplements, .Some(amount))
+    if form is .Some(form) { intake.forms.insert(form.clone(), (intake.forms.get_cloned(form) ?? 0.0) + amount) }
 }
 
-pub fn Intake.plus(a: Intake, b: Intake) -> Intake {
-    let forms = a.forms.clone()
-    for form in b.forms.keys() { forms.insert(form.clone(), (forms.get_cloned(form) ?? 0.0) + (b.forms.get_cloned(form) ?? 0.0)) }
-    Intake { food: sum(a.food, b.food), unknown_portions: a.unknown_portions + b.unknown_portions, supplements: sum(a.supplements, b.supplements), forms }
+priv fn Intake.add(mut intake: Intake, key: str, log: StoredLog) {
+    for portion in log.portions { intake.add_food(portion.amount(key)) }
+    for dose in log.doses { for amount in dose.amounts { if amount.key == key { intake.add_supplement(amount.value * dose.doses, amount.form) } } }
+}
+
+pub fn Intake.of(key: str, log: StoredLog) -> Intake {
+    let intake = Intake.none()
+    intake.add(key, log)
+    intake
 }
 
 pub fn Intake.across(key: str, logs: [StoredLog]) -> Intake {
-    let intake = Intake.of(key, [], [])
-    for log in logs { intake = intake.plus(Intake.of(key, log.portions, log.doses)) }
+    let intake = Intake.none()
+    for log in logs { intake.add(key, log) }
     intake
 }
 
+pub fn Intake.amount(intake: Intake) -> Option<f64> { sum(intake.food, intake.supplements) }
+
 pub fn Intake.total(intake: Intake, unit: Option<str>) -> Total {
     Total {
-        value: rounded(sum(intake.food, intake.supplements))
+        value: rounded(intake.amount())
         unit: unit.clone()
         unknown_portions: intake.unknown_portions
         food: rounded(intake.food)

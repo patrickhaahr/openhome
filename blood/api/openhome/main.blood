@@ -81,6 +81,7 @@ priv fn lane(role: Role, settings: Settings, listener: std.os.Fd, jobs: std.sync
             foods.Foods.Routes
             products.Products.Routes(products.PRODUCTION_URL)
             supplements.Supplements.Routes
+            nutrition.Nutrition.Routes
             meals.Meals.Routes
             meal_logs.MealLogs.Routes(settings.meal_photos.clone())
             web.RequireKey(settings.api_key)

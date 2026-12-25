@@ -44,6 +44,7 @@ priv struct LogRow {
 @derive(sql.Row)
 priv struct PortionRow {
     id: i64
+    meal_log_id: str
     grams: f64
     food_id: i64
     name_da: str
@@ -56,7 +57,7 @@ priv struct PortionRow {
 }
 
 @derive(sql.Row)
-priv struct ValueRow { key: str, value: f64, unit: str, source: ValueSource }
+priv struct ValueRow { portion_id: i64, key: str, value: f64, unit: str, source: ValueSource }
 
 priv fn unit_of(key: str) -> Option<str> { (foods.by_key(key) ?? return .None).unit.symbol() }
 
@@ -74,12 +75,12 @@ priv fn key_nutrients<T>(value: |str| -> T) -> KeyNutrients<T> {
 pub fn totals(logs: [StoredLog]) -> KeyNutrients<Total> { key_nutrients({ key => Intake.across(key, logs).total(unit_of(key)) }) }
 
 pub fn StoredPortion.amount(portion: StoredPortion, key: str) -> Option<f64> {
-    let stored = portion.values.get_cloned(key) ?? return .None
+    let stored = portion.values.get_view(key) ?? return .None
     .Some(stored.value * portion.grams / 100.0)
 }
 
 priv fn StoredPortion.nutrient(portion: StoredPortion, key: str) -> PortionAmount {
-    let source: Option<ValueSource> = if portion.values.get_cloned(key) is .Some(stored) { .Some(stored.source) } else { .None }
+    let source: Option<ValueSource> = if portion.values.get_view(key) is .Some(stored) { .Some(stored.source) } else { .None }
     PortionAmount { value: rounded(portion.amount(key)), unit: unit_of(key), source }
 }
 
@@ -118,7 +119,7 @@ pub fn StoredLog.meal_log(log: StoredLog) -> MealLog {
         photo: if log.photo is .Some(photo) { .Some(shown_photo(photo)) } else { .None }
         portions: log.portions.map({ portion => portion.shown() })
         supplement_doses: log.doses.map({ dose => dose.taken() })
-        totals: key_nutrients({ key => Intake.of(key, log.portions, log.doses).total(unit_of(key)) })
+        totals: key_nutrients({ key => Intake.of(key, log).total(unit_of(key)) })
     }
 }
 
@@ -135,34 +136,44 @@ priv fn LogRow.photo(row: LogRow) -> Option<meal_photos.Stored> {
     .Some(meal_photos.Stored { id, size: full, thumbnail_size })
 }
 
-priv fn stored_values(portion_id: i64, values: Values) -> Map<str, StoredValue> needs { sql.Db } fails { web.Failure } {
+priv fn stored_values(logs: sql.Query, values: Values) -> Map<i64, Map<str, StoredValue>> needs { sql.Db } fails { web.Failure } {
     let rows: Vec<ValueRow> = match values {
-        .All => db.all(sql"SELECT key, value, unit, source FROM meal_log_portion_values WHERE portion_id = $portion_id")?
-        .Only(keys) => db.all(sql"SELECT key, value, unit, source FROM meal_log_portion_values
-            WHERE portion_id = $portion_id AND ${sql.in_list(sql"key", keys)}")?
+        .All => db.all(sql"SELECT v.portion_id AS portion_id, v.key AS key, v.value AS value, v.unit AS unit, v.source AS source
+            FROM meal_logs m CROSS JOIN meal_log_portions p ON p.meal_log_id = m.id
+            CROSS JOIN meal_log_portion_values v ON v.portion_id = p.id WHERE $logs")?
+        .Only(keys) => db.all(sql"WITH k (key) AS MATERIALIZED (SELECT value FROM json_each(${std.json.encode(keys)}))
+            SELECT v.portion_id AS portion_id, v.key AS key, v.value AS value, v.unit AS unit, v.source AS source
+            FROM meal_logs m CROSS JOIN meal_log_portions p ON p.meal_log_id = m.id
+            CROSS JOIN k CROSS JOIN meal_log_portion_values v ON v.portion_id = p.id AND v.key = k.key WHERE $logs")?
     }
-    let stored: Map<str, StoredValue> = Map.new()
-    for row in rows { stored.insert(row.key.clone(), StoredValue { value: row.value, unit: row.unit.clone(), source: row.source }) }
+    let stored: Map<i64, Map<str, StoredValue>> = Map.new()
+    for row in move rows {
+        let at = stored.ensure_default(row.portion_id)
+        stored.with_value_mut(at, { mut known => known.insert(row.key.clone(), StoredValue { value: row.value, unit: row.unit.clone(), source: row.source }) })
+    }
     stored
 }
 
-priv fn stored_portions(meal_log_id: str, values: Values) -> Vec<StoredPortion> needs { sql.Db } fails { web.Failure } {
-    let rows: Vec<PortionRow> = db.all(sql"SELECT id, grams, food_id, name_da, name_en, dataset_version, product_barcode, product_name,
-        product_brand, nova_class FROM meal_log_portions WHERE meal_log_id = $meal_log_id ORDER BY position")?
-    let portions: Vec<StoredPortion> = []
-    for row in rows {
+priv fn stored_portions(logs: sql.Query, values: Values) -> Map<str, Vec<StoredPortion>> needs { sql.Db } fails { web.Failure } {
+    let rows: Vec<PortionRow> = db.all(sql"SELECT p.id AS id, p.meal_log_id AS meal_log_id, p.grams AS grams, p.food_id AS food_id, p.name_da AS name_da,
+            p.name_en AS name_en, p.dataset_version AS dataset_version, p.product_barcode AS product_barcode, p.product_name AS product_name,
+            p.product_brand AS product_brand, p.nova_class AS nova_class
+        FROM meal_logs m CROSS JOIN meal_log_portions p ON p.meal_log_id = m.id WHERE $logs ORDER BY p.meal_log_id, p.position")?
+    let stored = stored_values(logs, values)?
+    let portions: Map<str, Vec<StoredPortion>> = Map.new()
+    for row in move rows {
         let product: Option<meals.PortionProduct> = if row.product_barcode is .Some(barcode) {
-            .Some(meals.PortionProduct { barcode: barcode.clone(), name: row.product_name.clone(), brand: row.product_brand.clone() })
+            .Some(meals.PortionProduct { barcode: barcode.clone(), name: row.product_name, brand: row.product_brand })
         } else { .None }
-        portions.push(StoredPortion {
+        portions.push_entry(row.meal_log_id, StoredPortion {
             food_id: row.food_id
             product
-            name_da: row.name_da.clone()
-            name_en: row.name_en.clone()
+            name_da: row.name_da
+            name_en: row.name_en
             grams: row.grams
-            dataset_version: row.dataset_version.clone()
+            dataset_version: row.dataset_version
             nova_class: if row.nova_class is .Some(class) { foods.nova_class(class) } else { .None }
-            values: stored_values(row.id, values)?
+            values: stored.take_or_default(row.id)
         })
     }
     portions
@@ -170,22 +181,24 @@ priv fn stored_portions(meal_log_id: str, values: Values) -> Vec<StoredPortion> 
 
 pub fn load(selection: Selection, values: Values) -> Vec<StoredLog> needs { sql.Db } fails { web.Failure } {
     let chosen = match selection {
-        .One(id) => sql"id = $id"
-        .Days(from, to) => sql"day >= $from AND day <= $to"
+        .One(id) => sql"m.id = $id"
+        .Days(from, to) => sql"m.day >= $from AND m.day <= $to"
     }
     let rows: Vec<LogRow> = db.all(sql"SELECT id, eaten_at, day, meal_name, note, photo_id, photo_width, photo_height,
-        photo_thumbnail_width, photo_thumbnail_height FROM meal_logs WHERE $chosen ORDER BY eaten_at, created_at, id")?
+        photo_thumbnail_width, photo_thumbnail_height FROM meal_logs m WHERE $chosen ORDER BY eaten_at, created_at, id")?
+    let portions = stored_portions(chosen, values)?
+    let doses = supplements.log_doses(chosen)?
     let logs: Vec<StoredLog> = []
-    for row in rows {
+    for row in move rows {
         logs.push(StoredLog {
-            id: row.id.clone()
+            portions: portions.take_or_default(row.id)
+            doses: doses.take_or_default(row.id)
+            photo: row.photo()
             eaten_at: calendar.Moment.parse(row.eaten_at) ?? fail .Internal("a Meal Log has an unreadable eaten_at")
             day: row.day
-            meal_name: row.meal_name.clone()
-            note: row.note.clone()
-            photo: row.photo()
-            portions: stored_portions(row.id, values)?
-            doses: supplements.log_doses(row.id)?
+            id: row.id
+            meal_name: row.meal_name
+            note: row.note
         })
     }
     logs

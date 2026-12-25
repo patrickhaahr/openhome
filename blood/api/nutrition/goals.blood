@@ -1,0 +1,70 @@
+namespace nutrition
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Direction { Lose, Maintain, LeanBulk }
+
+impl sql.Param for Direction { fn write_sql(direction: Direction, mut b: sql.QueryBuilder) { b.push_to_val(direction) } }
+impl sql.ToVal for Direction { fn to_val(direction: Direction) -> sql.Val fails { sql.Error } { db.word(direction) } }
+impl sql.FromVal for Direction { fn from_val(value: sql.Val) -> Direction fails { sql.Error } { db.from_word<Direction>(value)? } }
+
+@derive(Copy, std.Json, sql.Row)
+pub struct Goal { pub direction: Direction, pub rate_kg_per_week: f64, pub effective_from: Option<calendar.Day> }
+
+priv const DEFAULT_GOAL: Goal = Goal { direction: .Lose, rate_kg_per_week: 0.5, effective_from: .None }
+
+@derive(std.Json)
+priv struct NutritionGoal { goal: Goal, history: Vec<Goal> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct SetGoal { direction: Direction, rate_kg_per_week: Option<f64> }
+
+pub fn Goal.weekly_change_kg(goal: Goal) -> f64 {
+    match goal.direction {
+        .Lose => -goal.rate_kg_per_week
+        .Maintain => 0.0
+        .LeanBulk => goal.rate_kg_per_week
+    }
+}
+
+priv fn offered_rates(direction: Direction) -> Vec<f64> {
+    match direction {
+        .Lose => [0.25, 0.5, 0.75]
+        .Maintain => [0.0]
+        .LeanBulk => [0.1, 0.25]
+    }
+}
+
+priv fn SetGoal.rate(request: SetGoal) -> f64 fails { web.Failure } {
+    let wanted = match (request.direction, request.rate_kg_per_week) {
+        (_, .Some(rate)) => rate
+        (.Maintain, .None) => 0.0
+        (_, .None) => fail .Validation("rate_kg_per_week is required to lose or lean bulk")
+    }
+    for rate in offered_rates(request.direction) { if (rate - wanted).abs() < 1e-9 { return rate } }
+    fail .Validation("Choose lose 0.25, 0.5 or 0.75 kg per week, maintain, or lean_bulk 0.1 or 0.25 kg per week")
+}
+
+priv fn goal_history() -> Vec<Goal> needs { sql.Db } fails { web.Failure } {
+    db.all(sql"SELECT direction, rate_kg_per_week, effective_from FROM nutrition_goals ORDER BY effective_from")?
+}
+
+priv fn goal_on(history: [Goal], day: calendar.Day) -> Goal {
+    let current = DEFAULT_GOAL
+    for goal in history { if goal.effective_from is .Some(from) && from <= day { current = goal } }
+    current
+}
+
+priv fn nutrition_goal() -> NutritionGoal needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let history = goal_history()?
+    NutritionGoal { goal: goal_on(history, calendar.today()), history }
+}
+
+priv fn set_nutrition_goal(request: SetGoal) -> NutritionGoal needs { sql.Db, std.sys.Clock } fails { web.Failure } {
+    let _ = db.run(sql"INSERT INTO nutrition_goals (effective_from, direction, rate_kg_per_week)
+        VALUES (${calendar.today()}, ${request.direction}, ${request.rate()?})
+        ON CONFLICT (effective_from) DO UPDATE SET direction = excluded.direction, rate_kg_per_week = excluded.rate_kg_per_week,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")?
+    nutrition_goal()?
+}

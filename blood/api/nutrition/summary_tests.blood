@@ -1,0 +1,204 @@
+namespace nutrition.summary_tests
+
+priv fn three_logged_days() needs { http.App } {
+    nutrition.fixture.eat("2026-04-02", [(nutrition.fixture.CHICKEN, 1000.0)], [])
+    nutrition.fixture.eat("2026-04-04", [(nutrition.fixture.CHICKEN, 600.0), (nutrition.fixture.BANANA, 500.0)], [])
+    nutrition.fixture.eat("2026-04-06", [(nutrition.fixture.CHICKEN, 1000.0)], [])
+    nutrition.fixture.classify(nutrition.fixture.CHICKEN, 1)
+    nutrition.fixture.classify(nutrition.fixture.BANANA, 3)
+}
+
+priv const NO_MACRO_ENERGY: str = r#"{"protein_kcal":null,"carbohydrate_kcal":null,"fat_kcal":null,"alcohol_kcal":null}"#
+
+test "weeks run monday to sunday and edge weeks cover only the range" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            three_logged_days()
+
+            let summary = nutrition.fixture.summary("2026-04-01", "2026-04-14", "week")
+
+            assert summary.text("from") == "2026-04-01"
+            assert summary.text("to") == "2026-04-14"
+            assert summary.text("aggregation") == "week"
+            assert summary.text("time_zone") == "Europe/Copenhagen"
+            assert summary.int("logged_days") == 3
+            assert summary.int("missing_days") == 11
+            assert summary.json("sources") == app.json(r#"[{
+                "name":"The Danish Food Composition Database",
+                "version":"1",
+                "credit":"© The Danish Food Composition Database, version 1",
+                "licence":"CC BY 4.0"
+            }]"#)
+            assert summary.json("label_source") == "null"
+            assert nutrition.fixture.each(summary, "periods", ["start", "end", "days", "partial", "logged_days", "missing_days"]) == [
+                r#"["2026-04-01","2026-04-05",5,true,2,3]"#
+                r#"["2026-04-06","2026-04-12",7,false,1,6]"#
+                r#"["2026-04-13","2026-04-14",2,true,0,2]"#
+            ]
+
+            assert summary.num("periods/0/energy/eaten_kcal") == 1425.0
+            assert summary.num("periods/0/protein/eaten_g") == 168.0
+            assert summary.json("periods/0/macro_energy")
+                == app.json(r#"{"protein_kcal":672.0,"carbohydrate_kcal":400.0,"fat_kcal":504.0,"alcohol_kcal":null}"#)
+            assert summary.json("periods/0/known_days") == app.json(r#"{"energy":2,"protein":2,"carbohydrate":1,"fat":2,"alcohol":0}"#)
+            assert summary.json("periods/0/nova")
+                == app.json(r#"{"nova_1_share":0.8421,"nova_1_kcal":2400.0,"classified_kcal":2850.0,"unclassified_portions":0}"#)
+            assert summary.num("periods/1/energy/eaten_kcal") == 1500.0
+            assert summary.num("periods/1/nova/nova_1_share") == 1.0
+
+            assert summary.json("periods/2/energy/eaten_kcal") == "null"
+            assert summary.json("periods/2/protein/eaten_g") == "null"
+            assert summary.json("periods/2/macro_energy") == app.json(NO_MACRO_ENERGY)
+            assert summary.json("periods/2/nova/nova_1_share") == "null"
+        }
+    }
+}
+
+test "days without meal logs are missing and months are calendar months" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            three_logged_days()
+
+            let days = nutrition.fixture.summary("2026-04-01", "2026-04-03", "day")
+            assert nutrition.fixture.each(days, "periods", ["start", "end", "partial", "logged_days", "missing_days", "energy/eaten_kcal"]) == [
+                r#"["2026-04-01","2026-04-01",false,0,1,null]"#
+                r#"["2026-04-02","2026-04-02",false,1,0,1500.0]"#
+                r#"["2026-04-03","2026-04-03",false,0,1,null]"#
+            ]
+
+            let months = nutrition.fixture.summary("2026-03-30", "2026-05-02", "month")
+            assert nutrition.fixture.each(months, "periods", ["start", "end", "days", "partial", "logged_days", "energy/eaten_kcal"]) == [
+                r#"["2026-03-30","2026-03-31",2,true,0,null]"#
+                r#"["2026-04-01","2026-04-30",30,false,3,1450.0]"#
+                r#"["2026-05-01","2026-05-02",2,true,0,null]"#
+            ]
+        }
+    }
+}
+
+test "trend weight scale weight and the weekly change follow the weigh ins" {
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, web.RequireKey(app.KEY) } {
+            nutrition.fixture.weigh("2026-03-29", 80.0)
+            nutrition.fixture.weigh("2026-04-05", 82.0)
+            nutrition.fixture.weigh("2026-04-12", 82.0)
+
+            let weeks = nutrition.fixture.summary("2026-03-30", "2026-04-12", "week")
+            assert nutrition.fixture.each(weeks, "periods", ["start", "end", "weight"]) == [
+                app.json(r#"["2026-03-30","2026-04-05",{"trend_weight_kg":80.2,"scale_weight_kg":82.0,"weigh_ins":1}]"#)
+                app.json(r#"["2026-04-06","2026-04-12",{"trend_weight_kg":80.38,"scale_weight_kg":82.0,"weigh_ins":1}]"#)
+            ]
+            assert nutrition.fixture.each(weeks, "periods", ["start", "end", "weight_change"]) == [
+                app.json(r#"["2026-03-30","2026-04-05",{"kg_per_week":0.2,"goal_kg_per_week":-0.5}]"#)
+                app.json(r#"["2026-04-06","2026-04-12",{"kg_per_week":0.18,"goal_kg_per_week":-0.5}]"#)
+            ]
+
+            let days = nutrition.fixture.summary("2026-04-04", "2026-04-06", "day")
+            assert nutrition.fixture.each(days, "periods", ["start", "weight/trend_weight_kg", "weight/scale_weight_kg", "weight_change/kg_per_week"]) == [
+                r#"["2026-04-04",80.0,null,null]"#
+                r#"["2026-04-05",80.2,82.0,0.2]"#
+                r#"["2026-04-06",80.2,null,0.2]"#
+            ]
+
+            let months = nutrition.fixture.summary("2026-03-29", "2026-04-30", "month")
+            assert nutrition.fixture.each(months, "periods", ["start", "weight/scale_weight_kg", "weight/weigh_ins", "weight_change/kg_per_week"]) == [
+                r#"["2026-03-29",80.0,1,null]"#
+                r#"["2026-04-01",82.0,2,0.09]"#
+            ]
+        }
+    }
+}
+
+test "the goal rate follows the goal in effect each day" {
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, web.RequireKey(app.KEY) } {
+            assert app.put(nutrition.fixture.GOAL, r#"{"direction":"lean_bulk","rate_kg_per_week":0.25}"#).status == 200
+            let yesterday = nutrition.fixture.day_from_today(-1)
+            let today = nutrition.fixture.day_from_today(0)
+
+            assert nutrition.fixture.each(nutrition.fixture.summary(yesterday, today, "day"), "periods", ["start", "end", "weight_change"]) == [
+                app.json("[\"$yesterday\",\"$yesterday\",{\"kg_per_week\":null,\"goal_kg_per_week\":-0.5}]")
+                app.json("[\"$today\",\"$today\",{\"kg_per_week\":null,\"goal_kg_per_week\":0.25}]")
+            ]
+        }
+    }
+}
+
+test "targets are the mean of each days target and reading fixes past weeks" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.man()
+            nutrition.fixture.weigh("2026-03-01", 80.0)
+            nutrition.fixture.eat_daily("2026-04-06", "2026-04-12", 2000.0)
+
+            let summary = nutrition.fixture.summary("2026-04-06", "2026-04-19", "week")
+            assert nutrition.fixture.each(summary, "periods", ["energy", "protein"]) == [
+                app.json(r#"[
+                    {"eaten_kcal":2000.0,"calorie_target_kcal":2120.0,"estimated_expenditure_kcal":2670.0}
+                    ,{"eaten_g":280.0,"target_g":176.0}
+                ]"#)
+                app.json(r#"[
+                    {"eaten_kcal":null,"calorie_target_kcal":1785.0,"estimated_expenditure_kcal":2335.0}
+                    ,{"eaten_g":null,"target_g":176.0}
+                ]"#)
+            ]
+
+            nutrition.fixture.eat("2026-03-20", [(nutrition.fixture.CHICKEN, 3000.0)], [])
+            assert nutrition.fixture.targets("2026-04-08").num("calorie_target_kcal") == 2120.0
+            let again = nutrition.fixture.summary("2026-04-06", "2026-04-19", "week")
+            assert again.num("periods/0/energy/calorie_target_kcal") == 2120.0
+            assert again.num("periods/1/energy/calorie_target_kcal") == 1785.0
+        }
+    }
+}
+
+test "without the profile targets are null while intake and weight remain" {
+    let first = foods.fixture.first_dataset()?
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY) } {
+            foods.fixture.import("1", first)?
+            nutrition.fixture.weigh("2026-04-02", 80.0)
+            nutrition.fixture.eat("2026-04-02", [(nutrition.fixture.CHICKEN, 1000.0)], [])
+
+            let summary = nutrition.fixture.summary("2026-04-02", "2026-04-02", "day")
+
+            assert summary.json("periods/0/energy")
+                == app.json(r#"{"eaten_kcal":1500.0,"calorie_target_kcal":null,"estimated_expenditure_kcal":null}"#)
+            assert summary.json("periods/0/protein") == app.json(r#"{"eaten_g":210.0,"target_g":null}"#)
+            assert summary.num("periods/0/weight/trend_weight_kg") == 80.0
+        }
+    }
+}
+
+test "the range is one to 365 days ending by today with a known aggregation" {
+    provide { meal_logs.fixture.Kitchen, sql.sqlite.Open(app.FOOD, trusted: true) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.fixture.Server, web.RequireKey(app.KEY) } {
+            let today = nutrition.fixture.day_from_today(0)
+            let first_of_year = nutrition.fixture.day_from_today(-364)
+
+            let year = nutrition.fixture.summary(first_of_year, today, "month")
+            assert year.text("from") == first_of_year
+            let days: i64 = 0
+            for index in 0..year.len("periods") { days += year.int("periods/$index/days") }
+            assert days == 365
+            assert year.int("missing_days") == 365
+
+            let too_long = nutrition.fixture.try_summary(nutrition.fixture.day_from_today(-365), today, "month")
+            let future = nutrition.fixture.try_summary(today, nutrition.fixture.day_from_today(1), "day")
+            assert too_long.status == 400
+            assert future.status == 400
+            assert nutrition.fixture.try_summary("2026-04-02", "2026-04-01", "day").status == 400
+            assert nutrition.fixture.try_summary("2026-04-01", "2026-04-02", "year").status == 400
+            assert nutrition.fixture.try_summary("2026-4-1", "2026-04-02", "day").status == 400
+            assert app.get("/api/nutrition/summary?from=2026-04-01").status == 400
+            assert too_long.text("error") == "from and to must cover 1 to 365 calendar days, with from <= to"
+            assert future.text("error") == "to must not be after today ($today) in Europe/Copenhagen"
+        }
+    }
+}

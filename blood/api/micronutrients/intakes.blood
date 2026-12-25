@@ -1,0 +1,43 @@
+namespace micronutrients
+
+@derive(Copy, Eq)
+pub enum AgeBand { From18To24, From25To50, From51To70, From71 }
+
+pub fn AgeBand.of(age: i64) -> Option<AgeBand> {
+    if age < 18 { return .None }
+    .Some(if age <= 24 { .From18To24 } else if age <= 50 { .From25To50 } else if age <= 70 { .From51To70 } else { .From71 })
+}
+
+pub fn AgeBand.label(band: AgeBand) -> str {
+    match band {
+        .From18To24 => "18-24"
+        .From25To50 => "25-50"
+        .From51To70 => "51-70"
+        .From71 => "71+"
+    }
+}
+
+@derive(Copy)
+pub struct ByBand { female: [f64; 4], male: [f64; 4] }
+
+pub fn ByBand.get(values: ByBand, sex: nutrition.Sex, band: AgeBand) -> f64 {
+    let of_sex = match sex { .Female => values.female, .Male => values.male }
+    match band {
+        .From18To24 => of_sex[0]
+        .From25To50 => of_sex[1]
+        .From51To70 => of_sex[2]
+        .From71 => of_sex[3]
+    }
+}
+
+pub const REFERENCE_ENERGY_MJ: ByBand = ByBand { female: [9.4, 9.0, 8.3, 8.2], male: [11.8, 11.3, 10.3, 10.1] }
+
+@derive(Copy)
+pub enum DailyIntake { PerDay(ByBand), PerMegajoule(f64) }
+
+pub fn DailyIntake.amount(intake: DailyIntake, sex: nutrition.Sex, band: AgeBand) -> f64 {
+    match intake {
+        .PerDay(values) => values.get(sex, band)
+        .PerMegajoule(amount) => amount * REFERENCE_ENERGY_MJ.get(sex, band)
+    }
+}

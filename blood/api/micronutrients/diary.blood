@@ -1,0 +1,110 @@
+namespace micronutrients
+
+priv const TRAILING_DAYS: i64 = 7
+priv const MIN_CUT_DOWN_DAYS: u64 = 3
+
+@derive(Copy, Eq, Ord, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum LimitStatus {
+    @std.Json(rename: "none") Clear
+    Caution
+    CutDown
+}
+
+priv struct DayIntake {
+    amount: Option<f64>
+    food: Option<f64>
+    supplements: Option<f64>
+    unknown_portions: u64
+    limited: Vec<Option<f64>>
+}
+
+@derive(Copy)
+priv struct LimitDay { amount: Option<f64>, average: Option<f64>, averaged_days: u64, status: LimitStatus }
+
+pub struct Diary { days: Map<calendar.Day, Vec<DayIntake>> }
+
+priv fn supplement_form(eaten: DayEaten, keys: [str], form: str) -> f64 {
+    let taken = 0.0
+    for key in keys { taken += eaten.intake(key).forms.get_cloned(form) ?? 0.0 }
+    taken
+}
+
+priv fn milligrams(a: Option<f64>, b: Option<f64>) -> Option<f64> { meal_logs.sum(a, b).map({ move grams => grams * 1000.0 }) }
+
+priv fn limited_amount(share: Share, amount: Option<f64>, supplements: Option<f64>, eaten: DayEaten) -> Option<f64> {
+    match share {
+        .Total => amount
+        .Supplements => .Some(supplements ?? 0.0)
+        .PreformedVitaminA => meal_logs.sum(eaten.intake(RETINOL).amount(), eaten.intake("vitamin_a").forms.get_cloned("retinol"))
+        .SupplementalFolate => .Some(supplement_form(eaten, ["folate"], "folic_acid") + supplement_form(eaten, ["folate"], "methylfolate"))
+        .NicotinicAcid => .Some(supplement_form(eaten, ["niacin_equivalent", "niacin"], "nicotinic_acid"))
+        .Nicotinamide => .Some(supplement_form(eaten, ["niacin_equivalent", "niacin"], "nicotinamide"))
+    }
+}
+
+priv fn day_intake(reference: Reference, eaten: DayEaten) -> DayIntake {
+    let (amount, food, supplements, unknown_portions) = match reference.measure {
+        .Parameter(key) => {
+            let intake = eaten.intake(key)
+            (intake.amount(), intake.food, intake.supplements, intake.unknown_portions)
+        }
+        .EpaDha => {
+            let epa = eaten.intake(EPA)
+            let dha = eaten.intake(DHA)
+            (
+                milligrams(epa.amount(), dha.amount()),
+                milligrams(epa.food, dha.food),
+                milligrams(epa.supplements, dha.supplements),
+                std.num.max(epa.unknown_portions, dha.unknown_portions)
+            )
+        }
+    }
+    let limited = reference.upper_limits.map({ limit => limited_amount(limit.share, amount, supplements, eaten) })
+    DayIntake { amount, food, supplements, unknown_portions, limited }
+}
+
+pub fn Diary.load(from: calendar.Day, to: calendar.Day) -> Diary needs { sql.Db } fails { web.Failure } {
+    let days: Map<calendar.Day, Vec<DayIntake>> = Map.new()
+    eaten_by_day(from.plus(1 - TRAILING_DAYS), to)?.for_each({ day, eaten =>
+        let intakes: Vec<DayIntake> = []
+        for reference in REFERENCES { intakes.push(day_intake(reference, eaten)) }
+        days.insert(day, intakes)
+    })
+    Diary { days }
+}
+
+pub fn Diary.is_logged(diary: Diary, day: calendar.Day) -> bool { diary.days.contains(day) }
+
+priv fn intake_on(diary: Diary, nutrient: u64, day: calendar.Day) -> Option<DayIntake> {
+    let intakes = diary.days.get_view(day) ?? return .None
+    intakes.get_cloned(nutrient)
+}
+
+priv fn limit_day(diary: Diary, nutrient: u64, limit: u64, day: calendar.Day) -> LimitDay {
+    let highest = REFERENCES[nutrient].upper_limits[limit].value
+    let sum = 0.0
+    let averaged_days: u64 = 0
+    let amount: Option<f64> = .None
+    for offset in (1 - TRAILING_DAYS)..1 {
+        amount = .None
+        if diary.days.get_view(day.plus(offset)) is .Some(intakes) { amount = intakes[nutrient].limited[limit] }
+        if amount is .Some(known) {
+            sum += known
+            averaged_days += 1
+        }
+    }
+    let average: Option<f64> = if averaged_days == 0 { .None } else { .Some(sum / averaged_days.to_f64()) }
+    let status: LimitStatus = if averaged_days >= MIN_CUT_DOWN_DAYS && average is .Some(habitual) && habitual > highest {
+        .CutDown
+    } else if amount is .Some(today) && today > highest {
+        .Caution
+    } else {
+        .Clear
+    }
+    LimitDay { amount, average, averaged_days, status }
+}
+
+priv fn limit_days(diary: Diary, nutrient: u64, day: calendar.Day) -> Vec<LimitDay> {
+    Vec.from_fn(REFERENCES[nutrient].upper_limits.len(), { limit => limit_day(diary, nutrient, limit, day) })
+}

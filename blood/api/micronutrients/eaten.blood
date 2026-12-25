@@ -1,0 +1,56 @@
+namespace micronutrients
+
+priv const EPA: str = "epa"
+priv const DHA: str = "dha"
+priv const RETINOL: str = "retinol"
+priv const FIFTEEN_DIGITS: str = "%!.15g"
+
+pub struct DayEaten { portions: u64, intakes: Map<str, meal_logs.Intake> }
+
+@derive(sql.Row)
+priv struct LoggedRow { day: calendar.Day, portions: i64 }
+
+@derive(sql.Row)
+priv struct FoodRow { day: calendar.Day, key: str, amount: f64, known: i64 }
+
+@derive(sql.Row)
+priv struct DoseRow { day: calendar.Day, key: str, form: Option<str>, amount: f64 }
+
+priv fn value_keys() -> Vec<str> {
+    let keys: Vec<str> = [EPA, DHA, RETINOL]
+    for reference in REFERENCES { if reference.measure is .Parameter(key) { keys.push(key.clone()) } }
+    keys
+}
+
+pub fn DayEaten.intake(eaten: DayEaten, key: str) -> meal_logs.Intake {
+    eaten.intakes.get_cloned(key) ?? meal_logs.Intake { unknown_portions: eaten.portions, ..meal_logs.Intake.none() }
+}
+
+priv fn eaten_by_day(from: calendar.Day, to: calendar.Day) -> Map<calendar.Day, DayEaten> needs { sql.Db } fails { web.Failure } {
+    let logged: Vec<LoggedRow> = db.all(sql"SELECT m.day AS day, COUNT(p.id) AS portions FROM meal_logs m
+        LEFT JOIN meal_log_portions p ON p.meal_log_id = m.id WHERE m.day >= $from AND m.day <= $to GROUP BY m.day")?
+    let foods: Vec<FoodRow> = db.all(sql"WITH k (key) AS MATERIALIZED (SELECT value FROM json_each(${std.json.encode(value_keys())}))
+        SELECT m.day AS day, k.key AS key, CAST(printf($FIFTEEN_DIGITS, SUM(v.value * p.grams / 100.0)) AS REAL) AS amount, COUNT(*) AS known
+        FROM meal_logs m CROSS JOIN meal_log_portions p ON p.meal_log_id = m.id
+        CROSS JOIN k CROSS JOIN meal_log_portion_values v ON v.portion_id = p.id AND v.key = k.key
+        WHERE m.day >= $from AND m.day <= $to GROUP BY m.day, k.key")?
+    let doses: Vec<DoseRow> = db.all(sql"SELECT m.day AS day, a.key AS key, a.form AS form, a.value * d.doses AS amount
+        FROM meal_logs m CROSS JOIN meal_log_supplement_doses d ON d.meal_log_id = m.id CROSS JOIN meal_log_dose_amounts a ON a.dose_id = d.id
+        WHERE m.day >= $from AND m.day <= $to ORDER BY m.eaten_at, m.created_at, m.id, d.position, a.position")?
+    let days: Map<calendar.Day, DayEaten> = Map.new()
+    for row in logged { days.insert(row.day, DayEaten { portions: row.portions.to_u64(), intakes: Map.new() }) }
+    for row in foods {
+        let _ = days.modify(row.day, { mut eaten =>
+            let unknown_portions = eaten.portions - row.known.to_u64()
+            eaten.intakes.insert(row.key.clone(), meal_logs.Intake { food: .Some(row.amount), unknown_portions, ..meal_logs.Intake.none() })
+        })
+    }
+    for row in doses {
+        let _ = days.modify(row.day, { mut eaten =>
+            let intake = eaten.intake(row.key)
+            intake.add_supplement(row.amount, row.form)
+            eaten.intakes.insert(row.key.clone(), intake)
+        })
+    }
+    days
+}
