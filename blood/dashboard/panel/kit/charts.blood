@@ -18,14 +18,20 @@ pub fn Plot.across(plot: Plot, share: f32) -> f32 { plot.x + plot.w * share }
 
 pub fn Plot.level(plot: Plot, value: f32) -> f32 { plot.y + plot.h * (1.0 - (value - plot.low) / std.num.max(plot.high - plot.low, 0.0001)) }
 
-priv fn smooth(points: [ui.canvas.Pt]) -> Vec<f32> {
+priv fn slope(before: ui.canvas.Pt, here: ui.canvas.Pt, after: ui.canvas.Pt) -> f32 {
+    let (a, b) = ((here.y - before.y) / (here.x - before.x), (after.y - here.y) / (after.x - here.x))
+    if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) }
+}
+
+priv fn through(points: [ui.canvas.Pt]) -> Vec<f32> {
     let curves: Vec<f32> = [points[0].x, points[0].y]
-    for index in 1..points.len() {
-        let (here, before) = (points[index], points[index - 1])
-        let is_last = index + 1 == points.len()
-        let end = if is_last { here } else { ui.canvas.Pt { x: (here.x + points[index + 1].x) * 0.5, y: (here.y + points[index + 1].y) * 0.5 } }
-        let control = if index == 1 && !is_last { here } else { if is_last { ui.canvas.Pt { x: (before.x + here.x) * 0.5, y: (before.y + here.y) * 0.5 } } else { here } }
-        for part in [control.x, control.y, end.x, end.y] { curves.push(part) }
+    let last = points.len() - 1
+    let slopes: Vec<f32> = [if index == 0 || index == last { 0.0 } else { slope(points[index - 1], points[index], points[index + 1]) } for index in 0..points.len()]
+    for index in 0..last {
+        let (a, b) = (points[index], points[index + 1])
+        let reach = (b.x - a.x) * 0.25
+        let (near, far) = (ui.canvas.Pt { x: a.x + reach, y: a.y + slopes[index] * reach }, ui.canvas.Pt { x: b.x - reach, y: b.y - slopes[index + 1] * reach })
+        for part in [near.x, near.y, (near.x + far.x) * 0.5, (near.y + far.y) * 0.5, far.x, far.y, b.x, b.y] { curves.push(part) }
     }
     curves
 }
@@ -33,12 +39,7 @@ priv fn smooth(points: [ui.canvas.Pt]) -> Vec<f32> {
 pub fn draw_trend(mut pen: panel.pen.Pen, plot: Plot, points: [ui.canvas.Pt], ink: ui.Color, fill: f32) {
     if points.len() == 1 { pen.disc(points[0].x, points[0].y, 3.4, 3.4, ink) }
     if points.len() < 2 { return }
-    if fill > 0.0 {
-        let floor = plot.y + plot.h
-        for index in 0..points.len() - 1 {
-            let (a, b) = (points[index], points[index + 1])
-            pen.polygon([a.x, a.y, b.x, b.y, b.x, floor, a.x, floor], ink.with_alpha(fill), panel.pen.Look { end: .Some(ink.with_alpha(0.0)) })
-        }
-    }
-    pen.curve(smooth(points), 3.0, ink)
+    let curves = through(points)
+    if fill > 0.0 { pen.shade_below(curves, plot.y + plot.h, ink.with_alpha(fill)) }
+    pen.curve(curves, 3.0, ink)
 }

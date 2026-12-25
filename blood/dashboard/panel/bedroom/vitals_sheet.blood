@@ -1,0 +1,79 @@
+namespace panel.bedroom
+
+priv const TILE: f32 = 104.0
+
+pub fn row_of(values: [Option<f64>], mark: panel.kit.Mark, ink: ui.Color) -> panel.kit.Row {
+    let points: Vec<Option<f32>> = [value.map({ move value => value.to_f32() }) for value in values]
+    panel.kit.Row { mark, ink, values: points }
+}
+
+priv fn leaning_ink(leaning: Leaning, theme: panel.kit.Theme) -> ui.Color {
+    match leaning {
+        .Better => panel.pen.rgb(if theme.is_dark { 0x74dfa4 } else { 0x176b45 })
+        .Worse => theme.alarm
+        .Steady | .Neutral => theme.soft
+    }
+}
+
+priv fn draw_tile(mut v: ui.View<panel.Msg>, bedroom: Bedroom, vital: Vital, day: recovery.RecoveryDay, today: calendar.Day, theme: panel.kit.Theme, w: f32) {
+    let shown = bedroom.shown(today)
+    let span = bedroom.span(today)
+    let value = vital.value(day)
+    let series = bedroom.series(vital, span)
+    let earlier = std.num.min(span.from.until(shown).to_u64(), series.len())
+    let usual = usual(series.view_of()[0..earlier])
+    let is_open = bedroom.vital == .Some(vital)
+    let figure = if value is .Some(value) { vital.words(value) } else { "–" }
+    let unit = if value.is_none() { gap_words(day) } else { if vital.is_estimated(day) { "estimated" } else { vital.unit() } }
+    let (apart, leaning) = if value is .Some(value) && usual is .Some(usual) { (vital.apart_words(value, usual), vital.leaning(value, usual)) } else { ("", Leaning.Neutral) }
+    let room = w - 28.0 - 56.0
+    let style = v.style(ui.Style { bg: .Some(if is_open { theme.pressed } else { theme.raised }), border_w: if is_open { 2.0 } else { 1.0 }, border: .Some(if is_open { theme.accent } else { theme.line }), radius: 22.0 })
+    v.stack("tile", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TILE }, style }) { mut v =>
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            panel.kit.sketch(mut v, "figure", 44.0, 44.0, { mut pen => draw_vital(mut pen, vital, value, (day.resting_hr.value ?? 0.0).to_f32(), theme) })
+            v.col("words", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                panel.kit.say(mut v, "name", vital.name(), panel.kit.LABEL, theme.soft, room)
+                v.row("value", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    panel.kit.say(mut v, "value", figure, panel.kit.HEADING.sized(26.0), theme.ink)
+                    if unit != "" { panel.kit.say(mut v, "unit", unit, panel.kit.NOTE, theme.soft, room - 6.0 - panel.kit.HEADING.sized(26.0).width(figure)) }
+                }
+                if apart != "" { panel.kit.say(mut v, "apart", apart, panel.kit.LABEL.sized(13.5), leaning_ink(leaning, theme), room) }
+            }
+        }
+        if !series.is_empty() {
+            panel.kit.glass(mut v, "press", std.text.trim("${vital.name()} $figure $unit $apart"), w, TILE, 22.0, theme.ink, .Recovery(.Unfold(vital)))
+            v.describe(if is_open { ui.EXPANDED } else { 0 }, "")
+        }
+    }
+}
+
+priv fn draw_history(mut v: ui.View<panel.Msg>, bedroom: Bedroom, vital: Vital, day: recovery.RecoveryDay, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let span = bedroom.span(today)
+    let series = bedroom.series(vital, span)
+    let shown = span.from.until(bedroom.shown(today)).to_u64()
+    let picked = bedroom.pointed_in(.Unfolded) ?? shown
+    if picked >= series.len() { return }
+    let at = span.from.plus(picked.to_i64())
+    let average = mean(series)
+    panel.kit.card(mut v, "history", theme, width, { mut v, room =>
+        let figure = if series[picked] is .Some(value) { "${vital.words(value)} ${vital.unit()}" } else { "Not recorded" }
+        panel.kit.say(mut v, "day", "${vital.name()}, ${panel.kit.day_name(at, today)}", panel.kit.LABEL, theme.soft, room)
+        panel.kit.say(mut v, "at", figure, panel.kit.HEADING, theme.ink, room)
+        let mark: panel.kit.Mark = if vital == .Steps { .Bars } else { .Line { fill: 0.16 } }
+        panel.kit.graph(mut v, "graph", "${vital.name()} over ${series.len()} days", [row_of(series, mark, theme.accent)], (panel.kit.short_date(span.from), panel.kit.short_date(span.to)), vital == .Steps, theme, room, 150.0, .Some(picked), { level => if vital == .SkinTemp { panel.kit.signed(level, 2) } else { panel.kit.decimal(level, 1) } }, { index, hold => .Recovery(.Point { chart: .Unfolded, index, hold }) })
+        let words = if average is .Some(average) { "On average ${vital.words(average)} ${vital.unit()} over these ${series.len()} days." } else { "Nothing recorded in these ${series.len()} days." }
+        let calibration = if vital.is_estimated(day) { " Estimated from wrist motion, calibrated from typical activity." } else { "" }
+        panel.kit.paragraph(mut v, "average", "$words$calibration", panel.kit.NOTE, theme.soft, room)
+    }, 8.0)
+}
+
+fn draw_vitals(mut v: ui.View<panel.Msg>, bedroom: Bedroom, day: recovery.RecoveryDay, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    panel.kit.heading(mut v, "body", "Body", theme, width)
+    let each = (width - 12.0) / 2.0
+    for row in 0..VITALS.len() / 2 {
+        v.row_at("vitals", row, ui.Box { gap: 12.0 }) { mut v =>
+            for column in 0..2u64 { v.stack_ix(column, ui.Box { w: .Fixed { pt: each } }) { mut v => draw_tile(mut v, bedroom, VITALS[row * 2 + column], day, today, theme, each) } }
+        }
+        if bedroom.vital is .Some(vital) && (vital == VITALS[row * 2] || vital == VITALS[row * 2 + 1]) { draw_history(mut v, bedroom, vital, day, today, theme, width) }
+    }
+}

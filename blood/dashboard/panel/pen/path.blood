@@ -137,6 +137,18 @@ pub fn Pen.curve(mut pen: Pen, curves: [f32], width: f32, ink: ui.Color, finish:
     pen.stroke_path(width, ink, finish, taper)
 }
 
+pub fn Pen.shade_below(mut pen: Pen, curves: [f32], floor: f32, ink: ui.Color) {
+    pen.trace(curves)
+    let (first, last) = (pen.shaded(ink, .Flat), pen.shaded(ink.with_alpha(0.0), .Flat))
+    for index in 1..pen.path.len() {
+        let (a, b) = (pen.path[index - 1], pen.path[index])
+        let (left, right) = (pen.frame.point(a.x, a.y), pen.frame.point(b.x, b.y))
+        let (under_left, under_right) = (pen.frame.point(a.x, floor), pen.frame.point(b.x, floor))
+        pen.marks.push(ui.engine.tri_inst(left.x, left.y, right.x, right.y, under_left.x, under_left.y, first, first, last, pen.alpha, ui.engine.NO_CLIP, 0))
+        pen.marks.push(ui.engine.tri_inst(right.x, right.y, under_right.x, under_right.y, under_left.x, under_left.y, first, last, last, pen.alpha, ui.engine.NO_CLIP, 0))
+    }
+}
+
 pub fn Pen.zigzag(mut pen: Pen, corners: [f32], width: f32, ink: ui.Color, finish: Finish = .Flat) {
     pen.path.clear()
     for index in 0..corners.len() / 2 { pen.path.push(ui.canvas.Pt { x: corners[index * 2], y: corners[index * 2 + 1] }) }

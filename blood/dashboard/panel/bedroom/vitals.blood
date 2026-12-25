@@ -1,0 +1,148 @@
+namespace panel.bedroom
+
+priv const STEADY_SHARE: f64 = 0.03
+priv const LEAST_DAYS: u64 = 3
+
+@derive(Copy, Eq, Show)
+pub enum Vital { Hrv, RestingHr, Breathing, SkinTemp, Steps, Oxygen }
+
+@derive(Copy, Eq, Show)
+pub enum Leaning { Better, Steady, Worse, Neutral }
+
+pub const VITALS: [Vital; 6] = [.Hrv, .RestingHr, .Breathing, .SkinTemp, .Steps, .Oxygen]
+
+pub fn Vital.name(vital: Vital) -> str {
+    match vital { .Hrv => "HRV", .RestingHr => "Resting heart rate", .Breathing => "Breathing", .SkinTemp => "Skin temperature", .Steps => "Steps", .Oxygen => "Blood oxygen" }
+}
+
+pub fn Vital.unit(vital: Vital) -> str { match vital { .Hrv => "ms", .RestingHr => "bpm", .Breathing => "a minute", .SkinTemp => "°C", .Steps => "", .Oxygen => "%" } }
+
+pub fn Vital.value(vital: Vital, day: recovery.RecoveryDay) -> Option<f64> {
+    match vital {
+        .Hrv => day.hrv_rmssd.value
+        .RestingHr => day.resting_hr.value
+        .Breathing => day.point.respiratory_rate.value
+        .SkinTemp => day.point.skin_temp_deviation.value
+        .Steps => day.point.steps.value.map({ move steps => steps.to_f64() })
+        .Oxygen => day.spo2.value
+    }
+}
+
+pub fn Vital.words(vital: Vital, value: f64) -> str {
+    match vital { .SkinTemp => panel.kit.signed(value, 2), .Steps => panel.kit.grouped(value.round().to_i64()), _ => panel.kit.decimal(value, 1) }
+}
+
+pub fn Vital.is_estimated(vital: Vital, day: recovery.RecoveryDay) -> bool {
+    vital == .Steps && day.point.steps.value.is_some() && day.point.steps.source == .Some(training.MOTION_SOURCE.clone())
+}
+
+pub fn Bedroom.series(bedroom: Bedroom, vital: Vital, span: Span) -> Vec<Option<f64>> {
+    match vital {
+        .Hrv => bedroom.measured(.Hrv, span)
+        .RestingHr => bedroom.measured(.RestingHeartRate, span)
+        .Breathing => bedroom.scored(span, { point => point.respiratory_rate.value })
+        .SkinTemp => bedroom.scored(span, { point => point.skin_temp_deviation.value })
+        .Steps => bedroom.scored(span, { point => point.steps.value.map({ move steps => steps.to_f64() }) })
+        .Oxygen => []
+    }
+}
+
+pub fn mean(values: [Option<f64>]) -> Option<f64> {
+    let (sum, count) = (0.0f64, 0u64)
+    for value in values {
+        sum += value ?? continue
+        count += 1
+    }
+    if count == 0 { .None } else { .Some(sum / count.to_f64()) }
+}
+
+pub fn usual(earlier: [Option<f64>]) -> Option<f64> {
+    let known = 0u64
+    for value in earlier { if value.is_some() { known += 1 } }
+    if known < LEAST_DAYS { .None } else { mean(earlier) }
+}
+
+pub fn Vital.leaning(vital: Vital, value: f64, usual: f64) -> Leaning {
+    let apart = value - usual
+    let is_higher_better = match vital { .Hrv => true, .RestingHr => false, _ => return .Neutral }
+    if std.f64.abs(apart) <= std.f64.abs(usual) * STEADY_SHARE { return .Steady }
+    if (apart > 0.0) == is_higher_better { .Better } else { .Worse }
+}
+
+pub fn Vital.apart_words(vital: Vital, value: f64, usual: f64) -> str {
+    let apart = std.f64.abs(value - usual)
+    let words = match vital { .SkinTemp => panel.kit.decimal(apart, 2), .Steps => panel.kit.grouped(apart.round().to_i64()), _ => panel.kit.decimal(apart, 1) }
+    if words == "0" { "as usual" } else { "$words ${if value > usual { "above" } else { "below" }} usual" }
+}
+
+priv fn tinted(hex: u32, is_known: bool, theme: panel.kit.Theme) -> ui.Color { if is_known { ink(hex) } else { theme.line } }
+
+priv fn beat(phase: f32) -> f32 {
+    let first = std.f32.exp(-phase * phase * 160.0)
+    let second = std.f32.exp(-(phase - 0.26) * (phase - 0.26) * 220.0)
+    first + 0.55 * second
+}
+
+priv fn draw_heart(mut pen: panel.pen.Pen, x: f32, y: f32, size: f32, hue: ui.Color) {
+    pen.within(pen.frame.moved(x, y).scaled(size)) { mut pen =>
+        for side in [-1.0f32, 1.0] { pen.within(pen.frame.stretched(side, 1.0)) { mut pen => pen.blob([0.0, -5.0, 3.0, -12.0, 9.0, -11.6, 15.6, -10.8, 15.0, -3.0, 13.6, 4.6, 0.0, 14.0, 0.0, 4.0, 0.0, -5.0], hue) } }
+        pen.box(-1.0, -6.0, 2.0, 17.0, hue)
+        pen.disc(-7.0, -5.4, 2.6, 1.8, ink(0xffffff, 0.5))
+    }
+}
+
+priv fn draw_pulse(mut pen: panel.pen.Pen, seconds: f32, bpm: f32, hue: ui.Color) {
+    let trace: Vec<f32> = []
+    for point in 0..45u32 {
+        let x = point.to_f32()
+        let phase = std.f32.rem_euclid(seconds * bpm / 60.0 - (44.0 - x) / 26.0, 1.0)
+        let near = phase - 0.5
+        let spike = 15.0 * std.f32.exp(-near * near * 900.0) - 6.0 * std.f32.exp(-(near - 0.07) * (near - 0.07) * 1100.0) + 3.0 * std.f32.exp(-(near - 0.24) * (near - 0.24) * 240.0)
+        trace.push(x)
+        trace.push(25.0 - spike)
+    }
+    pen.zigzag(trace, 2.4, hue)
+}
+
+priv fn draw_thermometer(mut pen: panel.pen.Pen, value: f32, glass: ui.Color, hue: ui.Color) {
+    pen.box(17.0, 3.0, 11.0, 32.0, glass, panel.pen.Look { radius: 5.5 })
+    pen.disc(22.5, 35.0, 8.6, 8.6, glass)
+    pen.disc(22.5, 35.0, 6.0, 6.0, hue)
+    let high = 13.0 + 11.0 * std.num.clamp(value, -1.0, 1.0)
+    pen.box(20.3, 32.0 - high, 4.4, high + 2.0, hue, panel.pen.Look { radius: 2.2 })
+    for mark in 0..4u32 { pen.box(31.0, 7.0 + 7.0 * mark.to_f32(), if mark == 1 { 7.0 } else { 4.0 }, 1.6, glass) }
+}
+
+priv fn draw_step(mut pen: panel.pen.Pen, x: f32, y: f32, side: f32, hue: ui.Color) {
+    pen.within(pen.frame.moved(x, y).turned(0.14 * side).stretched(side, 1.0)) { mut pen =>
+        pen.disc(0.0, -4.0, 5.4, 7.6, hue)
+        pen.disc(-0.8, 9.0, 4.2, 4.8, hue)
+        for toe in 0..4u32 { pen.disc(-4.4 + 2.9 * toe.to_f32(), -13.6 + 0.9 * toe.to_f32(), 1.6, 1.9, hue) }
+    }
+}
+
+pub fn draw_vital(mut pen: panel.pen.Pen, vital: Vital, value: Option<f64>, heart_bpm: f32, theme: panel.kit.Theme) {
+    let is_known = value.is_some()
+    let seconds = if is_known { theme.seconds } else { 0.0 }
+    match vital {
+        .Hrv => draw_pulse(mut pen, seconds, if is_known { heart_bpm } else { 0.0 }, tinted(0x3fb27f, is_known, theme))
+        .RestingHr => draw_heart(mut pen, 22.0, 22.0, 1.12 + 0.17 * beat(std.f32.rem_euclid(seconds * heart_bpm / 60.0, 1.0)), tinted(0xe5575a, is_known, theme))
+        .Breathing => {
+            let rate = (value ?? 0.0).to_f32()
+            let air = 0.5 - 0.5 * std.f32.cos(seconds * rate / 60.0 * std.f32.TAU)
+            for ring in 0..3u32 {
+                let reach = 8.0 + air * (5.0 + 4.0 * ring.to_f32()) + 1.5 * ring.to_f32()
+                pen.disc(22.0, 22.0, reach, reach, tinted(0x5aa7d6, is_known, theme).with_alpha(0.62 - 0.2 * ring.to_f32()))
+            }
+        }
+        .SkinTemp => draw_thermometer(mut pen, (value ?? -1.0).to_f32(), theme.line, tinted(0xee8a4a, is_known, theme))
+        .Steps => for side in 0..2u32 {
+            let lift = std.num.max(std.f32.sin(seconds * 3.4 + std.f32.PI * side.to_f32()), 0.0)
+            draw_step(mut pen, 13.0 + 18.0 * side.to_f32(), 25.0 - 5.0 * lift, if side == 0 { -1.0 } else { 1.0 }, tinted(0x9a78d8, is_known, theme).with_alpha(1.0 - 0.35 * lift))
+        }
+        .Oxygen => {
+            pen.blob([22.0, 2.0, 38.0, 20.0, 37.0, 29.0, 35.0, 42.0, 22.0, 42.0, 9.0, 42.0, 7.0, 29.0, 6.0, 20.0, 22.0, 2.0], tinted(0xd9484c, is_known, theme), panel.pen.Look { end: .Some(tinted(0x9f2c3b, is_known, theme)) })
+            pen.disc(16.0, 27.0, 3.0, 5.0, ink(0xffffff, 0.45))
+        }
+    }
+}

@@ -162,12 +162,11 @@ pub fn draw_lifted(mut v: ui.View<panel.Msg>, cabinet: Cabinet, people: panel.Pe
     let table = Table.fitting(stage)
     let from = cabinet.pocket_of(people.one(), lifted.entry, content) ?? ui.Rect.new(table.card.x + table.card.w * 0.4, table.card.y + table.card.h * 0.4, table.card.w * 0.2, table.card.h * 0.2)
     let spot = panel.kit.between(from, table.card, openness)
-    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
     v.stack("lifted", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: lifted.is_up }) }) { mut v =>
         panel.kit.glass(mut v, "away", "Back to the binder", stage.w, stage.h, 0.0, ui.Color.clear(), .Binder(.PutBack))
         panel.kit.sketch(mut v, "card", stage.w, stage.h, { mut pen =>
             pen.box(0.0, 0.0, stage.w, stage.h, panel.pen.rgb(0x120a10, 0.78 * openness))
-            draw_floating(mut pen, entry, frames, spot, openness, lean, seconds)
+            draw_floating(mut pen, entry, frames, spot, openness, lean, theme.seconds)
         })
         if !lifted.is_up { return }
         v.stack("hold-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: table.card.x, top: table.card.y, right: 0.0, bottom: 0.0 } }) { mut v =>

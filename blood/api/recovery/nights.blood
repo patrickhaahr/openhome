@@ -3,45 +3,45 @@ namespace recovery
 priv const MAX_SLEEP_SESSIONS: u64 = 24
 
 @derive(std.Json)
-priv struct Sleep {
-    total: training.Measurement<f64>
-    deep: training.Measurement<f64>
-    rem: training.Measurement<f64>
-    light: training.Measurement<f64>
-    efficiency: training.Measurement<f64>
-    disturbances: training.Measurement<i64>
-    sessions: Vec<SleepSession>
+pub struct Sleep {
+    pub total: training.Measurement<f64>
+    pub deep: training.Measurement<f64>
+    pub rem: training.Measurement<f64>
+    pub light: training.Measurement<f64>
+    pub efficiency: training.Measurement<f64>
+    pub disturbances: training.Measurement<i64>
+    pub sessions: Vec<SleepSession>
 }
 
 @derive(std.Json)
-priv struct SleepSession {
-    start: str
-    end: str
-    detected_start: str
-    duration_min: f64
-    stage_min: Option<training.StageMinutes>
-    stages: Option<Vec<SleepStage>>
-    efficiency_fraction: Option<f64>
-    resting_hr_bpm: Option<f64>
-    hrv_rmssd_ms: Option<f64>
-    user_edited: bool
-    staging_sparse: Option<bool>
-    source: str
+pub struct SleepSession {
+    pub start: str
+    pub end: str
+    pub detected_start: str
+    pub duration_min: f64
+    pub stage_min: Option<training.StageMinutes>
+    pub stages: Option<Vec<SleepStage>>
+    pub efficiency_fraction: Option<f64>
+    pub resting_hr_bpm: Option<f64>
+    pub hrv_rmssd_ms: Option<f64>
+    pub user_edited: bool
+    pub staging_sparse: Option<bool>
+    pub source: str
 }
 
 @derive(std.Json)
-priv struct SleepStage { start: str, end: str, stage: training.Stage }
+pub struct SleepStage { pub start: str, pub end: str, pub stage: training.Stage }
 
 @derive(std.Json)
-priv struct RecentSleepNights { time_zone: str, nights: Vec<SleepNight> }
+pub struct RecentSleepNights { pub time_zone: str, pub nights: Vec<SleepNight> }
 
 @derive(std.Json)
-priv struct SleepNight {
-    wake_day: calendar.Day
-    wake_day_start: str
-    wake_day_end: str
-    sleep: Sleep
-    noop: training.NoopSync<training.NoopCoverage>
+pub struct SleepNight {
+    pub wake_day: calendar.Day
+    pub wake_day_start: str
+    pub wake_day_end: str
+    pub sleep: Sleep
+    pub noop: training.NoopSync<training.NoopCoverage>
 }
 
 priv struct Nights {

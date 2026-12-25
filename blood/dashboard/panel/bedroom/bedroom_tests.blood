@@ -1,0 +1,122 @@
+namespace panel.bedroom
+
+priv const TODAY: str = "/api/training/days/2026-06-01/recovery"
+priv const YESTERDAY: str = "/api/training/days/2026-05-31/recovery"
+priv const POINTS: str = "/api/training/recovery/2026-05-04/2026-06-01"
+priv const STRAP: str = "my-whoop"
+
+priv fn day_of(text: str) -> calendar.Day { calendar.Day.parse(text) ?? calendar.Day.of(std.time.Date { year: 2026, month: 6, day: 1 }) }
+
+priv fn point(day: calendar.Day, charge: Option<f64>, steps: Option<i64>, steps_source: str) -> recovery.RecoveryPoint {
+    recovery.RecoveryPoint {
+        day
+        skin_temp_deviation: training.measured(charge.map({ move _ => 0.04 }), "degC", STRAP)
+        respiratory_rate: training.measured(charge.map({ move _ => 13.7 }), "breaths/min", STRAP)
+        steps: training.Measurement { value: steps, unit: "count", source: .Some(steps_source.clone()) }
+        derived_scores: recovery.DerivedScores {
+            recovery: training.measured(charge, "score_0_100", STRAP)
+            strain: training.measured(charge.map({ move _ => 35.4 }), "score_0_100", STRAP)
+            rest: training.measured(charge.map({ move _ => 86.7 }), "score_0_100", training.REST_SOURCE)
+        }
+    }
+}
+
+priv fn stage(start: str, end: str, stage: training.Stage) -> recovery.SleepStage { recovery.SleepStage { start: "2026-06-01T$start:00+02:00", end: "2026-06-01T$end:00+02:00", stage } }
+
+priv fn session() -> recovery.SleepSession {
+    recovery.SleepSession {
+        start: "2026-06-01T00:00:00+02:00", end: "2026-06-01T07:30:00+02:00", detected_start: "2026-06-01T00:00:00+02:00", duration_min: 450.0
+        stage_min: .Some(training.StageMinutes { awake: 2.0, light: 250.0, deep: 90.0, rem: 108.0 })
+        stages: .Some([stage("00:00", "03:00", .Light), stage("03:00", "03:02", .Awake), stage("03:02", "04:30", .Deep), stage("04:30", "06:20", .Rem), stage("06:20", "07:30", .Light)])
+        efficiency_fraction: .Some(0.94), resting_hr_bpm: .Some(50.0), hrv_rmssd_ms: .Some(62.0), user_edited: true, staging_sparse: .Some(false), source: STRAP.clone()
+    }
+}
+
+priv fn recovery_day(point: recovery.RecoveryPoint, sessions: Vec<recovery.SleepSession>, freshness: training.Freshness) -> recovery.RecoveryDay {
+    let slept: Option<f64> = if sessions.is_empty() { .None } else { .Some(450.0) }
+    let minutes = training.measured(slept, "min", STRAP)
+    let coverage: training.Coverage = if freshness == .Unknown { .Unknown } else { .Covered }
+    recovery.RecoveryDay {
+        point: point.clone(), time_zone: "Europe/Copenhagen", day_start: "", day_end: ""
+        sleep: recovery.Sleep { total: minutes.clone(), deep: minutes.clone(), rem: minutes.clone(), light: minutes.clone(), efficiency: training.measured(slept.map({ move _ => 0.94 }), "fraction", STRAP), disturbances: training.measured(Option<i64>.None, "count", STRAP), sessions: sessions.clone() }
+        resting_hr: training.measured(slept.map({ move _ => 50.0 }), "beats/min", STRAP)
+        hrv_rmssd: training.measured(slept.map({ move _ => 62.0 }), "ms", STRAP)
+        spo2: training.measured(Option<f64>.None, "percent", STRAP)
+        journal: [recovery.JournalEntry { question: "Felt recovered?", answered_yes: false, numeric_value: .None, notes: .Some("Synthetic journal note"), source: STRAP.clone() }]
+        noop: training.NoopSync.new(Option<training.Installation>.None, calendar.Moment.parse("2026-06-01T08:00:00+02:00"), training.DaySync { freshness, coverage: recovery.RecoveryCoverage { daily_metrics: coverage, sleep_sessions: coverage, journal: coverage } })
+    }
+}
+
+priv fn bedroom_with_steps(steps: Option<i64>, source: str, freshness: training.Freshness) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Recovery)?
+    screen.answer("GET", TODAY, 200, std.json.encode(recovery_day(point(day_of("2026-06-01"), .Some(78.2), steps, source), [session()], freshness)))?
+    screen
+}
+
+test "a day shows its three scores, its night, its body and its journal" {
+    let screen = bedroom_with_steps(.Some(8420), STRAP, .Confirmed)?
+    for words in ["Charge", "78 %", "Rest", "87 %", "Effort", "35", "of 100", "00:00", "07:30", "7:30 asleep", "94 %", "HRV", "62", "edited by hand", "Felt recovered?", "Synthetic journal note", "Last sync 1 Jun, 08:00"] { assert screen.shows(words) }
+    assert screen.shows("Wake-ups") && screen.shows("Not recorded")
+    assert screen.home.bedroom.sign(day_of("2026-06-01")) == "Slept 7:30"
+}
+
+test "marks daily steps as estimated when sourced from openhome-motion-estimate and explains calibration" {
+    let screen = bedroom_with_steps(.Some(8420), training.MOTION_SOURCE, .Confirmed)?
+    let points = [point(day_of("2026-05-04").plus(ago), .Some(60.0), .Some(8000 + ago), STRAP) for ago in 0..29i64]
+    screen.answer("GET", POINTS, 200, std.json.encode(points))?
+    assert screen.shows("8,420") && screen.shows("estimated")
+    screen.press("Steps 8,420 estimated 407 above usual")?
+    assert screen.shows("Estimated from wrist motion, calibrated from typical activity.")
+}
+
+test "renders recorded daily steps without an estimated marker" {
+    let screen = bedroom_with_steps(.Some(8420), STRAP, .Confirmed)?
+    assert screen.shows("8,420") && !screen.shows("estimated")
+}
+
+priv fn still_day(source: str) -> recovery.RecoveryDay { recovery_day(point(day_of("2026-06-01"), .Some(60.0), .Some(0), source), [], .Confirmed) }
+
+test "preserves actual zero daily steps for both recorded and estimated sources" {
+    let (recorded, estimated) = (still_day(STRAP), still_day(training.MOTION_SOURCE))
+    assert [Vital.Steps.value(recorded), Vital.Steps.value(estimated)] == [.Some(0.0), .Some(0.0)]
+    assert Vital.Steps.words(0.0) == "0"
+    assert [Vital.Steps.is_estimated(recorded), Vital.Steps.is_estimated(estimated)] == [false, true]
+}
+
+test "preserves missing daily steps without marking them estimated" {
+    let day = recovery_day(point(day_of("2026-06-01"), .Some(60.0), .None, training.MOTION_SOURCE), [], .Unknown)
+    assert Vital.Steps.value(day).is_none() && !Vital.Steps.is_estimated(day)
+    assert gap_words(day) == "Not synced yet"
+}
+
+priv fn empty(freshness: training.Freshness) -> str { std.json.encode(recovery_day(point(day_of("2026-06-01"), .None, .None, STRAP), [], freshness)) }
+
+test "day selection distinguishes no sync from recorded absence and allows refresh after an authorization failure" {
+    let screen = panel.tests.Screen.open(.Recovery)?
+    screen.answer("GET", TODAY, 200, empty(.Unknown))?
+    assert screen.shows("The sleep of this night has not synced yet.") && screen.shows("Nothing has synced for this day yet.")
+    screen.press("Previous day")?
+    screen.answer("GET", YESTERDAY, 401, "")?
+    assert screen.shows("OpenHome rejected the API key")
+    screen.press("Try again")?
+    screen.answer("GET", YESTERDAY, 200, empty(.Confirmed))?
+    assert screen.shows("No sleep sessions recorded for this night.") && !screen.shows("OpenHome rejected the API key")
+}
+
+test "a short waking moment still rises above the water, and the night can be read by time" {
+    let night = main_night([session()]).get()?
+    let ground = night.ground(184)
+    assert ground[74] == 0.0 && ground[50] == depth_of(.Light) && ground[90] == depth_of(.Deep)
+    assert night.stage_at(0.5) == .Deep && panel.kit.clock(night.at(0.5)) == "03:45"
+}
+
+test "a value is compared with the usual one only after three earlier days" {
+    assert usual([.Some(50.0), .None, .Some(52.0)]) == .None
+    let usual = usual([.Some(50.0), .None, .Some(52.0), .Some(54.0)]).get()?
+    assert Vital.RestingHr.apart_words(55.0, usual) == "3 above usual"
+    assert [Vital.RestingHr.leaning(55.0, usual), Vital.Hrv.leaning(55.0, usual), Vital.Hrv.leaning(52.5, usual), Vital.Breathing.leaning(9.0, usual)] == [.Worse, .Better, .Steady, .Neutral]
+}
+
+test "bed and wake times are read from the evening before" {
+    assert [evening_clock(-HALF_DAY), evening_clock(0), evening_clock(41400), evening_clock(HALF_DAY + 25200)] == ["00:00", "12:00", "23:30", "07:00"]
+}

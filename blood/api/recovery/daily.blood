@@ -1,33 +1,33 @@
 namespace recovery
 
 @derive(std.Json)
-priv struct DerivedScores { recovery: training.Measurement<f64>, strain: training.Measurement<f64>, rest: training.Measurement<f64> }
+pub struct DerivedScores { pub recovery: training.Measurement<f64>, pub strain: training.Measurement<f64>, pub rest: training.Measurement<f64> }
 
 @derive(std.Json)
-priv struct RecoveryPoint {
-    day: calendar.Day
-    skin_temp_deviation: training.Measurement<f64>
-    respiratory_rate: training.Measurement<f64>
-    steps: training.Measurement<i64>
-    derived_scores: DerivedScores
+pub struct RecoveryPoint {
+    pub day: calendar.Day
+    pub skin_temp_deviation: training.Measurement<f64>
+    pub respiratory_rate: training.Measurement<f64>
+    pub steps: training.Measurement<i64>
+    pub derived_scores: DerivedScores
 }
 
 @derive(std.Json)
-priv struct RecoveryDay {
-    @std.Json(flatten: true) point: RecoveryPoint
-    time_zone: str
-    day_start: str
-    day_end: str
-    sleep: Sleep
-    resting_hr: training.Measurement<f64>
-    hrv_rmssd: training.Measurement<f64>
-    spo2: training.Measurement<f64>
-    journal: Vec<JournalEntry>
-    noop: training.NoopSync<RecoveryCoverage>
+pub struct RecoveryDay {
+    @std.Json(flatten: true) pub point: RecoveryPoint
+    pub time_zone: str
+    pub day_start: str
+    pub day_end: str
+    pub sleep: Sleep
+    pub resting_hr: training.Measurement<f64>
+    pub hrv_rmssd: training.Measurement<f64>
+    pub spo2: training.Measurement<f64>
+    pub journal: Vec<JournalEntry>
+    pub noop: training.NoopSync<RecoveryCoverage>
 }
 
 @derive(Copy, std.Json)
-priv struct RecoveryCoverage { daily_metrics: training.Coverage, sleep_sessions: training.Coverage, journal: training.Coverage }
+pub struct RecoveryCoverage { pub daily_metrics: training.Coverage, pub sleep_sessions: training.Coverage, pub journal: training.Coverage }
 
 priv fn recovery_point(day: calendar.Day, daily: training.ResolvedDaily, rest: Option<f64>) -> RecoveryPoint {
     RecoveryPoint {

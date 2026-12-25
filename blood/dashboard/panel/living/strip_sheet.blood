@@ -40,21 +40,20 @@ priv fn draw_wall(mut pen: panel.pen.Pen, glow: panel.house.Glow, seconds: f32, 
     pen.disc(x + tv_w * 0.7, y + 28.0, 9.0, 9.0, panel.pen.mixed(glow.right, panel.pen.rgb(0xffffff), 0.5).with_alpha(0.8 * power))
 }
 
-priv fn draw_preview(mut v: ui.View<panel.Msg>, strip: Strip, width: f32) {
-    let seconds = seconds_of(v)
-    let glow = glow_of(strip.selection() ?? .Off, seconds) ?? panel.house.Glow { left: panel.pen.rgb(0x20243a), right: panel.pen.rgb(0x20243a), strength: 0.0 }
+priv fn draw_preview(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.Theme, width: f32) {
+    let glow = glow_of(strip.selection() ?? .Off, theme.seconds) ?? panel.house.Glow { left: panel.pen.rgb(0x20243a), right: panel.pen.rgb(0x20243a), strength: 0.0 }
     let shown = panel.house.Glow { left: gliding(mut v, "left", glow.left), right: gliding(mut v, "right", glow.right), strength: v.spring("strength", glow.strength, ui.motion.SETTLE) }
     let frame = v.style(ui.Style { radius: 22.0, clip_children: true })
-    v.stack("wall", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: WALL_HEIGHT }, style: frame }) { mut v => panel.kit.sketch(mut v, "wall", width, WALL_HEIGHT, { mut pen => draw_wall(mut pen, shown, seconds, width) }) }
+    v.stack("wall", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: WALL_HEIGHT }, style: frame }) { mut v => panel.kit.sketch(mut v, "wall", width, WALL_HEIGHT, { mut pen => draw_wall(mut pen, shown, theme.seconds, width) }) }
 }
 
-priv fn draw_swatch(mut v: ui.View<panel.Msg>, selection: backlight.Selection, seconds: f32, theme: panel.kit.Theme) {
+priv fn draw_swatch(mut v: ui.View<panel.Msg>, selection: backlight.Selection, theme: panel.kit.Theme) {
     match selection {
         .Off => panel.kit.symbol(mut v, "mark", .Power, 30.0, theme.soft)
         .TvSync { .. } => panel.kit.symbol(mut v, "mark", .Screen, 30.0, theme.accent)
         .Color { .. } => panel.kit.sketch(mut v, "mark", 30.0, 30.0, { mut pen => pen.fan(15.0, 15.0, 13.0, 30, panel.pen.rgb(0xffffff), { share => tint(share * 360.0) }) })
         .Effect { .. } => {
-            let glow = glow_of(selection, seconds) ?? return
+            let glow = glow_of(selection, theme.seconds) ?? return
             panel.kit.sketch(mut v, "mark", 30.0, 30.0, { mut pen => pen.disc(15.0, 15.0, 13.0, 13.0, glow.left, panel.pen.Look { end: .Some(glow.right), turn: -std.f32.PI * 0.25 }) })
         }
     }
@@ -82,7 +81,6 @@ priv fn draw_modes(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.The
         .Effect { effect: .Fire, brightness }
         .Effect { effect: .Party, brightness }
     ]
-    let seconds = seconds_of(v)
     let each = (width - 30.0) / 4.0
     v.col("modes", ui.Box { gap: 10.0 }) { mut v =>
         for row in 0..2u64 {
@@ -91,7 +89,7 @@ priv fn draw_modes(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.The
                     let mode = modes[row * 4 + column]
                     let is_chosen = if chosen is .Some(selection) { is_same_mode(selection, mode) } else { false }
                     let ability: panel.kit.Ability = if strip.is_ready() || (mode == .Off && strip.status().is_some()) { .Ready } else { .Off }
-                    panel.kit.tile(mut v, column, selection_name(mode), is_chosen, theme, each, 74.0, .Living(.Choose(mode)), { mut v => draw_swatch(mut v, mode, seconds, theme) }, ability)
+                    panel.kit.tile(mut v, column, selection_name(mode), is_chosen, theme, each, 74.0, .Living(.Choose(mode)), { mut v => draw_swatch(mut v, mode, theme) }, ability)
                 }
             }
         }
@@ -157,7 +155,7 @@ fn draw_strip(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.Theme, w
     let room = width - 2.0 * CARD_PAD
     let selection = strip.selection()
     v.col("strip", ui.Box { gap: 14.0, style: panel.kit.card_style(mut v, theme, CARD_PAD) }) { mut v =>
-        draw_preview(mut v, strip, room)
+        draw_preview(mut v, strip, theme, room)
         v.col("words", ui.Box { gap: 3.0 }) { mut v =>
             panel.kit.say(mut v, "mode", if selection is .Some(selection) { "Behind the TV: ${panel.kit.lowered_first(selection_name(selection))}" } else { "Behind the TV" }, panel.kit.HEADING, theme.ink, room)
             v.describe_heading()

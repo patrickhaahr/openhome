@@ -11,6 +11,7 @@ pub enum Ask {
     Photos(panel.loft.Ask)
     Binder(panel.cabinet.Ask)
     Kitchen(panel.kitchen.Ask)
+    Recovery(panel.bedroom.Ask)
 }
 
 pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
@@ -24,5 +25,6 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
         .Photos(ask) => ask.letter()
         .Binder(ask) => ask.letter()
         .Kitchen(ask) => ask.letter()
+        .Recovery(ask) => ask.letter()
     }
 }

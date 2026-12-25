@@ -1,6 +1,7 @@
 namespace panel
 
 priv const SCENERY_MARKS: u64 = 6000
+priv const ROUND_MS: u64 = 14_400_000
 
 priv fn Home.facts(home: Home, air: panel.heaven.Air, seconds: f32) -> Facts {
     Facts {
@@ -10,8 +11,9 @@ priv fn Home.facts(home: Home, air: panel.heaven.Air, seconds: f32) -> Facts {
         photos: home.loft.prints(home.frames)
         shelf: home.study.dates.shelf()
         meals: home.kitchen.meals(home.now().day())
+        sleep: home.bedroom.sleep(home.now().day())
         screen: panel.house.Screen { glow: home.den.glow(seconds), is_december: home.now().day().month() == 12 }
-        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign()), (.Living, home.den.sign()), (.Lists, home.study.dates.sign()), (.Photos, home.loft.sign()), (.Binder, home.cabinet.sign()), (.Kitchen, home.kitchen.sign(home.now().day()))]
+        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign()), (.Living, home.den.sign()), (.Lists, home.study.dates.sign()), (.Photos, home.loft.sign()), (.Binder, home.cabinet.sign()), (.Kitchen, home.kitchen.sign(home.now().day())), (.Recovery, home.bedroom.sign(home.now().day()))]
     }
 }
 
@@ -44,6 +46,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
         .Lists => panel.study.draw(mut v, home.study, home.people, home.frames, theme, width)
         .Photos => panel.loft.draw(mut v, home.loft, home.frames, now.day(), theme, ui.Size { w: content.w, h: content.h })
         .Kitchen => panel.kitchen.draw(mut v, home.kitchen, home.frames, now.day(), theme, width)
+        .Recovery => panel.bedroom.draw(mut v, home.bedroom, now.day(), theme, width)
         .Binder => panel.cabinet.draw(mut v, home.cabinet, home.people, home.frames, theme, ui.Size { w: content.w, h: content.h })
         _ => panel.kit.say(mut v, "soon", "This room is still empty.", panel.kit.BODY, theme.soft)
     }
@@ -95,11 +98,11 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
     let focus = std.num.clamp(v.spring("focus", if is_inside { 1.0 } else { 0.0 }, ui.motion.DRIFT), 0.0, 1.0)
     let air = home.air(mut v)
     let light = panel.heaven.light_at(home.sky_second(mut v), air.cover)
+    let seconds = if home.is_calm { 0.0f32 } else { (v.now_ns / 1_000_000 % ROUND_MS).to_f32() / 1000.0 }
     let dusk = std.num.clamp(v.spring("dusk", if light.is_bright { 0.0 } else { 1.0 }, ui.motion.DRIFT), 0.0, 1.0)
     v.stack("home", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if !v.is_probe {
             let pen = panel.pen.Pen.new(ui.Size { w: stage.w, h: stage.h }, SCENERY_MARKS)
-            let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
             Scene { stage, camera, facts: home.facts(air, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: glance_place(stage) }.draw(mut pen)
             pen.put("picture", mut v)
         }
@@ -108,7 +111,7 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
         let stand = Stand.of(room, stage)
         if is_inside { draw_way_back(mut v, stand.view) }
         if focus > 0.01 {
-            let theme = panel.kit.Theme.of(room, dusk)
+            let theme = panel.kit.Theme.of(room, dusk, seconds)
             let content = panel.kit.content_of(stand.sheet)
             let slide = if stage.is_tall { ui.canvas.Pt { x: 0.0, y: stage.h - stand.sheet.y } } else { ui.canvas.Pt { x: stage.w - stand.sheet.x, y: 0.0 } }
             panel.kit.sheet(mut v, room.title(), home.note(room), theme, stand.sheet, focus, slide, Msg.Leave, { mut v, _ => home.draw_room(mut v, room, theme, content) })

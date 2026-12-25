@@ -12,7 +12,6 @@ priv fn draw_print(mut pen: panel.pen.Pen, item: dashboard.photos.WallItem, fram
 }
 
 priv fn draw_memories(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
-    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
     let is_away = loft.viewer.is_open
     v.row("memories-head", ui.Box { h: .Fixed { pt: LINE_TOP - 16.0 }, align: .Center }) { mut v =>
         panel.kit.heading(mut v, "title", "${today.day_of_month()} ${panel.kit.month(today)} in other years", theme, width)
@@ -24,7 +23,7 @@ priv fn draw_memories(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.
                 let item = loft.memories.item(index) ?? continue
                 if is_away && loft.viewer.index == index { continue }
                 let spot = print_spot(index, width)
-                let swing = 0.028 * std.f32.sin(seconds * 0.9 + index.to_f32() * 1.7) + [-0.03f32, 0.02, -0.015, 0.035][index]
+                let swing = 0.028 * std.f32.sin(theme.seconds * 0.9 + index.to_f32() * 1.7) + [-0.03f32, 0.02, -0.015, 0.035][index]
                 pen.within(pen.frame.moved(spot.x + spot.w * 0.5, spot.y).turned(swing)) { mut pen => draw_print(mut pen, item, frames, spot.w, spot.h) }
             }
         })

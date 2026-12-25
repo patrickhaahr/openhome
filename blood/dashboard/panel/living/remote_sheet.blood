@@ -87,12 +87,11 @@ priv fn draw_directions(mut v: ui.View<panel.Msg>, den: Den, theme: panel.kit.Th
 }
 
 priv fn draw_status(mut v: ui.View<panel.Msg>, den: Den, remote: dashboard.ir.Remote, theme: panel.kit.Theme, width: f32) {
-    let seconds = seconds_of(v)
     let is_sending = if den.press is .Doing(key) { key.remote == remote } else { false }
     let is_troubled = (if den.press is .Failed { what, .. } { what.remote == remote } else { false }) || den.remotes.failure().is_some()
     v.row("status", ui.Box { gap: 12.0, align: .Center }) { mut v =>
         panel.kit.sketch(mut v, "led", 24.0, 24.0, { mut pen =>
-            let strength = if is_sending { 0.5 + 0.5 * std.f32.sin(seconds * 30.0) } else { 0.22 }
+            let strength = if is_sending { 0.5 + 0.5 * std.f32.sin(theme.seconds * 30.0) } else { 0.22 }
             let red = panel.pen.rgb(0xff3b30)
             if is_sending && theme.is_dark { pen.glow(12.0, 12.0, 12.0, red.with_alpha(strength)) }
             pen.disc(12.0, 12.0, 5.5, 5.5, red.with_alpha(strength + 0.1))
@@ -132,9 +131,8 @@ priv fn draw_loudspeakers(mut pen: panel.pen.Pen, w: f32, beat: f32, theme: pane
 }
 
 fn draw_speaker(mut v: ui.View<panel.Msg>, den: Den, theme: panel.kit.Theme, width: f32) {
-    let seconds = seconds_of(v)
     let is_sending = if den.press is .Doing(key) { key.remote == .Speaker } else { false }
-    let beat = std.f32.abs(std.f32.sin(seconds * if is_sending { 14.0 } else { 2.6 }))
+    let beat = std.f32.abs(std.f32.sin(theme.seconds * if is_sending { 14.0 } else { 2.6 }))
     draw_status(mut v, den, .Speaker, theme, width)
     panel.kit.sketch(mut v, "loudspeakers", width, 172.0, { mut pen => draw_loudspeakers(mut pen, width, beat, theme) })
     draw_keys(mut v, den, "volume", .Speaker, ["volume-down", "mute", "volume-up"], 3, 64.0, theme, width)

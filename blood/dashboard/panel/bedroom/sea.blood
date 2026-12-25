@@ -1,0 +1,136 @@
+namespace panel.bedroom
+
+pub const SEA: f32 = 268.0
+priv const CLIFF: f32 = 98.0
+priv const SHORE: f32 = 16.0
+priv const WATER: f32 = 88.0
+priv const TOP: f32 = 76.0
+priv const BED: f32 = 212.0
+priv const COLUMNS: u64 = 184
+const STAGES: [training.Stage; 4] = [.Awake, .Rem, .Light, .Deep]
+
+priv fn stage_ink(depth: f32) -> ui.Color {
+    let inks: [u32; 4] = [0xffdc8a, 0xe2a4ff, 0x86c9ff, 0x5b7cff]
+    let place = std.num.clamp(depth, 0.0, 1.0) * 3.0
+    let below = std.num.min(place.floor().to_u64(), 2)
+    ink(inks[below]).mix_srgb(ink(inks[below + 1]), place - below.to_f32())
+}
+
+priv fn level(depth: f32) -> f32 { TOP + (BED - TOP) * depth }
+
+priv fn across(w: f32, share: f32) -> f32 { CLIFF + (w - CLIFF - SHORE) * share }
+
+pub fn share_at(x: f32, w: f32) -> f32 { std.num.clamp((x - CLIFF) / (w - CLIFF - SHORE), 0.0, 1.0) }
+
+priv fn draw_heavens(mut pen: panel.pen.Pen, w: f32, seconds: f32) {
+    pen.box(0.0, 0.0, w, WATER + 6.0, ink(0x15123a), panel.pen.Look { end: .Some(ink(0x443677)) })
+    for star in 0..30u32 {
+        let glint = 0.4 + 0.6 * std.f32.abs(std.f32.sin(seconds * 0.6 + star.to_f32() * 1.7))
+        pen.disc(panel.heaven.dice(star * 5 + 211) * w * 0.86, panel.heaven.dice(star * 5 + 212) * 66.0, 1.0, 1.0, ink(0xffffff, 0.7 * glint))
+    }
+    pen.haze(w - 20.0, WATER, 210.0, 92.0, ink(0xff9d6b, 0.75))
+    pen.haze(w - 20.0, WATER, 100.0, 60.0, ink(0xffd38a, 0.7))
+}
+
+priv fn draw_water(mut pen: panel.pen.Pen, w: f32, seconds: f32) {
+    pen.box(0.0, WATER, w, SEA - WATER, ink(0x2f72ad), panel.pen.Look { end: .Some(ink(0x0b1440)) })
+    for ray in 0..4u32 {
+        let x = 150.0 + 84.0 * ray.to_f32() + 14.0 * std.f32.sin(seconds * 0.23 + ray.to_f32() * 2.0)
+        pen.polygon([x, WATER, x + 22.0, WATER, x + 66.0, BED + 20.0, x + 16.0, BED + 20.0], ink(0xa9dcff, 0.14), panel.pen.Look { end: .Some(ink(0xa9dcff, 0.0)), finish: .Light })
+    }
+    for (swell, lift, speed, tint) in [(3.0f32, 0.0f32, 1.1f32, 0x3f86c0u32), (2.2, 3.0, -0.8, 0x6fb1dd)] {
+        let edge: Vec<f32> = []
+        for point in 0..49u32 {
+            let x = w * point.to_f32() / 48.0
+            edge.push(x)
+            edge.push(WATER - 3.0 + lift - swell * std.f32.sin(x * 0.055 + seconds * speed))
+        }
+        for point in 0..49u32 {
+            edge.push(w * (48 - point).to_f32() / 48.0)
+            edge.push(WATER + 5.0 + lift)
+        }
+        pen.crescent(edge, ink(tint, 0.55))
+    }
+}
+
+priv fn draw_glimmer(mut pen: panel.pen.Pen, w: f32, ground: [f32], seconds: f32) {
+    for speck in 0..46u32 {
+        let share = std.f32.rem_euclid(panel.heaven.dice(speck * 3 + 401) + seconds * 0.0016 * (speck % 3 + 1).to_f32(), 1.0)
+        let y = WATER + 12.0 + (BED - WATER) * panel.heaven.dice(speck * 3 + 402)
+        if y > level(ground[(share * (COLUMNS - 1).to_f32()).to_u64()]) - 6.0 { continue }
+        let shine = 0.5 + 0.5 * std.f32.sin(seconds * 1.3 + speck.to_f32() * 2.1)
+        pen.disc(across(w, share), y, 1.3, 1.3, ink(0xc9f0ff, 0.2 + 0.5 * shine))
+    }
+}
+
+priv fn draw_ground(mut pen: panel.pen.Pen, w: f32, ground: [f32]) {
+    let (ridge, rock) = (ink(0x4a3d7d), ink(0x171233))
+    pen.box(0.0, TOP, CLIFF + 1.0, SEA - TOP, ridge, panel.pen.Look { end: .Some(rock) })
+    pen.box(w - SHORE - 1.0, TOP, SHORE + 1.0, SEA - TOP, ridge, panel.pen.Look { end: .Some(rock) })
+    let step = (w - CLIFF - SHORE) / (COLUMNS - 1).to_f32()
+    for column in 0..COLUMNS - 1 {
+        let (x, a, b) = (CLIFF + step * column.to_f32(), level(ground[column]), level(ground[column + 1]))
+        pen.polygon([x, a, x + step + 0.4, b, x + step + 0.4, SEA, x, SEA], ridge.mix_srgb(rock, 0.55 * ground[column]), panel.pen.Look { end: .Some(rock) })
+    }
+    pen.line(0.0, TOP, CLIFF, level(ground[0]), 3.6, stage_ink(ground[0]))
+    for column in 0..COLUMNS - 1 {
+        let (a, b) = (ground[column], ground[column + 1])
+        let x = CLIFF + step * column.to_f32()
+        pen.line(x - 0.3, level(a), x + step + 0.3, level(b), 3.6, stage_ink((a + b) * 0.5))
+    }
+    pen.line(w - SHORE, level(ground[COLUMNS - 1]), w, TOP, 3.6, stage_ink(0.0))
+}
+
+priv fn draw_hours(mut pen: panel.pen.Pen, w: f32, night: Night) {
+    let length = night.starts.until(night.ends)
+    let first = 3600 - night.starts.unix() % 3600
+    for hour in 0..(length / 3600 + 1) {
+        let seconds = first + hour * 3600
+        let share = seconds.to_f32() / length.to_f32()
+        if share > 0.97 || share < 0.03 { continue }
+        let words = panel.kit.clock(night.starts.plus(seconds))
+        let x = across(w, share)
+        let is_named = length < 5 * 3600 || (std.num.parse_u64(words[0..2]) ?? 0) % 2 == 0
+        pen.box(x - 0.8, SEA - 34.0, 1.6, if is_named { 8.0 } else { 5.0 }, ink(0xffffff, 0.5))
+        if is_named { pen.write(words, x, SEA - 15.0, 13.0, panel.type.BODY, ink(0xe0daf7), .Center) }
+    }
+}
+
+priv fn draw_sun(mut pen: panel.pen.Pen, x: f32, y: f32) {
+    pen.glow(x, y, 40.0, ink(0xffc46b, 0.6))
+    pen.disc(x, y, 9.0, 9.0, ink(0xffe6a8))
+}
+
+pub fn draw_sea(mut pen: panel.pen.Pen, w: f32, night: Night, sleep: recovery.Sleep, share: f32, is_held: bool, seconds: f32) {
+    let ground = night.ground(COLUMNS)
+    draw_heavens(mut pen, w, seconds)
+    draw_water(mut pen, w, seconds)
+    draw_glimmer(mut pen, w, ground, seconds)
+    draw_ground(mut pen, w, ground)
+    draw_hours(mut pen, w, night)
+    for stage in STAGES {
+        let y = level(depth_of(stage)) + 21.0
+        let minutes = stage_minutes(sleep, stage)
+        pen.disc(CLIFF - 8.0, level(depth_of(stage)) + if stage == .Awake { 14.0 } else { 0.0 }, 4.0, 4.0, stage_ink(depth_of(stage)))
+        pen.write(stage_name(stage), 16.0, y - 9.0, 13.0, panel.type.BODY, ink(0xe0daf7))
+        pen.write(if minutes is .Some(minutes) { dashboard.recovery.clock_duration(minutes) } else { "–" }, 16.0, y + 9.0, 17.0, panel.type.STRONG_FACE, ink(0xffffff))
+    }
+    pen.within(pen.frame.moved(14.0, 18.0)) { mut pen => panel.kit.draw_icon(mut pen, .Moon, ink(0xfff2cf)) }
+    pen.write(panel.kit.clock(night.starts), 44.0, 31.0, 19.0, panel.type.STRONG_FACE, ink(0xffffff))
+    draw_sun(mut pen, w - 84.0, 31.0)
+    pen.write(panel.kit.clock(night.ends), w - 16.0, 31.0, 19.0, panel.type.STRONG_FACE, ink(0xffffff), .Right)
+    let place = std.num.clamp(share, 0.0, 1.0)
+    let depth = ground[(place * (COLUMNS - 1).to_f32()).round().to_u64()]
+    let (x, y) = (across(w, place), level(depth) - 15.0 + 2.5 * std.f32.sin(seconds * 1.8))
+    if is_held { pen.box(x - 1.0, 48.0, 2.0, y - 54.0, ink(0xffffff, 0.55), panel.pen.Look { radius: 1.0 }) }
+    pen.glow(x, y, 30.0, ink(0xfff0b8, 0.7))
+    pen.disc(x, y, 6.2, 6.2, ink(0xfffdf0))
+    for bubble in 0..4u32 {
+        let rise = std.f32.rem_euclid(seconds * 0.45 + bubble.to_f32() * 0.25, 1.0)
+        let height = y - 10.0 - rise * 34.0
+        if height < WATER + 5.0 { continue }
+        pen.arc(x + 5.0 * std.f32.sin(seconds * 2.0 + bubble.to_f32() * 2.4), height, 1.4 + 1.8 * rise, 0.0, std.f32.TAU, 0.9, ink(0xffffff, 0.75 * (1.0 - rise)))
+    }
+    let words = if is_held { "${panel.kit.clock(night.at(place))}, ${stage_name(night.stage_at(place))}" } else { if sleep.total.value is .Some(minutes) { "${dashboard.recovery.clock_duration(minutes)} asleep" } else { "" } }
+    pen.write(words, w * 0.5, 31.0, if is_held { 19.0 } else { 17.0 }, panel.type.STRONG_FACE, ink(0xffffff), .Center)
+}

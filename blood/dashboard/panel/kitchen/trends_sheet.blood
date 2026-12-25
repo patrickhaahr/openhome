@@ -16,8 +16,8 @@ priv fn kcal(value: Option<f64>) -> str { if value is .Some(value) { "${panel.ki
 priv fn grams(value: Option<f64>) -> str { if value is .Some(value) { "${panel.kit.decimal(value, 0)} g" } else { "–" } }
 
 pub fn weekly(change: f64) -> str {
-    let size = panel.kit.decimal(if change < 0.0 { -change } else { change }, 2)
-    if size == "0" { "no change" } else { "${if change < 0.0 { "−" } else { "+" }}$size kg a week" }
+    let change = panel.kit.signed(change, 2)
+    if change == "0" { "no change" } else { "$change kg a week" }
 }
 
 priv fn row(summary: nutrition.NutritionSummary, mark: panel.kit.Mark, ink: ui.Color, value: |nutrition.Period| -> Option<f64>) -> panel.kit.Row {

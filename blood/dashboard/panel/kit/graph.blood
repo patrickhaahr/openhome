@@ -4,7 +4,7 @@ priv const GUTTER: f32 = 48.0
 priv const FOOT: f32 = 24.0
 
 @derive(Copy)
-pub enum Mark { Bars, Line { fill: f32 }, Dashes, Dots }
+pub enum Mark { Bars, Bands { fair: f32, good: f32, fair_ink: ui.Color, low_ink: ui.Color }, Line { fill: f32 }, Dashes, Dots }
 
 pub struct Row { pub mark: Mark, pub ink: ui.Color, pub values: Vec<Option<f32>> }
 
@@ -21,6 +21,11 @@ priv fn known(rows: [Row]) -> Vec<f32> {
     let values: Vec<f32> = []
     for row in rows { for value in row.values { if value is .Some(value) { values.push(value) } } }
     values
+}
+
+priv fn Row.ink_of(row: Row, value: f32) -> ui.Color {
+    let .Bands { fair, good, fair_ink, low_ink } = row.mark else { return row.ink }
+    if value >= good { row.ink } else { if value >= fair { fair_ink } else { low_ink } }
 }
 
 priv fn unbroken(values: [Option<f32>]) -> Vec<(u64, u64)> {
@@ -41,14 +46,14 @@ priv fn draw_row(mut pen: panel.pen.Pen, plot: Plot, row: Row, step: f32, theme:
     let floor = plot.y + plot.h
     let x_of = plot.x + step * 0.5
     match row.mark {
-        .Bars => {
+        .Bars | .Bands { .. } => {
             let wide = std.num.clamp(step * 0.66, 1.4, 30.0)
             for index in 0..row.values.len() {
                 let x = x_of + step * index.to_f32()
                 match row.values[index] {
                     .Some(value) => {
                         let top = plot.level(value)
-                        pen.box(x - wide * 0.5, top, wide, std.num.max(floor - top, 2.0), row.ink, panel.pen.Look { radius: std.num.min(wide * 0.3, 6.0) })
+                        pen.box(x - wide * 0.5, top, wide, std.num.max(floor - top, 2.0), row.ink_of(value), panel.pen.Look { radius: std.num.min(wide * 0.3, 6.0) })
                     }
                     .None => if step > 4.0 { pen.disc(x, floor - 4.0, 1.8, 1.8, theme.soft.with_alpha(0.6)) }
                 }

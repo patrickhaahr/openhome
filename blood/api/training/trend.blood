@@ -5,41 +5,41 @@ priv const BODY_WEIGHT_SOURCE: str = "body_weight"
 
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "snake_case")
-priv enum Metric { BodyWeight, SleepDuration, RestingHeartRate, Hrv }
+pub enum Metric { BodyWeight, SleepDuration, RestingHeartRate, Hrv }
 
 @derive(std.Json)
-priv struct MetricTrend {
-    metric: Metric
-    from_day: calendar.Day
-    to_day: calendar.Day
-    time_zone: str
-    unit: str
-    installation_id: Option<str>
-    last_push_at: Option<str>
-    daily_points: Vec<DailyPoint>
-    weekly_summaries: Vec<WeeklySummary>
+pub struct MetricTrend {
+    pub metric: Metric
+    pub from_day: calendar.Day
+    pub to_day: calendar.Day
+    pub time_zone: str
+    pub unit: str
+    pub installation_id: Option<str>
+    pub last_push_at: Option<str>
+    pub daily_points: Vec<DailyPoint>
+    pub weekly_summaries: Vec<WeeklySummary>
 }
 
 @derive(std.Json)
-priv struct DailyPoint {
-    day: calendar.Day
-    value: Option<f64>
-    unit: str
-    source: Option<str>
-    freshness: Option<Freshness>
-    coverage: Option<Coverage>
+pub struct DailyPoint {
+    pub day: calendar.Day
+    pub value: Option<f64>
+    pub unit: str
+    pub source: Option<str>
+    pub freshness: Option<Freshness>
+    pub coverage: Option<Coverage>
 }
 
 @derive(std.Json)
-priv struct WeeklySummary {
-    week_start: calendar.Day
-    week_end: calendar.Day
-    range_start: calendar.Day
-    range_end: calendar.Day
-    calendar_days: u64
-    observed_days: u64
-    mean: Option<f64>
-    unit: str
+pub struct WeeklySummary {
+    pub week_start: calendar.Day
+    pub week_end: calendar.Day
+    pub range_start: calendar.Day
+    pub range_end: calendar.Day
+    pub calendar_days: u64
+    pub observed_days: u64
+    pub mean: Option<f64>
+    pub unit: str
 }
 
 @derive(sql.Row)

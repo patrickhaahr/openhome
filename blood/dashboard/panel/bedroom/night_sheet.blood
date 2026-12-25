@@ -1,0 +1,134 @@
+namespace panel.bedroom
+
+priv fn draw_orrery(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let shown = bedroom.shown(today)
+    let orbits = orbits_of(bedroom.days.at(shown))
+    let shares: [f32; 3] = [v.spring("charge", orbits[0].share, ui.motion.DRIFT), v.spring("rest", orbits[1].share, ui.motion.DRIFT), v.spring("effort", orbits[2].share, ui.motion.DRIFT)]
+    let pull = v.spring("pull", bedroom.swipe.dx, bedroom.swipe.hand())
+    let turn = v.spring("turn", shown.until(today).to_f32() * 70.0, ui.motion.DRIFT)
+    v.stack("sky", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: SKY }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
+        panel.kit.sketch(mut v, "orrery", width, SKY, { mut pen => draw_sky(mut pen, width, orbits, shares, turn + pull, pull, theme.seconds) })
+    }
+    v.describe(0, orbit_words(orbits))
+    v.on_drag({ event => .Some(.Recovery(.Sweep(panel.kit.stroke_of(event)))) })
+}
+
+priv fn night_words(night: Night, sleep: recovery.Sleep) -> str {
+    let stages: Vec<str> = []
+    for stage in STAGES { if stage_minutes(sleep, stage) is .Some(minutes) { stages.push("${stage_name(stage)} ${dashboard.recovery.clock_duration(minutes)}") } }
+    let slept = if sleep.total.value is .Some(minutes) { "Slept ${dashboard.recovery.spoken_duration(minutes)}. " } else { "" }
+    "${slept}Asleep ${panel.kit.clock(night.starts)}, awake ${panel.kit.clock(night.ends)}. ${std.text.join(stages, ", ")}"
+}
+
+priv fn draw_dive(mut v: ui.View<panel.Msg>, bedroom: Bedroom, night: Night, sleep: recovery.Sleep, theme: panel.kit.Theme, width: f32) {
+    let is_held = bedroom.dive.is_some()
+    let share = v.spring("dream", bedroom.dive ?? std.f32.rem_euclid(theme.seconds / 60.0, 1.0), if is_held { ui.motion.INSTANT } else { ui.motion.GLIDE })
+    v.stack("dive", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: SEA }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
+        panel.kit.sketch(mut v, "sea", width, SEA, { mut pen => draw_sea(mut pen, width, night, sleep, share, is_held, theme.seconds) })
+    }
+    v.describe(0, night_words(night, sleep))
+    v.on_drag({ event => .Some(.Recovery(.Dive { share: share_at(event.x - event.rect.x, width), hold: panel.kit.hold_of(event.kind) })) })
+}
+
+priv fn clock_of(text: str) -> str { if calendar.Moment.parse(text) is .Some(at) { panel.kit.clock(at) } else { "–" } }
+
+priv fn session_words(session: recovery.SleepSession) -> str {
+    let marks = ""
+    if session.user_edited { marks.push(", edited by hand") }
+    if session.staging_sparse == .Some(true) { marks.push(", few stage readings") }
+    if session.stages.is_none() { marks.push(", without stages") }
+    "${clock_of(session.start)} to ${clock_of(session.end)}, ${dashboard.recovery.short_duration(session.duration_min)}$marks"
+}
+
+priv fn draw_sessions(mut v: ui.View<panel.Msg>, day: recovery.RecoveryDay, has_night: bool, theme: panel.kit.Theme, width: f32) {
+    let sessions = day.sleep.sessions
+    if sessions.is_empty() {
+        let is_covered = day.noop.coverage.sleep_sessions == .Covered
+        panel.kit.notice(mut v, "no-sleep", .Bed, if is_covered { "No sleep sessions recorded for this night." } else { "The sleep of this night has not synced yet." }, theme, width)
+        return
+    }
+    let is_plain = has_night && sessions.len() == 1 && !sessions[0].user_edited && sessions[0].staging_sparse != .Some(true)
+    if is_plain { return }
+    v.col("sessions", ui.Box { gap: 4.0 }) { mut v =>
+        for index in 0..sessions.len() { v.stack_ix(index, ui.Box { w: .Fill }) { mut v => panel.kit.say(mut v, "session", session_words(sessions[index]), panel.kit.NOTE, theme.ink, width) } }
+    }
+}
+
+priv fn draw_figures(mut v: ui.View<panel.Msg>, bedroom: Bedroom, day: recovery.RecoveryDay, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let gap = gap_words(day)
+    let efficiency = if day.sleep.efficiency.value is .Some(share) { "${panel.kit.decimal(share * 100.0, 0)} %" } else { gap.clone() }
+    let wakes = if day.sleep.disturbances.value is .Some(count) { "$count" } else { gap.clone() }
+    let average = mean(bedroom.measured(.SleepDuration, bedroom.span(today)))
+    let figures: [(str, str); 3] = [("Efficiency", efficiency), ("Wake-ups", wakes), ("Usual night", if average is .Some(minutes) { dashboard.recovery.clock_duration(minutes) } else { "–" })]
+    let each = (width - 24.0) / 3.0
+    v.row("figures", ui.Box { gap: 12.0 }) { mut v =>
+        for index in 0..figures.len() {
+            let (label, figure) = figures[index]
+            v.col_ix(index, ui.Box { w: .Fixed { pt: each }, gap: 1.0, style: panel.kit.card_style(mut v, theme, 13.0) }) { mut v =>
+                panel.kit.say(mut v, "label", label, panel.kit.LABEL, theme.soft, each - 26.0)
+                panel.kit.say(mut v, "figure", figure, if figure == gap { panel.kit.NOTE } else { panel.kit.HEADING.sized(24.0) }, theme.ink, each - 26.0)
+            }
+        }
+    }
+}
+
+priv fn draw_journal(mut v: ui.View<panel.Msg>, entries: [recovery.JournalEntry], theme: panel.kit.Theme, width: f32) {
+    if entries.is_empty() { return }
+    panel.kit.heading(mut v, "journal", "Journal", theme, width)
+    panel.kit.card(mut v, "entries", theme, width, { mut v, room =>
+        for index in 0..entries.len() {
+            let entry = entries[index]
+            v.row_ix(index, ui.Box { w: .Fixed { pt: room }, gap: 12.0 }) { mut v =>
+                panel.kit.sketch(mut v, "mark", 26.0, 26.0, { mut pen =>
+                    pen.disc(13.0, 13.0, 13.0, 13.0, if entry.answered_yes { theme.accent } else { theme.pressed })
+                    pen.within(pen.frame.moved(2.5, 2.5).scaled(0.875)) { mut pen => panel.kit.draw_icon(mut pen, if entry.answered_yes { .Check } else { .Close }, if entry.answered_yes { theme.on_accent } else { theme.ink }) }
+                })
+                v.col("words", ui.Box { w: .Fixed { pt: room - 124.0 }, gap: 2.0 }) { mut v =>
+                    panel.kit.paragraph(mut v, "question", entry.question, panel.kit.BODY, theme.ink, room - 124.0)
+                    if entry.notes is .Some(notes) { panel.kit.paragraph(mut v, "notes", notes, panel.kit.NOTE, theme.soft, room - 124.0) }
+                }
+                let answer = if entry.answered_yes { "Yes" } else { "No" }
+                panel.kit.say(mut v, "answer", if entry.numeric_value is .Some(value) { "$answer, ${panel.kit.decimal(value, 1)}" } else { answer }, panel.kit.STRONG, theme.ink, 74.0, .Right)
+            }
+        }
+    })
+}
+
+priv fn beads(bedroom: Bedroom, today: calendar.Day, theme: panel.kit.Theme) -> Vec<panel.kit.Bead> {
+    let monday = bedroom.shown(today).monday()
+    let beads: Vec<panel.kit.Bead> = [panel.kit.Bead { share: .None, ink: theme.accent } for _ in 0..7u32]
+    let points = bedroom.points.at(bedroom.span(today)) ?? return beads
+    for point in points.view_of() {
+        let place = monday.until(point.day)
+        if place < 0 || place > 6 { continue }
+        let charge = point.derived_scores.recovery.value ?? continue
+        beads[place.to_u64()] = panel.kit.Bead { share: .Some((charge / 100.0).to_f32()), ink: band_ink(dashboard.recovery.charge_band(.Some(charge)), theme.is_dark) }
+    }
+    beads
+}
+
+priv fn draw_night(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let shown = bedroom.shown(today)
+    panel.kit.day_bar(mut v, shown, today, theme, width, { day => .Recovery(.Go(day)) })
+    panel.kit.week_strip(mut v, shown, today, beads(bedroom, today, theme), theme, width, { day => .Recovery(.Go(day)) })
+    draw_orrery(mut v, bedroom, today, theme, width)
+    if bedroom.days.feed(shown) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "Listening to the night…", theme, width, .Recovery(.Check)) }
+    let day = bedroom.days.at(shown) ?? return
+    panel.kit.heading(mut v, "sleep", if shown == today { "Last night" } else { "The night to ${panel.kit.weekday(shown)}" }, theme, width)
+    let night = main_night(day.sleep.sessions)
+    if night is .Some(night) { draw_dive(mut v, bedroom, night, day.sleep, theme, width) }
+    draw_sessions(mut v, day, night.is_some(), theme, width)
+    draw_figures(mut v, bedroom, day, today, theme, width)
+    draw_vitals(mut v, bedroom, day, today, theme, width)
+    draw_journal(mut v, day.journal, theme, width)
+    panel.kit.paragraph(mut v, "sync", sync_words(day.noop), panel.kit.NOTE, theme.soft, width)
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let views: [panel.kit.Choice<panel.Msg>; 2] = [
+        panel.kit.choice("Night", !bedroom.has_trends, .Recovery(.Show { has_trends: false }))
+        panel.kit.choice("Trends", bedroom.has_trends, .Recovery(.Show { has_trends: true }))
+    ]
+    panel.kit.segments(mut v, "view", views, theme, width)
+    if bedroom.has_trends { draw_trends(mut v, bedroom, today, theme, width) } else { draw_night(mut v, bedroom, today, theme, width) }
+}

@@ -3,7 +3,7 @@ namespace recovery
 priv const MAX_JOURNAL_ROWS: u64 = 64
 
 @derive(sql.Row, std.Json)
-priv struct JournalEntry { question: str, answered_yes: bool, numeric_value: Option<f64>, notes: Option<str>, source: str }
+pub struct JournalEntry { pub question: str, pub answered_yes: bool, pub numeric_value: Option<f64>, pub notes: Option<str>, pub source: str }
 
 priv fn journal_entries(installation: training.Installation, day: calendar.Day) -> Vec<JournalEntry> needs { db.Noop } fails { web.Failure } {
     let entries: Vec<JournalEntry> = provide { db.OnNoop } {

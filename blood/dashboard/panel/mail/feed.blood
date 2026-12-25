@@ -21,6 +21,7 @@ pub fn Answer.is_ok(answer: Answer) -> bool { answer.status >= 200 && answer.sta
 
 pub fn Answer.failure(answer: Answer) -> Failure {
     if answer.status == 0 { return .Offline }
+    if answer.status is 401 | 403 { return .Connection(.RejectedCredential) }
     if (try std.json.decode_bytes<Cut>(answer.body)) is .Ok(cut) { return .Connection(cut.connection) }
     let refusal = std.json.decode_bytes<Refusal>(answer.body) ?? Refusal { error: "" }
     .Refused { status: answer.status, note: refusal.error }

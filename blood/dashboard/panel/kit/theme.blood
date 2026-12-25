@@ -12,6 +12,7 @@ pub struct Theme {
     pub on_accent: ui.Color
     pub alarm: ui.Color
     pub is_dark: bool
+    pub seconds: f32 = 0.0
 }
 
 priv fn accents(room: panel.Room) -> (u32, u32) {
@@ -31,10 +32,10 @@ priv fn accents(room: panel.Room) -> (u32, u32) {
     }
 }
 
-pub fn Theme.of(room: panel.Room, dusk: f32) -> Theme {
+pub fn Theme.of(room: panel.Room, dusk: f32, seconds: f32 = 0.0) -> Theme {
     let (day, night) = (painted(room, false), painted(room, true))
-    if dusk < 0.004 { return day }
-    if dusk > 0.996 { return night }
+    if dusk < 0.004 { return Theme { seconds, ..day } }
+    if dusk > 0.996 { return Theme { seconds, ..night } }
     Theme {
         paper: day.paper.mix_srgb(night.paper, dusk)
         raised: day.raised.mix_srgb(night.raised, dusk)
@@ -46,6 +47,7 @@ pub fn Theme.of(room: panel.Room, dusk: f32) -> Theme {
         on_accent: day.on_accent.mix_srgb(night.on_accent, dusk)
         alarm: day.alarm.mix_srgb(night.alarm, dusk)
         is_dark: dusk > 0.5
+        seconds
     }
 }
 

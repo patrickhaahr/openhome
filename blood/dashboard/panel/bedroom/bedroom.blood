@@ -1,0 +1,172 @@
+namespace panel.bedroom
+
+@derive(Copy, Eq)
+pub struct Span { pub from: calendar.Day, pub to: calendar.Day }
+
+@derive(Copy, Eq)
+pub struct Line { pub metric: training.Metric, pub span: Span }
+
+@derive(Copy, Eq)
+pub enum Ask { Day(calendar.Day), Points(Span), Line(Line), Nights }
+
+@derive(Copy, Eq, Show)
+pub enum Chart { Charge, Sleep, Bedtimes, Hrv, RestingHr, Unfolded }
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Check
+    Show { has_trends: bool }
+    Go(calendar.Day)
+    Sweep(panel.kit.Stroke)
+    Dive { share: f32, hold: panel.kit.Hold }
+    Unfold(Vital)
+    Reach(i64)
+    Point { chart: Chart, index: u64, hold: panel.kit.Hold }
+}
+
+pub struct Bedroom {
+    pub days: panel.mail.Pages<calendar.Day, recovery.RecoveryDay> = panel.mail.Pages.new<calendar.Day, recovery.RecoveryDay>()
+    pub points: panel.mail.Pages<Span, Vec<recovery.RecoveryPoint>> = panel.mail.Pages.new<Span, Vec<recovery.RecoveryPoint>>()
+    pub lines: panel.mail.Pages<Line, training.MetricTrend> = panel.mail.Pages.new<Line, training.MetricTrend>()
+    pub nights: panel.mail.Feed<recovery.RecentSleepNights> = .Nothing
+    pub day: Option<calendar.Day> = .None
+    pub has_trends: bool = false
+    pub swipe: panel.kit.Swipe = panel.kit.Swipe {}
+    pub dive: Option<f32> = .None
+    pub vital: Option<Vital> = .None
+    pub reach: i64 = 30
+    pub pointed: Option<(Chart, u64)> = .None
+}
+
+priv const EARLIER_DAYS: i64 = 28
+priv const METRICS: [training.Metric; 3] = [.SleepDuration, .RestingHeartRate, .Hrv]
+
+priv fn metric_word(metric: training.Metric) -> str {
+    match metric { .BodyWeight => "body_weight", .SleepDuration => "sleep_duration", .RestingHeartRate => "resting_heart_rate", .Hrv => "hrv" }
+}
+
+pub fn Span.path(span: Span) -> str { "${span.from.text()}/${span.to.text()}" }
+
+pub fn Span.days(span: Span) -> u64 { (span.from.until(span.to) + 1).to_u64() }
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    let path = match ask {
+        .Day(day) => "days/${day.text()}/recovery"
+        .Points(span) => "recovery/${span.path()}"
+        .Line(line) => "trends/${metric_word(line.metric)}/${line.span.path()}"
+        .Nights => "sleep/recent/14"
+    }
+    panel.mail.Letter { path: "/api/training/$path" }
+}
+
+pub fn Bedroom.shown(bedroom: Bedroom, today: calendar.Day) -> calendar.Day { bedroom.day ?? today }
+
+pub fn Bedroom.span(bedroom: Bedroom, today: calendar.Day) -> Span {
+    if bedroom.has_trends { return Span { from: today.plus(1 - bedroom.reach), to: today } }
+    let monday = bedroom.shown(today).monday()
+    Span { from: monday.plus(-EARLIER_DAYS), to: std.num.min(monday.plus(6), today) }
+}
+
+priv fn Bedroom.wanted_days(bedroom: Bedroom, today: calendar.Day) -> Vec<calendar.Day> {
+    let shown = bedroom.shown(today)
+    let wanted: Vec<calendar.Day> = [today]
+    if bedroom.has_trends { return wanted }
+    for day in [shown.plus(-1), shown, shown.plus(1)] { if day.until(today) > 0 { wanted.push(day) } }
+    wanted
+}
+
+pub fn Bedroom.needs(bedroom: Bedroom, is_near: bool, today: calendar.Day) -> Vec<panel.mail.Need> {
+    let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Recovery(.Day(today)), every_s: if is_near { 120 } else { 600 } }]
+    if !is_near { return needs }
+    for day in bedroom.wanted_days(today) { if day != today { needs.push(panel.mail.Need { ask: .Recovery(.Day(day)), every_s: 900 }) } }
+    let span = bedroom.span(today)
+    needs.push(panel.mail.Need { ask: .Recovery(.Points(span)), every_s: 600 })
+    for metric in METRICS { needs.push(panel.mail.Need { ask: .Recovery(.Line(Line { metric, span })), every_s: 600 }) }
+    if bedroom.has_trends { needs.push(panel.mail.Need { ask: .Recovery(.Nights), every_s: 600 }) }
+    needs
+}
+
+pub fn Bedroom.hear(mut bedroom: Bedroom, ask: Ask, answer: panel.mail.Answer, now_ms: i64) {
+    match ask {
+        .Day(day) => bedroom.days.hear(day, answer, now_ms)
+        .Points(span) => bedroom.points.hear(span, answer, now_ms)
+        .Line(line) => bedroom.lines.hear(line, answer, now_ms)
+        .Nights => bedroom.nights.hear(answer, now_ms)
+    }
+}
+
+priv fn Bedroom.renew(bedroom: Bedroom, mut mail: panel.mail.Mail) {
+    for day in bedroom.days.keys() { mail.renew(.Recovery(.Day(day))) }
+    for span in bedroom.points.keys() { mail.renew(.Recovery(.Points(span))) }
+    for line in bedroom.lines.keys() { mail.renew(.Recovery(.Line(line))) }
+    mail.renew(.Recovery(.Nights))
+}
+
+priv fn Bedroom.tidy(mut bedroom: Bedroom, today: calendar.Day, mut mail: panel.mail.Mail) {
+    let days = bedroom.wanted_days(today)
+    let span = bedroom.span(today)
+    for day in bedroom.days.let_go({ day => days.contains(day) }) { mail.renew(.Recovery(.Day(day))) }
+    for old in bedroom.points.let_go({ kept => kept == span }) { mail.renew(.Recovery(.Points(old))) }
+    for old in bedroom.lines.let_go({ kept => kept.span == span }) { mail.renew(.Recovery(.Line(old))) }
+}
+
+priv fn Bedroom.go(mut bedroom: Bedroom, day: calendar.Day, today: calendar.Day) {
+    if today.until(day) > 0 { return }
+    bedroom.day = if day == today { .None } else { .Some(day) }
+    bedroom.dive = .None
+}
+
+pub fn Bedroom.on(mut bedroom: Bedroom, msg: Msg, today: calendar.Day, mut mail: panel.mail.Mail) {
+    match msg {
+        .Check => bedroom.renew(mut mail)
+        .Show { has_trends } => {
+            bedroom.has_trends = has_trends
+            bedroom.vital = .None
+        }
+        .Go(day) => bedroom.go(day, today)
+        .Sweep(stroke) => {
+            let step = bedroom.swipe.follow(stroke)
+            if step != 0 { bedroom.go(bedroom.shown(today).plus(step), today) }
+        }
+        .Dive { share, hold } => bedroom.dive = if hold == .End { .None } else { .Some(share) }
+        .Unfold(vital) => bedroom.vital = if bedroom.vital == .Some(vital) { .None } else { .Some(vital) }
+        .Reach(days) => bedroom.reach = days
+        .Point { chart, index, hold } => bedroom.pointed = if hold == .End { .None } else { .Some((chart, index)) }
+    }
+    bedroom.tidy(today, mut mail)
+}
+
+pub fn Bedroom.pointed_in(bedroom: Bedroom, chart: Chart) -> Option<u64> {
+    let (pointed, index) = bedroom.pointed?
+    if pointed == chart { .Some(index) } else { .None }
+}
+
+pub fn Bedroom.measured(bedroom: Bedroom, metric: training.Metric, span: Span) -> Vec<Option<f64>> {
+    let values: Vec<Option<f64>> = [.None for _ in 0..span.days()]
+    let trend = bedroom.lines.at(Line { metric, span }) ?? return values
+    for point in trend.daily_points {
+        let place = span.from.until(point.day)
+        if place >= 0 && place.to_u64() < values.len() { values[place.to_u64()] = point.value }
+    }
+    values
+}
+
+pub fn Bedroom.scored(bedroom: Bedroom, span: Span, value: |recovery.RecoveryPoint| -> Option<f64>) -> Vec<Option<f64>> {
+    let values: Vec<Option<f64>> = [.None for _ in 0..span.days()]
+    let points = bedroom.points.at(span) ?? return values
+    for point in points.view_of() {
+        let place = span.from.until(point.day)
+        if place >= 0 && place.to_u64() < values.len() { values[place.to_u64()] = value(point) }
+    }
+    values
+}
+
+pub fn Bedroom.sleep(bedroom: Bedroom, today: calendar.Day) -> panel.house.Sleep {
+    let score: Option<f32> = if bedroom.days.at(today) is .Some(day) { day.point.derived_scores.recovery.value.map({ move score => score.to_f32() }) } else { .None }
+    panel.house.Sleep { score, share: score.map({ move score => score / 100.0 }) }
+}
+
+pub fn Bedroom.sign(bedroom: Bedroom, today: calendar.Day) -> str {
+    let day = bedroom.days.at(today) ?? return ""
+    if day.sleep.total.value is .Some(minutes) { "Slept ${dashboard.recovery.clock_duration(minutes)}" } else { "No sleep data yet" }
+}

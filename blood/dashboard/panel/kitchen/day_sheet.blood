@@ -22,10 +22,9 @@ priv fn draw_table(mut v: ui.View<panel.Msg>, kitchen: Kitchen, today: calendar.
 }
 
 priv fn draw_macro(mut v: ui.View<panel.Msg>, index: u64, name: str, eaten: f64, target: f64, note: str, hue: u32, theme: panel.kit.Theme, w: f32) {
-    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
     let level = v.spring("level-$index", share(eaten, target), ui.motion.DRIFT)
     v.col_ix(index, ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 2.0 }) { mut v =>
-        panel.kit.sketch(mut v, "jar", w, JAR - 30.0, { mut pen => draw_jar(mut pen, w, level, hue, seconds + index.to_f32(), theme) })
+        panel.kit.sketch(mut v, "jar", w, JAR - 30.0, { mut pen => draw_jar(mut pen, w, level, hue, theme.seconds + index.to_f32(), theme) })
         panel.kit.say(mut v, "name", name, panel.kit.STRONG, theme.ink, w, .Center)
         panel.kit.say(mut v, "amount", "${panel.kit.decimal(eaten, 0)} of ${panel.kit.decimal(target, 0)} g", panel.kit.NOTE, theme.ink, w, .Center)
         panel.kit.say(mut v, "note", note, panel.kit.LABEL, theme.soft, w, .Center)

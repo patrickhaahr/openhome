@@ -27,8 +27,7 @@ pub fn Rack.lamps(rack: Rack) -> panel.house.Rack {
 }
 
 priv fn draw_emblem(mut v: ui.View<panel.Msg>, lamp: panel.house.Lamp, theme: panel.kit.Theme) {
-    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
-    panel.kit.sketch(mut v, "emblem", 92.0, 104.0, { mut pen => pen.within(pen.frame.moved(46.0, 52.0).scaled(1.9)) { mut pen => panel.house.draw_shield(mut pen, seconds, 0.0, 0.0, lamp, if theme.is_dark { 1.0 } else { 0.0 }) } })
+    panel.kit.sketch(mut v, "emblem", 92.0, 104.0, { mut pen => pen.within(pen.frame.moved(46.0, 52.0).scaled(1.9)) { mut pen => panel.house.draw_shield(mut pen, theme.seconds, 0.0, 0.0, lamp, if theme.is_dark { 1.0 } else { 0.0 }) } })
 }
 
 priv fn draw_choice(mut v: ui.View<panel.Msg>, shield: Shield, key: str, label: str, tone: panel.kit.Tone, action: dashboard.adguard.AdguardAction, theme: panel.kit.Theme, width: f32) {
@@ -85,9 +84,8 @@ priv fn lamp_ink(lamp: panel.house.Lamp, theme: panel.kit.Theme) -> ui.Color {
 }
 
 priv fn draw_lamp(mut v: ui.View<panel.Msg>, lamp: panel.house.Lamp, is_blinking: bool, theme: panel.kit.Theme) {
-    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
     panel.kit.sketch(mut v, "lamp", 28.0, 28.0, { mut pen =>
-        let strength = if is_blinking { 0.55 + 0.45 * std.f32.sin(seconds * 6.0) } else { 1.0 }
+        let strength = if is_blinking { 0.55 + 0.45 * std.f32.sin(theme.seconds * 6.0) } else { 1.0 }
         let hue = if is_blinking { panel.pen.rgb(if theme.is_dark { 0xffc65a } else { 0xc77700 }) } else { lamp_ink(lamp, theme) }
         if theme.is_dark && (lamp != .Dark || is_blinking) { pen.glow(14.0, 14.0, 14.0, hue.with_alpha(0.7 * strength)) }
         pen.disc(14.0, 14.0, 6.5, 6.5, hue.with_alpha(strength))

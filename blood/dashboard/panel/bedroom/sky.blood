@@ -1,0 +1,93 @@
+namespace panel.bedroom
+
+pub const SKY: f32 = 236.0
+priv const ORBIT: f32 = 11.0
+priv const TRAIL: u64 = 40
+
+pub struct Orbit { pub name: str, pub figure: str, pub note: str, pub share: f32, pub hue: ui.Color }
+
+fn ink(hex: u32, alpha: f32 = 1.0) -> ui.Color { panel.pen.rgb(hex, alpha) }
+
+pub fn band_ink(band: Option<dashboard.recovery.Band>, is_dark: bool) -> ui.Color {
+    let (bright, deep): (u32, u32) = match band { .Some(.Good) => (0x74dfa4, 0x2f9e6a), .Some(.Fair) => (0xffd66e, 0xe3a72e), .Some(.Poor) => (0xff8472, 0xd9503f), .None => (0x9d95c4, 0x8f88ad) }
+    ink(if is_dark { bright } else { deep })
+}
+
+pub fn band_word(band: Option<dashboard.recovery.Band>) -> str { match band { .Some(.Good) => "good", .Some(.Fair) => "fair", .Some(.Poor) => "low", .None => "" } }
+
+priv fn orbit(move name: str, value: Option<f64>, unit: str, move note: str, hue: ui.Color) -> Orbit {
+    Orbit { name, figure: if value is .Some(value) { "${value.round().to_i64()}$unit" } else { "–" }, note, share: dashboard.recovery.ring_share(value, 100.0).to_f32(), hue }
+}
+
+pub fn orbits_of(day: Option<view recovery.RecoveryDay>) -> Vec<Orbit> {
+    let charge: Option<f64> = .None
+    let rest: Option<f64> = .None
+    let effort: Option<f64> = .None
+    let gap = ""
+    if day is .Some(day) {
+        charge = day.point.derived_scores.recovery.value
+        rest = day.point.derived_scores.rest.value
+        effort = day.point.derived_scores.strain.value
+        gap = panel.kit.lowered_first(gap_words(day))
+    }
+    let band = dashboard.recovery.charge_band(charge)
+    [
+        orbit("Charge", charge, " %", if charge.is_none() { gap.clone() } else { band_word(band) }, band_ink(band, true))
+        orbit("Rest", rest, " %", if rest.is_none() { gap.clone() } else { band_word(dashboard.recovery.charge_band(rest)) }, ink(0xc4b1ff))
+        orbit("Effort", effort, "", if effort.is_none() { gap.clone() } else { "of 100" }, ink(0x7cc8ff))
+    ]
+}
+
+pub fn orbit_words(orbits: [Orbit]) -> str { std.text.join(["${orbit.name} ${orbit.figure} ${orbit.note}" for orbit in orbits], ". ") }
+
+priv fn draw_stars(mut pen: panel.pen.Pen, w: f32, h: f32, shift: f32, seconds: f32) {
+    for star in 0..64u32 {
+        let depth = 0.35 + 0.65 * panel.heaven.dice(star * 7 + 3)
+        let x = std.f32.rem_euclid(panel.heaven.dice(star * 7 + 1) * (w + 20.0) + shift * depth * 0.5, w + 20.0) - 10.0
+        let twinkle = 0.55 + 0.45 * std.f32.sin(seconds * (0.7 + 1.6 * panel.heaven.dice(star * 7 + 5)) + star.to_f32())
+        pen.disc(x, panel.heaven.dice(star * 7 + 2) * h, 0.7 + depth, 0.7 + depth, ink(0xffffff, (if x > w - 184.0 && x < w - 40.0 { 0.2 } else { 0.75 }) * depth * twinkle))
+    }
+    let flight = std.f32.rem_euclid(seconds, 11.0) / 0.9
+    if flight < 1.0 && seconds > 11.0 {
+        let round = (seconds / 11.0).to_u32()
+        let (x, y) = (w * (0.1 + 0.6 * panel.heaven.dice(round + 90)) + 130.0 * flight, 14.0 + 40.0 * panel.heaven.dice(round + 91) + 34.0 * flight)
+        pen.curve([x, y, x - 22.0, y - 6.0, x - 46.0, y - 12.0], 2.4, ink(0xffffff, 0.9 * std.f32.sin(flight * std.f32.PI)), .Flat, 1.0)
+    }
+}
+
+priv fn draw_orbit(mut pen: panel.pen.Pen, x: f32, y: f32, radius: f32, share: f32, hue: ui.Color, seconds: f32) {
+    let track = ink(0x3d3170)
+    let top = -0.5 * std.f32.PI
+    pen.arc(x, y, radius, 0.0, std.f32.TAU, ORBIT, track)
+    let sweep = std.f32.TAU * std.num.clamp(share, 0.0, 1.0)
+    if sweep < 0.02 { return }
+    let pieces = std.num.max((TRAIL.to_f32() * share).ceil(), 1.0).to_u64()
+    for piece in 0..pieces {
+        let (from, to) = (piece.to_f32() / pieces.to_f32(), (piece + 1).to_f32() / pieces.to_f32())
+        pen.arc(x, y, radius, top + sweep * from, top + sweep * to, ORBIT, track.mix_srgb(hue, 0.22 + 0.78 * to * to))
+    }
+    let (sin, cos) = std.f32.sin_cos(top + sweep)
+    let (px, py) = (x + radius * cos, y + radius * sin)
+    pen.glow(px, py, 26.0, hue.with_alpha(0.5 + 0.1 * std.f32.sin(seconds * 1.7 + radius)))
+    pen.disc(px, py, 9.5, 9.5, hue.mix_srgb(ink(0xffffff), 0.35), panel.pen.Look { end: .Some(hue) })
+    pen.disc(px - 2.8, py - 3.0, 2.8, 2.2, ink(0xffffff, 0.75))
+}
+
+pub fn draw_sky(mut pen: panel.pen.Pen, w: f32, orbits: [Orbit], shares: [f32; 3], shift: f32, pull: f32, seconds: f32) {
+    pen.box(0.0, 0.0, w, SKY, ink(0x16113a), panel.pen.Look { end: .Some(ink(0x37296f)) })
+    pen.haze(w * 0.32, SKY * 0.5, 190.0, 130.0, ink(0x7a5fd0, 0.32))
+    draw_stars(mut pen, w, SKY, shift, seconds)
+    let (x, y) = (150.0 + pull * 0.12, SKY * 0.5)
+    for index in 0..orbits.len() { draw_orbit(mut pen, x, y, 98.0 - 18.5 * index.to_f32(), shares[index], orbits[index].hue, seconds) }
+    let left = w - 176.0
+    pen.write(orbits[0].figure.clone(), x, y - 5.0, 32.0, panel.type.NUMERAL, ink(0xffffff), .Center)
+    pen.write(orbits[0].name.clone(), x, y + 18.0, 13.5, panel.type.STRONG_FACE, ink(0xd9d2f5), .Center)
+    for index in 0..orbits.len() {
+        let orbit = orbits[index]
+        let line = 48.0 + 66.0 * index.to_f32()
+        pen.disc(left, line - 10.0, 6.0, 6.0, orbit.hue)
+        pen.write(orbit.name.clone(), left + 16.0, line - 10.0, 15.0, panel.type.STRONG_FACE, ink(0xe7e1fb))
+        pen.write(orbit.figure.clone(), left + 16.0, line + 15.0, 27.0, panel.type.NUMERAL, ink(0xffffff))
+        pen.write(orbit.note.clone(), left + 24.0 + panel.type.width(orbit.figure, panel.type.NUMERAL, 27.0), line + 18.0, 15.0, panel.type.BODY, ink(0xd9d2f5))
+    }
+}

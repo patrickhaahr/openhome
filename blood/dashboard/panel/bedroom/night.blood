@@ -1,0 +1,89 @@
+namespace panel.bedroom
+
+priv const RIDGE: u64 = 5
+
+@derive(Copy, Eq, Show)
+pub struct Spell { pub from: f32, pub to: f32, pub stage: training.Stage }
+
+pub struct Night { pub starts: calendar.Moment, pub ends: calendar.Moment, pub spells: Vec<Spell> }
+
+pub fn stage_name(stage: training.Stage) -> str { match stage { .Awake => "Awake", .Rem => "REM", .Light => "Light", .Deep => "Deep" } }
+
+pub fn depth_of(stage: training.Stage) -> f32 { match stage { .Awake => 0.0, .Rem => 1.0 / 3.0, .Light => 2.0 / 3.0, .Deep => 1.0 } }
+
+pub fn Night.of(session: recovery.SleepSession) -> Option<Night> {
+    let starts = calendar.Moment.parse(session.start)?
+    let ends = calendar.Moment.parse(session.end)?
+    let length = starts.until(ends).to_f32()
+    if length <= 0.0 { return .None }
+    let spells: Vec<Spell> = []
+    for stage in session.stages? {
+        let from = starts.until(calendar.Moment.parse(stage.start)?).to_f32() / length
+        let to = starts.until(calendar.Moment.parse(stage.end)?).to_f32() / length
+        spells.push(Spell { from: std.num.clamp(from, 0.0, 1.0), to: std.num.clamp(to, 0.0, 1.0), stage: stage.stage })
+    }
+    if spells.is_empty() { .None } else { .Some(Night { starts, ends, spells }) }
+}
+
+pub fn main_night(sessions: [recovery.SleepSession]) -> Option<Night> {
+    let longest: Option<Night> = .None
+    let most: f64 = 0.0
+    for session in sessions {
+        if session.duration_min <= most { continue }
+        let night = Night.of(session) ?? continue
+        longest = .Some(night)
+        most = session.duration_min
+    }
+    longest
+}
+
+pub fn Night.at(night: Night, share: f32) -> calendar.Moment { night.starts.plus((night.starts.until(night.ends).to_f32() * share).to_i64()) }
+
+pub fn Night.stage_at(night: Night, share: f32) -> training.Stage {
+    for spell in night.spells { if share <= spell.to { return spell.stage } }
+    .Awake
+}
+
+pub fn Night.ground(night: Night, count: u64) -> Vec<f32> {
+    let step = 1.0 / (count - 1).to_f32()
+    let depths = [depth_of(night.stage_at(step * index.to_f32())) for index in 0..count]
+    for spell in night.spells {
+        if spell.stage != .Awake { continue }
+        let middle = ((spell.from + spell.to) * 0.5 / step).round().to_u64()
+        for index in middle.saturating_sub(RIDGE / 2)..std.num.min(middle + RIDGE / 2 + 1, count) { depths[index] = 0.0 }
+    }
+    for index in 0..RIDGE {
+        depths[index] = 0.0
+        depths[count - 1 - index] = 0.0
+    }
+    for _ in 0..2u32 {
+        let before = depths.clone()
+        for index in 1..count - 1 { depths[index] = (before[index - 1] + 2.0 * before[index] + before[index + 1]) * 0.25 }
+    }
+    depths
+}
+
+pub fn awake_minutes(sessions: [recovery.SleepSession]) -> Option<f64> {
+    let minutes: Option<f64> = .None
+    for session in sessions { if session.stage_min is .Some(stages) { minutes = .Some((minutes ?? 0.0) + stages.awake) } }
+    minutes
+}
+
+pub fn stage_minutes(sleep: recovery.Sleep, stage: training.Stage) -> Option<f64> {
+    match stage { .Awake => awake_minutes(sleep.sessions), .Rem => sleep.rem.value, .Light => sleep.light.value, .Deep => sleep.deep.value }
+}
+
+pub fn sync_words(sync: training.NoopSync<recovery.RecoveryCoverage>) -> str {
+    let last: Option<str> = if sync.last_push_at is .Some(text) { calendar.Moment.parse(text).map({ move at => "${panel.kit.short_date(at.day())}, ${panel.kit.clock(at)}" }) } else { .None }
+    let when = if last is .Some(text) { " Last sync $text." } else { "" }
+    match sync.freshness {
+        .Confirmed => "The strap has synced this whole day.$when"
+        .Partial => "Synced during this day, so its later values can still change.$when"
+        .Unconfirmed => "The strap has not synced since this day began.$when"
+        .Unknown => "Nothing has synced for this day yet.$when"
+    }
+}
+
+pub fn gap_words(day: recovery.RecoveryDay) -> str {
+    if day.noop.coverage.daily_metrics == .Covered && day.noop.coverage.sleep_sessions == .Covered { "Not recorded" } else { "Not synced yet" }
+}

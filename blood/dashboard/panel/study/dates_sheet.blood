@@ -27,12 +27,11 @@ priv fn draw_year_ring(mut pen: panel.pen.Pen, days_until: i64, figure: str, the
 }
 
 priv fn draw_next(mut v: ui.View<panel.Msg>, date: dates.ImportantDate, people: panel.People, theme: panel.kit.Theme, width: f32) {
-    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
     let is_today = date.next.days_until == 0 || date.milestone.is_some()
     panel.kit.card(mut v, "next", theme, width, { mut v, room =>
         v.row("next", ui.Box { gap: 20.0, align: .Center }) { mut v =>
             panel.kit.sketch(mut v, "ring", 112.0, 112.0, { mut pen =>
-                if is_today { draw_confetti(mut pen, seconds, 112.0, 112.0) }
+                if is_today { draw_confetti(mut pen, theme.seconds, 112.0, 112.0) }
                 draw_year_ring(mut pen, date.next.days_until, "${date.next.days_until}", theme)
             })
             let words = room - 132.0

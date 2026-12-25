@@ -1,0 +1,149 @@
+namespace panel.bedroom
+
+priv const HALF_DAY: i64 = 43200
+priv const BEDTIMES: f32 = 236.0
+
+@derive(Copy, Eq, Show)
+pub struct Sleeping { pub day: calendar.Day, pub starts: i64, pub ends: i64 }
+
+pub fn sleeping(nights: recovery.RecentSleepNights) -> Vec<Option<Sleeping>> {
+    let rows: Vec<Option<Sleeping>> = []
+    for index in 0..nights.nights.len() {
+        let night = nights.nights[nights.nights.len() - 1 - index]
+        let evening = night.wake_day.plus(-1).start().unix() + HALF_DAY
+        let longest: Option<Sleeping> = .None
+        let most: f64 = 0.0
+        for session in night.sleep.sessions {
+            if session.duration_min <= most { continue }
+            let starts = calendar.Moment.parse(session.start) ?? continue
+            let ends = calendar.Moment.parse(session.end) ?? continue
+            longest = .Some(Sleeping { day: night.wake_day, starts: starts.unix() - evening, ends: ends.unix() - evening })
+            most = session.duration_min
+        }
+        rows.push(longest)
+    }
+    rows
+}
+
+priv fn two_digits(value: i64) -> str { if value < 10 { "0$value" } else { "$value" } }
+
+pub fn evening_clock(offset: i64) -> str {
+    let minutes = ((offset + HALF_DAY + 30) / 60 % 1440 + 1440) % 1440
+    "${two_digits(minutes / 60)}:${two_digits(minutes % 60)}"
+}
+
+priv fn mean_of(rows: [Option<Sleeping>], pick: |Sleeping| -> i64) -> Option<i64> {
+    let (sum, count) = (0i64, 0i64)
+    for row in rows {
+        sum += pick(row ?? continue)
+        count += 1
+    }
+    if count == 0 { .None } else { .Some(sum / count) }
+}
+
+priv fn down_to(offset: i64, low: i64, high: i64) -> f32 { 6.0 + (BEDTIMES - 34.0) * (offset - low).to_f32() / (high - low).to_f32() }
+
+priv fn draw_bedtimes(mut v: ui.View<panel.Msg>, bedroom: Bedroom, nights: recovery.RecentSleepNights, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let rows = sleeping(nights)
+    let asleep = mean_of(rows, { row => row.starts }) ?? return
+    let awake = mean_of(rows, { row => row.ends }) ?? return
+    let (first, last) = (asleep, awake)
+    for row in rows {
+        if row is .Some(row) {
+            first = std.num.min(first, row.starts)
+            last = std.num.max(last, row.ends)
+        }
+    }
+    let (low, high) = (first / 3600 * 3600, (last / 3600 + 1) * 3600)
+    panel.kit.card(mut v, "bedtimes", theme, width, { mut v, room =>
+        let pointed: Option<Sleeping> = if bedroom.pointed_in(.Bedtimes) is .Some(index) && index < rows.len() { rows[index] } else { .None }
+        let title = if pointed is .Some(row) { panel.kit.day_name(row.day, today) } else { "Bed and wake times, last ${rows.len()} nights" }
+        let (from, to) = if pointed is .Some(row) { (row.starts, row.ends) } else { (asleep, awake) }
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            panel.kit.say(mut v, "title", title, panel.kit.LABEL, theme.soft, room)
+            panel.kit.say(mut v, "figure", "${evening_clock(from)} to ${evening_clock(to)}", panel.kit.HEADING.sized(26.0), theme.ink, room)
+        }
+        let each = (room - 48.0) / rows.len().to_f32()
+        v.stack("chart", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: BEDTIMES } }) { mut v =>
+            panel.kit.sketch(mut v, "ink", room, BEDTIMES, { mut pen =>
+                for hour in 0..(high - low) / 3600 + 1 {
+                    if hour % 2 == 1 { continue }
+                    let y = down_to(low + hour * 3600, low, high)
+                    pen.box(0.0, y - 0.5, room - 48.0, 1.0, theme.line)
+                    pen.write(evening_clock(low + hour * 3600), room, y, 12.5, panel.type.BODY, theme.soft, .Right)
+                }
+                for index in 0..rows.len() {
+                    let x = each * (index.to_f32() + 0.5)
+                    let row = rows[index] ?? continue
+                    let (top, bottom) = (down_to(row.starts, low, high), down_to(row.ends, low, high))
+                    let is_pointed = pointed.is_none() || pointed == .Some(row)
+                    let ink = theme.accent.with_alpha(if is_pointed { 1.0 } else { 0.4 })
+                    pen.box(x - 8.0, top, 16.0, std.num.max(bottom - top, 16.0), ink, panel.pen.Look { radius: 8.0 })
+                    pen.disc(x, top + 8.0, 3.4, 3.4, theme.on_accent.with_alpha(0.85))
+                    pen.write(panel.kit.weekday(row.day)[0..1].clone(), x, BEDTIMES - 10.0, 12.5, panel.type.STRONG_FACE, theme.soft, .Center)
+                }
+            })
+        }
+        v.describe(0, "Asleep around ${evening_clock(asleep)}, awake around ${evening_clock(awake)}")
+        v.on_drag({ event => .Some(.Recovery(.Point { chart: .Bedtimes, index: std.num.clamp((event.x - event.rect.x) / each, 0.0, rows.len().to_f32() - 1.0).to_u64(), hold: panel.kit.hold_of(event.kind) })) })
+    }, 10.0)
+}
+
+priv fn percent(value: f64) -> str { "${panel.kit.decimal(value, 0)} %" }
+
+priv struct Words { title: str, figure: str, note: str }
+
+priv fn draw_chart(mut v: ui.View<panel.Msg>, key: str, chart: Chart, span: Span, words: Words, rows: [panel.kit.Row], from_zero: bool, picked: Option<u64>, theme: panel.kit.Theme, width: f32, write: |f64| -> str) {
+    panel.kit.card(mut v, key, theme, width, { mut v, room =>
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            panel.kit.say(mut v, "title", words.title, panel.kit.LABEL, theme.soft, room)
+            panel.kit.say(mut v, "figure", words.figure, panel.kit.HEADING.sized(26.0), theme.ink, room)
+            if words.note != "" { panel.kit.say(mut v, "note", words.note, panel.kit.NOTE, theme.soft, room) }
+        }
+        panel.kit.graph(mut v, "graph", "${words.title}, ${words.figure}, ${words.note}", rows, (panel.kit.short_date(span.from), panel.kit.short_date(span.to)), from_zero, theme, room, 160.0, picked, write, { index, hold => .Recovery(.Point { chart, index, hold }) })
+    }, 10.0)
+}
+
+priv fn figure_at(values: [Option<f64>], picked: Option<u64>, write: |f64| -> str) -> str {
+    let value: Option<f64> = if picked is .Some(index) && index < values.len() { values[index] } else { mean(values) }
+    if value is .Some(value) { write(value) } else { "–" }
+}
+
+priv fn title_of(name: str, values: [Option<f64>], picked: Option<u64>, span: Span, today: calendar.Day) -> str {
+    if picked is .Some(index) { return "$name, ${panel.kit.day_name(span.from.plus(index.to_i64()), today)}" }
+    let known = [1u32 for value in values if value.is_some()].len()
+    if known == 0 { "$name, nothing recorded" } else { "$name, average of $known days" }
+}
+
+fn draw_trends(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let reaches: [(str, i64); 3] = [("2 weeks", 14), ("30 days", 30), ("90 days", 90)]
+    panel.kit.segments(mut v, "reach", [panel.kit.choice(label, bedroom.reach == days, panel.Msg.Recovery(.Reach(days))) for (label, days) in reaches], theme, width)
+    let span = bedroom.span(today)
+    if bedroom.points.feed(span) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "", theme, width, .Recovery(.Check)) } else { panel.kit.say(mut v, "asking", "Reading the nights…", panel.kit.BODY, theme.soft, width) }
+    if bedroom.points.at(span).is_none() { return }
+
+    let charge = bedroom.scored(span, { point => point.derived_scores.recovery.value })
+    let rest = bedroom.scored(span, { point => point.derived_scores.rest.value })
+    let effort = bedroom.scored(span, { point => point.derived_scores.strain.value })
+    let picked = bedroom.pointed_in(.Charge)
+    let bands = panel.kit.Mark.Bands { fair: 34.0, good: 67.0, fair_ink: band_ink(.Some(.Fair), theme.is_dark), low_ink: band_ink(.Some(.Poor), theme.is_dark) }
+    draw_chart(mut v, "charge", .Charge, span, Words { title: title_of("Charge", charge, picked, span, today), figure: figure_at(charge, picked, percent), note: "Rest ${figure_at(rest, picked, percent)} · the line is Effort, ${figure_at(effort, picked, { value => panel.kit.decimal(value, 0) })} of 100" }, [
+        row_of(charge, bands, band_ink(.Some(.Good), theme.is_dark))
+        row_of(effort, .Line { fill: 0.0 }, theme.ink)
+    ], true, picked, theme, width, { level => panel.kit.decimal(level, 0) })
+
+    let slept = bedroom.measured(.SleepDuration, span)
+    let picked = bedroom.pointed_in(.Sleep)
+    draw_chart(mut v, "slept", .Sleep, span, Words { title: title_of("Sleep", slept, picked, span, today), figure: figure_at(slept, picked, dashboard.recovery.short_duration), note: "The line marks 8 hours" }, [
+        row_of([minutes.map({ move minutes => minutes / 60.0 }) for minutes in slept], .Bars, theme.accent)
+        row_of([Option<f64>.Some(dashboard.recovery.REST_REFERENCE_MIN / 60.0) for _ in 0..span.days()], .Dashes, theme.ink)
+    ], true, picked, theme, width, { level => "${panel.kit.decimal(level, 1)} h" })
+
+    if bedroom.nights.value() is .Some(nights) { draw_bedtimes(mut v, bedroom, nights, today, theme, width) }
+
+    for (key, chart, vital, note) in [("hrv", Chart.Hrv, Vital.Hrv, "Higher than usual is a good sign"), ("resting", .RestingHr, .RestingHr, "Lower than usual is a good sign")] {
+        let series = bedroom.series(vital, span)
+        let picked = bedroom.pointed_in(chart)
+        draw_chart(mut v, key, chart, span, Words { title: title_of(vital.name(), series, picked, span, today), figure: figure_at(series, picked, { value => "${vital.words(value)} ${vital.unit()}" }), note: note.clone() }, [row_of(series, .Line { fill: 0.16 }, theme.accent)], false, picked, theme, width, { level => panel.kit.decimal(level, 0) })
+    }
+}
