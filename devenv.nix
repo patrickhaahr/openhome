@@ -28,10 +28,11 @@ in
     # Firmware / PlatformIO (`pio`)
     platformio
 
-    # Blood port: links with clang, and wasm-ld builds the Dashboard target.
+    # Blood port: links with clang, wasm-ld builds the Dashboard target, and valgrind records which code runs.
     blood
     clang
     lld
+    valgrind
 
     # Repo tooling
     just

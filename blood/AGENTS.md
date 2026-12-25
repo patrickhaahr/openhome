@@ -3,6 +3,7 @@
 A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.23. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed. [The comparison](COMPARISON.md) holds the measurements, the parts that are not ported and the known differences.
 
 - `just blood-test [PATH|-k TEXT]` runs tests, `just blood-check` is the gate, `just blood-parity [PATH]` lists source tests without a Blood counterpart.
+- `just blood-api` builds the API server for a release into `build`: it records which functions a run on an empty database uses and links them side by side, which saves memory. `blood build api` is enough for everything else.
 - `just blood-dashboard` builds the Dashboard server and what its panel needs into `build/dashboard`. Start `openhome-dashboard` there with `OPENHOME_API_URL` and `API_KEY`; `DASHBOARD_BIND_ADDR` moves it from `0.0.0.0:3000`.
 - Look up APIs instead of guessing: `blood map --sig 'std.text.*'`, `blood show --docs NAME`, `blood guide TOPIC`.
 - Refresh embedded files with `just blood-embed` after changing `api/*migrations/` or the Dashboard's demo snapshot.
@@ -16,7 +17,8 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `add_routes` and `add_route`, `RequireKey`, `Gzip`, `Unrouted`, and the server that every binary shares: `Desk` hires workers when a request finds none at rest and lets them go after ten idle seconds, `with_workers` forks the reactor and whoever the desk hires, `serve` runs one of them, `stop_on_signal` ends them |
 | `db` | query wrappers that fail with `web.Failure`, `write` transactions, `Noop` and `Food` databases, migrations |
 | `calendar` | `Day` and `Moment` (JSON, order, Copenhagen day and wall clock), `today()` |
-| `photo` (its own package) | `Encoder`: JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides, one at a time; links libavif through `native.c` |
+| `photo` (its own package) | `Encoder`: JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides, one at a time; `native.c` loads libavif when the first photo needs it |
+| `memory` (its own package) | keeps a server small: `share_heaps_without_huge_pages` once at the start, `give_back` before a thread rests, for its stack and what the heaps no longer use |
 | `sockets` (its own package) | `Lan` (UDP to a broadcast address) and `Local` (Unix sockets), which `std.sys.Net` cannot open; native symbols `connect`, `setsockopt`, `socket` |
 | `bluez` | Bluetooth LE through the BlueZ D-Bus service: `Bus`, `Peripheral`, `Channel`; tests play a device with `bluez.Radio.Fake` |
 | `markup` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send; Blood's own `html` package decodes entities and writes pages |
@@ -58,13 +60,14 @@ test "removed dates are gone" {
 - An area is plain functions with `needs`, plus one `X.Routes(config)` layer over `http.App`: `routes` forwards then calls `web.add_routes`, or `web.add_route` for a route with its own policy; `handle` calls `respond`, which matches `(req.method(), req.route_pattern())` and returns `.None` for other areas.
 - Configuration for an optional integration is `Option<Config>`; a missing one answers 503 with the source's message.
 - Expected failures are `web.Failure` values. `failure.or_taken("..")` turns a unique violation into a 409; `web.coded(status, code, message)` adds a machine-readable code; anything unexpected is `.Internal(detail)`, logged and hidden.
-- One reactor holds the connections and `web.Desk` passes each request to the worker that rested last, so a slow upstream holds up only its own request and memory follows how many requests overlap: every worker keeps about 2.5 MiB until it leaves. Routes added past `web.add_route` run on the reactor and hold up everyone.
+- One reactor holds the connections and `web.Desk` passes each request to the worker that rested last, so a slow upstream holds up only its own request and memory follows how many requests overlap. Routes added past `web.add_route` run on the reactor and hold up everyone.
 - Every worker builds its own `X.Routes(config)`, so state that outlives a request (caches, schedules) lives in a `pub shareable service` whose `.Live` layer holds `std.sync.Shared<std.sync.Mutex<State>>`. Never keep the lock across an upstream request.
 - A background job is one function that makes a single pass, logs its own failures and returns the nanoseconds until the next pass. `openhome.Jobs` owns the loops and cancels them when the workers have drained: that aborts HTTP requests but not `std.sys.Clock.sleep`, so a pass that sleeps between items checks `std.tasks.scope_cancelled()`.
 - Readers that need the same refresh share it through `std.sync.SingleFlight` (`weather` is the example).
 - Devices in the home get `http.ClientFetch(HOME_NETWORK)`, everything else `http.Client.Live`, which refuses `http://` and private addresses. Links people paste go through `wishlist.Shops`, which allows `http://` but never a private address. `Backend` leaves out `std.sys.Env`: only the main thread may read the environment.
 - Several upstream requests at once: `http.Client.execute_all(requests, 0)`. Read-write database work: `db.write({ tx => provide { sql.InTx(tx) } { .. } })?`.
 - An enum stored as text gets `sql.Param`, `sql.ToVal` and `sql.FromVal` in one line each through `db.word` and `db.from_word`.
+- Every connection has its own schema, page cache and prepared statements. `db.bound_page_caches` keeps the cache at 250 KiB instead of 8 MiB, and only the main database gets more than two readers.
 - The server opens its own databases with `trusted: true`. Without it bsqlite reads each file in full at every start, 1.5 s for 570 MB.
 - Time, randomness, files, processes and sockets come only from `std.sys.*` services, so tests can replace them.
 
