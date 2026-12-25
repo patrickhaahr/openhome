@@ -100,14 +100,14 @@ priv fn migrate(path: str, migrations: [db.Migration]) needs { sql.Db } fails { 
 }
 
 priv fn with_databases(settings: Settings) needs { Machine, Shared, std.sys.Env, std.sys.Signals } fails { StartFailure, sql.Error, std.os.Errno } {
-    provide { sql.sqlite.Open(settings.noop_database, readers: 4) } {
+    provide { sql.sqlite.Open(settings.noop_database, readers: 4, trusted: true) } {
         migrate(settings.noop_database, db.NOOP)?
         noop_push.initialize()?
         provide { db.Noop.Current } {
-            provide { sql.sqlite.Open(settings.food_database, readers: 4) } {
+            provide { sql.sqlite.Open(settings.food_database, readers: 4, trusted: true) } {
                 migrate(settings.food_database, db.FOOD)?
                 provide { db.Food.Current } {
-                    provide { sql.sqlite.Open(settings.database, readers: 4) } {
+                    provide { sql.sqlite.Open(settings.database, readers: 4, trusted: true) } {
                         migrate(settings.database, db.MAIN)?
                         scale.backfill() catch { failure => fail .Preparation(failure) }
                         let machines = hosts.restored(hosts.configured()) catch { failure => fail .Preparation(failure) }

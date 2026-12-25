@@ -65,6 +65,7 @@ test "removed dates are gone" {
 - Devices in the home get `http.ClientFetch(HOME_NETWORK)`, everything else `http.Client.Live`, which refuses `http://` and private addresses. Links people paste go through `wishlist.Shops`, which allows `http://` but never a private address. `Backend` leaves out `std.sys.Env`: only the main thread may read the environment.
 - Several upstream requests at once: `http.Client.execute_all(requests, 0)`. Read-write database work: `db.write({ tx => provide { sql.InTx(tx) } { .. } })?`.
 - An enum stored as text gets `sql.Param`, `sql.ToVal` and `sql.FromVal` in one line each through `db.word` and `db.from_word`.
+- The server opens its own databases with `trusted: true`. Without it bsqlite reads each file in full at every start, 1.5 s for 570 MB.
 - Time, randomness, files, processes and sockets come only from `std.sys.*` services, so tests can replace them.
 
 ## Browser panel
