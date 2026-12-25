@@ -1,0 +1,119 @@
+namespace panel.study
+
+@derive(Eq)
+pub enum WatchMsg {
+    Shelf(watchlist.Status)
+    Add
+    Open(str)
+    Drop
+    Title(str)
+    Kind(watchlist.Kind)
+    Search
+    Take { tmdb_id: i64 }
+    Move(watchlist.Status)
+    Doubt(bool)
+    Save
+    Delete
+}
+
+pub struct WatchDraft {
+    pub entry: Option<watchlist.Entry> = .None
+    pub title: str = ""
+    pub kind: watchlist.Kind = .Movie
+    pub tmdb_id: Option<i64> = .None
+    pub is_leaving: bool = false
+    pub stamp: str = ""
+}
+
+@derive(std.Json)
+priv struct WatchBody { owner_id: str, kind: watchlist.Kind, title: str, request_id: str, @std.Json(omit_empty: true) tmdb_id: Option<i64> }
+
+@derive(std.Json)
+priv struct WatchMove { status: watchlist.Status }
+
+pub struct Programme {
+    pub read: panel.mail.Feed<Vec<watchlist.Entry>> = .Nothing
+    pub finds: panel.mail.Feed<Vec<tmdb.Metadata>> = .Nothing
+    pub shelf: watchlist.Status = .Planned
+    pub form: panel.mail.Form<WatchDraft> = .Closed
+}
+
+pub fn poster_url(path: Option<str>) -> str { if path is .Some(path) { "https://image.tmdb.org/t/p/w342$path" } else { "" } }
+
+pub fn Programme.on_shelf(programme: Programme, people: panel.People) -> Vec<watchlist.Entry> {
+    let entries = programme.read.value() ?? return []
+    entries.filter({ entry => entry.status == programme.shelf && people.is_shown(entry.owner_id) })
+}
+
+pub fn Programme.count(programme: Programme, people: panel.People, status: watchlist.Status) -> u64 {
+    let entries = programme.read.value() ?? return 0
+    entries.filter({ entry => entry.status == status && people.is_shown(entry.owner_id) }).len()
+}
+
+pub fn Programme.pictures(programme: Programme, people: panel.People) -> Vec<str> {
+    let wanted: Vec<str> = []
+    if programme.form.draft() is .Some(draft) {
+        if draft.entry is .Some(entry) && entry.poster_path.is_some() { wanted.push(poster_url(entry.poster_path)) }
+        if programme.finds.value() is .Some(finds) { for index in 0..finds.len() { if finds[index].poster_path.is_some() { wanted.push(poster_url(finds[index].poster_path)) } } }
+    }
+    for entry in programme.on_shelf(people) { if entry.poster_path.is_some() { wanted.push(poster_url(entry.poster_path)) } }
+    wanted
+}
+
+priv fn entry_path(entry: watchlist.Entry) -> str { "/api/household-users/${entry.owner_id}/watchlist/entries/${entry.id}" }
+
+pub fn Programme.on(mut programme: Programme, msg: WatchMsg, people: panel.People, stamp: str, mut mail: panel.mail.Mail) {
+    match msg {
+        .Shelf(status) => programme.shelf = status
+        .Add => {
+            programme.finds = .Nothing
+            programme.form = panel.mail.Form.open(WatchDraft { stamp: stamp.clone() })
+        }
+        .Open(id) => {
+            let entries = programme.read.value() ?? return
+            let entry = entries.find({ entry => entry.id == id }) ?? return
+            programme.finds = .Nothing
+            programme.form = panel.mail.Form.open(WatchDraft { entry: .Some(entry.clone()), title: entry.title.clone(), kind: entry.kind })
+        }
+        .Drop => if !programme.form.is_saving() { programme.form = .Closed }
+        .Title(text) => programme.form.edit({ mut draft =>
+            draft.title = text.clone()
+            draft.tmdb_id = .None
+        })
+        .Kind(kind) => {
+            programme.finds = .Nothing
+            programme.form.edit({ mut draft =>
+                draft.kind = kind
+                draft.tmdb_id = .None
+            })
+        }
+        .Search => if programme.form.draft() is .Some(draft) && draft.title != "" {
+            programme.finds = .Nothing
+            let _ = mail.send(.Study(.Search { kind: draft.kind, text: draft.title.clone() }))
+        }
+        .Take { tmdb_id } => {
+            let finds = programme.finds.value() ?? return
+            let find = finds.find({ find => find.tmdb_id == tmdb_id }) ?? return
+            let title = find.title.clone()
+            programme.form.edit({ mut draft =>
+                draft.title = title.clone()
+                draft.tmdb_id = .Some(tmdb_id)
+            })
+        }
+        .Doubt(is_leaving) => programme.form.edit({ mut draft => draft.is_leaving = is_leaving })
+        .Move(status) => if programme.form is .Open { draft, .. } && draft.entry is .Some(entry) {
+            save(.Watch, "PATCH", entry_path(entry), .Some(std.json.encode(WatchMove { status })), mut mail)
+            programme.form.save()
+        }
+        .Delete => if programme.form is .Open { draft, .. } && draft.entry is .Some(entry) {
+            save(.Watch, "DELETE", entry_path(entry), .None, mut mail)
+            programme.form.save()
+        }
+        .Save => if programme.form is .Open { draft, .. } && draft.title != "" {
+            let body = WatchBody { owner_id: people.one(), kind: draft.kind, title: draft.title.clone(), request_id: "", tmdb_id: draft.tmdb_id }
+            body.request_id = panel.mail.identity(draft.stamp, std.json.encode(body))
+            save(.Watch, "POST", "/api/watchlist/entries", .Some(std.json.encode(body)), mut mail)
+            programme.form.save()
+        }
+    }
+}

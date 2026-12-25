@@ -1,0 +1,47 @@
+namespace panel.mail
+
+pub enum Form<T> { Closed, Open { draft: T, failure: Option<Failure> }, Saving(T) }
+
+pub fn Form.draft<T>(form: Form<T>) -> Option<view T> {
+    match form {
+        .Open { draft, .. } | .Saving(draft) => .Some(draft)
+        .Closed => .None
+    }
+}
+
+pub fn Form.is_saving<T>(form: Form<T>) -> bool { form is .Saving(_) }
+
+pub fn Form.failure<T>(form: Form<T>) -> Option<Failure> { if form is .Open { failure, .. } { failure.clone() } else { .None } }
+
+pub fn Form.open<T>(move draft: T) -> Form<T> { .Open { draft: move draft, failure: .None } }
+
+pub fn Form.edit<T: std.Storable>(mut form: Form<T>, act: |mut T| -> ()) {
+    let before = std.mem.replace(mut form, Form<T>.Closed)
+    form = match move before {
+        .Open { draft, .. } => {
+            let edited = move draft
+            act(mut edited)
+            Form<T>.Open { draft: move edited, failure: .None }
+        }
+        .Saving(draft) => Form<T>.Saving(move draft)
+        .Closed => Form<T>.Closed
+    }
+}
+
+pub fn Form.save<T: std.Storable>(mut form: Form<T>) {
+    let before = std.mem.replace(mut form, Form<T>.Closed)
+    form = match move before {
+        .Open { draft, .. } | .Saving(draft) => Form<T>.Saving(move draft)
+        .Closed => Form<T>.Closed
+    }
+}
+
+pub fn Form.settle<T: std.Storable>(mut form: Form<T>, answer: Answer) {
+    if !form.is_saving() { return }
+    let before = std.mem.replace(mut form, Form<T>.Closed)
+    if answer.is_ok() { return }
+    form = match move before {
+        .Open { draft, .. } | .Saving(draft) => Form<T>.Open { draft: move draft, failure: .Some(answer.failure()) }
+        .Closed => Form<T>.Closed
+    }
+}

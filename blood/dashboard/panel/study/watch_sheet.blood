@@ -1,0 +1,143 @@
+namespace panel.study
+
+priv const POSTERS: u64 = 3
+priv const POSTER_GAP: f32 = 14.0
+
+priv fn hue_for(text: str) -> f32 {
+    let total: u32 = 7
+    for rune in text.chars() { total = (total * 31 + rune) % 3600 }
+    total.to_f32() / 10.0
+}
+
+fn draw_blank_cover(mut pen: panel.pen.Pen, title: str, w: f32, h: f32, radius: f32) {
+    let hue = hue_for(title)
+    pen.box(0.0, 0.0, w, h, panel.pen.mixed(panel.living.tint(hue, 0.55), panel.pen.rgb(0x20263c), 0.45), panel.pen.Look { end: .Some(panel.pen.mixed(panel.living.tint(hue + 40.0, 0.6), panel.pen.rgb(0x10131f), 0.72)), radius })
+    pen.disc(w * 0.74, h * 0.24, w * 0.2, w * 0.2, panel.pen.rgb(0xffffff, 0.14))
+    let lines = panel.type.lines(title, panel.type.HEADING, 17.0, w - 24.0, 4)
+    for index in 0..lines.len() { pen.write(lines[index].clone(), 12.0, h - 20.0 - (lines.len() - 1 - index).to_f32() * 21.0, 17.0, panel.type.HEADING, panel.pen.rgb(0xffffff)) }
+}
+
+priv fn draw_poster(mut v: ui.View<panel.Msg>, index: u64, entry: watchlist.Entry, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, w: f32) {
+    let h = w * 1.5
+    let glass = v.style(ui.Style { radius: 16.0, bg: .Some(ui.Color.clear()), scale: 1.0 })
+    v.stack_ix(index, ui.Box { w: .Fixed { pt: w }, h: .Hug, style: glass }) { mut v =>
+        v.col("poster", ui.Box { gap: 6.0 }) { mut v =>
+            panel.kit.picture(mut v, "cover", if entry.poster_path.is_some() { frames.at(poster_url(entry.poster_path)) } else { .None }, w, h, 14.0, { mut pen => draw_blank_cover(mut pen, entry.title, w, h, 14.0) })
+            panel.kit.say(mut v, "title", entry.title, panel.kit.LABEL.sized(15.0), theme.ink, w)
+            panel.kit.say(mut v, "who", "${people.name(entry.owner_id)}${if entry.kind == .Series { " · series" } else { "" }}", panel.kit.NOTE.sized(14.0), theme.soft, w)
+        }
+        v.decorative()
+        panel.kit.glass(mut v, "open", entry.title, w, h + 48.0, 14.0, theme.ink, .Study(.Watch(.Open(entry.id.clone()))))
+    }
+}
+
+priv fn draw_posters(mut v: ui.View<panel.Msg>, entries: [watchlist.Entry], people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let each = (width - POSTER_GAP * (POSTERS - 1).to_f32()) / POSTERS.to_f32()
+    v.col("posters", ui.Box { gap: 18.0 }) { mut v =>
+        for row in 0..(entries.len() + POSTERS - 1) / POSTERS {
+            v.row_ix(row, ui.Box { gap: POSTER_GAP }) { mut v =>
+                for index in row * POSTERS..std.num.min((row + 1) * POSTERS, entries.len()) { draw_poster(mut v, index, entries[index], people, frames, theme, each) }
+            }
+        }
+    }
+}
+
+priv fn draw_leaving(mut v: ui.View<panel.Msg>, title: str, theme: panel.kit.Theme, room: f32, ability: panel.kit.Ability, keep: panel.Msg, delete: panel.Msg) {
+    panel.kit.paragraph(mut v, "sure", "Remove “$title” for good?", panel.kit.NOTE, theme.ink, room)
+    v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
+        panel.kit.button(mut v, "keep", "Keep it", .Soft, theme, keep.clone(), ability)
+        panel.kit.button(mut v, "delete", "Remove for good", .Alarm, theme, delete.clone(), ability)
+    }
+}
+
+priv fn draw_entry(mut v: ui.View<panel.Msg>, form: panel.mail.Form<WatchDraft>, draft: WatchDraft, entry: watchlist.Entry, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if form.is_saving() { .Busy } else { .Ready }
+    panel.kit.card(mut v, "entry", theme, width, { mut v, room =>
+        v.row("about", ui.Box { gap: 18.0 }) { mut v =>
+            panel.kit.picture(mut v, "cover", if entry.poster_path.is_some() { frames.at(poster_url(entry.poster_path)) } else { .None }, 150.0, 225.0, 14.0, { mut pen => draw_blank_cover(mut pen, entry.title, 150.0, 225.0, 14.0) })
+            let words = room - 168.0
+            v.col("words", ui.Box { gap: 6.0 }) { mut v =>
+                panel.kit.paragraph(mut v, "title", entry.title, panel.kit.HEADING.sized(24.0), theme.ink, words, 3)
+                let year = if entry.release_date is .Some(date) && date.len() >= 4 { "${date[0..4]} · " } else { "" }
+                panel.kit.say(mut v, "facts", "$year${if entry.kind == .Movie { "Film" } else { "Series" }} · ${people.name(entry.owner_id)}", panel.kit.NOTE, theme.soft, words)
+                if entry.overview is .Some(overview) { panel.kit.paragraph(mut v, "overview", overview, panel.kit.NOTE, theme.ink, words, 6) }
+                if entry.completion_date is .Some(day) { panel.kit.say(mut v, "seen", "Seen ${panel.kit.short_date(day)} ${day.year()}", panel.kit.NOTE, theme.soft, words) }
+            }
+        }
+        if form.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        if draft.is_leaving { draw_leaving(mut v, entry.title, theme, room, ability, .Study(.Watch(.Doubt(false))), .Study(.Watch(.Delete))) } else {
+            v.row("moves", ui.Box { gap: 10.0 }) { mut v =>
+                for (status, label) in [(watchlist.Status.Planned, "Plan it"), (.Watching, "Watching now"), (.Completed, "Seen it")] {
+                    if entry.status != status { panel.kit.button(mut v, label, label, if status == .Completed { .Strong } else { .Soft }, theme, .Study(.Watch(.Move(status))), ability) }
+                }
+            }
+            v.row("ways", ui.Box { gap: 10.0 }) { mut v =>
+                panel.kit.button(mut v, "back", "Back to the shelf", .Soft, theme, .Study(.Watch(.Drop)), ability)
+                v.space()
+                panel.kit.icon_button(mut v, "doubt", "Remove this title", .Bin, theme, .Study(.Watch(.Doubt(true))), ability, .Alarm)
+            }
+        }
+    })
+}
+
+priv fn draw_find(mut v: ui.View<panel.Msg>, index: u64, find: tmdb.Metadata, is_taken: bool, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let style = v.style(ui.Style { bg: .Some(if is_taken { theme.pressed } else { theme.paper }), border_w: if is_taken { 2.0 } else { 1.0 }, border: .Some(if is_taken { theme.accent } else { theme.line }), radius: 14.0, pressed_bg: .Some(theme.pressed) })
+    v.row_ix(index, ui.Box { w: .Fixed { pt: width }, gap: 12.0, align: .Center, pad: ui.Insets.all(8.0), style }) { mut v =>
+        panel.kit.picture(mut v, "cover", if find.poster_path.is_some() { frames.at(poster_url(find.poster_path)) } else { .None }, 40.0, 60.0, 6.0, { mut pen => pen.box(0.0, 0.0, 40.0, 60.0, theme.pressed, panel.pen.Look { radius: 6.0 }) })
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            panel.kit.say(mut v, "title", find.title, panel.kit.STRONG, theme.ink, width - 80.0)
+            panel.kit.say(mut v, "year", if find.release_date is .Some(date) && date.len() >= 4 { date[0..4] } else { "" }, panel.kit.NOTE, theme.soft, width - 80.0)
+        }
+    }
+    v.on_click(.Study(.Watch(.Take { tmdb_id: find.tmdb_id })))
+}
+
+priv fn draw_addition(mut v: ui.View<panel.Msg>, programme: Programme, draft: WatchDraft, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if programme.form.is_saving() { .Busy } else { .Ready }
+    panel.kit.card(mut v, "addition", theme, width, { mut v, room =>
+        panel.kit.heading(mut v, "head", "For ${people.name(people.one())} to watch", theme, room)
+        let kinds: [panel.kit.Choice<panel.Msg>; 2] = [
+            panel.kit.choice("Film", draft.kind == .Movie, .Study(.Watch(.Kind(.Movie))))
+            panel.kit.choice("Series", draft.kind == .Series, .Study(.Watch(.Kind(.Series))))
+        ]
+        panel.kit.segments(mut v, "kind", kinds, theme, room)
+        panel.kit.field(mut v, "title", "Title", draft.title, theme, room, { move text => .Study(.Watch(.Title(move text))) })
+        if programme.finds.value() is .Some(finds) {
+            if finds.is_empty() { panel.kit.paragraph(mut v, "none", "TMDB knows no such title. You can still add it by hand.", panel.kit.NOTE, theme.soft, room) }
+            v.col("finds", ui.Box { gap: 8.0 }) { mut v =>
+                for index in 0..std.num.min(finds.len(), 6) { draw_find(mut v, index, finds[index], draft.tmdb_id == .Some(finds[index].tmdb_id), frames, theme, room) }
+            }
+        }
+        if programme.finds.failure() is .Some(failure) { panel.kit.paragraph(mut v, "silent", "TMDB did not answer: ${failure.words()} You can still add it by hand.", panel.kit.NOTE, theme.soft, room) }
+        if programme.form.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        let named: panel.kit.Ability = if draft.title == "" { .Off } else { ability }
+        v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
+            panel.kit.button(mut v, "save", if programme.form.is_saving() { "Saving…" } else { "Add it" }, .Strong, theme, .Study(.Watch(.Save)), named)
+            panel.kit.button(mut v, "search", "Look it up", .Soft, theme, .Study(.Watch(.Search)), named)
+            panel.kit.button(mut v, "drop", "Cancel", .Soft, theme, .Study(.Watch(.Drop)), ability)
+        }
+    })
+}
+
+fn draw_programme(mut v: ui.View<panel.Msg>, programme: Programme, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    people.draw(mut v, theme, true)
+    panel.kit.draw_waiting(mut v, programme.read, "Reading the programme…", theme, width, .Study(.Check))
+    if programme.form.draft() is .Some(draft) {
+        if draft.entry is .Some(entry) { draw_entry(mut v, programme.form, draft, entry, people, frames, theme, width) } else { draw_addition(mut v, programme, draft, people, frames, theme, width) }
+        return
+    }
+    if programme.read.value().is_none() { return }
+    v.row("shelves", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let shelves: [(watchlist.Status, str); 3] = [(.Planned, "Plan"), (.Watching, "Now"), (.Completed, "Seen")]
+        for index in 0..shelves.len() {
+            let (status, label) = shelves[index]
+            panel.kit.chip(mut v, index, "$label ${programme.count(people, status)}", programme.shelf == status, theme, .Study(.Watch(.Shelf(status))))
+        }
+        v.space()
+        panel.kit.icon_button(mut v, "add", "Add a title", .Plus, theme, .Study(.Watch(.Add)), .Ready, .Strong)
+    }
+    let shown = programme.on_shelf(people)
+    if shown.is_empty() { panel.kit.say(mut v, "none", "This shelf is empty.", panel.kit.BODY, theme.soft) }
+    draw_posters(mut v, shown, people, frames, theme, width)
+    panel.kit.paragraph(mut v, "credits", "This product uses the TMDB API but is not endorsed or certified by TMDB.", panel.kit.NOTE.sized(13.0), theme.soft, width)
+}

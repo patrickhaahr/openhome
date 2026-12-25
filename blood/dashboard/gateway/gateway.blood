@@ -2,7 +2,7 @@ namespace dashboard.gateway
 
 priv const PATIENCE_MS: u64 = 40_000
 
-pub const ROUTES: [(http.Method, str); 25] = [
+pub const ROUTES: [(http.Method, str); 41] = [
     (.Get, "/api/weather")
     (.Get, "/api/departures")
     (.Get, "/api/adguard/status")
@@ -28,6 +28,22 @@ pub const ROUTES: [(http.Method, str); 25] = [
     (.Post, "/api/backlight/refresh")
     (.Post, "/api/backlight/profile")
     (.Get, "/api/map")
+    (.Post, "/api/important-dates")
+    (.Patch, "/api/important-dates/{id}")
+    (.Delete, "/api/important-dates/{id}")
+    (.Get, "/api/watchlist/entries")
+    (.Post, "/api/watchlist/entries")
+    (.Get, "/api/watchlist/search")
+    (.Patch, "/api/household-users/{owner}/watchlist/entries/{id}")
+    (.Delete, "/api/household-users/{owner}/watchlist/entries/{id}")
+    (.Get, "/api/wishlists")
+    (.Get, "/api/wishlists/{list}/items")
+    (.Post, "/api/wishlist/items")
+    (.Post, "/api/wishlist/url-metadata")
+    (.Patch, "/api/household-users/{owner}/wishlists/{list}/items/{id}")
+    (.Delete, "/api/household-users/{owner}/wishlists/{list}/items/{id}")
+    (.Get, "/api/household-users/{owner}/reading")
+    (.Patch, "/api/household-users/{owner}/reading/entries/{id}")
 ]
 
 @derive(std.Json)

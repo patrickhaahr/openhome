@@ -1,0 +1,109 @@
+namespace panel.study
+
+@derive(Eq, Show)
+pub enum DatesMsg {
+    Add
+    Edit(str)
+    Drop
+    Title(str)
+    Day(str)
+    Kind(dates.Kind)
+    Person(str)
+    Idle(bool)
+    Doubt(bool)
+    Save
+    Delete
+}
+
+@derive(Eq, Show)
+pub struct DateDraft {
+    pub id: str = ""
+    pub title: str = ""
+    pub day: str = ""
+    pub kind: dates.Kind = .Since
+    pub person_ids: Vec<str> = []
+    pub is_idle: bool = true
+    pub is_leaving: bool = false
+    pub stamp: str = ""
+}
+
+@derive(std.Json)
+priv struct DateBody {
+    title: str
+    date: str
+    kind: dates.Kind
+    person_ids: Vec<str>
+    show_when_idle: bool
+    @std.Json(omit_empty: true) request_id: Option<str>
+}
+
+pub struct Diary { pub read: panel.mail.Feed<dates.Listing> = .Nothing, pub form: panel.mail.Form<DateDraft> = .Closed }
+
+fn save(tab: Tab, method: str, path: str, move body: Option<str>, mut mail: panel.mail.Mail) {
+    let _ = mail.send(.Study(.Save { tab, letter: panel.mail.Letter { path: path.clone(), method: method.clone(), body: move body } }))
+}
+
+pub fn Diary.sorted(diary: Diary) -> Vec<dates.ImportantDate> {
+    let listing = diary.read.value() ?? return []
+    let sorted = listing.dates.clone()
+    sorted.sort_by({ a, b => a.next.days_until.cmp(b.next.days_until) })
+    sorted
+}
+
+priv fn draft_of(date: dates.ImportantDate) -> DateDraft {
+    DateDraft { id: date.id.clone(), title: date.title.clone(), day: date.date.text(), kind: date.kind, person_ids: date.person_ids.clone(), is_idle: date.show_when_idle }
+}
+
+priv fn DateDraft.send(draft: DateDraft, mut mail: panel.mail.Mail) {
+    let body = DateBody {
+        title: draft.title.clone()
+        date: draft.day.clone()
+        kind: draft.kind
+        person_ids: draft.person_ids.clone()
+        show_when_idle: draft.is_idle
+        request_id: .None
+    }
+    if draft.id == "" { body.request_id = .Some(panel.mail.identity(draft.stamp, std.json.encode(body))) }
+    let (method, path) = if draft.id == "" { ("POST", "/api/important-dates") } else { ("PATCH", "/api/important-dates/${draft.id}") }
+    save(.Dates, method, path, .Some(std.json.encode(body)), mut mail)
+}
+
+pub fn Diary.on(mut diary: Diary, msg: DatesMsg, stamp: str, mut mail: panel.mail.Mail) {
+    match msg {
+        .Add => diary.form = panel.mail.Form.open(DateDraft { stamp: stamp.clone() })
+        .Edit(id) => if diary.sorted().find({ date => date.id == id }) is .Some(date) { diary.form = panel.mail.Form.open(draft_of(date)) }
+        .Drop => if !diary.form.is_saving() { diary.form = .Closed }
+        .Title(text) => diary.form.edit({ mut draft => draft.title = text.clone() })
+        .Day(text) => diary.form.edit({ mut draft => draft.day = text.clone() })
+        .Kind(kind) => diary.form.edit({ mut draft => draft.kind = kind })
+        .Person(id) => diary.form.edit({ mut draft => if draft.person_ids.contains(id) { draft.person_ids.retain({ other => other != id }) } else { draft.person_ids.push(id.clone()) } })
+        .Idle(is_idle) => diary.form.edit({ mut draft => draft.is_idle = is_idle })
+        .Doubt(is_leaving) => diary.form.edit({ mut draft => draft.is_leaving = is_leaving })
+        .Save => if diary.form is .Open { draft, .. } {
+            draft.send(mut mail)
+            diary.form.save()
+        }
+        .Delete => if diary.form is .Open { draft, .. } {
+            save(.Dates, "DELETE", "/api/important-dates/${draft.id}", .None, mut mail)
+            diary.form.save()
+        }
+    }
+}
+
+pub fn Diary.next(diary: Diary) -> Option<dates.ImportantDate> { diary.sorted().find({ date => date.show_when_idle }) }
+
+pub fn words_of(date: dates.ImportantDate) -> str { if date.milestone is .Some(milestone) { milestone_words(milestone) } else { panel.kit.capital(dashboard.dates.countdown(date.next.days_until)) } }
+
+pub fn Diary.shelf(diary: Diary) -> panel.house.Shelf {
+    let next = diary.next() ?? return panel.house.Shelf { books: 30, gifts: 2, day: .None, is_soon: false }
+    panel.house.Shelf { books: 30, gifts: 2, day: .Some(next.next.date.day_of_month()), is_soon: next.next.days_until < 8 || next.milestone.is_some() }
+}
+
+pub fn Diary.sign(diary: Diary) -> str { if diary.next() is .Some(next) { "${next.title}: ${panel.kit.lowered_first(words_of(next))}" } else { "" } }
+
+pub fn milestone_words(milestone: dates.Milestone) -> str {
+    match milestone {
+        .Anniversary { years } | .Yearly { years } => "$years years today"
+        .DayCount { days } => "${panel.kit.grouped(days)} days today"
+    }
+}

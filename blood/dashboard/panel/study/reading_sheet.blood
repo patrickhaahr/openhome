@@ -1,0 +1,53 @@
+namespace panel.study
+
+priv fn draw_spine(mut pen: panel.pen.Pen, entry: reading.Entry, w: f32, h: f32) {
+    let hue = hue_for(entry.title)
+    let cover = panel.pen.mixed(panel.living.tint(hue, 0.6), panel.pen.rgb(0x2a2433), 0.35)
+    pen.box(3.0, 3.0, w - 3.0, h - 3.0, panel.pen.rgb(0x0b1020, 0.25), panel.pen.Look { radius: 5.0 })
+    pen.box(4.0, 2.0, w - 8.0, h - 6.0, panel.pen.rgb(0xfbf4e4), panel.pen.Look { radius: 3.0 })
+    pen.box(0.0, 0.0, w - 5.0, h - 6.0, cover, panel.pen.Look { end: .Some(panel.pen.mixed(cover, panel.pen.rgb(0x14101c), 0.35)), radius: 5.0 })
+    pen.box(6.0, 0.0, 2.0, h - 6.0, panel.pen.rgb(0xffffff, 0.25))
+    pen.box(16.0, 14.0, w - 30.0, 3.0, panel.pen.rgb(0xffffff, 0.75), panel.pen.Look { radius: 1.5 })
+    pen.box(16.0, 21.0, w - 38.0, 3.0, panel.pen.rgb(0xffffff, 0.5), panel.pen.Look { radius: 1.5 })
+}
+
+priv fn draw_book(mut v: ui.View<panel.Msg>, index: u64, library: Library, entry: reading.Entry, theme: panel.kit.Theme, width: f32) {
+    let room = width - 32.0
+    let ability: panel.kit.Ability = if library.deed.is_doing() { .Busy } else { .Ready }
+    v.col_ix(index, ui.Box { w: .Fixed { pt: width }, gap: 10.0, style: panel.kit.card_style(mut v, theme, 16.0) }) { mut v =>
+        v.row("book", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            panel.kit.sketch(mut v, "spine", 52.0, 70.0, { mut pen => draw_spine(mut pen, entry, 52.0, 70.0) })
+            let words = room - 66.0 - if entry.status == .Complete { 0.0 } else { 112.0 }
+            v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 3.0 }) { mut v =>
+                panel.kit.paragraph(mut v, "title", entry.title, panel.kit.STRONG, theme.ink, words, 2)
+                panel.kit.say(mut v, "place", place_words(entry), panel.kit.NOTE, theme.soft, words)
+            }
+            if entry.status != .Complete {
+                panel.kit.icon_button(mut v, "less", "One back in ${entry.title}", .Minus, theme, .Study(.Reading(.Turn { id: entry.id.clone(), by: -1 })), if entry.progress > 0 { ability } else { .Off })
+                panel.kit.icon_button(mut v, "more", "One further in ${entry.title}", .Plus, theme, .Study(.Reading(.Turn { id: entry.id.clone(), by: 1 })), ability, .Strong)
+            }
+        }
+        if entry.total is .Some(total) && total > 0 && entry.status != .Planning {
+            let share = v.spring("share", std.num.clamp(entry.progress.to_f32() / total.to_f32(), 0.0, 1.0), ui.motion.SETTLE)
+            panel.kit.sketch(mut v, "progress", room, 8.0, { mut pen =>
+                pen.box(0.0, 0.0, room, 8.0, theme.pressed, panel.pen.Look { radius: 4.0 })
+                if share > 0.01 { pen.box(0.0, 0.0, room * share, 8.0, theme.accent, panel.pen.Look { radius: 4.0 }) }
+            })
+        }
+    }
+}
+
+fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.People, theme: panel.kit.Theme, width: f32) {
+    people.draw(mut v, theme, false)
+    panel.kit.draw_waiting(mut v, library.read, "Reading the shelf…", theme, width, .Study(.Check))
+    if library.deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "The bookmark was not moved. ${failure.words()}", panel.kit.NOTE, theme.alarm, width) }
+    if library.read.value() is .Some(read) && read.entries.is_empty() { panel.kit.paragraph(mut v, "none", "${people.name(people.one())} has no books here yet. Books arrive from AniList, Goodreads or Metron.", panel.kit.BODY, theme.soft, width) }
+    for (status, title) in [(reading.Status.Reading, "Reading now"), (.Planning, "To read"), (.Complete, "Read")] {
+        let entries = library.entries(status)
+        if entries.is_empty() { continue }
+        v.col(title, ui.Box { gap: 10.0 }) { mut v =>
+            panel.kit.heading(mut v, "head", title, theme, width)
+            for index in 0..std.num.min(entries.len(), 40) { draw_book(mut v, index, library, entries[index], theme, width) }
+        }
+    }
+}

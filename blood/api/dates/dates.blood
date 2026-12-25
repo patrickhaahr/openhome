@@ -22,7 +22,7 @@ pub struct ImportantDate {
 }
 
 @derive(std.Json)
-priv struct Listing { on: calendar.Day, dates: Vec<ImportantDate> }
+pub struct Listing { pub on: calendar.Day, pub dates: Vec<ImportantDate> }
 
 @derive(sql.Row)
 priv struct Row {

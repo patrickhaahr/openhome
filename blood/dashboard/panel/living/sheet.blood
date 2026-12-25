@@ -30,9 +30,9 @@ priv fn draw_lamps(mut v: ui.View<panel.Msg>, den: Den, theme: panel.kit.Theme, 
 
 pub fn draw(mut v: ui.View<panel.Msg>, den: Den, now: calendar.Moment, theme: panel.kit.Theme, width: f32) {
     let tabs: [panel.kit.Choice<panel.Msg>; 3] = [
-        panel.kit.Choice { label: "Light", is_chosen: den.tab == .Light, msg: .Living(.Open(.Light)) }
-        panel.kit.Choice { label: "TV", is_chosen: den.tab == .Tv, msg: .Living(.Open(.Tv)) }
-        panel.kit.Choice { label: "Speaker", is_chosen: den.tab == .Speaker, msg: .Living(.Open(.Speaker)) }
+        panel.kit.choice("Light", den.tab == .Light, .Living(.Open(.Light)))
+        panel.kit.choice("TV", den.tab == .Tv, .Living(.Open(.Tv)))
+        panel.kit.choice("Speaker", den.tab == .Speaker, .Living(.Open(.Speaker)))
     ]
     panel.kit.segments(mut v, "tabs", tabs, theme, width)
     match den.tab {

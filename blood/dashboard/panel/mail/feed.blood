@@ -31,6 +31,8 @@ pub fn Answer.read<T: std.Json>(answer: Answer) -> T fails { Failure } {
     std.json.decode_bytes<T>(answer.body) ?? fail .Garbled
 }
 
+pub fn Answer.outcome(answer: Answer) -> std.Result<(), Failure> { if answer.is_ok() { .Ok(()) } else { .Err(answer.failure()) } }
+
 pub fn Answer.acknowledged(answer: Answer) -> std.Result<(), Failure> {
     match try answer.read<bridge.Message>() {
         .Ok(_) => .Ok(())

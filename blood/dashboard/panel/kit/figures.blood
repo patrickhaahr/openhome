@@ -36,3 +36,5 @@ pub fn lowered(text: str) -> str {
 }
 
 pub fn lowered_first(text: str) -> str { if text.len() > 1 && text[1..2] == text[1..2].upper() { text.clone() } else { "${lowered(text[0..1])}${text[1..]}" } }
+
+pub fn capital(text: str) -> str { if text == "" { "" } else { "${text[0..1].upper()}${text[1..]}" } }

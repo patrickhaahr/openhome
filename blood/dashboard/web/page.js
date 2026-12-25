@@ -88,7 +88,9 @@ function deliver() {
   if (pictures !== null) showPictures(pictures)
   if (announcement !== null) announce(announcement)
   if (kept !== null) localStorage.setItem(KEPT, kept)
-  if (visit !== null) location.assign(visit)
+  if (visit !== null)
+    if (visit.startsWith("/")) location.assign(visit)
+    else window.open(visit, "_blank", "noopener,noreferrer")
 }
 
 async function run({ request, method, path, body }) {

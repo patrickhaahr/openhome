@@ -55,6 +55,8 @@ async function hang(slot, url) {
   const held = { url, texture: null, aspect: 1 }
   slots.set(slot, held)
   const image = new Image()
+  image.crossOrigin = "anonymous"
+  image.referrerPolicy = "no-referrer"
   image.src = url
   const isDecoded = await image.decode().then(
     () => true,

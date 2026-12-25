@@ -1,0 +1,30 @@
+namespace panel
+
+pub struct People { pub read: panel.mail.Feed<Vec<household.User>> = .Nothing, pub chosen: str = "" }
+
+pub fn People.name(people: People, id: str) -> str {
+    let users = people.read.value() ?? return ""
+    if users.find({ user => user.id == id }) is .Some(user) { user.name.clone() } else { "" }
+}
+
+pub fn People.names(people: People, ids: [str]) -> str { std.text.join([people.name(id) for id in ids], " and ") }
+
+pub fn People.one(people: People) -> str {
+    if people.chosen != "" { return people.chosen.clone() }
+    let users = people.read.value() ?? return ""
+    if users.is_empty() { "" } else { users[0].id.clone() }
+}
+
+pub fn People.is_shown(people: People, owner: str) -> bool { people.chosen == "" || people.chosen == owner }
+
+pub fn People.draw(people: People, mut v: ui.View<Msg>, theme: panel.kit.Theme, has_everyone: bool) {
+    let users = people.read.value() ?? return
+    let one = people.one()
+    v.row("people", ui.Box { gap: 8.0 }) { mut v =>
+        if has_everyone { panel.kit.chip(mut v, 0, "Everyone", people.chosen == "", theme, .Person("")) }
+        for index in 0..users.len() {
+            let is_chosen = if has_everyone { people.chosen == users[index].id } else { one == users[index].id }
+            panel.kit.chip(mut v, index + 1, users[index].name, is_chosen, theme, .Person(users[index].id.clone()))
+        }
+    }
+}

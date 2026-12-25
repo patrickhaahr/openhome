@@ -77,6 +77,11 @@ pub fn Screen.button(screen: Screen, name: str) -> Button fails { NotFound } {
     Button { id: control.id, progress: words(names, control.value_at, control.value_len), is_disabled: control.flags & ui.DISABLED != 0 }
 }
 
+pub fn Screen.names(screen: Screen) -> Vec<str> {
+    let names = screen.surface.win.a11y.curr.name_bytes()
+    [words(names, control.label_at, control.label_len) for control in screen.surface.controls.view_of()]
+}
+
 pub fn Screen.press(mut screen: Screen, name: str) fails { NotFound } {
     let button = screen.button(name)?
     screen.step(ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS, button.id)

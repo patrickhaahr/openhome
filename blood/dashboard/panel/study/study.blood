@@ -1,0 +1,121 @@
+namespace panel.study
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Dates, Watch, Wishes, Reading }
+
+@derive(Eq)
+pub enum Ask {
+    Dates
+    Watch
+    Search { kind: watchlist.Kind, text: str }
+    Lists
+    Wishes { list: str }
+    Preview(str)
+    Reading { owner: str }
+    Save { tab: Tab, letter: panel.mail.Letter }
+}
+
+@derive(Eq)
+pub enum Msg {
+    Open(Tab)
+    Check
+    Dates(DatesMsg)
+    Watch(WatchMsg)
+    Wishes(WishesMsg)
+    Reading(ReadingMsg)
+}
+
+pub struct Study {
+    pub tab: Tab = .Dates
+    pub dates: Diary = Diary {}
+    pub watch: Programme = Programme {}
+    pub wishes: Wishes = Wishes {}
+    pub reading: Library = Library {}
+}
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    match ask {
+        .Dates => panel.mail.Letter { path: "/api/important-dates" }
+        .Watch => panel.mail.Letter { path: "/api/watchlist/entries" }
+        .Search { kind, text } => panel.mail.Letter { path: "/api/watchlist/search?kind=${if kind == .Movie { "movie" } else { "series" }}&query=${panel.mail.encoded(text)}" }
+        .Lists => panel.mail.Letter { path: "/api/wishlists" }
+        .Wishes { list } => panel.mail.Letter { path: "/api/wishlists/$list/items" }
+        .Preview(link) => preview_letter(link)
+        .Reading { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading" }
+        .Save { letter, .. } => letter.clone()
+    }
+}
+
+pub fn Study.needs(study: Study, is_near: bool, people: panel.People) -> Vec<panel.mail.Need> {
+    let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Study(.Dates), every_s: 3600 }]
+    if !is_near { return needs }
+    match study.tab {
+        .Dates => ()
+        .Watch => needs.push(panel.mail.Need { ask: .Study(.Watch), every_s: 3600 })
+        .Wishes => {
+            needs.push(panel.mail.Need { ask: .Study(.Lists), every_s: 3600 })
+            for list in study.wishes.lists() { needs.push(panel.mail.Need { ask: .Study(.Wishes { list: list.id.clone() }), every_s: 3600 }) }
+        }
+        .Reading => if people.one() != "" { needs.push(panel.mail.Need { ask: .Study(.Reading { owner: people.one() }), every_s: 3600 }) }
+    }
+    needs
+}
+
+pub fn Study.wants(study: Study, people: panel.People) -> Vec<str> {
+    match study.tab {
+        .Watch => study.watch.pictures(people)
+        .Wishes => study.wishes.pictures(people)
+        .Dates | .Reading => []
+    }
+}
+
+pub fn Study.hear(mut study: Study, ask: Ask, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    match ask {
+        .Dates => study.dates.read.hear(answer, now_ms)
+        .Watch => study.watch.read.hear(answer, now_ms)
+        .Search { .. } => study.watch.finds.hear(answer, now_ms)
+        .Lists => study.wishes.read.hear(answer, now_ms)
+        .Wishes { list } => study.wishes.hear(list, answer, now_ms)
+        .Preview(_) => study.wishes.previewed(answer, now_ms)
+        .Reading { owner } => study.reading.hear(owner, answer, now_ms)
+        .Save { tab, .. } => match tab {
+            .Dates => {
+                study.dates.form.settle(answer)
+                mail.renew(.Study(.Dates))
+            }
+            .Watch => {
+                study.watch.form.settle(answer)
+                mail.renew(.Study(.Watch))
+            }
+            .Wishes => study.wishes.settle(answer, mut mail)
+            .Reading => study.reading.settle(answer, now_ms, mut mail)
+        }
+    }
+}
+
+pub fn Study.on(mut study: Study, msg: Msg, people: panel.People, stamp: str, mut mail: panel.mail.Mail) {
+    match msg {
+        .Open(tab) => study.tab = tab
+        .Check => for ask in [Ask.Dates, .Watch, .Lists, .Reading { owner: people.one() }] { mail.renew(.Study(ask.clone())) }
+        .Dates(msg) => study.dates.on(msg, stamp, mut mail)
+        .Watch(msg) => study.watch.on(msg, people, stamp, mut mail)
+        .Wishes(msg) => study.wishes.on(msg, people, stamp, mut mail)
+        .Reading(msg) => study.reading.on(msg, mut mail)
+    }
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, study: Study, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let tabs: [panel.kit.Choice<panel.Msg>; 4] = [
+        panel.kit.choice("Dates", study.tab == .Dates, .Study(.Open(.Dates)))
+        panel.kit.choice("Watch", study.tab == .Watch, .Study(.Open(.Watch)))
+        panel.kit.choice("Wishes", study.tab == .Wishes, .Study(.Open(.Wishes)))
+        panel.kit.choice("Reading", study.tab == .Reading, .Study(.Open(.Reading)))
+    ]
+    panel.kit.segments(mut v, "tabs", tabs, theme, width)
+    match study.tab {
+        .Dates => draw_dates(mut v, study.dates, people, theme, width)
+        .Watch => draw_programme(mut v, study.watch, people, frames, theme, width)
+        .Wishes => draw_wishes(mut v, study.wishes, people, frames, theme, width)
+        .Reading => draw_library(mut v, study.reading, people, theme, width)
+    }
+}

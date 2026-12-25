@@ -1,0 +1,172 @@
+namespace panel.study
+
+priv const DATES: str = "/api/important-dates"
+priv const FILMS: str = "/api/watchlist/entries"
+priv const WISH: str = "/api/household-users/ada/wishlists/ideas/items/jacket"
+
+priv fn date(id: str, title: str, person_ids: Vec<str>, days_until: i64) -> dates.ImportantDate fails { NotFound } {
+    let day = calendar.Day.parse("2019-02-14").get()?
+    dates.ImportantDate { id: id.clone(), title: title.clone(), date: day, kind: .Since, person_ids: person_ids.clone(), show_when_idle: false, elapsed: .None, next: dates.Next { date: day, days_until, years: 8 }, milestone: .None }
+}
+
+priv fn listing(entries: [dates.ImportantDate]) -> str fails { NotFound } { std.json.encode(dates.Listing { on: calendar.Day.parse("2026-06-01").get()?, dates: [entry.clone() for entry in entries] }) }
+
+priv fn written<T: std.Json + std.Clone>(entries: [T]) -> str {
+    let kept: Vec<T> = [entry.clone() for entry in entries]
+    std.json.encode(kept)
+}
+
+priv fn open(tab: Tab) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Lists)?
+    screen.answer("GET", "/api/household-users", 200, r#"[{"id":"ada","name":"Ada"},{"id":"bo","name":"Bo"}]"#)?
+    screen.tell(.Study(.Open(tab)))
+    screen.pass(1)
+    screen
+}
+
+test "adds a tagged date, filters by person, edits it, switches idle and deletes after confirmation" {
+    let screen = open(.Dates)?
+    let friend = date("friend", "A friend's birthday", [], 20)?
+    screen.answer("GET", DATES, 200, listing([friend.clone()])?)?
+    screen.press("Add a date")?
+    assert screen.button("Save")?.is_disabled
+    screen.tell(.Study(.Dates(.Title("Together"))))
+    screen.tell(.Study(.Dates(.Day("2019-02-14"))))
+    screen.press("Bo")?
+    screen.press("Save")?
+    let body = screen.open_errand("POST", DATES).get()?.body.get()?
+    assert body.starts_with(r#"{"title":"Together","date":"2019-02-14","kind":"since","person_ids":["bo"],"show_when_idle":true,"request_id":"house-"#)
+
+    screen.answer("POST", DATES, 201, "{}")?
+    screen.answer("GET", DATES, 200, listing([friend, date("together", "Together", ["bo"], 12)?, date("ada-only", "First job", ["ada"], 30)?])?)?
+    assert screen.shows("Together") && screen.shows("First job")
+    screen.press("Bo")?
+    assert !screen.shows("First job")
+
+    screen.press("Change “Together”")?
+    screen.press("Show it when the house rests")?
+    screen.press("Save")?
+    assert screen.open_errand("PATCH", "$DATES/together").get()?.body == .Some(r#"{"title":"Together","date":"2019-02-14","kind":"since","person_ids":["bo"],"show_when_idle":true}"#)
+    screen.answer("PATCH", "$DATES/together", 200, "{}")?
+
+    screen.press("Change “Together”")?
+    screen.press("Delete this date")?
+    assert screen.shows("Delete “Together” for good?")
+    screen.press("Keep it")?
+    assert screen.count("DELETE", "$DATES/together") == 0
+    screen.press("Delete this date")?
+    screen.press("Delete for good")?
+    assert screen.count("DELETE", "$DATES/together") == 1
+}
+
+test "a lost read says so instead of showing an empty list" {
+    let screen = open(.Dates)?
+    screen.answer("GET", DATES, 500, r#"{"error":"The API is away"}"#)?
+    assert screen.shows("The API is away")
+    assert !screen.shows("No dates yet.")
+}
+
+test "a rejected date addition reports the failure and keeps the form for another try" {
+    let screen = open(.Dates)?
+    screen.answer("GET", DATES, 200, listing([])?)?
+    screen.press("Add a date")?
+    screen.tell(.Study(.Dates(.Title("Together"))))
+    screen.tell(.Study(.Dates(.Day("2019-02-14"))))
+    screen.press("Save")?
+    let first = screen.open_errand("POST", DATES).get()?.body.get()?
+    screen.answer("POST", DATES, 401, r#"{"error":"OpenHome rejected the API key"}"#)?
+    assert screen.shows("Not saved. OpenHome rejected the API key")
+    screen.press("Save")?
+    assert screen.open_errand("POST", DATES).get()?.body == .Some(first.clone())
+
+    screen.answer("POST", DATES, 0, "")?
+    screen.tell(.Study(.Dates(.Title("Together again"))))
+    screen.press("Save")?
+    let changed = screen.open_errand("POST", DATES).get()?.body.get()?
+    assert changed.contains("Together again") && !changed.contains(first[first.len() - 20..first.len()])
+}
+
+test "adds a TMDB title and a hand-written one for the chosen person, and deletes only after confirmation" {
+    let screen = open(.Watch)?
+    screen.answer("GET", FILMS, 200, "[]")?
+    screen.press("Bo")?
+    screen.press("Add a title")?
+    screen.tell(.Study(.Watch(.Title("Orbit"))))
+    screen.press("Look it up")?
+    screen.answer("GET", "/api/watchlist/search?kind=movie&query=Orbit", 200, written([tmdb.Metadata { kind: .Movie, tmdb_id: 42, title: "A Quiet Orbit", overview: .None, poster_path: .Some("/synthetic.jpg"), release_date: .Some("2020-02-29") }]))?
+    screen.press("A Quiet Orbit 2020")?
+    screen.press("Add it")?
+    let body = screen.open_errand("POST", FILMS).get()?.body.get()?
+    assert body.starts_with(r#"{"owner_id":"bo","kind":"movie","title":"A Quiet Orbit","request_id":"house-"#) && body.ends_with(r#""tmdb_id":42}"#)
+    screen.answer("POST", FILMS, 201, "{}")?
+
+    let film = watchlist.Entry { id: "orbit", owner_id: "bo", kind: .Movie, title: "A Quiet Orbit", status: .Planned, date_added: calendar.Day.parse("2026-06-01").get()?, completion_date: .None, tmdb_id: .Some(42), overview: .None, poster_path: .Some("/synthetic.jpg"), release_date: .Some("2020-02-29") }
+    screen.answer("GET", FILMS, 200, written([film]))?
+    assert screen.home.study.wants(screen.home.people) == ["https://image.tmdb.org/t/p/w342/synthetic.jpg"]
+    assert screen.shows("not endorsed or certified by TMDB")
+    screen.press("A Quiet Orbit")?
+    screen.press("Remove this title")?
+    screen.press("Keep it")?
+    assert screen.count("DELETE", "/api/household-users/bo/watchlist/entries/orbit") == 0
+    screen.press("Remove this title")?
+    screen.press("Remove for good")?
+    assert screen.count("DELETE", "/api/household-users/bo/watchlist/entries/orbit") == 1
+}
+
+priv fn wish(id: str, title: str, priority: str) -> wishlist.WishlistItem { wishlist.WishlistItem { id: id.clone(), list_id: "ideas", title: title.clone(), created_at: "2026-06-01", url: .None, image_url: .None, notes: .None, price: .None, quantity: 1, priority: priority.clone() } }
+
+priv fn open_wishes() -> panel.tests.Screen fails { NotFound } {
+    let screen = open(.Wishes)?
+    screen.answer("GET", "/api/wishlists", 200, r#"[{"id":"ideas","owner_id":"ada","name":"Ideas"},{"id":"books","owner_id":"bo","name":"Books"}]"#)?
+    screen.answer("GET", "/api/wishlists/ideas/items", 200, written([wish("scarf", "A scarf", "normal"), wish("jacket", "A warm jacket", "high")]))?
+    screen.answer("GET", "/api/wishlists/books/items", 200, written([wish("book", "A book", "low")]))?
+    screen
+}
+
+test "plates group by person and list, the keys filter them, and the detail plate edits and deletes" {
+    let screen = open_wishes()?
+    assert screen.shows("Ada: Ideas") && screen.shows("Bo: Books")
+    assert [item.id.clone() for item in screen.home.study.wishes.items("ideas")] == ["jacket", "scarf"]
+    screen.press("Ada")?
+    assert !screen.shows("A book")
+    screen.press("A warm jacket")?
+    screen.tell(.Study(.Wishes(.Price("DKK 999"))))
+    screen.press("One more")?
+    screen.press("Really wants")?
+    screen.press("Save")?
+    assert screen.open_errand("PATCH", WISH).get()?.body == .Some(r#"{"title":"A warm jacket","url":null,"price":"DKK 999","notes":null,"quantity":2,"priority":"high"}"#)
+    screen.answer("PATCH", WISH, 422, r#"{"error":"Check the fields"}"#)?
+    assert screen.shows("Not saved. Check the fields")
+    screen.press("Remove this wish")?
+    screen.press("Keep it")?
+    assert screen.count("DELETE", WISH) == 0
+    screen.press("Remove this wish")?
+    screen.press("Remove for good")?
+    assert screen.count("DELETE", WISH) == 1
+}
+
+test "a pasted link fills editable fields for the chosen list, and nothing saves before Add wish" {
+    let screen = open_wishes()?
+    screen.press("Ada")?
+    screen.press("Add a wish")?
+    screen.tell(.Study(.Wishes(.Link("https://example.com/coat"))))
+    screen.press("Fill in from the link")?
+    let shop = "/api/wishlist/url-metadata"
+    screen.answer("POST", shop, 200, r#"{"status":"ready","url":"https://example.com/coat","title":"Suggested coat","image_url":"https://example.com/coat.png","price":"DKK 199.95"}"#)?
+    assert screen.count("POST", "/api/wishlist/items") == 0
+    screen.tell(.Study(.Wishes(.Title("My coat"))))
+    screen.press("Save")?
+    let body = screen.open_errand("POST", "/api/wishlist/items").get()?.body.get()?
+    assert body.starts_with(r#"{"title":"My coat","url":"https://example.com/coat","price":"DKK 199.95","notes":null,"image_url":"https://example.com/coat.png","quantity":1,"priority":"normal","list_id":"ideas","request_id":"house-"#)
+}
+
+test "a bookmark moves with the revision that was read, and the last page finishes the book" {
+    let screen = open(.Reading)?
+    let shelf = "/api/household-users/ada/reading"
+    let book = reading.Entry { id: "tides", owner_id: "ada", title: "Tides", format: "book", unit: "page", year: .None, issue: .None, status: .Reading, progress: 211, total: .Some(212), source: .None, external_id: .None, revision: 7, metadata: "{}", overrides: "{}", catalog_applied: false }
+    screen.answer("GET", shelf, 200, std.json.encode(reading.Library { entries: [book], lists: [] }))?
+    assert screen.shows("Page 211 of 212")
+    for _ in 0..2u32 { screen.press("One further in Tides")? }
+    assert screen.count("PATCH", "$shelf/entries/tides") == 1
+    assert screen.open_errand("PATCH", "$shelf/entries/tides").get()?.body == .Some(r#"{"revision":7,"status":"complete","progress":212}"#)
+}

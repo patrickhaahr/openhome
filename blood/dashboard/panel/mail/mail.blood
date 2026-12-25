@@ -19,9 +19,18 @@ pub struct Mail {
     priv open: Vec<Ticket> = []
     priv settled: Vec<Settled> = []
     pub outbox: Vec<Errand> = []
+    pub visit: Option<str> = .None
 }
 
 pub fn Mail.new() -> Mail { Mail {} }
+
+pub fn encoded(text: str) -> str {
+    let form = ""
+    std.url.encode_form(mut form, text)
+    form
+}
+
+pub fn identity(stamp: str, body: str) -> str { "$stamp-${std.hash.fnv1a32(std.bytes.of_str(body))}" }
 
 pub fn Mail.is_open(mail: Mail, ask: panel.Ask) -> bool { mail.open.any({ ticket => ticket.ask == ask }) }
 

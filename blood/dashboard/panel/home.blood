@@ -16,7 +16,9 @@ pub enum Msg {
     Weather(panel.weather.Msg)
     Travel(panel.travel.Msg)
     Server(panel.server.Msg)
+    Person(str)
     Living(panel.living.Msg)
+    Study(panel.study.Msg)
 }
 
 pub struct Home {
@@ -32,7 +34,9 @@ pub struct Home {
     pub outlook: panel.weather.Outlook = panel.weather.Outlook {}
     pub board: panel.travel.Board = panel.travel.Board {}
     pub rack: panel.server.Rack = panel.server.Rack {}
+    pub people: People = People {}
     pub den: panel.living.Den = panel.living.Den {}
+    pub study: panel.study.Study = panel.study.Study {}
 }
 
 @derive(std.Json)
@@ -50,10 +54,17 @@ priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
     needs.append_move(home.board.needs(home.is_in(.Travel)))
     needs.append_move(home.rack.needs(home.is_in(.Server), now_ms))
     needs.append_move(home.den.needs(home.is_in(.Living)))
+    needs.append_move(home.study.needs(home.is_in(.Lists), home.people))
+    needs.push(panel.mail.Need { ask: .People, every_s: 3600 })
     needs
 }
 
-priv fn Home.wants(home: Home) -> Vec<str> { [] }
+priv fn Home.wants(home: Home) -> Vec<str> {
+    match home.place {
+        .Inside(.Lists) => home.study.wants(home.people)
+        _ => []
+    }
+}
 
 priv fn Home.follow(mut home: Home) {
     if !home.is_shown || home.clock.unix_ms == 0 { return }
@@ -65,10 +76,12 @@ priv fn Home.hear(mut home: Home, request: u32, answer: panel.mail.Answer) {
     let now_ms = home.now_ms()
     let ask = home.mail.settle(request, answer.is_ok(), now_ms) ?? return
     match ask {
+        .People => home.people.read.hear(answer, now_ms)
         .Weather(ask) => home.outlook.hear(ask, answer, now_ms)
         .Travel(ask) => home.board.hear(ask, answer, now_ms)
         .Server(ask) => home.rack.hear(ask, answer, now_ms, mut home.mail)
         .Living(ask) => home.den.hear(ask, answer, now_ms, mut home.mail)
+        .Study(ask) => home.study.hear(ask, answer, now_ms, mut home.mail)
     }
 }
 
@@ -108,6 +121,11 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Travel(_) => ()
         .Server(msg) => home.rack.on(msg, now_ms, mut home.mail)
         .Living(msg) => home.den.on(msg, now_ms, mut home.mail)
+        .Person(id) => home.people.chosen = id.clone()
+        .Study(msg) => {
+            let stamp = "house-$now_ms-${home.now_ns}"
+            home.study.on(msg, home.people, stamp, mut home.mail)
+        }
     }
     home.follow()
     cmds
@@ -124,13 +142,14 @@ priv fn Home.news(home: Home) -> str {
 pub fn Home.outbox(home: Home) -> Option<Outbox> {
     let news = home.news()
     let announcement: Option<str> = if news != home.told { .Some(news) } else { .None }
-    if home.mail.outbox.is_empty() && !home.frames.is_changed && announcement.is_none() { return .None }
+    if home.mail.outbox.is_empty() && home.mail.visit.is_none() && !home.frames.is_changed && announcement.is_none() { return .None }
     let pictures: Option<Vec<panel.mail.Hanging>> = if home.frames.is_changed { .Some(home.frames.hangings()) } else { .None }
-    .Some(Outbox { errands: home.mail.outbox.clone(), pictures, announcement, kept: .None, visit: .None })
+    .Some(Outbox { errands: home.mail.outbox.clone(), pictures, announcement, kept: .None, visit: home.mail.visit.clone() })
 }
 
 pub fn Home.posted(mut home: Home) {
     home.mail.outbox.clear()
+    home.mail.visit = .None
     home.frames.is_changed = false
     home.told = home.news()
 }

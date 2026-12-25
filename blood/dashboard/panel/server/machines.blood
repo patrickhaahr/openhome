@@ -13,7 +13,7 @@ pub struct Machine {
 
 pub fn machines() -> Vec<Machine> { [Machine { name: "nika" }, Machine { name: "zaza" }, Machine { name: "vivi" }, Machine { name: "lili" }] }
 
-pub fn Machine.title(machine: Machine) -> str { "${machine.name[0..1].upper()}${machine.name[1..]}" }
+pub fn Machine.title(machine: Machine) -> str { panel.kit.capital(machine.name) }
 
 pub fn Machine.can_wake(machine: Machine) -> bool { machine.name == "nika" || machine.name == "zaza" }
 

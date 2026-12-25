@@ -37,6 +37,11 @@ priv fn draw_bus_row(home: Home, mut v: ui.View<Msg>, look: Look) {
     draw_row(mut v, "bus", .Travel, look, { mut v => panel.travel.line_badge(mut v, first.line, 30.0) }, "${panel.travel.countdown(first, now)}  ${first.destination}", note)
 }
 
+priv fn draw_date_row(home: Home, mut v: ui.View<Msg>, look: Look) {
+    let next = home.study.dates.next() ?? return
+    draw_row(mut v, "date", .Lists, look, { mut v => panel.kit.symbol(mut v, "leaf", .Calendar, 30.0, look.ink) }, next.title, panel.study.words_of(next))
+}
+
 pub fn glance_place(stage: Stage) -> ui.Rect { ui.Rect.new(0.0, 0.0, if stage.is_tall { stage.w } else { stage.x - 34.0 }, 330.0) }
 
 pub fn Home.draw_glance(home: Home, mut v: ui.View<Msg>, stage: Stage, dusk: f32, focus: f32) {
@@ -56,6 +61,7 @@ pub fn Home.draw_glance(home: Home, mut v: ui.View<Msg>, stage: Stage, dusk: f32
         v.col("rows", ui.Box { w: .Fixed { pt: look.width }, gap: 6.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             draw_weather_row(home, mut v, look)
             draw_bus_row(home, mut v, look)
+            draw_date_row(home, mut v, look)
         }
     }
 }

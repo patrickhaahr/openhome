@@ -1,18 +1,18 @@
 namespace watchlist
 
 @derive(std.Json, sql.Row)
-priv struct Entry {
-    id: str
-    owner_id: str
-    kind: Kind
-    title: str
-    status: Status
-    date_added: calendar.Day
-    completion_date: Option<calendar.Day>
-    tmdb_id: Option<i64>
-    overview: Option<str>
-    poster_path: Option<str>
-    release_date: Option<str>
+pub struct Entry {
+    pub id: str
+    pub owner_id: str
+    pub kind: Kind
+    pub title: str
+    pub status: Status
+    pub date_added: calendar.Day
+    pub completion_date: Option<calendar.Day>
+    pub tmdb_id: Option<i64>
+    pub overview: Option<str>
+    pub poster_path: Option<str>
+    pub release_date: Option<str>
 }
 
 @derive(http.Query)

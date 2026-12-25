@@ -1,0 +1,102 @@
+namespace panel.study
+
+priv fn draw_gift(mut pen: panel.pen.Pen, title: str, w: f32, h: f32) {
+    let hue = hue_for(title)
+    pen.box(0.0, 0.0, w, h, panel.pen.mixed(panel.living.tint(hue, 0.4), panel.pen.rgb(0xf5ead8), 0.55), panel.pen.Look { end: .Some(panel.pen.mixed(panel.living.tint(hue, 0.5), panel.pen.rgb(0xd9c3a6), 0.5)), radius: 14.0 })
+    let ribbon = panel.pen.mixed(panel.living.tint(hue + 160.0, 0.8), panel.pen.rgb(0x5a2a2a), 0.35)
+    pen.box(w * 0.5 - 6.0, 0.0, 12.0, h, ribbon)
+    pen.box(0.0, h * 0.42, w, 12.0, ribbon)
+    pen.disc(w * 0.5 - 13.0, h * 0.42 - 4.0, 13.0, 9.0, ribbon, panel.pen.Look { turn: 0.4 })
+    pen.disc(w * 0.5 + 13.0, h * 0.42 - 4.0, 13.0, 9.0, ribbon, panel.pen.Look { turn: -0.4 })
+}
+
+priv fn draw_wish(mut v: ui.View<panel.Msg>, index: u64, list: wishlist.Wishlist, item: wishlist.WishlistItem, frames: panel.mail.Frames, theme: panel.kit.Theme, w: f32) {
+    let url = picture_url(list, item)
+    let h = w * 0.72
+    v.stack_ix(index, ui.Box { w: .Fixed { pt: w } }) { mut v =>
+        v.col("wish", ui.Box { gap: 6.0 }) { mut v =>
+            panel.kit.picture(mut v, "picture", if url == "" { .None } else { frames.at(url) }, w, h, 14.0, { mut pen => draw_gift(mut pen, item.title, w, h) })
+            v.row("name", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if item.priority == "high" { panel.kit.symbol(mut v, "star", .Star, 18.0, theme.accent) }
+                panel.kit.say(mut v, "title", item.title, panel.kit.STRONG.sized(16.0), theme.ink, w - if item.priority == "high" { 24.0 } else { 0.0 })
+            }
+            let count = if item.quantity > 1 { "${item.quantity} ×" } else { "" }
+            panel.kit.say(mut v, "price", std.text.trim("$count ${item.price ?? ""}"), panel.kit.NOTE, theme.soft, w)
+        }
+        v.decorative()
+        panel.kit.glass(mut v, "open", item.title, w, h + 54.0, 14.0, theme.ink, .Study(.Wishes(.Open { list: list.id.clone(), item: item.id.clone() })))
+    }
+}
+
+priv fn draw_list(mut v: ui.View<panel.Msg>, index: u64, wishes: Wishes, list: wishlist.Wishlist, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let items = wishes.items(list.id)
+    let each = (width - 28.0) / 3.0
+    v.col_ix(index, ui.Box { gap: 12.0 }) { mut v =>
+        panel.kit.heading(mut v, "name", "${people.name(list.owner_id)}: ${list.name}", theme, width)
+        if items.is_empty() { panel.kit.say(mut v, "none", "Nothing on this list.", panel.kit.NOTE, theme.soft) }
+        for row in 0..(items.len() + 2) / 3 {
+            v.row_ix(row, ui.Box { gap: 14.0 }) { mut v => for index in row * 3..std.num.min(row * 3 + 3, items.len()) { draw_wish(mut v, index, list, items[index], frames, theme, each) } }
+        }
+    }
+}
+
+priv fn draw_wish_form(mut v: ui.View<panel.Msg>, wishes: Wishes, draft: WishDraft, people: panel.People, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if wishes.form.is_saving() { .Busy } else { .Ready }
+    panel.kit.card(mut v, "wish-form", theme, width, { mut v, room =>
+        panel.kit.heading(mut v, "head", if draft.id == "" { "A new wish" } else { "This wish" }, theme, room)
+        if draft.id == "" {
+            v.col("lists", ui.Box { gap: 8.0 }) { mut v =>
+                let lists = wishes.lists().filter({ list => people.is_shown(list.owner_id) })
+                for row in 0..(lists.len() + 1) / 2 {
+                    v.row_ix(row, ui.Box { gap: 8.0 }) { mut v => for index in row * 2..std.num.min(row * 2 + 2, lists.len()) { panel.kit.chip(mut v, index, "${people.name(lists[index].owner_id)}: ${lists[index].name}", draft.list == lists[index].id, theme, .Study(.Wishes(.List(lists[index].id.clone())))) } }
+                }
+            }
+        }
+        panel.kit.field(mut v, "link", "Link to a shop", draft.link, theme, room, { move text => .Study(.Wishes(.Link(move text))) })
+        if draft.link != "" {
+            v.row("link-ways", ui.Box { gap: 10.0 }) { mut v =>
+                panel.kit.button(mut v, "read", "Fill in from the link", .Soft, theme, .Study(.Wishes(.ReadLink)), ability)
+                panel.kit.button(mut v, "visit", "Open the shop", .Soft, theme, .Study(.Wishes(.Visit)))
+            }
+        }
+        if wishes.preview.failure().is_some() || (wishes.preview.value() is .Some(preview) && preview.status == .Unavailable) { panel.kit.paragraph(mut v, "silent", "The shop did not say what it is. Fill it in by hand.", panel.kit.NOTE, theme.soft, room) }
+        panel.kit.field(mut v, "title", "What is it?", draft.title, theme, room, { move text => .Study(.Wishes(.Title(move text))) })
+        v.row("figures", ui.Box { gap: 14.0, align: .End }) { mut v =>
+            panel.kit.field(mut v, "price", "Price", draft.price, theme, room - 190.0, { move text => .Study(.Wishes(.Price(move text))) })
+            panel.kit.icon_button(mut v, "fewer", "One fewer", .Minus, theme, .Study(.Wishes(.Count(draft.count - 1))), if draft.count > 1 { .Ready } else { .Off })
+            v.row("count", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: panel.kit.TOUCH }, align: .Center, justify: .Center }) { mut v => panel.kit.say(mut v, "count", "${draft.count} ×", panel.kit.STRONG, theme.ink) }
+            panel.kit.icon_button(mut v, "more", "One more", .Plus, theme, .Study(.Wishes(.Count(draft.count + 1))))
+        }
+        panel.kit.field(mut v, "notes", "Notes", draft.notes, theme, room, { move text => .Study(.Wishes(.Notes(move text))) })
+        let ranks: [panel.kit.Choice<panel.Msg>; 3] = [
+            panel.kit.choice("Some day", draft.rank == .Low, .Study(.Wishes(.Rank(.Low))))
+            panel.kit.choice("Would like", draft.rank == .Normal, .Study(.Wishes(.Rank(.Normal))))
+            panel.kit.choice("Really wants", draft.rank == .High, .Study(.Wishes(.Rank(.High))))
+        ]
+        panel.kit.segments(mut v, "rank", ranks, theme, room)
+        if wishes.form.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        if draft.is_leaving { draw_leaving(mut v, draft.title, theme, room, ability, .Study(.Wishes(.Doubt(false))), .Study(.Wishes(.Delete))) } else {
+            v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
+                panel.kit.button(mut v, "save", if wishes.form.is_saving() { "Saving…" } else { "Save" }, .Strong, theme, .Study(.Wishes(.Save)), if draft.title == "" || draft.list == "" { .Off } else { ability })
+                panel.kit.button(mut v, "drop", "Cancel", .Soft, theme, .Study(.Wishes(.Drop)), ability)
+                v.space()
+                if draft.id != "" { panel.kit.icon_button(mut v, "doubt", "Remove this wish", .Bin, theme, .Study(.Wishes(.Doubt(true))), ability, .Alarm) }
+            }
+        }
+    })
+}
+
+fn draw_wishes(mut v: ui.View<panel.Msg>, wishes: Wishes, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    if wishes.form.draft() is .Some(draft) {
+        draw_wish_form(mut v, wishes, draft, people, theme, width)
+        return
+    }
+    v.row("top", ui.Box { align: .Center }) { mut v =>
+        v.stack("people-place", ui.Box { w: .Fixed { pt: width - 60.0 } }) { mut v => people.draw(mut v, theme, true) }
+        v.space()
+        if wishes.read.value().is_some() { panel.kit.icon_button(mut v, "add", "Add a wish", .Plus, theme, .Study(.Wishes(.Add)), .Ready, .Strong) }
+    }
+    panel.kit.draw_waiting(mut v, wishes.read, "Reading the wishes…", theme, width, .Study(.Check))
+    let lists = wishes.lists()
+    for index in 0..lists.len() { if people.is_shown(lists[index].owner_id) { draw_list(mut v, index, wishes, lists[index], people, frames, theme, width) } }
+}

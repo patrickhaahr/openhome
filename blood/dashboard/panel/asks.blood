@@ -2,17 +2,21 @@ namespace panel
 
 @derive(Eq)
 pub enum Ask {
+    People
     Weather(panel.weather.Ask)
     Travel(panel.travel.Ask)
     Server(panel.server.Ask)
     Living(panel.living.Ask)
+    Study(panel.study.Ask)
 }
 
 pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
     match ask {
+        .People => panel.mail.Letter { path: "/api/household-users" }
         .Weather(ask) => ask.letter()
         .Travel(ask) => ask.letter()
         .Server(ask) => ask.letter()
         .Living(ask) => ask.letter()
+        .Study(ask) => ask.letter()
     }
 }

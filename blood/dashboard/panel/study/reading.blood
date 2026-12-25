@@ -1,0 +1,54 @@
+namespace panel.study
+
+@derive(Eq, Show)
+pub enum ReadingMsg { Turn { id: str, by: i64 }, Mark { id: str, status: reading.Status } }
+
+@derive(std.Json)
+priv struct Bookmark { revision: i64, status: reading.Status, progress: i64 }
+
+pub struct Library {
+    pub owner: str = ""
+    pub read: panel.mail.Feed<reading.Library> = .Nothing
+    pub deed: panel.mail.Deed<str> = .Rest
+}
+
+pub fn Library.hear(mut library: Library, owner: str, answer: panel.mail.Answer, now_ms: i64) {
+    if library.owner != owner {
+        library.owner = owner.clone()
+        library.read = .Nothing
+    }
+    library.read.hear(answer, now_ms)
+}
+
+pub fn Library.entries(library: Library, status: reading.Status) -> Vec<reading.Entry> {
+    let read = library.read.value() ?? return []
+    read.entries.filter({ entry => entry.status == status })
+}
+
+pub fn Library.settle(mut library: Library, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    if library.deed is .Doing(id) { library.deed = panel.mail.Deed.after(id, answer.outcome()) }
+    mail.renew(.Study(.Reading { owner: library.owner.clone() }))
+}
+
+priv fn Library.write(mut library: Library, id: str, change: |reading.Entry| -> Bookmark, mut mail: panel.mail.Mail) {
+    if library.deed.is_doing() { return }
+    let read = library.read.value() ?? return
+    let entry = read.entries.find({ entry => entry.id == id }) ?? return
+    save(.Reading, "PATCH", "/api/household-users/${library.owner}/reading/entries/$id", .Some(std.json.encode(change(entry))), mut mail)
+    library.deed = .Doing(id.clone())
+}
+
+pub fn Library.on(mut library: Library, msg: ReadingMsg, mut mail: panel.mail.Mail) {
+    match msg {
+        .Turn { id, by } => library.write(id, { entry =>
+            let progress = std.num.clamp(entry.progress + by, 0, entry.total ?? 99_999)
+            Bookmark { revision: entry.revision, status: if entry.total == .Some(progress) { .Complete } else { .Reading }, progress }
+        }, mut mail)
+        .Mark { id, status } => library.write(id, { entry => Bookmark { revision: entry.revision, status, progress: if status == .Complete { entry.total ?? entry.progress } else { entry.progress } } }, mut mail)
+    }
+}
+
+pub fn place_words(entry: reading.Entry) -> str {
+    let unit = panel.kit.capital(entry.unit)
+    if entry.total is .Some(total) { "$unit ${entry.progress} of $total" } else { if entry.progress == 0 { "Not started" } else { "$unit ${entry.progress}" } }
+}

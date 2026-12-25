@@ -1,0 +1,187 @@
+namespace panel.study
+
+@derive(Copy, Eq, Show)
+pub enum Rank { Low, Normal, High }
+
+@derive(Eq, Show)
+pub enum WishesMsg {
+    Add
+    Open { list: str, item: str }
+    Drop
+    Title(str)
+    Link(str)
+    Price(str)
+    Notes(str)
+    List(str)
+    Rank(Rank)
+    Count(i64)
+    ReadLink
+    Visit
+    Doubt(bool)
+    Save
+    Delete
+}
+
+pub struct WishDraft {
+    pub id: str = ""
+    pub owner: str = ""
+    pub list: str = ""
+    pub title: str = ""
+    pub link: str = ""
+    pub price: str = ""
+    pub notes: str = ""
+    pub picture: str = ""
+    pub count: i64 = 1
+    pub rank: Rank = .Normal
+    pub is_leaving: bool = false
+    pub stamp: str = ""
+}
+
+@derive(std.Json)
+priv struct WishBody {
+    title: str
+    url: Option<str>
+    price: Option<str>
+    notes: Option<str>
+    @std.Json(omit_empty: true) image_url: Option<str>
+    quantity: i64
+    priority: str
+    @std.Json(omit_empty: true) list_id: Option<str>
+    @std.Json(omit_empty: true) request_id: Option<str>
+}
+
+@derive(std.Json)
+priv struct LinkBody { url: str }
+
+pub struct Pile { pub list: str, pub read: panel.mail.Feed<Vec<wishlist.WishlistItem>> }
+
+pub struct Wishes {
+    pub read: panel.mail.Feed<Vec<wishlist.Wishlist>> = .Nothing
+    pub piles: Vec<Pile> = []
+    pub preview: panel.mail.Feed<wishlist.Preview> = .Nothing
+    pub form: panel.mail.Form<WishDraft> = .Closed
+}
+
+pub fn Wishes.lists(wishes: Wishes) -> Vec<wishlist.Wishlist> {
+    let lists = wishes.read.value() ?? return []
+    [list.clone() for list in lists.view_of()]
+}
+
+pub fn Wishes.items(wishes: Wishes, list: str) -> Vec<wishlist.WishlistItem> {
+    let pile = wishes.piles.find({ pile => pile.list == list }) ?? return []
+    let items = pile.read.value() ?? return []
+    let sorted = [item.clone() for item in items.view_of()]
+    sorted.sort_by({ a, b => rank_of(a.priority).place().cmp(rank_of(b.priority).place()) })
+    sorted
+}
+
+pub fn picture_url(list: wishlist.Wishlist, item: wishlist.WishlistItem) -> str { if item.image_url.is_some() { "/wish-image/${list.owner_id}/${list.id}/${item.id}" } else { "" } }
+
+pub fn Wishes.pictures(wishes: Wishes, people: panel.People) -> Vec<str> {
+    let wanted: Vec<str> = []
+    for list in wishes.lists() {
+        if !people.is_shown(list.owner_id) { continue }
+        for item in wishes.items(list.id) { if item.image_url.is_some() { wanted.push(picture_url(list, item)) } }
+    }
+    wanted
+}
+
+pub fn Wishes.hear(mut wishes: Wishes, list: str, answer: panel.mail.Answer, now_ms: i64) {
+    if !wishes.piles.any({ pile => pile.list == list }) { wishes.piles.push(Pile { list: list.clone(), read: .Nothing }) }
+    let index = wishes.piles.find_index({ pile => pile.list == list }) ?? return
+    wishes.piles[index].read.hear(answer, now_ms)
+}
+
+pub fn Wishes.previewed(mut wishes: Wishes, answer: panel.mail.Answer, now_ms: i64) {
+    wishes.preview = .Nothing
+    wishes.preview.hear(answer, now_ms)
+    let preview = wishes.preview.value() ?? return
+    let (title, price, picture) = (preview.title.clone(), preview.price.clone(), preview.image_url.clone())
+    wishes.form.edit({ mut draft =>
+        if draft.title == "" && title is .Some(title) { draft.title = title.clone() }
+        if draft.price == "" && price is .Some(price) { draft.price = price.clone() }
+        if picture is .Some(picture) { draft.picture = picture.clone() }
+    })
+}
+
+pub fn Wishes.settle(mut wishes: Wishes, answer: panel.mail.Answer, mut mail: panel.mail.Mail) {
+    wishes.form.settle(answer)
+    for list in wishes.lists() { mail.renew(.Study(.Wishes { list: list.id.clone() })) }
+}
+
+priv fn rank_word(rank: Rank) -> str { match rank { .Low => "low", .Normal => "normal", .High => "high" } }
+
+priv fn Rank.place(rank: Rank) -> i64 { match rank { .High => 0, .Normal => 1, .Low => 2 } }
+
+pub fn rank_of(word: str) -> Rank { match word { "high" => .High, "low" => .Low, _ => .Normal } }
+
+priv fn some(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+
+priv fn WishDraft.send(draft: WishDraft, mut mail: panel.mail.Mail) {
+    let is_new = draft.id == ""
+    let body = WishBody {
+        title: draft.title.clone()
+        url: some(draft.link)
+        price: some(draft.price)
+        notes: some(draft.notes)
+        image_url: some(draft.picture)
+        quantity: draft.count
+        priority: rank_word(draft.rank)
+        list_id: if is_new { .Some(draft.list.clone()) } else { .None }
+        request_id: .None
+    }
+    if is_new { body.request_id = .Some(panel.mail.identity(draft.stamp, std.json.encode(body))) }
+    save(.Wishes, if is_new { "POST" } else { "PATCH" }, if is_new { "/api/wishlist/items" } else { draft.path() }, .Some(std.json.encode(body)), mut mail)
+}
+
+priv fn WishDraft.path(draft: WishDraft) -> str { "/api/household-users/${draft.owner}/wishlists/${draft.list}/items/${draft.id}" }
+
+pub fn Wishes.on(mut wishes: Wishes, msg: WishesMsg, people: panel.People, stamp: str, mut mail: panel.mail.Mail) {
+    match msg {
+        .Add => {
+            wishes.preview = .Nothing
+            let own = wishes.lists().filter({ list => people.is_shown(list.owner_id) })
+            wishes.form = panel.mail.Form.open(WishDraft { list: if own.is_empty() { "" } else { own[0].id.clone() }, stamp: stamp.clone() })
+        }
+        .Open { list, item } => {
+            let found = wishes.lists().find({ other => other.id == list }) ?? return
+            let wish = wishes.items(list).find({ other => other.id == item }) ?? return
+            wishes.preview = .Nothing
+            wishes.form = panel.mail.Form.open(WishDraft {
+                id: item.clone()
+                owner: found.owner_id.clone()
+                list: list.clone()
+                title: wish.title.clone()
+                link: wish.url ?? ""
+                price: wish.price ?? ""
+                notes: wish.notes ?? ""
+                count: wish.quantity
+                rank: rank_of(wish.priority)
+            })
+        }
+        .Drop => if !wishes.form.is_saving() { wishes.form = .Closed }
+        .Title(text) => wishes.form.edit({ mut draft => draft.title = text.clone() })
+        .Link(text) => wishes.form.edit({ mut draft => draft.link = text.clone() })
+        .Price(text) => wishes.form.edit({ mut draft => draft.price = text.clone() })
+        .Notes(text) => wishes.form.edit({ mut draft => draft.notes = text.clone() })
+        .List(id) => wishes.form.edit({ mut draft => if draft.id == "" { draft.list = id.clone() } })
+        .Rank(rank) => wishes.form.edit({ mut draft => draft.rank = rank })
+        .Count(count) => wishes.form.edit({ mut draft => draft.count = std.num.clamp(count, 1, 99) })
+        .Doubt(is_leaving) => wishes.form.edit({ mut draft => draft.is_leaving = is_leaving })
+        .ReadLink => if wishes.form.draft() is .Some(draft) && draft.link != "" {
+            wishes.preview = .Nothing
+            let _ = mail.send(.Study(.Preview(draft.link.clone())))
+        }
+        .Visit => if wishes.form.draft() is .Some(draft) && draft.link.starts_with("http") { mail.visit = .Some(draft.link.clone()) }
+        .Save => if wishes.form is .Open { draft, .. } && draft.title != "" && draft.list != "" {
+            draft.send(mut mail)
+            wishes.form.save()
+        }
+        .Delete => if wishes.form is .Open { draft, .. } && draft.id != "" {
+            save(.Wishes, "DELETE", draft.path(), .None, mut mail)
+            wishes.form.save()
+        }
+    }
+}
+
+pub fn preview_letter(link: str) -> panel.mail.Letter { panel.mail.Letter { path: "/api/wishlist/url-metadata", method: "POST", body: .Some(std.json.encode(LinkBody { url: link.clone() })) } }
