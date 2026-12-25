@@ -1,0 +1,97 @@
+namespace panel
+
+priv const SCENERY_MARKS: u64 = 6000
+
+priv fn Home.facts(home: Home, air: panel.heaven.Air) -> Facts {
+    Facts {
+        air
+        traffic: panel.garden.Traffic { minutes: home.board.minutes(home.now()) }
+        rack: home.rack.lamps()
+        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign())]
+    }
+}
+
+priv fn draw_doors(mut v: ui.View<Msg>, home: Home, camera: Camera, stage: Stage) {
+    for index in 0..ROOMS.len() {
+        let room = ROOMS[index]
+        if home.is_in(room) { continue }
+        let place = camera.placed(room.walls())
+        let (left, top) = (std.num.max(place.x, 0.0), std.num.max(place.y, 0.0))
+        let (right, bottom) = (std.num.min(place.x + place.w, stage.w), std.num.min(place.y + place.h, stage.h))
+        if right - left < 12.0 || bottom - top < 12.0 { continue }
+        v.stack_at("door", index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            panel.kit.glass(mut v, "open", room.title(), right - left, bottom - top, 10.0, panel.pen.rgb(0xffffff), .Enter(room))
+        }
+    }
+}
+
+priv fn draw_way_back(mut v: ui.View<Msg>, view: ui.Rect) {
+    panel.kit.glass(mut v, "way-back", "Back to the house", view.w, view.h, 0.0, ui.Color.clear(), .Leave)
+}
+
+priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel.kit.Theme, width: f32) {
+    let now = home.now()
+    match room {
+        .Weather => panel.weather.draw(mut v, home.outlook, now.day(), theme, width)
+        .Travel => panel.travel.draw(mut v, home.board, now, theme, width)
+        .Server => panel.server.draw(mut v, home.rack, home.now_ms(), theme, width)
+        _ => panel.kit.say(mut v, "soon", "This room is still empty.", panel.kit.BODY, theme.soft)
+    }
+}
+
+priv fn Home.note(home: Home, room: Room) -> str {
+    match room {
+        .Travel => panel.travel.stop_name(home.board)
+        _ => ""
+    }
+}
+
+priv fn Home.air(home: Home, mut v: ui.View<Msg>) -> panel.heaven.Air {
+    let now = home.outlook.air()
+    let air = if home.outlook.preview() is .Some(hour) { panel.weather.air_in(hour, now) } else { now }
+    panel.heaven.Air {
+        cover: std.num.clamp(v.spring("cover", air.cover, ui.motion.DRIFT), 0.0, 1.0)
+        rain: std.num.clamp(v.spring("rain", air.rain, ui.motion.DRIFT), 0.0, 1.0)
+        snow: std.num.clamp(v.spring("snow", air.snow, ui.motion.DRIFT), 0.0, 1.0)
+        ..air
+    }
+}
+
+priv fn Home.sky_second(home: Home, mut v: ui.View<Msg>) -> f64 {
+    let now = home.now_ms().to_f64() / 1000.0
+    let ahead = if home.outlook.preview() is .Some(hour) { (hour.starts_at.unix().to_f64() - now).to_f32() } else { 0.0 }
+    now + v.spring("ahead", ahead, ui.motion.DRIFT).to_f64()
+}
+
+priv fn Camera.gliding(mut v: ui.View<Msg>, to: Camera) -> Camera {
+    Camera { x: v.spring("camera-x", to.x, ui.motion.CAMERA), ground: v.spring("camera-ground", to.ground, ui.motion.CAMERA), scale: v.spring("camera-scale", to.scale, ui.motion.CAMERA) }
+}
+
+pub fn draw(home: Home, mut v: ui.View<Msg>) {
+    let stage = Stage.fitting(v.width(), v.height())
+    let is_inside = home.place != .Outside
+    let room = home.last_room
+    let camera = Camera.gliding(mut v, if is_inside { Camera.facing(room, stage) } else { stage.camera() })
+    let focus = std.num.clamp(v.spring("focus", if is_inside { 1.0 } else { 0.0 }, ui.motion.DRIFT), 0.0, 1.0)
+    let air = home.air(mut v)
+    let light = panel.heaven.light_at(home.sky_second(mut v), air.cover)
+    let dusk = std.num.clamp(v.spring("dusk", if light.is_bright { 0.0 } else { 1.0 }, ui.motion.DRIFT), 0.0, 1.0)
+    v.stack("home", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if !v.is_probe {
+            let pen = panel.pen.Pen.new(ui.Size { w: stage.w, h: stage.h }, SCENERY_MARKS)
+            let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
+            Scene { stage, camera, facts: home.facts(air), light, day: home.now().day(), seconds, spotlight: room, focus, words: glance_place(stage) }.draw(mut pen)
+            pen.put("picture", mut v)
+        }
+        home.draw_glance(mut v, stage, dusk, focus)
+        draw_doors(mut v, home, camera, stage)
+        let stand = Stand.of(room, stage)
+        if is_inside { draw_way_back(mut v, stand.view) }
+        if focus > 0.01 {
+            let theme = panel.kit.Theme.of(room, dusk)
+            let slide = if stage.is_tall { ui.canvas.Pt { x: 0.0, y: stage.h - stand.sheet.y } } else { ui.canvas.Pt { x: stage.w - stand.sheet.x, y: 0.0 } }
+            panel.kit.sheet(mut v, room.title(), home.note(room), theme, stand.sheet, focus, slide, Msg.Leave, { mut v, width => home.draw_room(mut v, room, theme, width) })
+        }
+    }
+    if is_inside { v.key(.Escape, ui.Mods {}, .Leave) }
+}

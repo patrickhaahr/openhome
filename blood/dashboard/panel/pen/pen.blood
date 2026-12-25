@@ -1,0 +1,161 @@
+namespace panel.pen
+
+priv const SHAPE: u32 = 0x1_0000
+priv const ROUND: u32 = 0x2_0000
+priv const SOFT: u32 = 0x4_0000
+priv const LIGHT: u32 = 0x8_0000
+priv const GRAIN: u32 = 0x10_0000
+priv const PICTURE: u32 = 0x20_0000
+priv const PICTURE_SLOT_SHIFT: u32 = 24
+
+@derive(Copy, Eq, Show)
+pub enum Finish { Flat, Grain, Light }
+
+@derive(Copy)
+pub struct Look {
+    pub end: Option<ui.Color> = .None
+    pub turn: f32 = 0.0
+    pub radius: f32 = 0.0
+    pub blur: f32 = 0.0
+    pub hole: f32 = 0.0
+    pub finish: Finish = .Flat
+}
+
+pub struct Word {
+    pub text: str
+    pub at: ui.canvas.Pt
+    pub size: f32
+    pub face: u8
+    pub ink: ui.Color
+    pub align: ui.TextAlign
+    pub turn: f32
+}
+
+@derive(Copy)
+struct Layer { marks: u64, words: u64, window: ui.Rect }
+
+pub struct Pen {
+    pub marks: Vec<ui.engine.TriInst>
+    pub words: Vec<Word>
+    layers: Vec<Layer>
+    priv path: Vec<ui.canvas.Pt>
+    pub sheet: ui.Size
+    pub frame: Frame
+    pub ambient: ui.Color
+    pub alpha: f32
+}
+
+pub fn rgb(hex: u32, alpha: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
+
+pub fn Pen.new(sheet: ui.Size, expected: u64 = 24) -> Pen {
+    let pen = Pen { marks: Vec.with_capacity<ui.engine.TriInst>(expected), words: [], layers: [], path: [], sheet, frame: Frame {}, ambient: rgb(0xffffff), alpha: 1.0 }
+    pen.start_layer(pen.whole_sheet())
+    pen
+}
+
+fn Pen.whole_sheet(pen: Pen) -> ui.Rect { ui.Rect.new(0.0, 0.0, pen.sheet.w, pen.sheet.h) }
+
+priv fn Pen.start_layer(mut pen: Pen, window: ui.Rect) { pen.layers.push(Layer { marks: pen.marks.len(), words: pen.words.len(), window }) }
+
+pub fn Pen.start_above(mut pen: Pen) { pen.start_layer(pen.whole_sheet()) }
+
+@inline
+pub fn Pen.through_window(mut pen: Pen, x: f32, y: f32, w: f32, h: f32, draw: |mut Pen| -> ()) {
+    let near = pen.frame.point(x, y)
+    let far = pen.frame.point(x + w, y + h)
+    let (left, top) = (std.num.max(near.x, 0.0), std.num.max(near.y, 0.0))
+    let (right, bottom) = (std.num.min(far.x, pen.sheet.w), std.num.min(far.y, pen.sheet.h))
+    if right - left < 1.0 || bottom - top < 1.0 { return }
+    let outside = pen.frame
+    pen.start_layer(ui.Rect.new(left, top, right - left, bottom - top))
+    pen.frame = Frame { x: outside.x - left, y: outside.y - top, ..outside }
+    draw(mut pen)
+    pen.frame = outside
+    pen.start_above()
+}
+
+@inline
+pub fn Pen.within(mut pen: Pen, frame: Frame, draw: |mut Pen| -> ()) {
+    let outside = pen.frame
+    pen.frame = frame
+    draw(mut pen)
+    pen.frame = outside
+}
+
+@inline
+pub fn Pen.faded(mut pen: Pen, alpha: f32, draw: |mut Pen| -> ()) {
+    let outside = pen.alpha
+    pen.alpha = outside * std.num.clamp(alpha, 0.0, 1.0)
+    if pen.alpha > 0.003 { draw(mut pen) }
+    pen.alpha = outside
+}
+
+@inline
+pub fn Pen.lit(mut pen: Pen, ambient: ui.Color, draw: |mut Pen| -> ()) {
+    let outside = pen.ambient
+    pen.ambient = ambient
+    draw(mut pen)
+    pen.ambient = outside
+}
+
+fn Finish.flags(finish: Finish) -> u32 {
+    match finish { .Flat => 0, .Grain => GRAIN, .Light => LIGHT }
+}
+
+fn Pen.shaded(pen: Pen, ink: ui.Color, finish: Finish) -> ui.Color {
+    if finish is .Light { return ink }
+    ui.Color { r: ink.r * pen.ambient.r, g: ink.g * pen.ambient.g, b: ink.b * pen.ambient.b, a: ink.a }
+}
+
+priv fn halves(low: f32, high: f32) -> u32 { std.f16.to_bits(low.to_f16()).to_u32() | (std.f16.to_bits(high.to_f16()).to_u32() << 16) }
+
+priv fn Pen.stamp(mut pen: Pen, center: ui.canvas.Pt, half_w: f32, half_h: f32, ink: ui.Color, look: Look, flags: u32) {
+    let frame = pen.frame.turned(look.turn)
+    let across = std.f32.hypot(frame.right_x, frame.right_y)
+    let down = std.f32.hypot(frame.down_x, frame.down_y)
+    if across <= 0.0 || down <= 0.0 || half_w <= 0.0 || half_h <= 0.0 { return }
+    let blur = look.blur * across
+    let (extent_x, extent_y) = (half_w * across, half_h * down)
+    let (reach_x, reach_y) = ((extent_x + 1.0 + blur) / across, (extent_y + 1.0 + blur) / down)
+    let middle = pen.frame.point(center.x, center.y)
+    let (right_x, right_y) = (frame.right_x * reach_x, frame.right_y * reach_x)
+    let (down_x, down_y) = (frame.down_x * reach_y, frame.down_y * reach_y)
+    let first = pen.shaded(ink, look.finish)
+    let second = pen.shaded(look.end ?? ink, look.finish)
+    let (left, top) = (middle.x - right_x - down_x, middle.y - right_y - down_y)
+    let mark = ui.engine.tri_inst(left, top, left + 4.0 * right_x, top + 4.0 * right_y, left + 4.0 * down_x, top + 4.0 * down_y, first, second, second, pen.alpha, ui.engine.NO_CLIP, 0)
+    let inside = if (flags & ROUND) != 0 { look.hole } else { look.radius * across }
+    let info: [u32; 4] = [ui.engine.NO_CLIP, SHAPE | flags | look.finish.flags(), halves(extent_x, extent_y), halves(inside, blur)]
+    pen.marks.push(ui.engine.TriInst { meta: std.simd.u32x4.from_array(info), ..mark })
+}
+
+pub fn Pen.box(mut pen: Pen, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, look: Look = Look {}) {
+    let radius = std.num.min(look.radius, std.num.min(w, h) * 0.5)
+    pen.stamp(ui.canvas.Pt { x: x + w * 0.5, y: y + h * 0.5 }, w * 0.5, h * 0.5, ink, Look { radius, ..look }, 0)
+}
+
+pub fn Pen.disc(mut pen: Pen, x: f32, y: f32, radius_x: f32, radius_y: f32, ink: ui.Color, look: Look = Look {}) {
+    pen.stamp(ui.canvas.Pt { x, y }, radius_x, radius_y, ink, look, ROUND)
+}
+
+pub fn Pen.haze(mut pen: Pen, x: f32, y: f32, radius_x: f32, radius_y: f32, ink: ui.Color, finish: Finish = .Flat) {
+    pen.stamp(ui.canvas.Pt { x, y }, radius_x, radius_y, ink, Look { finish }, ROUND | SOFT)
+}
+
+pub fn Pen.glow(mut pen: Pen, x: f32, y: f32, radius: f32, ink: ui.Color) { pen.haze(x, y, radius, radius, ink, .Light) }
+
+pub fn Pen.picture(mut pen: Pen, slot: u32, x: f32, y: f32, w: f32, h: f32, tint: ui.Color, look: Look = Look {}) {
+    pen.stamp(ui.canvas.Pt { x: x + w * 0.5, y: y + h * 0.5 }, w * 0.5, h * 0.5, tint, look, PICTURE | (slot << PICTURE_SLOT_SHIFT))
+}
+
+pub fn Pen.line(mut pen: Pen, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color, finish: Finish = .Flat) {
+    let half = std.f32.hypot(x1 - x0, y1 - y0) * 0.5 + width * 0.5
+    let look = Look { radius: width * 0.5, turn: std.f32.atan2(y1 - y0, x1 - x0), finish }
+    pen.stamp(ui.canvas.Pt { x: (x0 + x1) * 0.5, y: (y0 + y1) * 0.5 }, half, width * 0.5, ink, look, 0)
+}
+
+pub fn Pen.write(mut pen: Pen, move text: str, x: f32, y: f32, size: f32, face: u8, ink: ui.Color, align: ui.TextAlign = .Left, turn: f32 = 0.0) {
+    let shade = pen.shaded(ink, .Flat)
+    let word = Word { text: move text, at: pen.frame.point(x, y), size: size * pen.frame.scale(), face, ink: ui.Color { a: shade.a * pen.alpha, ..shade }, align, turn: turn + pen.frame.angle() }
+    pen.words.push(move word)
+}

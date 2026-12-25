@@ -1,0 +1,86 @@
+namespace panel.kit
+
+@derive(Copy)
+pub struct Theme {
+    pub paper: ui.Color
+    pub raised: ui.Color
+    pub pressed: ui.Color
+    pub line: ui.Color
+    pub ink: ui.Color
+    pub soft: ui.Color
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    pub alarm: ui.Color
+    pub is_dark: bool
+}
+
+priv fn accents(room: panel.Room) -> (u32, u32) {
+    match room {
+        .Weather => (0x1f5f99, 0x86c6ff)
+        .Photos => (0x8f5400, 0xffc56b)
+        .Recovery => (0x6a4aa3, 0xcbb5ff)
+        .Lists => (0x1d6b4f, 0x86dcb5)
+        .Binder => (0x9b2f4d, 0xff9fb6)
+        .Kitchen => (0x9c4508, 0xffb47a)
+        .Living => (0xb23a22, 0xff9c86)
+        .Gym => (0x2f5c85, 0x8cc3f2)
+        .Server => (0x136b56, 0x7be0c0)
+        .Chess => (0x4a6410, 0xc0de78)
+        .Travel => (0x855700, 0xffcc4d)
+        .Mailbox => (0xa8322a, 0xff9b92)
+    }
+}
+
+pub fn Theme.of(room: panel.Room, dusk: f32) -> Theme {
+    let (day, night) = (painted(room, false), painted(room, true))
+    if dusk < 0.004 { return day }
+    if dusk > 0.996 { return night }
+    Theme {
+        paper: day.paper.mix_srgb(night.paper, dusk)
+        raised: day.raised.mix_srgb(night.raised, dusk)
+        pressed: day.pressed.mix_srgb(night.pressed, dusk)
+        line: day.line.mix_srgb(night.line, dusk)
+        ink: day.ink.mix_srgb(night.ink, dusk)
+        soft: day.soft.mix_srgb(night.soft, dusk)
+        accent: day.accent.mix_srgb(night.accent, dusk)
+        on_accent: day.on_accent.mix_srgb(night.on_accent, dusk)
+        alarm: day.alarm.mix_srgb(night.alarm, dusk)
+        is_dark: dusk > 0.5
+    }
+}
+
+priv fn painted(room: panel.Room, is_dark: bool) -> Theme {
+    let (deep, bright) = accents(room)
+    if is_dark {
+        let accent = panel.pen.rgb(bright)
+        let paper = panel.pen.rgb(0x141927).mix_srgb(accent, 0.07)
+        let ink = panel.pen.rgb(0xf6f1e7)
+        return Theme {
+            paper
+            raised: paper.mix_srgb(ink, 0.075)
+            pressed: paper.mix_srgb(ink, 0.16)
+            line: paper.mix_srgb(ink, 0.17)
+            ink
+            soft: ink.mix_srgb(paper, 0.3)
+            accent
+            on_accent: panel.pen.rgb(0x141927)
+            alarm: panel.pen.rgb(0xffa294)
+            is_dark
+        }
+    }
+    let accent = panel.pen.rgb(deep)
+    let paper = panel.pen.rgb(0xfffaf1).mix_srgb(accent, 0.035)
+    let ink = panel.pen.rgb(0x1d2231)
+    Theme {
+        paper
+        raised: paper.mix_srgb(panel.pen.rgb(0xffffff), 0.75)
+        pressed: paper.mix_srgb(accent, 0.13)
+        line: paper.mix_srgb(ink, 0.13)
+        ink
+        soft: ink.mix_srgb(paper, 0.32)
+        accent
+        on_accent: panel.pen.rgb(0xffffff)
+        alarm: panel.pen.rgb(0xa8261c)
+        is_dark
+    }
+}

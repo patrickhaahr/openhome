@@ -1,0 +1,24 @@
+namespace panel.kit
+
+pub const SHEET_PAD: f32 = 26.0
+priv const HEAD: f32 = 84.0
+
+pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, title: str, note: str, theme: Theme, spot: ui.Rect, openness: f32, slide: ui.canvas.Pt, move close: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
+    let width = spot.w - 2.0 * SHEET_PAD
+    let place = ui.Insets { left: spot.x + slide.x * (1.0 - openness), top: spot.y + slide.y * (1.0 - openness), right: 0.0, bottom: 0.0 }
+    let paper = v.style(ui.Style { bg: .Some(theme.paper), radius: 30.0, clip_children: true, shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.35, blocks_input: true })
+    v.stack("sheet-place", ui.Box { w: .Fill, h: .Fill, pad: place }) { mut v =>
+        v.col("sheet", ui.Box { w: .Fixed { pt: spot.w }, h: .Fixed { pt: spot.h }, style: paper }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: HEAD }, align: .Center, gap: 14.0, pad: ui.Insets { left: SHEET_PAD, top: 14.0, right: 18.0, bottom: 0.0 } }) { mut v =>
+                v.col("names", ui.Box { w: .Fixed { pt: width - TOUCH - 6.0 }, gap: 1.0 }) { mut v =>
+                    say(mut v, "title", title, TITLE, theme.ink, width - TOUCH - 14.0)
+                    v.describe_heading()
+                    if note != "" { say(mut v, "note", note, NOTE, theme.soft, width - TOUCH - 14.0) }
+                }
+                icon_button(mut v, "close", "Back to the house", .Close, theme, move close)
+            }
+            v.scroll("body", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets { left: SHEET_PAD, top: 10.0, right: SHEET_PAD, bottom: SHEET_PAD } }) { mut v => body(mut v, width) }
+        }
+        v.describe_dialog()
+    }
+}

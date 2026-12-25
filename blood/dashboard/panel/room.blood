@@ -1,0 +1,47 @@
+namespace panel
+
+@derive(Copy, Eq, Show)
+pub enum Room { Weather, Photos, Recovery, Lists, Binder, Kitchen, Living, Gym, Server, Chess, Travel, Mailbox }
+
+@derive(Copy, Eq, Show)
+pub enum Place { Outside, Inside(Room) }
+
+pub const ROOMS: [Room; 12] = [.Weather, .Photos, .Recovery, .Lists, .Binder, .Kitchen, .Living, .Gym, .Server, .Chess, .Travel, .Mailbox]
+
+pub fn Room.title(room: Room) -> str {
+    match room {
+        .Weather => "Weather"
+        .Photos => "Photos"
+        .Recovery => "Recovery"
+        .Lists => "Lists"
+        .Binder => "Binder"
+        .Kitchen => "Kitchen"
+        .Living => "Living room"
+        .Gym => "Workouts"
+        .Server => "Server"
+        .Chess => "Chess"
+        .Travel => "Travel"
+        .Mailbox => "Settings"
+    }
+}
+
+pub fn Room.walls(room: Room) -> ui.Rect {
+    match room {
+        .Weather => ui.Rect.new(2.0, -531.0, 275.0, 187.0)
+        .Photos => ui.Rect.new(283.0, -531.0, 275.0, 187.0)
+        .Recovery => ui.Rect.new(10.0, -334.0, 176.0, 162.0)
+        .Lists => ui.Rect.new(194.0, -334.0, 186.0, 162.0)
+        .Binder => ui.Rect.new(388.0, -334.0, 162.0, 162.0)
+        .Kitchen => ui.Rect.new(10.0, -162.0, 238.0, 162.0)
+        .Living => ui.Rect.new(256.0, -162.0, 294.0, 162.0)
+        .Gym => ui.Rect.new(10.0, 10.0, 318.0, 140.0)
+        .Server => ui.Rect.new(336.0, 10.0, 214.0, 140.0)
+        .Chess => ui.Rect.new(-180.0, -96.0, 100.0, 104.0)
+        .Travel => ui.Rect.new(-410.0, -112.0, 188.0, 120.0)
+        .Mailbox => ui.Rect.new(-80.0, -70.0, 44.0, 78.0)
+    }
+}
+
+pub fn Room.is_outdoors(room: Room) -> bool { room is .Chess | .Travel | .Mailbox }
+
+pub fn Room.wants_width(room: Room) -> bool { room is .Photos | .Binder | .Chess }

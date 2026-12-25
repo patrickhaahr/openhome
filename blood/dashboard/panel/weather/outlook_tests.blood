@@ -1,0 +1,33 @@
+namespace panel.weather
+
+priv fn forecast(rain_from: u64, rain_until: u64) -> weather.Forecast fails { NotFound } {
+    let start = panel.tests.moment(panel.tests.NOON)?
+    let hourly = Vec.from_fn(24, { index =>
+        let is_wet = index >= rain_from && index < rain_until
+        weather.ForecastHour {
+            starts_at: start.plus(index.to_i64() * 3600), temperature_c: .Some(12.0), wind_ms: .Some(4.0)
+            precipitation_mm: .Some(if is_wet { 1.0 } else { 0.0 }), precipitation_probability_percent: .Some(if is_wet { 80.0 } else { 5.0 })
+        }
+    })
+    let current = weather.CurrentConditions { observed_at: start, temperature_c: .Some(12.4), feels_like_c: .Some(11.0), weather_code: .Some(2), wind_ms: .Some(4.0) }
+    weather.Forecast { fetched_at: start, valid_until: start.plus(900), timezone: "Europe/Copenhagen", current: .Some(current), hourly, days: [] }
+}
+
+test "the advice names the next hour in which rain starts or stops" {
+    let now = panel.tests.moment(panel.tests.NOON)?
+    assert advice(forecast(3, 5)?, now) == "Rain from 15:00"
+    assert advice(forecast(0, 4)?, now) == "Dry from 16:00"
+    assert advice(forecast(0, 24)?, now) == "Rain all day"
+    assert advice(forecast(20, 24)?, now) == "No rain in the next hours"
+}
+
+test "choosing an hour shows that hour's sky until the finger is lifted" {
+    let screen = panel.tests.Screen.open(.Weather)?
+    screen.answer("GET", "/api/weather", 200, std.json.encode(weather.WeatherRead.Fresh { forecast: forecast(3, 5)? }))?
+    assert screen.shows("12°") && screen.shows("Partly cloudy")
+    screen.tell(.Weather(.Scrub { hour: 4 }))
+    assert screen.shows("80% chance of rain · 1 mm · wind 4 m/s")
+    assert air_in(screen.home.outlook.preview().get()?, screen.home.outlook.air()).rain == 0.5
+    screen.tell(.Weather(.Release))
+    assert screen.home.outlook.preview().is_none()
+}

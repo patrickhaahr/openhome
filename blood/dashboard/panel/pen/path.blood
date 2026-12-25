@@ -1,0 +1,139 @@
+namespace panel.pen
+
+priv const PIXELS_PER_STEP: f32 = 7.0
+priv const MOST_STEPS: f32 = 24.0
+priv const FLATNESS: f32 = 0.08
+
+priv fn steps(from: ui.canvas.Pt, control: ui.canvas.Pt, to: ui.canvas.Pt, scale: f32) -> u64 {
+    let bend = std.f32.hypot(from.x - 2.0 * control.x + to.x, from.y - 2.0 * control.y + to.y) * scale
+    let length = (from.dist(control) + control.dist(to)) * scale
+    if bend < 0.4 { return 1 }
+    std.num.clamp((length / PIXELS_PER_STEP).ceil(), 3.0, MOST_STEPS).to_u64()
+}
+
+priv fn Pen.trace(mut pen: Pen, curves: [f32]) {
+    let scale = pen.frame.scale()
+    pen.path.clear()
+    let from = ui.canvas.Pt { x: curves[0], y: curves[1] }
+    pen.path.push(from)
+    for index in 0..(curves.len() - 2) / 4 {
+        let at = 2 + index * 4
+        let control = ui.canvas.Pt { x: curves[at], y: curves[at + 1] }
+        let to = ui.canvas.Pt { x: curves[at + 2], y: curves[at + 3] }
+        let count = steps(from, control, to, scale)
+        for step in 1..=count {
+            let t = step.to_f32() / count.to_f32()
+            let m = 1.0 - t
+            pen.path.push(ui.canvas.Pt { x: m * m * from.x + 2.0 * m * t * control.x + t * t * to.x, y: m * m * from.y + 2.0 * m * t * control.y + t * t * to.y })
+        }
+        from = to
+    }
+}
+
+priv fn Pen.fill_path(mut pen: Pen, ink: ui.Color, look: Look) {
+    let count = pen.path.len()
+    if count < 3 { return }
+    let (low, high, middle_x, middle_y) = (pen.path[0].y, pen.path[0].y, 0.0f32, 0.0f32)
+    for point in pen.path {
+        low = std.num.min(low, point.y)
+        high = std.num.max(high, point.y)
+        middle_x += point.x
+        middle_y += point.y
+    }
+    let middle = ui.canvas.Pt { x: middle_x / count.to_f32(), y: middle_y / count.to_f32() }
+    let first = pen.shaded(ink, look.finish)
+    let second = pen.shaded(look.end ?? ink, look.finish)
+    let height = std.num.max(high - low, 0.001)
+    let center = pen.frame.point(middle.x, middle.y)
+    let center_ink = mixed(first, second, (middle.y - low) / height)
+    let last = pen.path[count - 1]
+    let before = pen.frame.point(last.x, last.y)
+    let before_ink = mixed(first, second, (last.y - low) / height)
+    for index in 0..count {
+        let point = pen.path[index]
+        let next = pen.frame.point(point.x, point.y)
+        let next_ink = mixed(first, second, (point.y - low) / height)
+        pen.marks.push(ui.engine.tri_inst(center.x, center.y, before.x, before.y, next.x, next.y, center_ink, before_ink, next_ink, pen.alpha, ui.engine.NO_CLIP, look.finish.flags()))
+        before = next
+        before_ink = next_ink
+    }
+}
+
+pub fn mixed(from: ui.Color, to: ui.Color, share: f32) -> ui.Color {
+    let t = std.num.clamp(share, 0.0, 1.0)
+    ui.Color { r: from.r + (to.r - from.r) * t, g: from.g + (to.g - from.g) * t, b: from.b + (to.b - from.b) * t, a: from.a + (to.a - from.a) * t }
+}
+
+pub fn Pen.blob(mut pen: Pen, curves: [f32], ink: ui.Color, look: Look = Look {}) {
+    pen.trace(curves)
+    pen.fill_path(ink, look)
+}
+
+pub fn Pen.polygon(mut pen: Pen, corners: [f32], ink: ui.Color, look: Look = Look {}) {
+    pen.path.clear()
+    for index in 0..corners.len() / 2 { pen.path.push(ui.canvas.Pt { x: corners[index * 2], y: corners[index * 2 + 1] }) }
+    pen.fill_path(ink, look)
+}
+
+priv fn Pen.corner(pen: Pen, corners: [f32], index: u64) -> ui.canvas.Pt { pen.frame.point(corners[index * 2], corners[index * 2 + 1]) }
+
+pub fn Pen.crescent(mut pen: Pen, corners: [f32], ink: ui.Color) {
+    let shade = pen.shaded(ink, .Flat)
+    let half = corners.len() / 4
+    for index in 0..half - 1 {
+        let (a, b) = (pen.corner(corners, index), pen.corner(corners, index + 1))
+        let (c, d) = (pen.corner(corners, half * 2 - 1 - index), pen.corner(corners, half * 2 - 2 - index))
+        pen.marks.push(ui.engine.tri_solid(a.x, a.y, b.x, b.y, c.x, c.y, shade, pen.alpha, ui.engine.NO_CLIP, 0))
+        pen.marks.push(ui.engine.tri_solid(b.x, b.y, d.x, d.y, c.x, c.y, shade, pen.alpha, ui.engine.NO_CLIP, 0))
+    }
+}
+
+priv fn Pen.stroke_path(mut pen: Pen, width: f32, ink: ui.Color, finish: Finish, taper: f32) {
+    let count = pen.path.len()
+    if count < 2 { return }
+    let shade = pen.shaded(ink, finish)
+    let half = width * 0.5
+    let edges: Option<(ui.canvas.Pt, ui.canvas.Pt)> = .None
+    for index in 0..count {
+        let here = pen.path[index]
+        let back = pen.path[if index == 0 { 0 } else { index - 1 }]
+        let ahead = pen.path[std.num.min(index + 1, count - 1)]
+        let (dx, dy) = (ahead.x - back.x, ahead.y - back.y)
+        let length = std.num.max(std.f32.hypot(dx, dy), 0.0001)
+        let reach = half * (1.0 - taper * index.to_f32() / (count - 1).to_f32())
+        let (nx, ny) = (-dy / length * reach, dx / length * reach)
+        let left = pen.frame.point(here.x + nx, here.y + ny)
+        let right = pen.frame.point(here.x - nx, here.y - ny)
+        if edges is .Some((a, b)) {
+            pen.marks.push(ui.engine.tri_solid(a.x, a.y, b.x, b.y, left.x, left.y, shade, pen.alpha, ui.engine.NO_CLIP, finish.flags()))
+            pen.marks.push(ui.engine.tri_solid(b.x, b.y, right.x, right.y, left.x, left.y, shade, pen.alpha, ui.engine.NO_CLIP, finish.flags()))
+        }
+        edges = .Some((left, right))
+    }
+    if shade.a * pen.alpha < 0.99 { return }
+    let (from, to) = (pen.path[0], pen.path[count - 1])
+    pen.disc(from.x, from.y, half, half, ink, Look { finish })
+    pen.disc(to.x, to.y, half * (1.0 - taper), half * (1.0 - taper), ink, Look { finish })
+}
+
+pub fn Pen.curve(mut pen: Pen, curves: [f32], width: f32, ink: ui.Color, finish: Finish = .Flat, taper: f32 = 0.0) {
+    pen.trace(curves)
+    pen.stroke_path(width, ink, finish, taper)
+}
+
+pub fn Pen.zigzag(mut pen: Pen, corners: [f32], width: f32, ink: ui.Color, finish: Finish = .Flat) {
+    pen.path.clear()
+    for index in 0..corners.len() / 2 { pen.path.push(ui.canvas.Pt { x: corners[index * 2], y: corners[index * 2 + 1] }) }
+    pen.stroke_path(width, ink, finish, 0.0)
+}
+
+pub fn Pen.arc(mut pen: Pen, x: f32, y: f32, radius: f32, from: f32, to: f32, width: f32, ink: ui.Color, finish: Finish = .Flat) {
+    let turn_per_step = std.f32.sqrt(8.0 * FLATNESS / std.num.max(radius * pen.frame.scale(), 0.5))
+    let count = std.num.clamp((std.f32.abs(to - from) / turn_per_step).ceil(), 2.0, 96.0).to_u64()
+    pen.path.clear()
+    for step in 0..=count {
+        let (sin, cos) = std.f32.sin_cos(from + (to - from) * step.to_f32() / count.to_f32())
+        pen.path.push(ui.canvas.Pt { x: x + radius * cos, y: y + radius * sin })
+    }
+    pen.stroke_path(width, ink, finish, 0.0)
+}

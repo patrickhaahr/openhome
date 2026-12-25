@@ -1,0 +1,96 @@
+@font-face {
+  font-family: "Text";
+  src: url("text.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Strong";
+  src: url("strong.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Title";
+  src: url("title.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light;
+  font: 17px/1.45 "Text", sans-serif;
+  color: #1d2231;
+  background: #fff6ee;
+}
+
+body {
+  margin: 0;
+}
+
+nav {
+  padding: 24px 28px 0;
+}
+
+main {
+  max-width: 720px;
+  padding: 28px;
+}
+
+a {
+  color: inherit;
+}
+
+nav a,
+.plate {
+  display: inline-block;
+  padding: 11px 22px;
+  border: 1px solid #1d223122;
+  border-radius: 24px;
+  font-family: "Strong", sans-serif;
+  text-decoration: none;
+  background: #fff;
+}
+
+nav a:active,
+.plate:active {
+  background: #f4e3d8;
+}
+
+h1,
+h2 {
+  margin: 0 0 12px;
+  font-family: "Title", serif;
+  font-weight: normal;
+  line-height: 1.2;
+}
+
+h1 {
+  font-size: 40px;
+}
+
+h2 {
+  font-size: 24px;
+}
+
+.muted {
+  color: #5a5f69;
+}
+
+.signal {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 28px 0 0;
+  font-size: 26px;
+}
+
+.signal::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #b42318;
+  box-shadow: 0 0 16px #b4231888;
+}
+
+.signal.connected::before {
+  background: #1f7a4d;
+  box-shadow: 0 0 16px #1f7a4d88;
+}

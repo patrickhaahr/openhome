@@ -1,0 +1,46 @@
+namespace panel.heaven
+
+priv const LATITUDE: f64 = 55.676
+priv const LONGITUDE: f64 = 12.568
+priv const SECONDS_PER_DAY: f64 = 86400.0
+priv const NOON_OF_JANUARY_2000: f64 = 946728000.0
+priv const SYNODIC_MONTH: f64 = 29.530588853
+priv const NEW_MOON: f64 = 5.0972
+priv const DEGREE: f64 = 0.017453292519943295
+
+@derive(Copy, Eq, Show)
+pub struct Body { pub altitude: f32, pub azimuth: f32 }
+
+priv fn days_since_2000(unix_seconds: f64) -> f64 { (unix_seconds - NOON_OF_JANUARY_2000) / SECONDS_PER_DAY }
+
+priv fn sin_of(degrees: f64) -> f64 { std.f64.sin(degrees * DEGREE) }
+priv fn cos_of(degrees: f64) -> f64 { std.f64.cos(degrees * DEGREE) }
+
+priv fn seen_from_home(longitude: f64, latitude: f64, days: f64) -> Body {
+    let tilt = 23.4393 - 0.00000036 * days
+    let ascension = std.f64.atan2(sin_of(longitude) * cos_of(tilt) - std.f64.tan(latitude * DEGREE) * sin_of(tilt), cos_of(longitude))
+    let declination = std.f64.asin(sin_of(latitude) * cos_of(tilt) + cos_of(latitude) * sin_of(tilt) * sin_of(longitude))
+    let hour_angle = (280.46061837 + 360.98564736629 * days + LONGITUDE) * DEGREE - ascension
+    let altitude = std.f64.asin(sin_of(LATITUDE) * std.f64.sin(declination) + cos_of(LATITUDE) * std.f64.cos(declination) * std.f64.cos(hour_angle))
+    let azimuth = std.f64.atan2(std.f64.sin(hour_angle), std.f64.cos(hour_angle) * sin_of(LATITUDE) - std.f64.tan(declination) * cos_of(LATITUDE))
+    Body { altitude: (altitude / DEGREE).to_f32(), azimuth: (azimuth / DEGREE + 180.0).to_f32() }
+}
+
+pub fn sun_at(unix_seconds: f64) -> Body {
+    let days = days_since_2000(unix_seconds)
+    let anomaly = 357.5291 + 0.98560028 * days
+    let longitude = anomaly + 1.9148 * sin_of(anomaly) + 0.02 * sin_of(2.0 * anomaly) + 102.9372 + 180.0
+    seen_from_home(longitude, 0.0, days)
+}
+
+pub fn moon_at(unix_seconds: f64) -> Body {
+    let days = days_since_2000(unix_seconds)
+    let anomaly = 134.963 + 13.064993 * days
+    let distance = 93.272 + 13.22935 * days
+    seen_from_home(218.316 + 13.176396 * days + 6.289 * sin_of(anomaly), 5.128 * sin_of(distance), days)
+}
+
+pub fn moon_phase(unix_seconds: f64) -> f32 {
+    let age = std.f64.rem_euclid(days_since_2000(unix_seconds) - NEW_MOON, SYNODIC_MONTH)
+    (age / SYNODIC_MONTH).to_f32()
+}

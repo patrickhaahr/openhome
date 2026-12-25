@@ -1,0 +1,159 @@
+namespace panel.kit
+
+pub const TOUCH: f32 = 46.0
+priv const BUTTON_PAD: f32 = 20.0
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Strong, Soft, Alarm }
+
+@derive(Copy, Eq, Show)
+pub enum Ability { Ready, Busy, Off }
+
+pub fn sketch<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, draw: |mut panel.pen.Pen| -> ()) {
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        if v.is_probe { return }
+        let pen = panel.pen.Pen.new(ui.Size { w, h })
+        draw(mut pen)
+        pen.put("ink", mut v)
+    }
+    v.decorative()
+}
+
+pub fn symbol<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, ink: ui.Color) {
+    sketch(mut v, key, size, size, { mut pen => pen.within(pen.frame.scaled(size / 24.0)) { mut pen => draw_icon(mut pen, icon, ink) } })
+}
+
+pub fn sky_symbol<Msg>(mut v: ui.View<Msg>, key: str, sky: Sky, is_night: bool, size: f32, theme: Theme) {
+    sketch(mut v, key, size, size, { mut pen => pen.within(pen.frame.scaled(size / 24.0)) { mut pen => draw_sky_icon(mut pen, sky, is_night, theme) } })
+}
+
+priv fn Tone.inks(tone: Tone, theme: Theme) -> (ui.Color, ui.Color, ui.Color) {
+    match tone {
+        .Strong => (theme.accent, theme.accent.mix_srgb(theme.ink, 0.22), theme.on_accent)
+        .Soft => (theme.raised, theme.pressed, theme.ink)
+        .Alarm => (theme.raised, theme.pressed, theme.alarm)
+    }
+}
+
+pub fn button_width(label: str) -> f32 { STRONG.width(label).ceil() + 2.0 * BUTTON_PAD }
+
+pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, theme: Theme, move msg: Msg, ability: Ability = .Ready, w: f32 = 0.0) {
+    let (fill, pressed, ink) = tone.inks(theme)
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(STRONG.size, STRONG.face, .Center)
+        text_trim: .Cap
+        skip_text_measure: true
+        color: .Some(ink)
+        bg: .Some(fill)
+        hover_bg: .Some(fill.mix_srgb(pressed, 0.5))
+        pressed_bg: .Some(pressed)
+        border_w: if tone == .Strong { 0.0 } else { 1.0 }
+        border: .Some(theme.line)
+        radius: TOUCH * 0.5
+        opacity: if ability == .Ready { 1.0 } else { 0.5 }
+    })
+    v.button_box(key, label, .Fixed { pt: if w > 0.0 { w } else { button_width(label) } }, .Fixed { pt: TOUCH }, style, move msg)
+    match ability {
+        .Ready => ()
+        .Busy => v.describe(ui.DISABLED, "pending")
+        .Off => v.describe(ui.DISABLED, "")
+    }
+}
+
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, icon: Icon, theme: Theme, move msg: Msg, ability: Ability = .Ready, tone: Tone = .Soft) {
+    let (fill, pressed, ink) = tone.inks(theme)
+    let style = v.style(ui.Style {
+        bg: .Some(fill)
+        border_w: if tone == .Strong { 0.0 } else { 1.0 }
+        border: .Some(theme.line)
+        corners: .Circle
+        opacity: if ability == .Ready { 1.0 } else { 0.5 }
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: TOUCH }, h: .Fixed { pt: TOUCH }, style }) { mut v =>
+        v.stack("middle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all((TOUCH - 24.0) * 0.5) }) { mut v => symbol(mut v, "icon", icon, 24.0, ink) }
+        glass(mut v, "press", label, TOUCH, TOUCH, TOUCH * 0.5, pressed, move msg)
+        if ability != .Ready { v.describe(ui.DISABLED, "") }
+    }
+}
+
+pub fn glass<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32, radius: f32, tint: ui.Color, move msg: Msg) {
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(1.0, panel.type.BODY)
+        skip_text_measure: true
+        color: .Some(ui.Color.clear())
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(tint.with_alpha(0.1))
+        pressed_bg: .Some(tint.with_alpha(0.24))
+        radius
+    })
+    v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: h }, style, move msg)
+}
+
+pub struct Choice<Msg> { pub label: str, pub is_chosen: bool, pub msg: Msg }
+
+pub fn segments<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, choices: [Choice<Msg>], theme: Theme, width: f32) {
+    let count = choices.len()
+    if count == 0 { return }
+    let each = (width - 8.0) / count.to_f32()
+    let chosen = choices.find_index({ choice => choice.is_chosen })
+    let track = v.style(ui.Style { bg: .Some(theme.pressed), radius: 23.0 })
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: TOUCH }, style: track }) { mut v =>
+        if chosen is .Some(index) {
+            let left = v.spring("thumb", 4.0 + each * index.to_f32(), ui.motion.MORPH)
+            let thumb = v.style(ui.Style { bg: .Some(theme.accent), radius: 19.0 })
+            v.stack("thumb", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                v.rect("pill", ui.Box { w: .Fixed { pt: each }, h: .Fill, style: thumb })
+            }
+            v.decorative()
+        }
+        v.row("choices", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            for index in 0..count {
+                let choice = choices[index]
+                let size = std.num.min(LABEL.size + 1.0, (each - 10.0) * (LABEL.size + 1.0) / LABEL.sized(LABEL.size + 1.0).width(choice.label))
+                let words = v.style(ui.Style {
+                    font: ui.Font.aligned(size, LABEL.face, .Center)
+                    text_trim: .Cap
+                    skip_text_measure: true
+                    bg: .Some(ui.Color.clear())
+                    color: .Some(if choice.is_chosen { theme.on_accent } else { theme.ink })
+                    radius: 19.0
+                })
+                v.button_box(choice.label, choice.label, .Fixed { pt: each }, .Fill, words, choice.msg.clone())
+                v.describe(if choice.is_chosen { ui.SELECTED } else { 0 }, "")
+            }
+        }
+    }
+}
+
+pub fn card_style<Msg>(mut v: ui.View<Msg>, theme: Theme, pad: f32 = 18.0) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(theme.raised), border_w: 1.0, border: .Some(theme.line), radius: 22.0, pad: ui.Insets.all(pad) })
+}
+
+pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, text: str, theme: Theme, width: f32) {
+    let style = card_style(mut v, theme, 14.0)
+    v.row(key, ui.Box { w: .Fixed { pt: width }, gap: 12.0, align: .Center, style }) { mut v =>
+        symbol(mut v, "icon", icon, 24.0, theme.alarm)
+        paragraph(mut v, "text", text, NOTE, theme.ink, width - 66.0)
+    }
+}
+
+pub fn slider<Msg>(mut v: ui.View<Msg>, key: str, label: str, share: f32, theme: Theme, width: f32, send: |f32| -> Msg) {
+    let place = std.num.clamp(share, 0.0, 1.0)
+    let track = v.style(ui.Style { bg: .Some(theme.pressed), radius: 23.0, clip_children: true })
+    let knob = 38.0f32
+    let left = 4.0 + (width - knob - 8.0) * place
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: TOUCH }, style: track }) { mut v =>
+        let filled = v.style(ui.Style { bg: .Some(theme.accent.mix_srgb(theme.paper, 0.35)), radius: 23.0 })
+        v.rect("filled", ui.Box { w: .Fixed { pt: left + knob + 4.0 }, h: .Fill, style: filled })
+        v.stack("place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+            let round = v.style(ui.Style { bg: .Some(theme.accent), corners: .Circle })
+            v.rect("knob", ui.Box { w: .Fixed { pt: knob }, h: .Fixed { pt: knob }, style: round })
+        }
+        v.decorative()
+    }
+    v.describe(0, "$label ${(place * 100.0).round().to_i64()}%")
+    v.on_drag({ event =>
+        if event.kind == .Cancel { return .None }
+        .Some(send(std.num.clamp((event.x - event.rect.x - 4.0 - knob * 0.5) / (width - knob - 8.0), 0.0, 1.0)))
+    })
+}

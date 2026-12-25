@@ -1,0 +1,33 @@
+namespace panel.heaven
+
+@derive(Copy, Show)
+pub struct Air {
+    pub cover: f32 = 0.25
+    pub rain: f32 = 0.0
+    pub snow: f32 = 0.0
+    pub fog: f32 = 0.0
+    pub thunder: bool = false
+    pub wind: f32 = 4.0
+    pub warmth: f32 = 12.0
+}
+
+pub fn Air.of_code(code: u8, wind: f32, warmth: f32) -> Air {
+    let calm = Air { wind, warmth }
+    match code {
+        0 => Air { cover: 0.0, ..calm }
+        1 => Air { cover: 0.2, ..calm }
+        2 => Air { cover: 0.5, ..calm }
+        3 => Air { cover: 0.95, ..calm }
+        45 | 48 => Air { cover: 0.7, fog: 1.0, ..calm }
+        51 | 56 => Air { cover: 0.8, rain: 0.2, ..calm }
+        53 | 57 | 61 | 66 | 80 => Air { cover: 0.85, rain: 0.4, ..calm }
+        55 | 63 | 81 => Air { cover: 0.95, rain: 0.7, ..calm }
+        65 | 67 | 82 => Air { cover: 1.0, rain: 1.0, ..calm }
+        71 | 77 | 85 => Air { cover: 0.8, snow: 0.35, ..calm }
+        73 => Air { cover: 0.9, snow: 0.65, ..calm }
+        75 | 86 => Air { cover: 1.0, snow: 1.0, ..calm }
+        95 => Air { cover: 1.0, rain: 0.8, thunder: true, ..calm }
+        96 | 99 => Air { cover: 1.0, rain: 1.0, thunder: true, ..calm }
+        _ => calm
+    }
+}

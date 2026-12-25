@@ -1,0 +1,150 @@
+namespace panel.heaven
+
+priv const STARS: u32 = 110
+priv const MOONLIGHT: u32 = 0xf4efdc
+priv const MOON_SHADE: u32 = 0x3a4570
+priv const SUN_HIGH: u32 = 0xfff6d8
+priv const SUN_LOW: u32 = 0xff9a56
+
+@derive(Copy)
+pub struct Outlook { pub w: f32, pub h: f32, pub horizon: f32, pub drift: f32, pub path: SunPath, pub words: ui.Rect, pub hush: f32 }
+
+@derive(Copy)
+pub struct SunPath { pub rise: ui.canvas.Pt, pub noon: ui.canvas.Pt, pub set: ui.canvas.Pt }
+
+pub fn SunPath.at(path: SunPath, body: Body) -> ui.canvas.Pt {
+    let day = std.num.clamp((body.azimuth - 40.0) / 280.0, 0.0, 1.0)
+    let height = eased(-6.0, 26.0, body.altitude)
+    let (low, side) = if day < 0.5 { (path.rise, (0.5 - day) * 2.0) } else { (path.set, (day - 0.5) * 2.0) }
+    ui.canvas.Pt { x: between(path.noon.x, low.x, side), y: between(low.y, path.noon.y, height * (1.0 - side * side * 0.35)) }
+}
+
+priv fn Outlook.clearness(view: Outlook, at: ui.canvas.Pt) -> f32 {
+    let words = view.words
+    let beside = std.num.max(std.num.max(words.x - at.x, at.x - words.x - words.w), 0.0)
+    let below = std.num.max(std.num.max(words.y - at.y, at.y - words.y - words.h), 0.0)
+    1.0 - view.hush * (1.0 - eased(10.0, 90.0, std.f32.hypot(beside, below))) * 0.86
+}
+
+priv fn draw_stars(mut pen: panel.pen.Pen, view: Outlook, light: Light, seconds: f32) {
+    let shown = (1.0 - light.daylight) * (1.0 - light.cover * 0.92)
+    if shown < 0.02 { return }
+    pen.faded(shown) { mut pen =>
+        for index in 0..STARS {
+            let seed = index * 7 + 3
+            let (x, y) = (dice(seed) * view.w, std.f32.sqrt(dice(seed + 1)) * dice(seed + 4) * view.horizon * 0.96)
+            let twinkle = 0.55 + 0.45 * std.f32.sin(seconds * (0.4 + dice(seed + 2) * 1.6) + dice(seed + 3) * 40.0)
+            let size = 0.6 + dice(seed + 5) * dice(seed + 6) * 1.7
+            pen.disc(x + view.drift * 0.1, y, size, size, panel.pen.rgb(0xfff4dd, twinkle))
+            if size > 1.5 { pen.glow(x + view.drift * 0.1, y, size * 7.0, panel.pen.rgb(0x9db8ff, 0.16 * twinkle)) }
+        }
+    }
+}
+
+pub fn draw_moon_face(mut pen: panel.pen.Pen, x: f32, y: f32, radius: f32, phase: f32, lit: ui.Color, dark: ui.Color) {
+    pen.disc(x, y, radius, radius, dark)
+    let edge: Vec<f32> = []
+    let bend = std.f32.cos(phase * std.f32.TAU)
+    let side: f32 = if phase < 0.5 { 1.0 } else { -1.0 }
+    for step in 0..=28 {
+        let (sin, cos) = std.f32.sin_cos(-std.f32.PI * 0.5 + std.f32.PI * step.to_f32() / 28.0)
+        edge.push(x + side * cos * radius)
+        edge.push(y + sin * radius)
+    }
+    for step in 0..=28 {
+        let (sin, cos) = std.f32.sin_cos(std.f32.PI * 0.5 - std.f32.PI * step.to_f32() / 28.0)
+        edge.push(x + side * bend * cos * radius)
+        edge.push(y + sin * radius)
+    }
+    pen.crescent(edge, lit)
+    for (dx, dy, size) in [(-0.32f32, -0.28f32, 0.2f32), (0.22, 0.12, 0.27), (-0.12, 0.42, 0.14), (0.4, -0.36, 0.11), (-0.5, 0.16, 0.1)] {
+        pen.disc(x + dx * radius, y + dy * radius, size * radius, size * radius, panel.pen.rgb(0x8d90ab, 0.22))
+    }
+}
+
+priv fn draw_bodies(mut pen: panel.pen.Pen, view: Outlook, light: Light) {
+    let shown = 1.0 - light.cover * light.cover * 0.8
+    if light.moon.altitude > -4.0 {
+        let at = view.path.at(light.moon)
+        pen.faded(shown * (1.0 - light.daylight * 0.6) * view.clearness(at)) { mut pen =>
+            pen.glow(at.x, at.y, 170.0, panel.pen.rgb(0x8fa6ff, 0.2 * (1.0 - light.daylight)))
+            pen.glow(at.x, at.y, 64.0, panel.pen.rgb(0xdfe6ff, 0.24 * (1.0 - light.daylight)))
+            draw_moon_face(mut pen, at.x, at.y, 25.0, light.phase, panel.pen.rgb(MOONLIGHT), panel.pen.rgb(MOON_SHADE, 0.9 * (1.0 - light.daylight)))
+        }
+    }
+    if light.sun.altitude > -7.0 {
+        let at = view.path.at(light.sun)
+        let height = eased(-2.0, 14.0, light.sun.altitude)
+        let ink = panel.pen.mixed(panel.pen.rgb(SUN_LOW), panel.pen.rgb(SUN_HIGH), height)
+        let strength = shown * between(1.0, 0.72, height)
+        pen.haze(at.x, at.y, 340.0, 340.0, ui.Color { a: 0.5 * strength, ..ink })
+        pen.haze(at.x, at.y, 110.0, 110.0, ui.Color { a: 0.75 * strength, ..ink })
+        pen.disc(at.x, at.y, 31.0, 31.0, ui.Color { a: 0.3 + 0.7 * shown, ..ink }, panel.pen.Look { end: .Some(ui.Color { a: 0.3 + 0.7 * shown, ..panel.pen.mixed(ink, panel.pen.rgb(0xffd98c), 0.5) }) })
+    }
+}
+
+priv fn tone(crest: ui.Color, belly: ui.Color, height: f32) -> ui.Color { panel.pen.mixed(crest, belly, height * 1.35 + 0.62) }
+
+priv fn draw_cloud(mut pen: panel.pen.Pen, seed: u32, size: f32, crest: ui.Color, belly: ui.Color) {
+    for index in 0..6u32 {
+        let share = index.to_f32() / 5.0
+        let hill = std.f32.sin(std.f32.PI * (0.14 + share * 0.72))
+        let radius = size * (0.15 + 0.27 * hill * (0.7 + 0.5 * dice(seed + index)))
+        let x = size * (share * 1.36 - 0.68)
+        let y = size * 0.16 - radius * 0.7
+        pen.box(x - radius, y - radius, radius * 2.0, radius * 2.0, tone(crest, belly, (y - radius) / size), panel.pen.Look { end: .Some(tone(crest, belly, (y + radius) / size)), radius })
+    }
+    pen.box(-size * 0.92, -size * 0.04, size * 1.84, size * 0.3, tone(crest, belly, -0.04), panel.pen.Look { end: .Some(tone(crest, belly, 0.26)), radius: size * 0.15 })
+}
+
+priv fn draw_clouds(mut pen: panel.pen.Pen, view: Outlook, light: Light, air: Air, seconds: f32) {
+    let count = (air.cover * 9.0 + 0.5).to_u32()
+    let span = view.w + 480.0
+    let bright = panel.pen.mixed(light.low, panel.pen.rgb(0xffffff), 0.12 + light.daylight * 0.7 * (1.0 - air.cover * 0.5))
+    for index in 0..count {
+        let depth = 0.4 + 0.6 * index.to_f32() / count.to_f32()
+        let x = std.f32.rem_euclid(dice(index * 17 + 2) * span + seconds * (1.0 + air.wind * 0.4) * depth, span) - 240.0
+        let height = 0.1 + 0.66 * dice(index * 13 + 9)
+        let behind = panel.pen.mixed(light.top, light.low, height)
+        let crest = panel.pen.mixed(behind, bright, 0.35 + 0.55 * depth)
+        let belly = panel.pen.mixed(behind, light.middle, 0.5)
+        pen.within(pen.frame.moved(x + view.drift * 0.25 * depth, view.horizon * height), { mut pen => draw_cloud(mut pen, index * 41 + 7, 58.0 + 84.0 * depth, crest, belly) })
+    }
+}
+
+pub fn draw_sky(mut pen: panel.pen.Pen, view: Outlook, light: Light, air: Air, seconds: f32) {
+    let bend = view.horizon * 0.56
+    pen.box(-2.0, -2.0, view.w + 4.0, bend + 3.0, light.top, panel.pen.Look { end: .Some(light.middle) })
+    pen.box(-2.0, bend, view.w + 4.0, view.h - bend + 2.0, light.middle, panel.pen.Look { end: .Some(light.low) })
+    draw_stars(mut pen, view, light, seconds)
+    draw_bodies(mut pen, view, light)
+    draw_clouds(mut pen, view, light, air, seconds)
+}
+
+pub fn draw_weather(mut pen: panel.pen.Pen, view: Outlook, light: Light, air: Air, seconds: f32) {
+    let lean = std.num.clamp(air.wind * 0.035, 0.04, 0.5)
+    if air.fog > 0.0 {
+        for index in 0..5u32 {
+            let x = view.w * (0.5 + 0.45 * std.f32.sin(seconds * 0.03 + index.to_f32() * 1.9))
+            pen.haze(x, view.horizon - 26.0 * index.to_f32(), view.w * 0.62, 74.0, ui.Color { a: 0.4 * air.fog, ..panel.pen.mixed(light.low, light.middle, 0.35) })
+        }
+    }
+    let drops = (air.rain * 150.0).to_u32()
+    let drop_ink = panel.pen.mixed(light.low, panel.pen.rgb(0xdfeaff), 0.5)
+    for index in 0..drops {
+        let speed = 520.0 + 380.0 * dice(index * 3 + 1)
+        let fall = std.f32.rem_euclid(dice(index * 5 + 2) * (view.h + 60.0) + seconds * speed, view.h + 60.0) - 30.0
+        let x = std.f32.rem_euclid(dice(index * 7 + 3) * (view.w + 200.0) + fall * lean, view.w + 200.0) - 100.0
+        let length = 9.0 + 12.0 * dice(index + 77)
+        pen.line(x, fall, x + length * lean, fall + length, 1.1, ui.Color { a: 0.18 + 0.3 * dice(index + 9), ..drop_ink })
+    }
+    let flakes = (air.snow * 190.0).to_u32()
+    for index in 0..flakes {
+        let speed = 22.0 + 34.0 * dice(index * 3 + 1)
+        let fall = std.f32.rem_euclid(dice(index * 5 + 2) * (view.h + 40.0) + seconds * speed, view.h + 40.0) - 20.0
+        let sway = std.f32.sin(seconds * (0.5 + dice(index + 5)) + index.to_f32()) * 9.0
+        let x = std.f32.rem_euclid(dice(index * 7 + 3) * (view.w + 80.0) + sway + seconds * air.wind * 2.0, view.w + 80.0) - 40.0
+        let size = 0.9 + 2.0 * dice(index * 11 + 4)
+        pen.disc(x, fall, size, size, panel.pen.rgb(0xffffff, 0.45 + 0.5 * dice(index + 31)))
+    }
+}

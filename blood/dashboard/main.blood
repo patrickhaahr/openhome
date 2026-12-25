@@ -19,7 +19,7 @@ priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, stop: std.
         web.Unrouted
         Site.Routes(settings.assets.clone())
         web.Gzip.Large
-        dashboard.adguard.Routes
+        dashboard.gateway.Routes
         dashboard.connection.Routes
         dashboard.pictures.Routes
         dashboard.integrations.Routes(settings.origin.clone())

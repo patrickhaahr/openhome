@@ -1,0 +1,38 @@
+namespace panel.pen
+
+priv fn Word.mark(word: Word) -> ui.PaintText {
+    let width = panel.type.width(word.text, word.face, word.size)
+    let left = match word.align { .Left => 0.0f32, .Center => width * 0.5, .Right => width }
+    let height = word.size * 1.4
+    let turn = if word.turn < 0.0 { word.turn + std.f32.TAU } else { word.turn }
+    ui.PaintText {
+        at: ui.Rect.new(word.at.x - left, word.at.y - height * 0.5, width, height)
+        color: word.ink
+        font: ui.Font.aligned(word.size, word.face, word.align)
+        trim_cap: true
+        fade_y: turn
+    }
+}
+
+pub fn Pen.put<Msg>(pen: Pen, key: str, mut v: ui.View<Msg>) {
+    let sheet = pen.whole_sheet()
+    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for index in 0..pen.layers.len() {
+            let layer = pen.layers[index]
+            let (marks, words) = if index + 1 < pen.layers.len() { (pen.layers[index + 1].marks, pen.layers[index + 1].words) } else { (pen.marks.len(), pen.words.len()) }
+            if marks == layer.marks && words == layer.words { continue }
+            let window = layer.window
+            let glass = v.style(ui.Style { clip_children: window != sheet })
+            let place = ui.Insets { left: window.x, top: window.y, right: 0.0, bottom: 0.0 }
+            v.stack_ix(index, ui.Box { w: .Fill, h: .Fill, pad: place }) { mut v =>
+                v.stack("glass", ui.Box { style: glass, w: .Fixed { pt: window.w }, h: .Fixed { pt: window.h } }) { mut v =>
+                    v.tris(pen.marks.view_of()[layer.marks..marks])
+                    v.stack("words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        for word in layer.words..words { v.paint_text(pen.words[word].text, pen.words[word].mark()) }
+                    }
+                }
+            }
+        }
+    }
+    v.decorative()
+}

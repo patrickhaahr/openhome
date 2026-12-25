@@ -1,0 +1,55 @@
+namespace panel.travel
+
+priv const ROW: f32 = 74.0
+priv const BUS: u32 = 0xf3b526
+priv const BUS_INK: u32 = 0x24262e
+
+pub fn line_badge(mut v: ui.View<panel.Msg>, line: str, size: f32) {
+    let width = std.num.max(panel.kit.STRONG.sized(size * 0.56).width(line) + size * 0.5, size * 1.25)
+    panel.kit.sketch(mut v, "line", width, size, { mut pen =>
+        pen.box(0.0, 0.0, width, size, panel.pen.rgb(BUS), panel.pen.Look { radius: size * 0.28 })
+        pen.write(line.clone(), width * 0.5, size * 0.5, size * 0.56, panel.type.STRONG_FACE, panel.pen.rgb(BUS_INK), .Center)
+    })
+}
+
+priv fn punctuality(departure: departures.Departure) -> str {
+    let planned = std.time.format_civil(departure.planned_at.local(), "%H:%M")
+    match dashboard.departures.delay_minutes(departure) {
+        0 => "$planned · on time"
+        late if late > 0 => "$planned · $late min late"
+        early => "$planned · ${-early} min early"
+    }
+}
+
+priv fn draw_departure(mut v: ui.View<panel.Msg>, index: u64, departure: departures.Departure, now: calendar.Moment, theme: panel.kit.Theme, width: f32) {
+    let card = panel.kit.card_style(mut v, theme, 0.0)
+    v.row_ix(index, ui.Box { h: .Fixed { pt: ROW }, gap: 14.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: card }) { mut v =>
+        line_badge(mut v, departure.line, 38.0)
+        v.col("where", ui.Box { gap: 1.0 }) { mut v =>
+            panel.kit.say(mut v, "destination", departure.destination, panel.kit.STRONG, theme.ink, width - 230.0)
+            let is_late = dashboard.departures.delay_minutes(departure) > 0
+            panel.kit.say(mut v, "when", punctuality(departure), panel.kit.NOTE, if is_late { theme.alarm } else { theme.soft }, width - 230.0)
+        }
+        panel.kit.say(mut v, "left", countdown(departure, now), panel.kit.FIGURE.sized(28.0), theme.ink, 104.0, .Right)
+    }
+}
+
+pub fn stop_name(board: Board) -> str {
+    match board.read.value() {
+        .Some(.Available { board }) => board.stop.name.clone() ?? "Stop ${board.stop.id.number}"
+        _ => ""
+    }
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, board: Board, now: calendar.Moment, theme: panel.kit.Theme, width: f32) {
+    if board.read.failure() is .Some(failure) { panel.kit.notice(mut v, "failure", .Warning, failure.words(), theme, width) }
+    if board.read.value() is .Some(.Unavailable { reason }) {
+        let text = match reason { .MissingConfiguration => "OpenHome has no bus stop to follow.", .ProviderUnavailable => "The bus company does not answer right now." }
+        panel.kit.notice(mut v, "unavailable", .Warning, text, theme, width)
+    }
+    let next = board.upcoming(now)
+    v.col("departures", ui.Box { gap: 10.0 }) { mut v =>
+        for index in 0..next.len() { draw_departure(mut v, index, next[index], now, theme, width) }
+    }
+    if next.is_empty() && board.read.value() is .Some(.Available { .. }) { panel.kit.say(mut v, "none", "No departures in the next hours.", panel.kit.BODY, theme.soft) }
+}

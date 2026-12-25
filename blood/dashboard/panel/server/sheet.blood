@@ -1,0 +1,141 @@
+namespace panel.server
+
+priv const SHIELD_CARD_PAD: f32 = 18.0
+
+priv fn shield_lamp(shield: Shield) -> panel.house.Lamp {
+    if !(shield.read is .Fresh { .. }) { return .Dark }
+    let .Some(last) = shield.seen() else { return .Dark }
+    match last.protection {
+        .On => .Awake
+        .Paused { .. } => .Asleep
+        .Off | .Stopped => .Troubled
+    }
+}
+
+pub fn machine_lamp(machine: Machine) -> panel.house.Lamp {
+    match machine.state() {
+        "online" => .Awake
+        "offline" => .Asleep
+        _ => .Dark
+    }
+}
+
+pub fn Rack.lamps(rack: Rack) -> panel.house.Rack {
+    let hosts: [panel.house.Lamp; 4] = [.Dark; 4]
+    for index in 0..std.num.min(rack.machines.len(), 4) { hosts[index] = machine_lamp(rack.machines[index]) }
+    panel.house.Rack { hosts, count: rack.machines.len().to_u32(), shield: shield_lamp(rack.shield) }
+}
+
+priv fn draw_emblem(mut v: ui.View<panel.Msg>, lamp: panel.house.Lamp, theme: panel.kit.Theme) {
+    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
+    panel.kit.sketch(mut v, "emblem", 92.0, 104.0, { mut pen => pen.within(pen.frame.moved(46.0, 52.0).scaled(1.9)) { mut pen => panel.house.draw_shield(mut pen, seconds, 0.0, 0.0, lamp, if theme.is_dark { 1.0 } else { 0.0 }) } })
+}
+
+priv fn draw_choice(mut v: ui.View<panel.Msg>, shield: Shield, key: str, label: str, tone: panel.kit.Tone, action: dashboard.adguard.AdguardAction, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if shield.deed.is_doing_this(action) { .Busy } else { if shield.can_change() { .Ready } else { .Off } }
+    panel.kit.button(mut v, key, label, tone, theme, .Server(.Protect(action)), ability, width)
+}
+
+priv fn draw_choices(mut v: ui.View<panel.Msg>, shield: Shield, protection: dashboard.adguard.Protection, theme: panel.kit.Theme, width: f32) {
+    let lengths: [dashboard.adguard.Pause; 3] = [.TenMinutes, .OneHour, .EightHours]
+    let each = (width - 20.0) / 3.0
+    panel.kit.say(mut v, "for", if protection is .Paused { .. } { "Pause instead for" } else { "Pause for" }, panel.kit.LABEL, theme.soft)
+    v.row("pauses", ui.Box { gap: 10.0 }) { mut v =>
+        for pause in lengths { draw_choice(mut v, shield, pause_label(pause), pause_label(pause), .Soft, .Pause(pause), theme, each) }
+    }
+    match protection {
+        .On => draw_choice(mut v, shield, "main", "Turn off", .Alarm, .Disable, theme, width)
+        .Paused { .. } => draw_choice(mut v, shield, "main", "Resume now", .Strong, .Enable, theme, width)
+        .Off | .Stopped => draw_choice(mut v, shield, "main", "Turn on", .Strong, .Enable, theme, width)
+    }
+}
+
+priv fn draw_shield_card(mut v: ui.View<panel.Msg>, shield: Shield, theme: panel.kit.Theme, now_ms: i64, width: f32) {
+    let room = width - 2.0 * SHIELD_CARD_PAD
+    let words = room - 92.0 - 18.0
+    let seen = shield.seen()
+    v.col("shield", ui.Box { gap: 12.0, style: panel.kit.card_style(mut v, theme, SHIELD_CARD_PAD) }) { mut v =>
+        v.row("state", ui.Box { gap: 18.0, align: .Center }) { mut v =>
+            draw_emblem(mut v, shield_lamp(shield), theme)
+            v.col("words", ui.Box { gap: 6.0 }) { mut v =>
+                match seen {
+                    .Some(last) => {
+                        panel.kit.say(mut v, "headline", headline(last.protection), panel.kit.HEADING.sized(26.0), theme.ink, words)
+                        panel.kit.paragraph(mut v, "meaning", meaning(last.protection, shield.is_expired(now_ms)), panel.kit.NOTE, theme.soft, words)
+                    }
+                    .None => {
+                        panel.kit.say(mut v, "headline", if shield.read is .Nothing { "Asking AdGuard…" } else { "Unknown" }, panel.kit.HEADING.sized(26.0), theme.ink, words)
+                        if shield.read.failure() is .Some(failure) { panel.kit.paragraph(mut v, "doubt", doubt(failure), panel.kit.NOTE, theme.soft, words) }
+                    }
+                }
+            }
+        }
+        if seen is .Some(last) && shield.read.failure() is .Some(failure) { panel.kit.paragraph(mut v, "stale", staleness(last, failure), panel.kit.NOTE, theme.alarm, room) }
+        if shield.deed is .Failed { what, failure } { panel.kit.paragraph(mut v, "failed", failed_change(what, failure), panel.kit.NOTE, theme.alarm, room) }
+        match seen {
+            .Some(last) => draw_choices(mut v, shield, last.protection, theme, room)
+            .None => if shield.read.failure().is_some() { panel.kit.button(mut v, "again", "Check again", .Strong, theme, .Server(.Check)) }
+        }
+    }
+}
+
+priv fn lamp_ink(lamp: panel.house.Lamp, theme: panel.kit.Theme) -> ui.Color {
+    if theme.is_dark { return panel.pen.rgb(lamp.hue()) }
+    panel.pen.rgb(match lamp { .Dark => 0x8a8f98, .Asleep => 0x3f74c8, .Awake => 0x1f9d63, .Troubled => 0xd8452f })
+}
+
+priv fn draw_lamp(mut v: ui.View<panel.Msg>, lamp: panel.house.Lamp, is_blinking: bool, theme: panel.kit.Theme) {
+    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
+    panel.kit.sketch(mut v, "lamp", 28.0, 28.0, { mut pen =>
+        let strength = if is_blinking { 0.55 + 0.45 * std.f32.sin(seconds * 6.0) } else { 1.0 }
+        let hue = if is_blinking { panel.pen.rgb(if theme.is_dark { 0xffc65a } else { 0xc77700 }) } else { lamp_ink(lamp, theme) }
+        if theme.is_dark && (lamp != .Dark || is_blinking) { pen.glow(14.0, 14.0, 14.0, hue.with_alpha(0.7 * strength)) }
+        pen.disc(14.0, 14.0, 6.5, 6.5, hue.with_alpha(strength))
+    })
+}
+
+priv fn draw_question(mut v: ui.View<panel.Msg>, machine: Machine, action: hosts.Action, theme: panel.kit.Theme, width: f32) {
+    let fresh = v.style(ui.Style { fade_enter: true })
+    v.col("question", ui.Box { gap: 12.0, style: fresh }) { mut v =>
+        panel.kit.paragraph(mut v, "warning", machine.warning(action), panel.kit.NOTE, theme.ink, width)
+        v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
+            panel.kit.button(mut v, "keep", "Cancel", .Soft, theme, .Server(.Drop { host: machine.name.clone() }))
+            panel.kit.button(mut v, "go", "${verb(action)} now", .Strong, theme, .Server(.Go { host: machine.name.clone() }))
+        }
+    }
+}
+
+priv fn draw_order(mut v: ui.View<panel.Msg>, machine: Machine, action: hosts.Action, icon: panel.kit.Icon, theme: panel.kit.Theme, now_ms: i64) {
+    let ability: panel.kit.Ability = if machine.can(action, now_ms) { .Ready } else { .Off }
+    panel.kit.icon_button(mut v, verb(action), "${verb(action)} ${machine.title()}", icon, theme, .Server(.Consider { host: machine.name.clone(), action }), ability)
+}
+
+priv fn draw_machine(mut v: ui.View<panel.Msg>, index: u64, machine: Machine, theme: panel.kit.Theme, now_ms: i64, width: f32) {
+    let room = width - 32.0
+    v.col_ix(index, ui.Box { gap: 12.0, style: panel.kit.card_style(mut v, theme, 16.0) }) { mut v =>
+        v.row("machine", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            draw_lamp(mut v, machine_lamp(machine), machine.is_awaited(now_ms) || machine.order is .Sent(_), theme)
+            let buttons: f32 = if machine.can_wake() { 3.0 } else { 2.0 }
+            let words = room - 28.0 - 12.0 - buttons * (panel.kit.TOUCH + 12.0)
+            v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 1.0 }) { mut v =>
+                panel.kit.say(mut v, "name", machine.title(), panel.kit.STRONG.sized(19.0), theme.ink, words)
+                panel.kit.paragraph(mut v, "state", machine.words(now_ms), panel.kit.NOTE, theme.soft, words)
+            }
+            if machine.can_wake() { draw_order(mut v, machine, .Wake, .Bolt, theme, now_ms) }
+            draw_order(mut v, machine, .Reboot, .Restart, theme, now_ms)
+            draw_order(mut v, machine, .Shutdown, .Power, theme, now_ms)
+        }
+        if machine.order is .Considered(action) { draw_question(mut v, machine, action, theme, room) }
+    }
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, rack: Rack, now_ms: i64, theme: panel.kit.Theme, width: f32) {
+    draw_shield_card(mut v, rack.shield, theme, now_ms, width)
+    v.row("machines-head", ui.Box { align: .Center }) { mut v =>
+        panel.kit.say(mut v, "machines", "Machines", panel.kit.HEADING, theme.ink)
+        v.describe_heading()
+        v.space()
+        panel.kit.button(mut v, "check", "Check now", .Soft, theme, .Server(.Check))
+    }
+    v.col("machines", ui.Box { gap: 10.0 }) { mut v => for index in 0..rack.machines.len() { draw_machine(mut v, index, rack.machines[index], theme, now_ms, width) } }
+}

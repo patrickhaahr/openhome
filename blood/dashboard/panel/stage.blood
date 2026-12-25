@@ -1,0 +1,25 @@
+namespace panel
+
+pub const HOUSE_WIDTH: f32 = 560.0
+pub const HOUSE_HEIGHT: f32 = 604.0
+priv const CELLAR: f32 = 164.0
+
+@derive(Copy)
+pub struct Stage { pub w: f32, pub h: f32, pub scale: f32, pub x: f32, pub ground: f32, pub is_tall: bool }
+
+pub fn Stage.fitting(w: f32, h: f32) -> Stage {
+    let is_tall = w < h * 1.05
+    let is_narrow = w < 560.0
+    let scale = if is_narrow { std.num.min((w - 16.0) / HOUSE_WIDTH, h * 0.6 / (HOUSE_HEIGHT + CELLAR)) } else {
+        if is_tall { std.num.min(w / 780.0, h * 0.74 / (HOUSE_HEIGHT + CELLAR)) } else { std.num.min(w / 1024.0, h / 768.0) }
+    }
+    let x = if is_narrow { (w - HOUSE_WIDTH * scale) * 0.5 } else { w - (HOUSE_WIDTH + if is_tall { 14.0 } else { 40.0 }) * scale }
+    Stage { w, h, scale, x, ground: h - CELLAR * scale, is_tall }
+}
+
+pub fn Stage.sun_path(stage: Stage) -> panel.heaven.SunPath {
+    if stage.is_tall {
+        return panel.heaven.SunPath { rise: ui.canvas.Pt { x: stage.w * 0.04, y: stage.ground }, noon: ui.canvas.Pt { x: stage.w * 0.76, y: stage.h * 0.1 }, set: ui.canvas.Pt { x: stage.w * 0.98, y: stage.ground } }
+    }
+    panel.heaven.SunPath { rise: ui.canvas.Pt { x: stage.w * 0.05, y: stage.ground }, noon: ui.canvas.Pt { x: stage.x + 24.0 * stage.scale, y: 96.0 * stage.scale }, set: ui.canvas.Pt { x: stage.w - 16.0 * stage.scale, y: stage.ground } }
+}

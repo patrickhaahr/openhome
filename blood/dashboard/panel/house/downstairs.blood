@@ -1,0 +1,193 @@
+namespace panel.house
+
+@derive(Copy)
+pub struct Meals { pub energy: f32, pub protein: f32, pub carbs: f32, pub fat: f32, pub is_known: bool }
+
+@derive(Copy)
+pub struct Screen { pub glow: Option<u32>, pub is_december: bool }
+
+priv const CREAM: (u32, u32) = (0xf3dfae, 0xe3c487)
+priv const TERRACOTTA: (u32, u32) = (0xcb6a50, 0xa94c3f)
+priv const TILE_FLOOR: (u32, u32) = (0xd8c6ad, 0xa8937b)
+priv const OAK_FLOOR: (u32, u32) = (0xb57d50, 0x865639)
+
+priv fn draw_jar(mut pen: panel.pen.Pen, mood: Mood, x: f32, y: f32, share: f32, hue: (u32, u32), letter: str) {
+    pen.box(x - 10.0, y - 30.0, 20.0, 30.0, ink(0xffffff, 0.42), panel.pen.Look { radius: 4.0 })
+    let level = 26.0 * std.num.clamp(share, 0.0, 1.0)
+    if level > 0.5 {
+        pen.box(x - 8.0, y - 2.0 - level, 16.0, level, ink(hue.0), fading(hue.1, 2.6))
+        pen.disc(x, y - 2.0 - level, 8.0, 1.6 + 0.4 * wave(mood.seconds, 1.7, x), ink(0xffffff, 0.35))
+    }
+    pen.box(x - 8.5, y - 28.0, 2.4, 24.0, ink(0xffffff, 0.55), panel.pen.Look { radius: 1.2 })
+    pen.box(x - 9.0, y - 34.5, 18.0, 5.5, ink(if share >= 1.0 { 0xe0a02e } else { 0x8a5a38 }), panel.pen.Look { radius: 1.6 })
+    pen.box(x - 5.5, y - 18.0, 11.0, 9.5, ink(0xfffdf6), panel.pen.Look { radius: 1.4 })
+    pen.write(letter.clone(), x, y - 13.2, 8.0, panel.type.STRONG_FACE, ink(0x3d230c), .Center)
+}
+
+priv fn draw_stove(mut pen: panel.pen.Pen, mood: Mood, x: f32) {
+    pen.box(x, -50.0, 46.0, 46.0, ink(0xe9e4da), fading(0xb9b1a4, 1.5))
+    pen.box(x + 5.0, -36.0, 36.0, 26.0, ink(0x3a3440), fading(0x1f1b25, 2.0))
+    pen.box(x + 8.0, -33.0, 30.0, 12.0, ink(0xff9a4a, 0.18 + 0.1 * wave(mood.seconds, 1.9)), panel.pen.Look { radius: 1.5 })
+    pen.box(x + 9.0, -40.5, 28.0, 2.0, ink(0x8f98a8), panel.pen.Look { radius: 1.0 })
+    for knob in 0..4u32 { pen.disc(x + 9.0 + knob.to_f32() * 9.4, -45.5, 2.1, 2.1, ink(0x4a4350)) }
+    pen.box(x - 1.0, -53.0, 48.0, 4.0, ink(0x3a3440), panel.pen.Look { radius: 1.0 })
+    pen.box(x + 5.0, -69.0, 28.0, 16.0, ink(0xd8573c), fading(0xa23a2c, 3.0))
+    pen.box(x + 3.0, -71.0, 32.0, 3.6, ink(0xe8765a), panel.pen.Look { radius: 1.8 })
+    pen.disc(x + 19.0, -73.0, 2.4, 2.0, ink(0x3a3440))
+    pen.box(x + 32.0, -65.0, 7.0, 2.6, ink(0x3a3440), panel.pen.Look { radius: 1.3 })
+    draw_steam(mut pen, mood, x + 19.0, -76.0, 1.0)
+}
+
+priv fn draw_fridge(mut pen: panel.pen.Pen, x: f32) {
+    draw_shadow(mut pen, x + 20.0, 26.0)
+    pen.box(x, -106.0, 40.0, 102.0, ink(0x9fd0c4), fading(0x6da79c, 7.0))
+    pen.box(x, -70.0, 40.0, 1.6, ink(0x3f7a76, 0.7))
+    for (y, h) in [(-96.0f32, 16.0f32), (-62.0, 24.0)] { pen.box(x + 33.0, y, 3.0, h, ink(0xf7f1e6), panel.pen.Look { radius: 1.5 }) }
+    pen.within(pen.frame.moved(x + 8.0, -96.0).turned(-0.09)) { mut pen =>
+        pen.box(0.0, 0.0, 15.0, 17.0, ink(0xfffdf6))
+        for line in 0..4u32 { pen.box(2.0, 4.0 + line.to_f32() * 3.1, 11.0 - 2.4 * (line % 2).to_f32(), 0.9, ink(0x8a7a6a)) }
+        pen.disc(7.5, 0.5, 2.0, 2.0, ink(0xe0533d))
+    }
+    pen.box(x + 7.0, -60.0, 13.0, 10.0, ink(0xf0c25c), panel.pen.Look { radius: 1.0 })
+    pen.disc(x + 13.5, -59.0, 1.6, 1.6, ink(0x4d8fc4))
+}
+
+priv fn draw_plate_of_the_day(mut pen: panel.pen.Pen, mood: Mood, x: f32, y: f32, meals: Meals) {
+    pen.disc(x, y, 19.0, 19.0, ink(0x0b1020, 0.25))
+    pen.disc(x, y - 1.0, 18.5, 18.5, ink(0xffffff), fading(0xe9ded0))
+    pen.arc(x, y - 1.0, 14.5, -std.f32.PI * 0.5, std.f32.PI * 1.5, 3.2, ink(0x3d230c, 0.12))
+    let share = std.num.clamp(meals.energy, 0.0, 1.0)
+    if share > 0.01 {
+        pen.arc(x, y - 1.0, 14.5, -std.f32.PI * 0.5, -std.f32.PI * 0.5 + std.f32.TAU * share, 3.2, ink(if meals.energy > 1.08 { 0xc8452f } else { 0xe07b2f }))
+    }
+    pen.disc(x, y - 1.0, 8.6, 8.6, ink(0xfaf4ea))
+    pen.blob([x - 5.0, y - 1.0, x - 5.0, y - 7.0, x, y - 7.0, x + 6.0, y - 6.0, x + 5.0, y, x + 3.0, y + 5.0, x - 2.0, y + 4.0, x - 5.0, y + 2.0, x - 5.0, y - 1.0], ink(0x7fae4f), fading(0x4f8a4f))
+    pen.disc(x + 1.6, y - 2.4, 2.6, 2.6, ink(0xe0533d))
+}
+
+pub fn draw_kitchen(mut pen: panel.pen.Pen, mood: Mood, meals: Meals, note: str) {
+    let w: f32 = 238.0
+    draw_walls(mut pen, w, CEILING, CREAM, TILE_FLOOR)
+    for tile in 0..16u32 { pen.box(tile.to_f32() * 15.0, -10.0, 1.0, 10.0, ink(0x6a5a4a, 0.28)) }
+    for row in 0..4u32 {
+        for column in 0..13u32 {
+            let shade = 0.5 + 0.32 * panel.heaven.dice(row * 17 + column)
+            pen.box(43.0 + column.to_f32() * 11.0, -93.0 + row.to_f32() * 10.5, 10.2, 9.7, ink(0xffffff, shade), panel.pen.Look { radius: 1.0 })
+        }
+    }
+    draw_fridge(mut pen, 6.0)
+    draw_shadow(mut pen, 118.0, 74.0)
+    pen.box(47.0, -48.0, 42.0, 44.0, ink(0x3f7a76), fading(0x2d5a5a, 1.0))
+    pen.box(66.5, -45.0, 1.6, 38.0, ink(0x21464a))
+    for knob in [63.0f32, 72.0] { pen.disc(knob, -28.0, 1.5, 1.5, ink(0xf0c96b)) }
+    draw_stove(mut pen, mood, 90.0)
+    pen.box(137.0, -48.0, 52.0, 44.0, ink(0x3f7a76), fading(0x2d5a5a, 1.0))
+    for drawer in 0..3u32 {
+        pen.box(140.0, -45.0 + drawer.to_f32() * 13.0, 46.0, 11.0, ink(0x4d8c86), panel.pen.Look { radius: 1.2 })
+        pen.disc(163.0, -39.5 + drawer.to_f32() * 13.0, 1.5, 1.5, ink(0xf0c96b))
+    }
+    pen.box(45.0, -53.0, 46.0, 5.0, ink(0xc08d5d), fading(0x916341, 1.0))
+    pen.box(136.0, -53.0, 55.0, 5.0, ink(0xc08d5d), fading(0x916341, 1.0))
+    pen.curve([72.0, -53.0, 72.0, -72.0, 62.0, -71.0, 57.0, -70.0, 57.0, -63.0], 2.4, ink(0x8f98a8))
+    pen.box(76.0, -58.0, 9.0, 5.0, ink(0xe0533d), panel.pen.Look { radius: 2.4 })
+    pen.box(120.0, -103.0, 74.0, 4.0, ink(0xa9764c), fading(0x7a5135, 1.0))
+    for bracket in [124.0f32, 188.0] { pen.polygon([bracket, -99.0, bracket + 3.0, -99.0, bracket + 1.0, -91.0], ink(0x7a5135)) }
+    let share = if meals.is_known { 1.0f32 } else { 0.0 }
+    draw_jar(mut pen, mood, 134.0, -103.0, meals.protein * share, (0xe5735c, 0xb8443a), "P")
+    draw_jar(mut pen, mood, 157.0, -103.0, meals.carbs * share, (0xf0c25c, 0xd9903f), "C")
+    draw_jar(mut pen, mood, 180.0, -103.0, meals.fat * share, (0x7fb2d9, 0x3f6f9f), "F")
+    draw_plate_of_the_day(mut pen, mood, 163.0, -73.0, meals)
+    draw_table(mut pen, 194.0, 40.0, 34.0, (0xc78a55, 0x8d5a38))
+    pen.blob([202.0, -38.0, 202.0, -47.0, 214.0, -47.0, 226.0, -47.0, 226.0, -38.0], ink(0x4d8fc4), fading(0x2f6796))
+    for (x, y, hue) in [(207.0f32, -48.0f32, 0xe0533du32), (214.0, -50.0, 0xf0a030), (221.0, -48.0, 0x8fbf4f)] { pen.disc(x, y, 4.6, 4.6, ink(hue)) }
+    draw_pendant(mut pen, mood, 214.0, CEILING, 44.0, (0xd8573c, 0xa23a2c), 0.82)
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, 170.0 - 24.0, "Kitchen", note, 0x3d230c)
+}
+
+priv fn draw_television(mut pen: panel.pen.Pen, mood: Mood, screen: Screen) {
+    let flicker = 0.86 + 0.08 * wave(mood.seconds, 0.7) + 0.06 * wave(mood.seconds, 1.9, 1.3)
+    if screen.glow is .Some(hue) {
+        pen.haze(222.0, -78.0, 86.0, 62.0, ink(hue, 0.7 * flicker), .Light)
+        pen.haze(222.0, -78.0, 52.0, 38.0, ink(hue, 0.6 * flicker), .Light)
+    }
+    pen.box(186.0, -101.0, 72.0, 43.0, ink(0x2a2631), fading(0x151219, 2.4))
+    if screen.glow is .Some(hue) {
+        pen.box(188.5, -98.5, 67.0, 38.0, panel.pen.mixed(ink(hue), ink(0xffffff), 0.35), panel.pen.Look { end: .Some(panel.pen.mixed(ink(hue), ink(0x101522), 0.55)), radius: 1.0 })
+        pen.blob([188.5, -62.0, 204.0, -84.0, 220.0, -73.0, 236.0, -88.0, 255.5, -70.0, 255.5, -60.5, 188.5, -60.5, 188.5, -62.0, 188.5, -62.0], ink(0x101522, 0.45))
+    } else {
+        pen.box(188.5, -98.5, 67.0, 38.0, ink(0x3b4358), fading(0x1d2230, 1.0))
+        pen.polygon([192.0, -60.5, 214.0, -98.5, 228.0, -98.5, 206.0, -60.5], ink(0xffffff, 0.08))
+    }
+    draw_shadow(mut pen, 222.0, 48.0)
+    pen.box(178.0, -33.0, 88.0, 25.0, ink(0x9a6540), fading(0x6d452e, 2.0))
+    for door in 0..3u32 { pen.box(181.0 + door.to_f32() * 28.0, -30.0, 26.0, 19.0, ink(0xb57b4a), panel.pen.Look { radius: 1.4 }) }
+    pen.box(200.0, -40.0, 44.0, 7.0, ink(0x3a3440), fading(0x231f2a, 3.0))
+    pen.disc(240.0, -36.5, 1.0, 1.0, ink(0x7fd6a0))
+    for foot in [182.0f32, 258.0] { pen.box(foot, -8.0, 3.4, 5.0, ink(0x5b3b28)) }
+}
+
+priv fn draw_sofa(mut pen: panel.pen.Pen) {
+    draw_shadow(mut pen, 84.0, 62.0)
+    pen.box(32.0, -55.0, 104.0, 40.0, ink(0x35527c), fading(0x243b5e, 11.0))
+    for cushion in [36.0f32, 85.0] { pen.box(cushion, -33.0, 47.0, 17.0, ink(0x4a6b9b), fading(0x33507a, 6.0)) }
+    for arm in [24.0f32, 130.0] { pen.box(arm, -41.0, 15.0, 31.0, ink(0x3f5f8e), fading(0x2a4369, 7.0)) }
+    for foot in [30.0f32, 134.0] { pen.box(foot, -11.0, 4.0, 7.0, ink(0x5b3b28)) }
+    pen.within(pen.frame.moved(52.0, -40.0).turned(0.18)) { mut pen => pen.box(-9.0, -11.0, 19.0, 18.0, ink(0xf0c25c), fading(0xd19a3b, 4.0)) }
+    pen.within(pen.frame.moved(116.0, -40.0).turned(-0.2)) { mut pen => pen.box(-10.0, -11.0, 19.0, 18.0, ink(0xf3e4cf), fading(0xd8bfa0, 4.0)) }
+}
+
+priv fn draw_floor_lamp(mut pen: panel.pen.Pen, mood: Mood, x: f32) {
+    draw_shadow(mut pen, x, 14.0)
+    pen.box(x - 9.0, -9.0, 18.0, 3.0, ink(0x3a3440), panel.pen.Look { radius: 1.5 })
+    pen.line(x, -8.0, x, -96.0, 1.9, ink(0x3a3440))
+    if mood.lamps > 0.02 {
+        pen.glow(x, -104.0, 88.0, ink(0xffb457, 0.42 * mood.lamps))
+        pen.polygon([x - 13.0, -94.0, x + 13.0, -94.0, x + 38.0, -8.0, x - 38.0, -8.0], ink(0xffc873, 0.15 * mood.lamps), panel.pen.Look { end: .Some(ink(0xffc873, 0.0)), finish: .Light })
+    }
+    pen.polygon([x - 14.0, -94.0, x + 14.0, -94.0, x + 9.0, -116.0, x - 9.0, -116.0], panel.pen.mixed(ink(0xe8d9b8), ink(0xffeab8), mood.lamps), panel.pen.Look { end: .Some(panel.pen.mixed(ink(0xcbb48a), ink(0xffce7a), mood.lamps)) })
+}
+
+priv fn draw_spruce(mut pen: panel.pen.Pen, mood: Mood, x: f32) {
+    draw_shadow(mut pen, x, 24.0)
+    pen.box(x - 3.0, -16.0, 6.0, 10.0, ink(0x6b4630))
+    pen.box(x - 9.0, -10.0, 18.0, 7.0, ink(0xd8573c), fading(0xa23a2c, 1.5))
+    for layer in 0..4u32 {
+        let low = -14.0 - layer.to_f32() * 20.0
+        let half = 28.0 - layer.to_f32() * 6.0
+        pen.polygon([x - half, low, x, low - 34.0, x + half, low], ink(0x3f7f57), fading(0x245240))
+    }
+    let hues: [u32; 4] = [0xff6b57, 0xffd166, 0x7fb7ff, 0xff9ecf]
+    for index in 0..18u32 {
+        let up = panel.heaven.dice(index + 3)
+        let half = 24.0 * (1.0 - up) + 2.0
+        let (bx, by) = (x + half * (panel.heaven.dice(index + 23) * 2.0 - 1.0) * 0.86, -18.0 - up * 76.0)
+        let twinkle = 0.55 + 0.45 * wave(mood.seconds, 1.8, index.to_f32() * 2.3)
+        pen.glow(bx, by, 9.0, ink(hues[(index % 4).to_u64()], 0.45 * twinkle))
+        pen.disc(bx, by, 1.8, 1.8, panel.pen.mixed(ink(hues[(index % 4).to_u64()]), ink(0xffffff), 0.3 * twinkle))
+    }
+    pen.glow(x, -110.0, 20.0, ink(0xffe08a, 0.5))
+    for point in 0..5u32 {
+        pen.within(pen.frame.moved(x, -109.0).turned(point.to_f32() * std.f32.TAU / 5.0)) { mut pen => pen.polygon([-2.6, 0.0, 0.0, -7.5, 2.6, 0.0], ink(0xffe08a)) }
+    }
+}
+
+pub fn draw_living_room(mut pen: panel.pen.Pen, mood: Mood, screen: Screen, note: str) {
+    let w: f32 = 294.0
+    draw_walls(mut pen, w, CEILING, TERRACOTTA, OAK_FLOOR)
+    for plank in 0..10u32 { pen.box(14.0 + plank.to_f32() * 30.0, -10.0, 1.0, 10.0, ink(0x3d230c, 0.25)) }
+    draw_window(mut pen, mood, 100.0, -118.0, 52.0, 48.0)
+    for side in [88.0f32, 152.0] { pen.blob([side - 1.0, -128.0, side + 6.0, -127.0, side + 13.0, -128.0, side + 9.0, -96.0, side + 12.0, -62.0, side + 6.0, -60.0, side, -62.0, side + 4.0, -96.0, side - 1.0, -128.0], ink(0xf3e4cf), fading(0xd3b595)) }
+    pen.box(82.0, -130.0, 88.0, 2.6, ink(0x5b3b28), panel.pen.Look { radius: 1.3 })
+    draw_sunbeam(mut pen, mood, 100.0, -70.0, 52.0, 60.0)
+    draw_rug(mut pen, 48.0, 126.0, 0xf0d9a8, 0x3f7a76)
+    draw_television(mut pen, mood, screen)
+    draw_sofa(mut pen)
+    draw_floor_lamp(mut pen, mood, 16.0)
+    if screen.is_december { draw_spruce(mut pen, mood, 162.0) } else { draw_plant(mut pen, mood, 160.0, 1.25, (0xf3e4cf, 0xc9a884)) }
+    pen.box(272.0, -30.0, 17.0, 26.0, ink(0x3a3440), fading(0x231f2a, 3.0))
+    let pulse = 0.6 * std.f32.abs(wave(mood.seconds, 2.6))
+    pen.disc(280.5, -21.0, 5.4 + pulse, 5.4 + pulse, ink(0x5c5666))
+    pen.disc(280.5, -21.0, 2.2, 2.2, ink(0x1a1720))
+    pen.disc(280.5, -11.0, 3.2, 3.2, ink(0x5c5666))
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Living room", note, 0xffffff)
+}

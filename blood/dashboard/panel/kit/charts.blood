@@ -1,0 +1,44 @@
+namespace panel.kit
+
+@derive(Copy)
+pub struct Plot { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub low: f32, pub high: f32 }
+
+pub fn Plot.around(x: f32, y: f32, w: f32, h: f32, values: [f32]) -> Plot {
+    let (low, high) = (std.f32.INFINITY, -std.f32.INFINITY)
+    for value in values {
+        low = std.num.min(low, value)
+        high = std.num.max(high, value)
+    }
+    if low > high { return Plot { x, y, w, h, low: 0.0, high: 1.0 } }
+    let slack = std.num.max((high - low) * 0.12, 0.5)
+    Plot { x, y, w, h, low: low - slack, high: high + slack }
+}
+
+pub fn Plot.across(plot: Plot, share: f32) -> f32 { plot.x + plot.w * share }
+
+pub fn Plot.level(plot: Plot, value: f32) -> f32 { plot.y + plot.h * (1.0 - (value - plot.low) / std.num.max(plot.high - plot.low, 0.0001)) }
+
+priv fn smooth(points: [ui.canvas.Pt]) -> Vec<f32> {
+    let curves: Vec<f32> = [points[0].x, points[0].y]
+    for index in 1..points.len() {
+        let (here, before) = (points[index], points[index - 1])
+        let is_last = index + 1 == points.len()
+        let end = if is_last { here } else { ui.canvas.Pt { x: (here.x + points[index + 1].x) * 0.5, y: (here.y + points[index + 1].y) * 0.5 } }
+        let control = if index == 1 && !is_last { here } else { if is_last { ui.canvas.Pt { x: (before.x + here.x) * 0.5, y: (before.y + here.y) * 0.5 } } else { here } }
+        for part in [control.x, control.y, end.x, end.y] { curves.push(part) }
+    }
+    curves
+}
+
+pub fn draw_trend(mut pen: panel.pen.Pen, plot: Plot, points: [ui.canvas.Pt], ink: ui.Color, fill: f32) {
+    if points.len() == 1 { pen.disc(points[0].x, points[0].y, 3.4, 3.4, ink) }
+    if points.len() < 2 { return }
+    if fill > 0.0 {
+        let floor = plot.y + plot.h
+        for index in 0..points.len() - 1 {
+            let (a, b) = (points[index], points[index + 1])
+            pen.polygon([a.x, a.y, b.x, b.y, b.x, floor, a.x, floor], ink.with_alpha(fill), panel.pen.Look { end: .Some(ink.with_alpha(0.0)) })
+        }
+    }
+    pen.curve(smooth(points), 3.0, ink)
+}

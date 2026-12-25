@@ -1,4 +1,4 @@
-namespace panel
+namespace panel.server
 
 priv struct Explained { tag: str, detail: str }
 
@@ -16,17 +16,17 @@ priv fn action_name(action: dashboard.adguard.AdguardAction) -> str {
 
 priv fn headline(protection: dashboard.adguard.Protection) -> str {
     match protection {
-        .On => "On"
-        .Off => "Off"
-        .Paused { until } => "Paused → ${clock(until)}"
-        .Stopped => "Stopped"
+        .On => "Ads are blocked"
+        .Off => "Ads are not blocked"
+        .Paused { until } => "Paused until ${clock(until)}"
+        .Stopped => "Filtering has stopped"
     }
 }
 
 priv fn meaning(protection: dashboard.adguard.Protection, is_expired: bool) -> str {
     match protection {
         .On => "Ads and trackers are blocked for every device on the home network."
-        .Off => "Ads and trackers are not blocked until protection is turned back on."
+        .Off => "Ads and trackers get through until protection is turned back on."
         .Paused { until } => if is_expired {
             "The pause was due to end at ${clock(until)}. Waiting for AdGuard to confirm protection is back on."
         } else {
@@ -45,11 +45,21 @@ priv fn confirmation(protection: dashboard.adguard.Protection) -> str {
     }
 }
 
+priv fn reason(failure: panel.mail.Failure) -> dashboard.adguard.AdguardFailure {
+    match failure {
+        .Offline => .Connection(.Unreachable)
+        .Connection(connection) => .Connection(connection)
+        .Refused { status, note } => dashboard.adguard.failure_of(status, note)
+        .Garbled => .Connection(.Unavailable)
+        .Unconfirmed => .Unconfirmed
+    }
+}
+
 priv fn explained(reason: dashboard.adguard.AdguardFailure) -> Explained {
     match reason {
         .Connection(.MissingConfiguration) => Explained { tag: "Not set up", detail: "Connect OpenHome to see and change ad blocking." }
-        .Connection(.InvalidConfiguration) => Explained { tag: "Check setup", detail: "The OpenHome connection needs a correction. Open Connection for setup help." }
-        .Connection(.RejectedCredential) => Explained { tag: "Key rejected", detail: "OpenHome rejected the API key. Open Connection for setup help." }
+        .Connection(.InvalidConfiguration) => Explained { tag: "Check setup", detail: "The OpenHome connection needs a correction. The mailbox in the garden shows how." }
+        .Connection(.RejectedCredential) => Explained { tag: "Key rejected", detail: "OpenHome rejected the API key. The mailbox in the garden shows how to set it." }
         .Connection(.Unreachable) => Explained { tag: "Offline", detail: "OpenHome is unreachable. Check the connection and try again." }
         .Connection(.Unavailable) => Explained { tag: "Not responding", detail: "OpenHome is not responding normally. Try again in a moment." }
         .NotConfigured => Explained { tag: "Not set up", detail: "AdGuard is not configured in OpenHome. Ask the installer to add the AdGuard address and login, then check again." }
@@ -60,46 +70,35 @@ priv fn explained(reason: dashboard.adguard.AdguardFailure) -> Explained {
     }
 }
 
-priv fn needs_setup(reason: dashboard.adguard.AdguardFailure) -> bool {
-    reason is .Connection(.MissingConfiguration | .InvalidConfiguration | .RejectedCredential)
+priv fn failed_change(action: dashboard.adguard.AdguardAction, failure: panel.mail.Failure) -> str {
+    "Could not ${action_name(action)}. ${explained(reason(failure)).detail}"
 }
 
-priv fn failed_change(action: dashboard.adguard.AdguardAction, reason: dashboard.adguard.AdguardFailure) -> str {
-    "Could not ${action_name(action)}. ${explained(reason).detail}"
+priv fn staleness(last: dashboard.adguard.Snapshot, failure: panel.mail.Failure) -> str {
+    "Last confirmed at ${clock(last.checked_at)}. ${explained(reason(failure)).detail}"
 }
 
-priv fn staleness(last: dashboard.adguard.Snapshot, reason: dashboard.adguard.AdguardFailure) -> str {
-    "Last confirmed at ${clock(last.checked_at)}. ${explained(reason).detail}"
-}
-
-priv fn doubt(reason: dashboard.adguard.AdguardFailure) -> str {
-    let why = explained(reason)
+priv fn doubt(failure: panel.mail.Failure) -> str {
+    let why = explained(reason(failure))
     "${why.tag}. ${why.detail} The dashboard does not guess whether ads are being blocked."
 }
 
-pub fn Panel.announcement(panel: Panel) -> str {
-    if panel.operation is .Changing(action) { return "Asking AdGuard to ${action_name(action)}…" }
-    match panel.outcome {
-        .None => ""
-        .Some(.Done(protection)) => confirmation(protection)
-        .Some(.Failed { action, reason }) => failed_change(action, reason)
+pub fn Shield.news(shield: Shield) -> str {
+    match shield.deed {
+        .Rest => ""
+        .Doing(action) => "Asking AdGuard to ${action_name(action)}…"
+        .Done(_) => if shield.seen() is .Some(last) { confirmation(last.protection) } else { "" }
+        .Failed { what, failure } => failed_change(what, failure)
     }
 }
 
-pub fn Panel.summary(panel: Panel) -> str {
-    match panel.known {
-        .Nothing => panel.freshness()
-        .Unknown { reason } => "Ad blocking: unknown. ${doubt(reason)}"
-        .Confirmed(last) => "Ad blocking: ${headline(last.protection)}. ${meaning(last.protection, panel.is_expired())} ${panel.freshness()}."
-        .Stale { last, reason } => "Ad blocking: ${headline(last.protection)}. ${staleness(last, reason)}"
-    }
-}
-
-fn Panel.freshness(panel: Panel) -> str {
-    if panel.operation is .Checking { return "Checking AdGuard…" }
-    match panel.known {
-        .Nothing | .Unknown { .. } => "Not confirmed yet"
-        .Confirmed(snapshot) => "Checked ${clock(snapshot.checked_at)}"
-        .Stale { last, .. } => "Last confirmed ${clock(last.checked_at)}"
+pub fn Shield.sign(shield: Shield) -> str {
+    let .Some(last) = shield.seen() else { return "" }
+    if shield.read is .Stale { .. } { return "" }
+    match last.protection {
+        .On => "Ads blocked"
+        .Off => "Ads let in"
+        .Paused { .. } => "Ads let in"
+        .Stopped => "Stopped"
     }
 }

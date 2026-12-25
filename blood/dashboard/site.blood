@@ -1,20 +1,31 @@
 namespace dashboard
 
-priv fn panel() -> html.Html {
-    html"""
-        <h1>Server</h1>
-        <p id="summary" class="unseen"></p>
+priv fn house() -> http.Response {
+    http.Response.html(200, html"""
+        <!doctype html>
+        <html lang="en">
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+        <base href="/assets/">
+        <link rel="icon" href="data:,">
+        <link rel="stylesheet" href="style.css">
+        <title>OpenHome</title>
+        <p id="error" role="alert" hidden></p>
+        <noscript>The house needs JavaScript.</noscript>
         <template>
-        <div id="surface" role="group" aria-label="Ad blocking">
+        <div id="surface" role="group" aria-label="The house">
         <canvas id="back" aria-hidden="true"></canvas>
         <canvas id="labels" aria-hidden="true"></canvas>
         <div id="access"></div>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+        <canvas id="overlay-labels" aria-hidden="true"></canvas>
         </div>
         </template>
-        <p id="error" role="alert" hidden></p>
-        <noscript>This page needs JavaScript.</noscript>
         <script type="module" src="page.js"></script>
-        """
+        </html>
+        """).with_header("cache-control", "no-store")
 }
 
 pub service Site {}
@@ -22,13 +33,12 @@ pub service Site {}
 pub layer Site.Routes(assets: std.path.OsPath): http.App needs { http.App, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
-        web.add_routes(mut b, [(.Get, "/"), (.Get, "/server"), (.Get, "/assets/*file")])?
+        web.add_routes(mut b, [(.Get, "/"), (.Get, "/assets/*file")])?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         match req.route_pattern() ?? "" {
-            "/" => http.Response.empty(303).with_header("location", "/server")
-            "/server" => page("Server", panel())
+            "/" => house()
             "/assets/*file" => http.serve_file(assets, req.param(0) ?? "", req, http.FileOptions { index: .None, cache_control: .Some("no-cache") })
             _ => http.App.handle(mut req)
         }

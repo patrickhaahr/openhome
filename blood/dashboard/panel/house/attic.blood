@@ -1,0 +1,153 @@
+namespace panel.house
+
+pub const LOFT: f32 = 283.0
+priv const NIGHT_WALL: (u32, u32) = (0x27486e, 0x1a3154)
+priv const GOLD_WALL: (u32, u32) = (0xe2ad4b, 0xc98f38)
+priv const BRASS: (u32, u32) = (0xf0c96b, 0xa8732c)
+priv const FLOOR: (u32, u32) = (0xb98256, 0x8f5d3e)
+
+@derive(Copy)
+pub struct Photo { pub slot: u32, pub aspect: f32 }
+
+priv fn draw_attic_walls(mut pen: panel.pen.Pen, outline: [f32], wall: (u32, u32), left: f32, w: f32) {
+    pen.polygon(outline, ink(wall.0), fading(wall.1))
+    pen.box(left, -EAVES - 10.0, w, 11.0, ink(FLOOR.0), fading(FLOOR.1))
+    pen.box(left, -EAVES - 10.0, w, 1.0, ink(0xffffff, 0.28))
+}
+
+priv fn draw_star_chart(mut pen: panel.pen.Pen, mood: Mood) {
+    for index in 0..34u32 {
+        let x = 66.0 + 206.0 * panel.heaven.dice(index + 7)
+        let y = -374.0 - 140.0 * panel.heaven.dice(index + 19)
+        let size = 0.7 + 1.1 * panel.heaven.dice(index + 29)
+        pen.disc(x, y, size, size, ink(0xffe7a8, 0.45 + 0.35 * wave(mood.seconds, 0.8, index.to_f32())))
+    }
+    pen.zigzag([84.0, -412.0, 92.0, -398.0, 88.0, -386.0, 96.0, -372.0, 88.0, -360.0, 104.0, -362.0, 96.0, -372.0], 0.8, ink(0xffe7a8, 0.45))
+}
+
+priv fn draw_telescope(mut pen: panel.pen.Pen, mood: Mood) {
+    draw_shadow(mut pen, 142.0, 34.0, -EAVES - 1.0)
+    for foot in [118.0f32, 142.0, 166.0] { pen.line(142.0, -404.0, foot, -EAVES - 3.0, 3.0, ink(0x6b4630)) }
+    pen.disc(142.0, -406.0, 6.0, 6.0, ink(BRASS.0), fading(BRASS.1))
+    let tilt = -2.45 + wave(mood.seconds, 0.09) * 0.07
+    pen.within(pen.frame.moved(142.0, -410.0).turned(tilt)) { mut pen =>
+        pen.box(-34.0, -5.0, 40.0, 10.0, ink(BRASS.0), fading(BRASS.1, 2.0))
+        pen.box(2.0, -7.0, 46.0, 14.0, ink(0x2f3f63), fading(0x1b2643, 2.0))
+        pen.box(44.0, -8.6, 9.0, 17.2, ink(BRASS.0), fading(BRASS.1, 2.0))
+        pen.box(-41.0, -3.4, 9.0, 6.8, ink(0x2a2430), panel.pen.Look { radius: 1.6 })
+        pen.box(0.0, -12.0, 22.0, 4.0, ink(BRASS.0), fading(BRASS.1, 1.6))
+    }
+}
+
+priv fn draw_skylight(mut pen: panel.pen.Pen, mood: Mood) {
+    pen.within(pen.frame.moved(82.0, -470.0).turned(-0.409)) { mut pen =>
+        pen.box(-7.0, -7.0, 58.0, 26.0, ink(0xf7f1e6), panel.pen.Look { radius: 2.0 })
+        pen.lit(ink(0xffffff)) { mut pen =>
+            pen.box(-3.0, -3.0, 50.0, 18.0, mood.light.top, panel.pen.Look { end: .Some(mood.light.middle) })
+            for index in 0..4u32 { pen.disc(4.0 + 38.0 * panel.heaven.dice(index + 70), 1.0 + 11.0 * panel.heaven.dice(index + 75), 0.8, 0.8, ink(0xffffff, (1.0 - mood.light.daylight) * (1.0 - mood.light.cover))) }
+        }
+        pen.box(21.0, -3.0, 2.4, 18.0, ink(0xf7f1e6))
+    }
+}
+
+priv fn draw_thermometer(mut pen: panel.pen.Pen, x: f32, y: f32, warmth: f32) {
+    pen.box(x - 7.0, y - 46.0, 14.0, 62.0, ink(0xf3ead9), fading(0xd8c9b0, 5.0))
+    for mark in 0..7u32 { pen.box(x + 2.6, y - 38.0 + mark.to_f32() * 6.6, 2.8, 0.8, ink(0x6a5a4a)) }
+    pen.box(x - 1.6, y - 40.0, 3.2, 46.0, ink(0xffffff), panel.pen.Look { radius: 1.6 })
+    let level = 4.0 + 38.0 * std.num.clamp((warmth + 15.0) / 50.0, 0.0, 1.0)
+    pen.box(x - 1.1, y + 6.0 - level, 2.2, level, ink(0xd8432f), panel.pen.Look { radius: 1.1 })
+    pen.disc(x, y + 8.0, 3.8, 3.8, ink(0xe5543c), fading(0xb3301f))
+}
+
+priv fn draw_globe(mut pen: panel.pen.Pen, mood: Mood, x: f32, y: f32) {
+    pen.polygon([x - 9.0, y, x + 9.0, y, x + 3.0, y - 9.0, x - 3.0, y - 9.0], ink(0x7b4d31))
+    pen.disc(x, y - 24.0, 16.0, 16.0, ink(0x5a8fd0), fading(0x2a4a85))
+    let spin = std.f32.rem_euclid(mood.seconds * 0.05, 1.0)
+    for index in 0..4u32 {
+        let turn = std.f32.rem_euclid(spin + index.to_f32() * 0.25, 1.0)
+        let across = std.f32.sin((turn - 0.5) * std.f32.PI)
+        let squeeze = std.f32.cos((turn - 0.5) * std.f32.PI)
+        pen.disc(x + across * 12.0, y - 28.0 + 9.0 * panel.heaven.dice(index), 5.5 * squeeze, 4.4, ink(0x8cc084, 0.9 * squeeze))
+    }
+    pen.arc(x, y - 24.0, 18.6, 1.2, 4.4, 2.2, ink(BRASS.0))
+}
+
+priv fn draw_observatory(mut pen: panel.pen.Pen, mood: Mood) {
+    draw_attic_walls(mut pen, [2.0, -EAVES, 66.0, -459.0, 231.0, -531.0, 277.0, -531.0, 277.0, -EAVES], NIGHT_WALL, 2.0, 275.0)
+    draw_star_chart(mut pen, mood)
+    draw_skylight(mut pen, mood)
+    draw_thermometer(mut pen, 58.0, -384.0, mood.around.air.warmth)
+    draw_telescope(mut pen, mood)
+    pen.within(pen.frame.moved(0.0, -EAVES)) { mut pen =>
+        draw_table(mut pen, 184.0, 84.0, 40.0, (0x9a6540, 0x6d452e))
+        draw_globe(mut pen, mood, 246.0, -44.0)
+        pen.box(192.0, -47.6, 27.0, 4.0, ink(0xf1e3c6), panel.pen.Look { radius: 2.0 })
+        pen.box(196.0, -51.2, 22.0, 4.0, ink(0xe5cf9f), panel.pen.Look { radius: 2.0 })
+    }
+}
+
+priv fn draw_armchair(mut pen: panel.pen.Pen, x: f32) {
+    draw_shadow(mut pen, x + 30.0, 40.0, -EAVES - 1.0)
+    pen.box(x + 2.0, -EAVES - 62.0, 56.0, 46.0, ink(0x3f7a76), fading(0x2a5558, 13.0))
+    pen.box(x + 8.0, -EAVES - 34.0, 44.0, 18.0, ink(0x55948d), fading(0x3a716e, 6.0))
+    for arm in [x - 5.0, x + 49.0] { pen.box(arm, -EAVES - 42.0, 16.0, 30.0, ink(0x468680), fading(0x2d5d5c, 7.0)) }
+    for foot in [x + 2.0, x + 52.0] { pen.box(foot, -EAVES - 13.0, 5.0, 9.0, ink(0x5b3b28), panel.pen.Look { radius: 1.0 }) }
+    pen.within(pen.frame.moved(x + 24.0, -EAVES - 36.0).turned(-0.2)) { mut pen => pen.box(-10.0, -13.0, 21.0, 19.0, ink(0xf0c25c), fading(0xd19a3b, 4.0)) }
+}
+
+priv fn draw_camera(mut pen: panel.pen.Pen, x: f32) {
+    draw_shadow(mut pen, x, 20.0, -EAVES - 1.0)
+    for foot in [x - 15.0, x, x + 15.0] { pen.line(x, -EAVES - 46.0, foot, -EAVES - 3.0, 2.2, ink(0x4a3b38)) }
+    pen.box(x - 14.0, -EAVES - 68.0, 28.0, 21.0, ink(0x3a3440), fading(0x231f2a, 3.0))
+    pen.box(x - 6.0, -EAVES - 73.0, 12.0, 6.0, ink(0x3a3440), panel.pen.Look { radius: 1.6 })
+    pen.disc(x - 1.0, -EAVES - 57.0, 8.0, 8.0, ink(0x8f98a8), fading(0x555d6d))
+    pen.disc(x - 1.0, -EAVES - 57.0, 5.4, 5.4, ink(0x223353), fading(0x0d1424))
+    pen.disc(x - 2.6, -EAVES - 59.0, 1.5, 1.5, ink(0xffffff, 0.8))
+    pen.disc(x + 10.0, -EAVES - 64.0, 1.5, 1.5, ink(0xe4503c))
+}
+
+priv fn draw_line_of_photos(mut pen: panel.pen.Pen, mood: Mood, photos: [Photo]) {
+    let (left, right) = (LOFT + 6.0, 487.0f32)
+    let sag: f32 = 13.0
+    let high: f32 = -474.0
+    pen.curve([left, high, (left + right) * 0.5, high + sag * 2.0, right, high], 1.0, ink(0x6b4630))
+    let blanks: [(u32, u32); 5] = [(0x7fb2d9, 0x3f6f9f), (0xf2b27c, 0xc9695a), (0x8fbf8a, 0x3f7a5c), (0xc6b2dd, 0x6c5b8c), (0xf4d58a, 0xd9903f)]
+    for index in 0..4u32 {
+        let t = 0.13 + index.to_f32() * 0.235
+        let (x, y) = (left + (right - left) * t, high + 4.0 * sag * t * (1.0 - t))
+        let aspect = if index.to_u64() < photos.len() { std.num.clamp(photos[index.to_u64()].aspect, 0.7, 1.4) } else { [1.2f32, 0.8, 1.0, 1.3, 0.8][index.to_u64()] }
+        let (w, h) = (25.0 * std.f32.sqrt(aspect), 25.0 / std.f32.sqrt(aspect))
+        pen.within(pen.frame.moved(x, y).turned(wave(mood.seconds, 0.8, index.to_f32() * 1.7) * 0.045)) { mut pen =>
+            pen.box(-w * 0.5 - 2.5 + 1.0, 4.0, w + 5.0, h + 9.0, ink(0x3b2410, 0.35), panel.pen.Look { blur: 2.5 })
+            pen.box(-w * 0.5 - 2.5, 2.0, w + 5.0, h + 9.0, ink(0xfffdf6), fading(0xeee6d6, 1.0))
+            if index.to_u64() < photos.len() {
+                pen.picture(photos[index.to_u64()].slot, -w * 0.5, 4.5, w, h, ink(0xffffff))
+            } else {
+                let blank = blanks[index.to_u64()]
+                pen.box(-w * 0.5, 4.5, w, h, ink(blank.0), fading(blank.1))
+                pen.disc(w * 0.18, 4.5 + h * 0.32, 3.2, 3.2, ink(0xfff3cf, 0.9))
+                pen.polygon([-w * 0.5, 4.5 + h, -w * 0.5, 4.5 + h * 0.72, -w * 0.1, 4.5 + h * 0.5, w * 0.2, 4.5 + h * 0.74, w * 0.5, 4.5 + h * 0.62, w * 0.5, 4.5 + h], ink(blank.1))
+            }
+            pen.box(-1.8, -3.0, 3.6, 8.0, ink(0xd98c4a), panel.pen.Look { radius: 1.0 })
+        }
+    }
+}
+
+priv fn draw_loft(mut pen: panel.pen.Pen, mood: Mood, photos: [Photo]) {
+    draw_attic_walls(mut pen, [LOFT, -EAVES, LOFT, -531.0, 329.0, -531.0, 494.0, -459.0, 558.0, -EAVES], GOLD_WALL, LOFT, 275.0)
+    for beam in [340.0f32, 420.0] { pen.box(beam, -531.0, 5.0, 178.0, ink(0x8a5a36, 0.35)) }
+    draw_line_of_photos(mut pen, mood, photos)
+    draw_armchair(mut pen, 400.0)
+    draw_camera(mut pen, 356.0)
+    pen.box(484.0, -EAVES - 34.0, 42.0, 25.0, ink(0xc58f5e), fading(0x9c6a40, 1.5))
+    pen.box(482.0, -EAVES - 38.0, 46.0, 7.0, ink(0xd9a573), fading(0xb47e4e, 1.0))
+    pen.box(498.0, -EAVES - 27.0, 15.0, 9.0, ink(0xf7efe0), panel.pen.Look { radius: 1.0 })
+}
+
+pub fn draw_attic(mut pen: panel.pen.Pen, mood: Mood, photos: [Photo], weather: str, album: str) {
+    draw_observatory(mut pen, mood)
+    draw_loft(mut pen, mood, photos)
+    pen.box(277.0, -531.0, 6.0, 187.0, ink(0xf3e9d9), fading(0xd8c8b2))
+    write_sign(mut pen, mood, 265.0, -490.0, 130.0, "Weather", weather, 0xffffff, .Right)
+    write_sign(mut pen, mood, 295.0, -500.0, 130.0, "Photos", album, 0x3d230c)
+}

@@ -1,7 +1,12 @@
+import { openGlide } from "./glide.js"
 import { start } from "./host.js"
+import { showPictures, whenShown } from "./pictures.js"
 
-const OUTBOX_BYTES = 16384
-const OUTSIDE = { clientX: -1, clientY: -1 }
+const LETTERBOX_BYTES = 65536
+const PATIENCE_MS = 45_000
+const CLOCK_MS = 60_000
+const KEPT = "openhome"
+const OUTSIDE = { clientX: -1, clientY: -1, pointerId: 0 }
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -10,12 +15,19 @@ const instantiate = WebAssembly.instantiate
 const template = document.querySelector("template")
 template.replaceWith(template.content)
 const surface = document.querySelector("#surface")
-const spoken = document.querySelector("#summary")
+const error = document.querySelector("#error")
 
-let panel
+let house
 let pointer = OUTSIDE
 let announce = () => false
-let outbox = { errand: null, summary: "", announcement: "", visit: null, height: 0 }
+
+for (const id of ["labels", "overlay", "overlay-labels"]) {
+  const spare = { get: () => 1, set() {} }
+  Object.defineProperties(document.getElementById(id), {
+    width: spare,
+    height: spare,
+  })
+}
 
 WebAssembly.instantiate = async (bytes, imports) => {
   const { module, instance } = await instantiate(bytes, imports)
@@ -25,7 +37,7 @@ WebAssembly.instantiate = async (bytes, imports) => {
     ...wasm,
     open_surface(...size) {
       const handle = wasm.open_surface(...size)
-      panel = { wasm, handle, at: wasm.blood_alloc(OUTBOX_BYTES, 16) }
+      house = { wasm, handle, letterbox: wasm.blood_alloc(LETTERBOX_BYTES, 16) }
 
       return handle
     },
@@ -39,84 +51,104 @@ WebAssembly.instantiate = async (bytes, imports) => {
   return { module, instance: { exports } }
 }
 
-function readOutbox() {
-  const { wasm, handle, at } = panel
-  const length = wasm.read_surface_outbox(handle, at, OUTBOX_BYTES)
-
-  return JSON.parse(
-    decoder.decode(new Uint8Array(wasm.memory.buffer, at, length))
-  )
-}
-
-function deliver() {
-  const before = outbox
-  outbox = readOutbox()
-  const { errand, summary, announcement, visit, height } = outbox
-
-  if (height !== before.height) surface.style.height = `${height}px`
-
-  if (summary !== before.summary) spoken.textContent = summary
-
-  if (announcement !== before.announcement) announce(announcement)
-
-  if (visit !== null && visit !== before.visit) location.assign(visit)
-
-  if (errand !== null && errand.request !== before.errand?.request)
-    void run(errand)
-}
-
-function tell(text) {
-  const { wasm, handle } = panel
-  const message = encoder.encode(text)
-  const at = wasm.blood_alloc(message.length, 16)
-  new Uint8Array(wasm.memory.buffer, at, message.length).set(message)
-  const isUnderstood = Boolean(wasm.tell_surface(handle, at, message.length))
-  wasm.blood_free(at, message.length)
+function wake() {
   surface.dispatchEvent(
     new PointerEvent("pointermove", { ...pointer, isPrimary: true })
   )
-
-  return isUnderstood
 }
 
-async function run({ request, path, change }) {
-  const sent =
-    change === null
-      ? {}
-      : {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: change,
-        }
+function withBytes(bytes, use) {
+  const { wasm } = house
+  const room = Math.max(bytes.length, 1)
+  const at = wasm.blood_alloc(room, 16)
+  new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes)
+  const result = use(at, bytes.length)
+  wasm.blood_free(at, room)
 
-  const read = await fetch(path, { cache: "no-store", ...sent })
-    .then((response) => (response.ok ? response.text() : ""))
-    .catch(() => "")
-
-  if (!tell(`{"Answer":{"request":${request},"read":${read}}}`))
-    tell(`{"Lose":{"request":${request}}}`)
+  return result
 }
+
+function tell(message) {
+  const { wasm, handle } = house
+  withBytes(encoder.encode(JSON.stringify(message)), (at, length) =>
+    wasm.tell_surface(handle, at, length)
+  )
+  wake()
+}
+
+function deliver() {
+  const { wasm, handle, letterbox } = house
+  const length = wasm.read_surface_outbox(handle, letterbox, LETTERBOX_BYTES)
+  if (length === 0) return
+  const { errands, pictures, announcement, kept, visit } = JSON.parse(
+    decoder.decode(new Uint8Array(wasm.memory.buffer, letterbox, length))
+  )
+
+  for (const errand of errands) void run(errand)
+  if (pictures !== null) showPictures(pictures)
+  if (announcement !== null) announce(announcement)
+  if (kept !== null) localStorage.setItem(KEPT, kept)
+  if (visit !== null) location.assign(visit)
+}
+
+async function run({ request, method, path, body }) {
+  const { status, bytes } = await fetch(path, {
+    method,
+    body,
+    cache: "no-store",
+    headers: body === null ? {} : { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(PATIENCE_MS),
+  }).then(
+    async (response) => ({
+      status: response.status,
+      bytes: new Uint8Array(await response.arrayBuffer()),
+    }),
+    () => ({ status: 0, bytes: new Uint8Array() })
+  )
+  const { wasm, handle } = house
+  withBytes(bytes, (at, length) =>
+    wasm.answer_surface(handle, request, status, at, length)
+  )
+  wake()
+}
+
+const tellTime = () =>
+  tell({
+    Clock: {
+      unix_ms: Date.now(),
+      at_ms: Math.round(performance.now()),
+    },
+  })
 
 function followVisibility() {
-  tell(document.hidden ? `"Hidden"` : `"Shown"`)
+  tellTime()
+  tell(document.hidden ? "Hidden" : "Shown")
 }
 
-surface.addEventListener("pointermove", ({ isTrusted, clientX, clientY }) => {
-  if (isTrusted) pointer = { clientX, clientY }
-})
+surface.addEventListener(
+  "pointermove",
+  ({ isTrusted, clientX, clientY, pointerId }) => {
+    if (isTrusted) pointer = { clientX, clientY, pointerId }
+  }
+)
 surface.addEventListener("pointerleave", () => {
   pointer = OUTSIDE
 })
 
-start().then(
-  (host) => {
-    announce = host.announce
-    document.addEventListener("visibilitychange", followVisibility)
-    followVisibility()
-  },
-  () => {
-    const error = document.querySelector("#error")
-    error.textContent = "The panel could not start. Reload the page to try again."
-    error.hidden = false
-  }
-)
+function giveUp() {
+  error.textContent = "The house could not open. Reload the page to try again."
+  error.hidden = false
+}
+
+start({ captureScroll: true }).then((host) => {
+  announce = host.announce
+  openGlide(surface, () => house.wasm.grips_surface(house.handle))
+  whenShown((slot, url, aspect) => tell({ Hung: { slot, url, aspect } }))
+  document
+    .querySelector("#back")
+    .addEventListener("webglcontextlost", () => location.reload())
+  tell({ Kept: { text: localStorage.getItem(KEPT) ?? "" } })
+  document.addEventListener("visibilitychange", followVisibility)
+  setInterval(tellTime, CLOCK_MS)
+  followVisibility()
+}, giveUp)

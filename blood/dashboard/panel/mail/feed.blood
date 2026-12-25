@@ -1,0 +1,90 @@
+namespace panel.mail
+
+@derive(Eq, Show)
+pub enum Failure {
+    Offline
+    Connection(dashboard.ConnectionFailure)
+    Refused { status: u16, note: str }
+    Garbled
+    Unconfirmed
+}
+
+pub struct Answer { pub status: u16, pub body: Vec<u8> }
+
+@derive(std.Json)
+priv struct Cut { connection: dashboard.ConnectionFailure }
+
+@derive(std.Json)
+priv struct Refusal { error: str }
+
+pub fn Answer.is_ok(answer: Answer) -> bool { answer.status >= 200 && answer.status < 300 }
+
+pub fn Answer.failure(answer: Answer) -> Failure {
+    if answer.status == 0 { return .Offline }
+    if (try std.json.decode_bytes<Cut>(answer.body)) is .Ok(cut) { return .Connection(cut.connection) }
+    let refusal = std.json.decode_bytes<Refusal>(answer.body) ?? Refusal { error: "" }
+    .Refused { status: answer.status, note: refusal.error }
+}
+
+pub fn Answer.read<T: std.Json>(answer: Answer) -> T fails { Failure } {
+    if !answer.is_ok() { fail answer.failure() }
+    std.json.decode_bytes<T>(answer.body) ?? fail .Garbled
+}
+
+pub fn Failure.words(failure: Failure) -> str {
+    match failure {
+        .Offline => "The dashboard server does not answer."
+        .Connection(.MissingConfiguration) => "OpenHome is not connected yet."
+        .Connection(.InvalidConfiguration) => "The OpenHome connection needs a correction."
+        .Connection(.RejectedCredential) => "OpenHome rejected the API key."
+        .Connection(.Unreachable) => "OpenHome is unreachable."
+        .Connection(.Unavailable) => "OpenHome is not responding normally."
+        .Refused { note, .. } if note != "" => note.clone()
+        .Refused { status, .. } => "OpenHome answered with error $status."
+        .Garbled => "OpenHome sent an answer that this dashboard cannot read."
+        .Unconfirmed => "OpenHome did not confirm the change."
+    }
+}
+
+pub enum Feed<T> {
+    Nothing
+    Fresh { value: T, at_ms: i64 }
+    Stale { value: T, at_ms: i64, failure: Failure }
+    Missing { failure: Failure }
+}
+
+pub fn Feed.value<T>(feed: Feed<T>) -> Option<view T> {
+    match feed {
+        .Fresh { value, .. } | .Stale { value, .. } => .Some(value)
+        .Nothing | .Missing { .. } => .None
+    }
+}
+
+pub fn Feed.at_ms<T>(feed: Feed<T>) -> i64 {
+    match feed {
+        .Fresh { at_ms, .. } | .Stale { at_ms, .. } => at_ms
+        .Nothing | .Missing { .. } => 0
+    }
+}
+
+pub fn Feed.failure<T>(feed: Feed<T>) -> Option<Failure> {
+    match feed {
+        .Stale { failure, .. } | .Missing { failure } => .Some(failure.clone())
+        .Nothing | .Fresh { .. } => .None
+    }
+}
+
+pub fn Feed.after<T>(move feed: Feed<T>, move read: std.Result<T, Failure>, now_ms: i64) -> Feed<T> {
+    match move read {
+        .Ok(value) => .Fresh { value: move value, at_ms: now_ms }
+        .Err(failure) => match move feed {
+            .Fresh { value, at_ms } | .Stale { value, at_ms, .. } => .Stale { value: move value, at_ms, failure: move failure }
+            .Nothing | .Missing { .. } => .Missing { failure: move failure }
+        }
+    }
+}
+
+pub fn Feed.hear<T: std.Json + std.Storable>(mut feed: Feed<T>, answer: Answer, now_ms: i64) {
+    let before = std.mem.replace(mut feed, Feed<T>.Nothing)
+    feed = (move before).after(try answer.read<T>(), now_ms)
+}

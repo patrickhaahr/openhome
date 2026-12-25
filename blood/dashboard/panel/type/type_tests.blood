@@ -1,0 +1,18 @@
+namespace panel.type
+
+test "a paragraph breaks between words, and its last allowed line takes the rest" {
+    let room = width("AdGuard turns protection", BODY, 16.0) + 1.0
+    let broken = lines("AdGuard turns protection back on at 10:45.", BODY, 16.0, room)
+    assert broken[0] == "AdGuard turns protection"
+    assert std.text.join(broken, " ") == "AdGuard turns protection back on at 10:45."
+    assert broken.all({ line => width(line, BODY, 16.0) <= room })
+    let short = lines("AdGuard turns protection back on at 10:45.", BODY, 16.0, room, 1)
+    assert short.len() == 1 && short[0].ends_with("…")
+}
+
+test "a text that is too long for its room ends with an ellipsis" {
+    let room = width("Weather for", BODY, 16.0)
+    let short = fitted("Weather for the household", BODY, 16.0, room)
+    assert short.ends_with("…") && width(short, BODY, 16.0) <= room
+    assert fitted("Weather", BODY, 16.0, room) == "Weather"
+}

@@ -1,0 +1,31 @@
+namespace panel.heaven
+
+priv fn at(text: str) -> f64 {
+    let .Some(moment) = calendar.Moment.parse(text) else { return 0.0 }
+    moment.unix().to_f64()
+}
+
+priv fn is_near(value: f32, wanted: f32, within: f32) -> bool { std.f32.abs(value - wanted) <= within }
+
+test "the sun over Copenhagen on Christmas Day" {
+    let noon = sun_at(at("2026-12-25T11:10:00Z"))
+    assert is_near(noon.altitude, 10.9, 0.3)
+    assert is_near(noon.azimuth, 180.0, 1.5)
+    assert is_near(sun_at(at("2026-12-25T07:38:00Z")).altitude, -0.6, 0.6)
+    assert is_near(sun_at(at("2026-12-25T14:42:00Z")).altitude, -0.6, 0.6)
+    assert sun_at(at("2026-12-25T23:10:00Z")).altitude < -50.0
+}
+
+test "the sun over Copenhagen at midsummer" {
+    let noon = sun_at(at("2026-06-21T11:12:00Z"))
+    assert is_near(noon.altitude, 57.8, 0.3)
+    assert is_near(sun_at(at("2026-06-21T02:25:00Z")).azimuth, 43.0, 3.0)
+    assert is_near(sun_at(at("2026-06-21T19:58:00Z")).azimuth, 317.0, 3.0)
+}
+
+test "the moon is full on 24 December 2026 and new on 9 December" {
+    assert is_near(moon_phase(at("2026-12-24T01:28:00Z")), 0.5, 0.02)
+    let new = moon_phase(at("2026-12-09T00:52:00Z"))
+    assert new < 0.02 || new > 0.98
+    assert moon_at(at("2026-12-24T00:00:00Z")).altitude > 50.0
+}

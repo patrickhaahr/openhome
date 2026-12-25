@@ -1,0 +1,41 @@
+namespace panel.pen
+
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub right_x: f32 = 1.0
+    pub right_y: f32 = 0.0
+    pub down_x: f32 = 0.0
+    pub down_y: f32 = 1.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+pub fn Frame.point(frame: Frame, x: f32, y: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt { x: frame.right_x * x + frame.down_x * y + frame.x, y: frame.right_y * x + frame.down_y * y + frame.y }
+}
+
+pub fn Frame.moved(frame: Frame, x: f32, y: f32) -> Frame {
+    let origin = frame.point(x, y)
+    Frame { x: origin.x, y: origin.y, ..frame }
+}
+
+pub fn Frame.stretched(frame: Frame, across: f32, down: f32) -> Frame {
+    Frame { right_x: frame.right_x * across, right_y: frame.right_y * across, down_x: frame.down_x * down, down_y: frame.down_y * down, ..frame }
+}
+
+pub fn Frame.scaled(frame: Frame, factor: f32) -> Frame { frame.stretched(factor, factor) }
+
+pub fn Frame.turned(frame: Frame, radians: f32) -> Frame {
+    let (sin, cos) = std.f32.sin_cos(radians)
+    Frame {
+        right_x: frame.right_x * cos + frame.down_x * sin
+        right_y: frame.right_y * cos + frame.down_y * sin
+        down_x: frame.down_x * cos - frame.right_x * sin
+        down_y: frame.down_y * cos - frame.right_y * sin
+        ..frame
+    }
+}
+
+pub fn Frame.scale(frame: Frame) -> f32 { std.f32.hypot(frame.right_x, frame.right_y) }
+
+pub fn Frame.angle(frame: Frame) -> f32 { std.f32.atan2(frame.right_y, frame.right_x) }

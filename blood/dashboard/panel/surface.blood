@@ -1,6 +1,6 @@
 namespace panel
 
-priv struct State { panel: Panel, surface: ui.web.Surface<Msg> }
+priv struct State { home: Home, surface: ui.web.Surface<Msg> }
 
 @inline
 priv fn on_state<T>(handle: u64, move absent: T, act: |mut State| -> T) -> T {
@@ -11,7 +11,7 @@ priv fn on_state<T>(handle: u64, move absent: T, act: |mut State| -> T) -> T {
 
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
-    std.hot.box_new<State>(State { panel: Panel {}, surface: ui.web.Surface.open<Msg>(width, height, reduced) })
+    std.hot.box_new<State>(State { home: Home { is_calm: reduced }, surface: ui.web.Surface.open<Msg>(width, height, reduced) })
 }
 
 @export("close_surface")
@@ -19,28 +19,49 @@ pub fn close_surface(handle: u64) -> bool { std.hot.try_box_drop<State>(handle) 
 
 @export("step_surface")
 pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
-    on_state(handle, 0, { mut state => ui.web.write_header(state.surface.step_with(mut state.panel, now_ns, kind, mods, a, b, draw, on), mut header) })
+    on_state(handle, 0, { mut state =>
+        state.home.now_ns = now_ns
+        ui.web.write_header(state.surface.step_with(mut state.home, now_ns, kind, mods, a, b, draw, on), mut header)
+    })
 }
 
 @export("edit_surface")
 pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8]) -> bool {
-    on_state(handle, false, { mut state => state.surface.edit_with(mut state.panel, id, time_ns, basis, command, anchor, caret, data, draw, on) })
+    on_state(handle, false, { mut state => state.surface.edit_with(mut state.home, id, time_ns, basis, command, anchor, caret, data, draw, on) })
 }
+
+fn State.hear(mut state: State, move msg: Msg) { ui.dispatch_with(mut state.surface.win, mut state.home, move msg, draw, on) }
 
 @export("tell_surface")
 pub fn tell_surface(handle: u64, message: [u8]) -> bool {
-    let msg = std.json.decode_bytes<Msg>(message) ?? return false
+    let word = std.json.decode_bytes<PageWord>(message) ?? return false
     on_state(handle, false, { mut state =>
-        ui.dispatch_with(mut state.surface.win, mut state.panel, move msg, draw, on)
+        state.hear(.Page(move word))
         true
     })
 }
 
+@export("answer_surface")
+pub fn answer_surface(handle: u64, request: u32, status: u32, body: [u8]) -> bool {
+    let answer: Msg = .Answer { request, status: status.to_u16(), body: body.to_vec() }
+    on_state(handle, false, { mut state =>
+        state.hear(move answer)
+        true
+    })
+}
+
+@export("grips_surface")
+pub fn grips_surface(handle: u64) -> bool { on_state(handle, false, { mut state => false }) }
+
 @export("read_surface_outbox")
 pub fn read_surface_outbox(handle: u64, mut out: [u8]) -> u32 {
     on_state(handle, 0, { mut state =>
-        let text = std.json.encode(state.panel.outbox(drawn_height(state.surface.win)))
-        std.slice.copy_from<u8>(mut out, text).to_u32()
+        let outbox = state.home.outbox() ?? return 0
+        let letter = std.bytes.of_str(std.json.encode(outbox))
+        if letter.len() > out.len() { return 0 }
+        for index in 0..letter.len() { out[index] = letter[index] }
+        state.home.posted()
+        letter.len().to_u32()
     })
 }
 

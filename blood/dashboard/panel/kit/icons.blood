@@ -1,0 +1,199 @@
+namespace panel.kit
+
+@derive(Copy, Eq, Show)
+pub enum Icon { Close, Back, Forward, Up, Down, Plus, Minus, Check, Play, Pause, Power, Search, Bin, Pencil, Warning, Shield, Moon, Sun, Bus, Walk, Wind, Drop, Heart, Bed, Flame, Book, Film, Gift, Calendar, Bulb, Speaker, Screen, Star, Restart, Dumbbell, Bolt }
+
+priv const HALF_TURN: f32 = 3.1415927
+
+priv fn draw_cross(mut pen: panel.pen.Pen, reach: f32, ink: ui.Color) {
+    pen.line(12.0 - reach, 12.0 - reach, 12.0 + reach, 12.0 + reach, 2.2, ink)
+    pen.line(12.0 - reach, 12.0 + reach, 12.0 + reach, 12.0 - reach, 2.2, ink)
+}
+
+priv fn draw_arrow(mut pen: panel.pen.Pen, turn: f32, ink: ui.Color) {
+    pen.within(pen.frame.moved(12.0, 12.0).turned(turn)) { mut pen => pen.zigzag([-3.0, -5.5, 2.8, 0.0, -3.0, 5.5], 2.2, ink) }
+}
+
+priv fn draw_rays(mut pen: panel.pen.Pen, ink: ui.Color) {
+    for index in 0..8u32 {
+        let (sin, cos) = std.f32.sin_cos(index.to_f32() * HALF_TURN * 0.25)
+        pen.line(12.0 + cos * 7.6, 12.0 + sin * 7.6, 12.0 + cos * 9.8, 12.0 + sin * 9.8, 1.9, ink)
+    }
+}
+
+pub fn draw_icon(mut pen: panel.pen.Pen, icon: Icon, ink: ui.Color) {
+    match icon {
+        .Close => draw_cross(mut pen, 5.2, ink)
+        .Back => draw_arrow(mut pen, HALF_TURN, ink)
+        .Forward => draw_arrow(mut pen, 0.0, ink)
+        .Up => draw_arrow(mut pen, -HALF_TURN * 0.5, ink)
+        .Down => draw_arrow(mut pen, HALF_TURN * 0.5, ink)
+        .Plus => {
+            pen.line(12.0, 5.5, 12.0, 18.5, 2.2, ink)
+            pen.line(5.5, 12.0, 18.5, 12.0, 2.2, ink)
+        }
+        .Minus => pen.line(5.5, 12.0, 18.5, 12.0, 2.2, ink)
+        .Check => pen.zigzag([5.4, 12.6, 10.0, 17.0, 18.6, 7.4], 2.3, ink)
+        .Play => pen.polygon([8.0, 5.4, 19.0, 12.0, 8.0, 18.6], ink)
+        .Pause => {
+            pen.box(6.8, 5.6, 3.6, 12.8, ink, panel.pen.Look { radius: 1.2 })
+            pen.box(13.6, 5.6, 3.6, 12.8, ink, panel.pen.Look { radius: 1.2 })
+        }
+        .Power => {
+            pen.arc(12.0, 12.8, 7.0, -HALF_TURN * 0.3, HALF_TURN * 1.3, 2.2, ink)
+            pen.line(12.0, 4.2, 12.0, 11.6, 2.2, ink)
+        }
+        .Search => {
+            pen.disc(10.6, 10.6, 6.3, 6.3, ink, panel.pen.Look { hole: 4.2 })
+            pen.line(15.2, 15.2, 19.4, 19.4, 2.4, ink)
+        }
+        .Bin => {
+            pen.line(5.6, 7.4, 18.4, 7.4, 2.0, ink)
+            pen.line(9.6, 4.9, 14.4, 4.9, 2.0, ink)
+            pen.zigzag([7.2, 8.4, 8.0, 19.0, 16.0, 19.0, 16.8, 8.4], 2.0, ink)
+        }
+        .Pencil => {
+            pen.line(7.6, 16.4, 16.8, 7.2, 3.6, ink)
+            pen.polygon([5.0, 19.0, 6.0, 14.8, 9.2, 18.0], ink)
+        }
+        .Warning => {
+            pen.zigzag([12.0, 4.6, 20.4, 19.0, 3.6, 19.0, 12.0, 4.6], 2.0, ink)
+            pen.line(12.0, 10.0, 12.0, 13.6, 2.0, ink)
+            pen.disc(12.0, 16.4, 1.2, 1.2, ink)
+        }
+        .Shield => pen.blob([12.0, 3.4, 16.0, 6.4, 19.6, 6.2, 19.8, 16.0, 12.0, 20.8, 4.2, 16.0, 4.4, 6.2, 8.0, 6.4, 12.0, 3.4], ink)
+        .Moon => pen.blob([14.6, 4.2, 4.6, 4.2, 4.4, 12.6, 4.6, 20.6, 13.0, 20.2, 17.8, 20.0, 19.8, 15.6, 11.0, 16.4, 11.2, 10.0, 11.4, 6.0, 14.6, 4.2], ink)
+        .Sun => {
+            pen.disc(12.0, 12.0, 4.8, 4.8, ink)
+            draw_rays(mut pen, ink)
+        }
+        .Bus => {
+            pen.box(4.2, 5.0, 15.6, 12.6, ink, panel.pen.Look { radius: 2.6 })
+            pen.disc(8.0, 18.2, 1.8, 1.8, ink)
+            pen.disc(16.0, 18.2, 1.8, 1.8, ink)
+        }
+        .Walk => {
+            pen.disc(13.2, 4.8, 2.1, 2.1, ink)
+            pen.zigzag([12.6, 8.4, 11.4, 13.6, 14.8, 16.0, 15.6, 20.4], 2.2, ink)
+            pen.zigzag([11.4, 13.6, 10.4, 17.0, 7.6, 20.4], 2.2, ink)
+            pen.zigzag([8.2, 12.6, 9.6, 9.2, 12.6, 8.4, 14.6, 11.4, 17.2, 12.2], 1.9, ink)
+        }
+        .Wind => {
+            pen.curve([3.6, 9.6, 8.0, 9.6, 13.4, 9.6, 17.8, 9.4, 17.2, 6.0, 15.4, 3.8, 13.0, 5.6], 2.0, ink)
+            pen.curve([3.6, 13.6, 12.0, 13.6, 18.2, 13.6, 21.6, 14.4, 20.0, 17.6, 18.0, 19.0, 16.4, 17.4], 2.0, ink)
+        }
+        .Drop => pen.blob([12.0, 3.4, 18.6, 11.0, 18.4, 14.8, 18.0, 20.4, 12.0, 20.6, 6.0, 20.4, 5.6, 14.8, 5.4, 11.0, 12.0, 3.4], ink)
+        .Heart => pen.blob([12.0, 20.0, 2.0, 13.0, 4.0, 7.6, 6.6, 2.8, 12.0, 7.4, 17.4, 2.8, 20.0, 7.6, 22.0, 13.0, 12.0, 20.0], ink)
+        .Bed => {
+            pen.line(4.0, 6.0, 4.0, 18.6, 2.0, ink)
+            pen.box(4.0, 11.4, 16.4, 4.6, ink, panel.pen.Look { radius: 1.8 })
+            pen.line(20.0, 14.0, 20.0, 18.6, 2.0, ink)
+            pen.disc(7.8, 9.2, 1.9, 1.9, ink)
+        }
+        .Flame => pen.blob([12.6, 3.0, 13.6, 7.4, 16.4, 9.8, 20.6, 14.0, 17.6, 18.4, 12.0, 22.6, 6.6, 18.4, 3.6, 14.6, 7.6, 10.2, 8.6, 12.4, 10.0, 11.6, 9.4, 6.0, 12.6, 3.0], ink)
+        .Book => {
+            pen.zigzag([12.0, 6.8, 9.6, 5.4, 4.2, 5.4, 4.2, 17.4, 9.6, 17.4, 12.0, 18.8], 1.9, ink)
+            pen.zigzag([12.0, 6.8, 14.4, 5.4, 19.8, 5.4, 19.8, 17.4, 14.4, 17.4, 12.0, 18.8], 1.9, ink)
+            pen.line(12.0, 6.8, 12.0, 18.4, 1.8, ink)
+        }
+        .Film => {
+            pen.box(4.0, 5.4, 16.0, 13.2, ink, panel.pen.Look { radius: 2.2 })
+        }
+        .Gift => {
+            pen.box(4.6, 10.6, 14.8, 8.8, ink, panel.pen.Look { radius: 1.4 })
+            pen.box(3.6, 7.0, 16.8, 3.0, ink, panel.pen.Look { radius: 1.2 })
+            pen.disc(9.8, 5.0, 2.4, 1.9, ink, panel.pen.Look { hole: 1.0 })
+            pen.disc(14.2, 5.0, 2.4, 1.9, ink, panel.pen.Look { hole: 1.0 })
+        }
+        .Calendar => {
+            pen.zigzag([4.6, 6.4, 19.4, 6.4, 19.4, 19.4, 4.6, 19.4, 4.6, 6.4], 1.9, ink)
+            pen.line(4.6, 10.4, 19.4, 10.4, 1.9, ink)
+            pen.line(8.6, 4.2, 8.6, 7.6, 1.9, ink)
+            pen.line(15.4, 4.2, 15.4, 7.6, 1.9, ink)
+        }
+        .Bulb => {
+            pen.disc(12.0, 9.8, 6.0, 6.0, ink)
+            pen.box(9.4, 14.2, 5.2, 3.2, ink)
+            pen.line(9.8, 19.4, 14.2, 19.4, 1.8, ink)
+        }
+        .Speaker => {
+            pen.polygon([4.4, 9.4, 8.2, 9.4, 12.6, 5.6, 12.6, 18.4, 8.2, 14.6, 4.4, 14.6], ink)
+            pen.arc(12.6, 12.0, 4.0, -0.8, 0.8, 1.9, ink)
+            pen.arc(12.6, 12.0, 7.4, -0.8, 0.8, 1.9, ink)
+        }
+        .Screen => {
+            pen.box(3.4, 5.0, 17.2, 11.4, ink, panel.pen.Look { radius: 1.8 })
+            pen.line(8.6, 19.2, 15.4, 19.2, 2.0, ink)
+        }
+        .Star => {
+            let corners: Vec<f32> = []
+            for index in 0..10u32 {
+                let (sin, cos) = std.f32.sin_cos(index.to_f32() * HALF_TURN * 0.2 - HALF_TURN * 0.5)
+                let reach: f32 = if index % 2 == 0 { 9.0 } else { 3.9 }
+                corners.push(12.0 + cos * reach)
+                corners.push(12.6 + sin * reach)
+            }
+            pen.polygon(corners, ink)
+        }
+        .Restart => {
+            pen.arc(12.0, 12.4, 6.8, HALF_TURN * 0.16, HALF_TURN * 1.76, 2.1, ink)
+            pen.polygon([20.0, 11.0, 20.0, 5.0, 14.0, 10.0], ink)
+        }
+        .Dumbbell => {
+            pen.line(6.0, 12.0, 18.0, 12.0, 2.2, ink)
+            for x in [5.0f32, 16.6] { pen.box(x, 6.4, 2.6, 11.2, ink, panel.pen.Look { radius: 1.1 }) }
+            for x in [2.6f32, 19.6] { pen.box(x, 8.8, 1.9, 6.4, ink, panel.pen.Look { radius: 0.9 }) }
+        }
+        .Bolt => pen.polygon([13.6, 3.0, 5.8, 13.4, 11.2, 13.4, 10.2, 21.0, 18.2, 10.2, 12.8, 10.2], ink)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Sky { Clear, Fair, Cloudy, Fog, Rain, Snow, Thunder }
+
+pub fn Sky.of_code(code: u8) -> Sky {
+    match code {
+        0 => .Clear
+        1 | 2 => .Fair
+        3 => .Cloudy
+        45 | 48 => .Fog
+        71 | 73 | 75 | 77 | 85 | 86 => .Snow
+        _ if code >= 95 => .Thunder
+        _ if code >= 51 => .Rain
+        _ => .Cloudy
+    }
+}
+
+priv fn draw_cloud(mut pen: panel.pen.Pen, ink: ui.Color) {
+    pen.disc(9.0, 11.6, 4.4, 4.4, ink)
+    pen.disc(14.4, 9.8, 5.2, 5.2, ink)
+    pen.box(4.0, 10.4, 16.6, 6.0, ink, panel.pen.Look { radius: 3.0 })
+}
+
+pub fn draw_sky_icon(mut pen: panel.pen.Pen, sky: Sky, is_night: bool, theme: Theme) {
+    let gold = panel.pen.rgb(if theme.is_dark { 0xffcf5c } else { 0xe89a10 })
+    let cloud = panel.pen.rgb(if theme.is_dark { 0xc9d5e6 } else { 0x8a9bb3 })
+    let water = panel.pen.rgb(if theme.is_dark { 0x7fc0ff } else { 0x2f7fc4 })
+    match sky {
+        .Clear => if is_night { draw_icon(mut pen, .Moon, gold) } else { draw_icon(mut pen, .Sun, gold) }
+        .Fair => {
+            pen.within(pen.frame.moved(5.0, -2.0).scaled(0.82)) { mut pen => draw_icon(mut pen, if is_night { .Moon } else { .Sun }, gold) }
+            pen.within(pen.frame.moved(-1.0, 3.6).scaled(0.94)) { mut pen => draw_cloud(mut pen, cloud) }
+        }
+        .Cloudy => {
+            pen.within(pen.frame.moved(6.0, -0.6).scaled(0.76)) { mut pen => draw_cloud(mut pen, panel.pen.mixed(cloud, theme.paper, 0.4)) }
+            pen.within(pen.frame.moved(-1.0, 2.4)) { mut pen => draw_cloud(mut pen, cloud) }
+        }
+        .Fog => {
+            for index in 0..3u32 { pen.line(4.0 + 2.0 * (index % 2).to_f32(), 8.0 + index.to_f32() * 4.4, 18.0 + 2.0 * (index % 2).to_f32(), 8.0 + index.to_f32() * 4.4, 2.0, cloud) }
+        }
+        .Rain | .Snow | .Thunder => {
+            pen.within(pen.frame.moved(0.0, -2.4)) { mut pen => draw_cloud(mut pen, cloud) }
+            if sky is .Thunder { pen.polygon([13.4, 13.0, 8.8, 18.6, 11.8, 18.6, 10.8, 22.6, 15.8, 16.6, 12.8, 16.6], gold) }
+            for x in [7.4f32, 12.2, 17.0] {
+                if sky is .Rain { pen.line(x, 16.6, x - 1.4, 21.0, 1.9, water) }
+                if sky is .Snow { pen.disc(x - 0.4, 17.6 + 2.4 * std.f32.sin(x), 1.5, 1.5, cloud) }
+            }
+        }
+    }
+}

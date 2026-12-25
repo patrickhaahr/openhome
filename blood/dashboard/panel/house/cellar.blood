@@ -1,0 +1,160 @@
+namespace panel.house
+
+@derive(Copy, Eq, Show)
+pub enum Lamp { Dark, Asleep, Awake, Troubled }
+
+@derive(Copy)
+pub struct Rack { pub hosts: [Lamp; 4], pub count: u32, pub shield: Lamp }
+
+@derive(Copy)
+pub struct Training { pub days: [f32; 7], pub today: u32 }
+
+priv const STEEL_WALL: (u32, u32) = (0x5c7a99, 0x3f5a78)
+priv const MOSS_WALL: (u32, u32) = (0x24443f, 0x15302e)
+priv const RUBBER: (u32, u32) = (0x3e4858, 0x272f3c)
+
+pub fn Lamp.hue(lamp: Lamp) -> u32 {
+    match lamp { .Dark => 0x4a5560, .Asleep => 0x5f8fd6, .Awake => 0x6fe3a1, .Troubled => 0xff6b57 }
+}
+
+priv fn draw_barbell(mut pen: panel.pen.Pen, x: f32, y: f32) {
+    pen.box(x - 56.0, y - 1.4, 112.0, 2.8, ink(0xc3cad6), panel.pen.Look { radius: 1.4 })
+    for side in [-1.0f32, 1.0] {
+        pen.box(x + side * 41.0 - 3.6, y - 21.0, 7.2, 42.0, ink(0xe0533d), fading(0xa23a2c, 2.2))
+        pen.box(x + side * 48.0 - 2.8, y - 16.0, 5.6, 32.0, ink(0x3f7fae), fading(0x2c5b80, 2.0))
+        pen.box(x + side * 53.0 - 2.0, y - 10.0, 4.0, 20.0, ink(0xf0c25c), fading(0xc98f38, 1.6))
+    }
+}
+
+priv fn draw_rack(mut pen: panel.pen.Pen) {
+    draw_shadow(mut pen, 92.0, 62.0)
+    for post in [56.0f32, 122.0] {
+        pen.box(post, -92.0, 5.0, 86.0, ink(0x2f3745), fading(0x1b212c, 1.0))
+        pen.box(post - 7.0, -9.0, 19.0, 4.0, ink(0x2f3745), panel.pen.Look { radius: 1.6 })
+        pen.box(post - 2.0, -66.0, 9.0, 3.6, ink(0xf0c25c), panel.pen.Look { radius: 1.0 })
+    }
+    draw_barbell(mut pen, 91.5, -70.0)
+    pen.box(58.0, -27.0, 67.0, 7.0, ink(0xd8573c), fading(0xa23a2c, 3.0))
+    for leg in [66.0f32, 114.0] { pen.box(leg, -21.0, 4.0, 14.0, ink(0x2f3745)) }
+}
+
+priv fn draw_week(mut pen: panel.pen.Pen, mood: Mood, training: Training) {
+    pen.box(150.0, -112.0, 100.0, 58.0, ink(0x2b3a4d), fading(0x1f2b3b, 3.0))
+    pen.box(153.0, -109.0, 94.0, 52.0, ink(0x35495f), panel.pen.Look { radius: 1.6 })
+    let letters: [str; 7] = ["M", "T", "W", "T", "F", "S", "S"]
+    for day in 0..7u32 {
+        let x = 160.0 + day.to_f32() * 12.8
+        let effort = std.num.clamp(training.days[day.to_u64()], 0.0, 1.0)
+        pen.box(x - 3.4, -104.0, 6.8, 32.0, ink(0xffffff, 0.09), panel.pen.Look { radius: 3.4 })
+        if effort > 0.0 {
+            let tall = 7.0 + 25.0 * effort
+            pen.box(x - 3.4, -72.0 - tall, 6.8, tall, ink(0xffb35c), fading(0xf0763d, 3.4))
+        }
+        if day == training.today { pen.disc(x, -58.8 + 0.4 * wave(mood.seconds, 2.0), 1.4, 1.4, ink(0xffd98c)) }
+        pen.write(letters[day.to_u64()].clone(), x, -65.4, 6.8, panel.type.STRONG_FACE, ink(0xffffff, if day == training.today { 1.0 } else { 0.72 }), .Center)
+    }
+}
+
+priv fn draw_kettlebell(mut pen: panel.pen.Pen, x: f32, size: f32, hue: (u32, u32)) {
+    pen.within(pen.frame.moved(x, -5.0).scaled(size)) { mut pen =>
+        pen.arc(0.0, -14.0, 5.4, std.f32.PI, std.f32.TAU, 2.8, ink(0x2a2f3a))
+        pen.line(-5.4, -14.0, -6.0, -9.0, 2.8, ink(0x2a2f3a))
+        pen.line(5.4, -14.0, 6.0, -9.0, 2.8, ink(0x2a2f3a))
+        pen.disc(0.0, -7.4, 8.6, 7.6, ink(hue.0), fading(hue.1))
+    }
+}
+
+priv fn draw_bicycle(mut pen: panel.pen.Pen, mood: Mood, x: f32) {
+    draw_shadow(mut pen, x, 40.0)
+    let roll = mood.seconds * 0.9
+    for (wheel, size) in [(-22.0f32, 15.0f32), (22.0, 15.0)] {
+        pen.disc(x + wheel, -21.0, size, size, ink(0x1f2633), panel.pen.Look { hole: 0.84 })
+        for spoke in 0..6u32 {
+            let (sin, cos) = std.f32.sin_cos(roll + spoke.to_f32() * std.f32.PI / 3.0)
+            pen.line(x + wheel, -21.0, x + wheel + cos * 12.4, -21.0 + sin * 12.4, 0.5, ink(0xc3cad6, 0.8))
+        }
+        pen.disc(x + wheel, -21.0, 2.0, 2.0, ink(0xc3cad6))
+    }
+    let paint = ink(0xf0c25c)
+    pen.zigzag([x - 22.0, -21.0, x - 5.0, -21.0, x + 14.0, -43.0, x - 10.0, -43.0, x - 22.0, -21.0], 2.6, paint)
+    pen.zigzag([x - 5.0, -21.0, x - 12.0, -49.0], 2.6, paint)
+    pen.zigzag([x + 22.0, -21.0, x + 13.0, -48.0], 2.6, paint)
+    pen.box(x - 19.0, -52.0, 14.0, 4.0, ink(0x3a2a2a), panel.pen.Look { radius: 2.0 })
+    pen.curve([x + 13.0, -48.0, x + 12.0, -54.0, x + 21.0, -53.0], 2.4, ink(0x3a2a2a))
+    pen.disc(x - 5.0, -21.0, 4.4, 4.4, ink(0xc3cad6), panel.pen.Look { hole: 0.55 })
+}
+
+pub fn draw_gym(mut pen: panel.pen.Pen, mood: Mood, training: Training, note: str) {
+    let w: f32 = 318.0
+    draw_walls(mut pen, w, CELLAR_CEILING, STEEL_WALL, RUBBER)
+    for row in 0..9u32 {
+        for column in 0..17u32 {
+            let shift = if row % 2 == 0 { 0.0f32 } else { 10.0 }
+            if panel.heaven.dice(row * 31 + column) > 0.66 { pen.box(column.to_f32() * 20.0 + shift - 6.0, -CELLAR_CEILING + 6.0 + row.to_f32() * 13.0, 18.0, 11.0, ink(0xffffff, 0.05), panel.pen.Look { radius: 1.4 }) }
+        }
+    }
+    draw_week(mut pen, mood, training)
+    draw_rack(mut pen)
+    draw_kettlebell(mut pen, 152.0, 1.0, (0xe0533d, 0x9b382c))
+    draw_kettlebell(mut pen, 171.0, 0.84, (0x4d8c86, 0x2d5a5a))
+    draw_kettlebell(mut pen, 187.0, 0.7, (0xf0c25c, 0xc98f38))
+    draw_bicycle(mut pen, mood, 262.0)
+    pen.box(16.0, -14.0, 26.0, 8.0, ink(0xe9e4da), fading(0xb9b1a4, 3.0))
+    pen.box(23.0, -13.0, 12.0, 3.6, ink(0x2a2f3a), panel.pen.Look { radius: 1.0 })
+    pen.line(29.0, -14.0, 29.0, -40.0, 1.6, ink(0xc3cad6))
+    if mood.lamps > -1.0 {
+        for tube in [52.0f32, 196.0] {
+            pen.box(tube, -CELLAR_CEILING + 1.0, 70.0, 3.6, ink(0xf4fbff), panel.pen.Look { radius: 1.8 })
+            pen.haze(tube + 35.0, -CELLAR_CEILING + 8.0, 74.0, 46.0, ink(0xd5ecff, 0.12), .Light)
+        }
+    }
+    write_sign(mut pen, mood, 13.0, -CELLAR_CEILING + 18.0, 150.0 - 24.0, "Workouts", note, 0xffffff)
+}
+
+pub fn draw_shield(mut pen: panel.pen.Pen, seconds: f32, x: f32, y: f32, lamp: Lamp, shine: f32 = 1.0) {
+    let hue = lamp.hue()
+    let pulse = 0.82 + 0.18 * wave(seconds, 1.3)
+    if lamp != .Dark && shine > 0.0 { pen.glow(x, y, 44.0, ink(hue, 0.4 * pulse * shine)) }
+    pen.blob([x - 15.0, y - 13.0, x - 6.0, y - 13.0, x, y - 19.0, x + 6.0, y - 13.0, x + 15.0, y - 13.0, x + 16.0, y + 10.0, x, y + 19.0, x - 16.0, y + 10.0, x - 15.0, y - 13.0], ink(hue), panel.pen.Look { end: .Some(panel.pen.mixed(ink(hue), ink(0x10231f), 0.4)) })
+    match lamp {
+        .Awake => pen.zigzag([x - 7.0, y - 1.0, x - 2.0, y + 5.0, x + 7.5, y - 6.0], 3.4, ink(0x10302a))
+        .Troubled => {
+            pen.line(x, y - 8.0, x, y + 2.0, 3.4, ink(0x3a120c))
+            pen.disc(x, y + 7.5, 2.0, 2.0, ink(0x3a120c))
+        }
+        _ => {
+            pen.line(x - 3.6, y - 6.0, x - 3.6, y + 5.0, 3.0, ink(0x10231f))
+            pen.line(x + 3.6, y - 6.0, x + 3.6, y + 5.0, 3.0, ink(0x10231f))
+        }
+    }
+}
+
+pub fn draw_server_room(mut pen: panel.pen.Pen, mood: Mood, rack: Rack, note: str) {
+    let w: f32 = 214.0
+    draw_walls(mut pen, w, CELLAR_CEILING, MOSS_WALL, (0x5d6b6c, 0x3b4748))
+    pen.curve([0.0, -122.0, 50.0, -106.0, 92.0, -126.0, 120.0, -138.0, 130.0, -112.0], 2.2, ink(0x3f7a76))
+    pen.curve([0.0, -116.0, 56.0, -96.0, 96.0, -118.0, 124.0, -132.0, 136.0, -112.0], 2.2, ink(0xd9a441, 0.8))
+    draw_shield(mut pen, mood.seconds, 40.0, -64.0, rack.shield)
+    draw_shadow(mut pen, 142.0, 48.0)
+    pen.box(100.0, -112.0, 86.0, 106.0, ink(0x2b3340), fading(0x171c26, 3.0))
+    pen.box(105.0, -108.0, 76.0, 98.0, ink(0x10141c), panel.pen.Look { radius: 1.6 })
+    for unit in 0..std.num.min(rack.count, 4) {
+        let y = -105.0 + unit.to_f32() * 24.0
+        let lamp = rack.hosts[unit.to_u64()]
+        pen.box(107.0, y, 72.0, 21.0, ink(0x3d4757), fading(0x2a3240, 1.6))
+        for slot in 0..7u32 { pen.box(112.0 + slot.to_f32() * 5.4, y + 5.0, 3.4, 11.0, ink(0x171c26), panel.pen.Look { radius: 0.8 }) }
+        let is_busy = lamp == .Awake && panel.heaven.dice((mood.seconds * 6.0).to_u32() * 13 + unit) > 0.45
+        pen.disc(172.0, y + 6.5, 2.3, 2.3, ink(lamp.hue()))
+        if lamp != .Dark { pen.glow(172.0, y + 6.5, 12.0, ink(lamp.hue(), 0.55)) }
+        pen.disc(172.0, y + 14.5, 1.7, 1.7, ink(if is_busy { 0xffd166 } else { 0x59606c }))
+        pen.disc(165.0, y + 14.5, 1.7, 1.7, ink(if is_busy { 0x59606c } else { 0x7fd6a0 }, if lamp == .Awake { 1.0 } else { 0.3 }))
+    }
+    pen.box(190.0, -22.0, 20.0, 17.0, ink(0xb98a5c), fading(0x8f653f, 1.0))
+    pen.box(194.0, -34.0, 14.0, 12.0, ink(0xc89a6a), fading(0x9c6f46, 1.0))
+    pen.box(12.0, -28.0, 58.0, 5.0, ink(0x8a5a38), panel.pen.Look { radius: 1.4 })
+    for leg in [15.0f32, 63.0] { pen.box(leg, -24.0, 3.4, 18.0, ink(0x6b4630)) }
+    pen.box(26.0, -34.0, 30.0, 6.0, ink(0xe9edf4), fading(0xb5bdca, 2.0))
+    for antenna in [30.0f32, 51.0] { pen.line(antenna, -34.0, antenna + (antenna - 40.0) * 0.2, -47.0, 1.6, ink(0xe9edf4)) }
+    pen.disc(33.0, -31.0, 1.0, 1.0, ink(0x6fe3a1))
+    write_sign(mut pen, mood, 13.0, -CELLAR_CEILING + 18.0, 98.0 - 24.0, "Server", note, 0xffffff)
+}

@@ -1,0 +1,41 @@
+namespace panel.mail
+
+priv const MOST: u64 = 160
+
+@derive(Copy, Eq, Show)
+pub struct Hung { pub slot: u32, pub aspect: f32 }
+
+@derive(Eq, Show, std.Json)
+pub struct Hanging { pub slot: u32, pub url: str }
+
+priv struct Frame { slot: u32, url: str, hung: Option<Hung> }
+
+pub struct Frames { priv frames: Vec<Frame> = [], pub is_changed: bool = false }
+
+pub fn Frames.new() -> Frames { Frames {} }
+
+priv fn Frames.free_slot(frames: Frames) -> u32 {
+    let slot: u32 = 0
+    while frames.frames.any({ frame => frame.slot == slot }) { slot += 1 }
+    slot
+}
+
+pub fn Frames.follow(mut frames: Frames, wanted: [str]) {
+    let before = frames.frames.len()
+    frames.frames.retain({ frame => wanted.any({ url => url == frame.url }) })
+    if frames.frames.len() != before { frames.is_changed = true }
+    for url in wanted {
+        if frames.frames.len() >= MOST || frames.frames.any({ frame => frame.url == url }) { continue }
+        frames.frames.push(Frame { slot: frames.free_slot(), url: url.clone(), hung: .None })
+        frames.is_changed = true
+    }
+}
+
+pub fn Frames.hear(mut frames: Frames, slot: u32, url: str, aspect: Option<f32>) {
+    let index = frames.frames.find_index({ frame => frame.slot == slot && frame.url == url }) ?? return
+    frames.frames[index].hung = if aspect is .Some(aspect) { .Some(Hung { slot, aspect }) } else { .None }
+}
+
+pub fn Frames.at(frames: Frames, url: str) -> Option<Hung> { (frames.frames.find({ frame => frame.url == url })?).hung }
+
+pub fn Frames.hangings(frames: Frames) -> Vec<Hanging> { [Hanging { slot: frame.slot, url: frame.url.clone() } for frame in frames.frames] }

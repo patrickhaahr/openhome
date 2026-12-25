@@ -1,0 +1,134 @@
+namespace panel.garden
+
+@derive(Copy)
+pub struct Traffic { pub minutes: Option<f32> }
+
+priv fn ink(hex: u32, alpha: f32 = 1.0) -> ui.Color { panel.pen.rgb(hex, alpha) }
+priv fn fading(end: u32, radius: f32 = 0.0) -> panel.pen.Look { panel.pen.Look { end: .Some(ink(end)), radius } }
+priv fn wave(seconds: f32, speed: f32, offset: f32 = 0.0) -> f32 { std.f32.sin(seconds * speed + offset) }
+
+priv fn draw_tree(mut pen: panel.pen.Pen, around: Surroundings) {
+    let (light_leaf, deep_leaf) = around.season.leaves()
+    let sway = wave(around.seconds, 0.5) * (0.004 + around.air.wind * 0.0012)
+    pen.within(pen.frame.moved(-194.0, 4.0).turned(sway)) { mut pen =>
+        pen.blob([-11.0, 0.0, -5.0, -34.0, -9.0, -74.0, 2.0, -100.0, 9.0, -74.0, 4.0, -34.0, 12.0, 0.0, 0.0, -4.0, -11.0, 0.0], ink(0x7a5138), fading(0x4c3227))
+        pen.curve([-4.0, -66.0, -18.0, -84.0, -40.0, -100.0], 5.0, ink(0x6d4731), .Flat, 0.7)
+        pen.curve([2.0, -76.0, 16.0, -96.0, 38.0, -108.0], 5.0, ink(0x6d4731), .Flat, 0.7)
+        pen.curve([0.0, -84.0, -4.0, -112.0, 4.0, -134.0], 4.6, ink(0x6d4731), .Flat, 0.7)
+        if around.season is .Winter {
+            for index in 0..16u32 {
+                let (x, y) = (-44.0 + 88.0 * panel.heaven.dice(index + 3), -96.0 - 52.0 * panel.heaven.dice(index + 13))
+                pen.curve([x * 0.35, y * 0.5 - 42.0, x * 0.6, y * 0.8 - 14.0, x, y], 1.6, ink(0x5e4334), .Flat, 0.8)
+                if around.snow > 0.1 { pen.disc(x, y, 5.5, 3.0, ink(0xf6f9ff, std.num.min(around.snow * 1.4, 0.95))) }
+            }
+            return
+        }
+        let crowns: [(f32, f32, f32); 8] = [(-36.0, -104.0, 27.0), (36.0, -108.0, 28.0), (-14.0, -92.0, 26.0), (16.0, -92.0, 25.0), (-24.0, -132.0, 28.0), (22.0, -136.0, 29.0), (0.0, -154.0, 25.0), (-1.0, -120.0, 32.0)]
+        for index in 0..8u32 {
+            let (x, y, size) = crowns[index.to_u64()]
+            let nudge = wave(around.seconds, 0.8, index.to_f32() * 1.3) * (0.5 + around.air.wind * 0.12)
+            pen.box(x - size + nudge, y - size * 0.94, size * 2.0, size * 1.88, panel.pen.mixed(ink(light_leaf), ink(deep_leaf), 0.1 + 0.05 * index.to_f32()), panel.pen.Look { end: .Some(ink(deep_leaf)), radius: size * 0.94 })
+        }
+        for index in 0..34u32 {
+            let (x, y) = (-52.0 + 104.0 * panel.heaven.dice(index + 43), -90.0 - 76.0 * panel.heaven.dice(index + 53))
+            let nudge = wave(around.seconds, 0.8, index.to_f32()) * (0.6 + around.air.wind * 0.14)
+            pen.disc(x + nudge, y, 4.2, 2.8, ink(light_leaf, 0.75))
+        }
+    }
+    if around.season is .Autumn | .Spring {
+        for index in 0..7u32 {
+            let age = std.f32.rem_euclid(around.seconds * 0.07 + panel.heaven.dice(index + 5), 1.0)
+            let x = -232.0 + 84.0 * panel.heaven.dice(index + 15) + age * (12.0 + around.air.wind * 9.0) + wave(around.seconds, 1.6, index.to_f32()) * 7.0
+            pen.within(pen.frame.moved(x, -100.0 + age * 100.0).turned(around.seconds + index.to_f32())) { mut pen => pen.disc(0.0, 0.0, 2.6, 1.5, ink(light_leaf, std.num.min((1.0 - age) * 6.0, 1.0))) }
+        }
+    }
+}
+
+priv fn draw_piece(mut pen: panel.pen.Pen, x: f32, y: f32, tall: f32, hue: (u32, u32)) {
+    pen.polygon([x - 2.8, y, x + 2.8, y, x + 1.2, y - tall, x - 1.2, y - tall], ink(hue.0), fading(hue.1))
+    pen.disc(x, y - tall, 1.9, 1.9, ink(hue.0))
+    pen.box(x - 3.2, y - 1.4, 6.4, 1.8, ink(hue.1), panel.pen.Look { radius: 0.9 })
+}
+
+priv fn draw_chess_table(mut pen: panel.pen.Pen, around: Surroundings) {
+    pen.within(pen.frame.moved(-18.0, 0.0)) { mut pen => draw_chess_set(mut pen, around) }
+}
+
+priv fn draw_chess_set(mut pen: panel.pen.Pen, around: Surroundings) {
+    pen.haze(-110.0, 1.0, 58.0, 5.0, ink(0x0b1a10, 0.5), .Grain)
+    for stool in [-152.0f32, -74.0] {
+        pen.box(stool, -21.0, 18.0, 4.4, ink(0xa9764c), fading(0x7a5135, 2.0))
+        pen.line(stool + 4.0, -17.0, stool + 1.5, 0.0, 2.2, ink(0x6d452e))
+        pen.line(stool + 14.0, -17.0, stool + 16.5, 0.0, 2.2, ink(0x6d452e))
+        if around.snow > 0.1 { pen.box(stool - 0.5, -24.0, 19.0, 4.0, ink(0xf6f9ff, around.snow), panel.pen.Look { radius: 2.0 }) }
+    }
+    pen.polygon([-111.5, -34.0, -104.5, -34.0, -102.0, 0.0, -114.0, 0.0], ink(0x8d6a4e), fading(0x5b4231))
+    pen.box(-137.0, -39.0, 58.0, 6.0, ink(0xc9b494), fading(0x8d6a4e, 1.4))
+    for square in 0..8u32 { pen.box(-134.0 + square.to_f32() * 6.5, -40.4, 6.5, 2.2, ink(if square % 2 == 0 { 0xf3e4cf } else { 0x4a3528 })) }
+    let light_side: [(f32, f32); 3] = [(-131.0, 9.5), (-124.4, 6.5), (-111.4, 6.5)]
+    let dark_side: [(f32, f32); 3] = [(-98.4, 6.5), (-92.0, 8.0), (-85.4, 10.5)]
+    for (x, tall) in light_side { draw_piece(mut pen, x, -40.4, tall, (0xfff6e2, 0xd8c3a0)) }
+    for (x, tall) in dark_side { draw_piece(mut pen, x, -40.4, tall, (0x5b4354, 0x2e2230)) }
+}
+
+priv fn draw_bus(mut pen: panel.pen.Pen, around: Surroundings, x: f32) {
+    pen.within(pen.frame.moved(x, 0.0)) { mut pen =>
+        pen.haze(48.0, 2.0, 62.0, 5.0, ink(0x0b1a10, 0.55), .Grain)
+        pen.box(0.0, -47.0, 98.0, 41.0, ink(0xf3b526), fading(0xd8901c, 6.0))
+        pen.box(0.0, -18.0, 98.0, 12.0, ink(0xb3322c), panel.pen.Look { radius: 3.0 })
+        pen.box(0.0, -24.0, 98.0, 8.0, ink(0xe2a11f))
+        for pane in 0..5u32 {
+            let glass = panel.pen.mixed(ink(0x9fc3da), ink(0xffe2a0), around.light.lamps)
+            pen.box(5.0 + pane.to_f32() * 16.0, -42.0, 13.5, 16.0, glass, panel.pen.Look { end: .Some(panel.pen.mixed(ink(0x5f87a6), ink(0xf2c06a), around.light.lamps)), radius: 2.0 })
+        }
+        pen.box(86.0, -42.0, 9.0, 24.0, ink(0x9fc3da), fading(0x5f87a6, 2.0))
+        let roll = x * 0.09
+        for wheel in [20.0f32, 76.0] {
+            pen.disc(wheel, -5.0, 7.6, 7.6, ink(0x24262e))
+            pen.disc(wheel, -5.0, 3.6, 3.6, ink(0xb9c0ca))
+            let (sin, cos) = std.f32.sin_cos(roll)
+            pen.disc(wheel + cos * 2.4, -5.0 + sin * 2.4, 0.9, 0.9, ink(0x24262e))
+        }
+        pen.lit(ink(0xffffff)) { mut pen =>
+            pen.disc(95.5, -11.0, 2.2, 2.2, ink(0xfff3c4))
+            if around.light.lamps > 0.1 {
+                pen.glow(99.0, -10.0, 26.0, ink(0xffe9b0, 0.6 * around.light.lamps))
+                pen.polygon([97.0, -12.0, 150.0, -22.0, 150.0, 2.0, 97.0, -8.0], ink(0xffe9b0, 0.12 * around.light.lamps), panel.pen.Look { finish: .Light })
+            }
+        }
+    }
+}
+
+priv fn draw_bus_stop(mut pen: panel.pen.Pen, around: Surroundings) {
+    pen.box(-402.0, -1.0, 172.0, 5.0, ink(0x8f95a3), fading(0x6d7280, 1.0))
+    pen.line(-268.0, 0.0, -268.0, -78.0, 2.6, ink(0x4a4f5c))
+    pen.box(-280.0, -92.0, 24.0, 20.0, ink(0xf3b526), fading(0xe09a1c, 3.0))
+    pen.box(-276.0, -87.0, 16.0, 8.0, ink(0x24262e), panel.pen.Look { radius: 2.0 })
+    pen.box(-274.4, -85.6, 12.8, 3.6, ink(0xf3e4cf), panel.pen.Look { radius: 0.8 })
+    pen.box(-276.0, -58.0, 16.0, 22.0, ink(0xf5f2ea), panel.pen.Look { radius: 1.0 })
+    for line in 0..5u32 { pen.box(-274.0, -55.0 + line.to_f32() * 3.7, 12.0 - 3.0 * (line % 2).to_f32(), 1.1, ink(0x6d7280)) }
+    pen.box(-256.0, -16.0, 26.0, 3.6, ink(0xa9764c), panel.pen.Look { radius: 1.4 })
+    for leg in [-252.0f32, -236.0] { pen.box(leg, -13.0, 2.4, 13.0, ink(0x4a4f5c)) }
+    if around.snow > 0.1 { pen.box(-281.0, -95.0, 26.0, 5.0, ink(0xf6f9ff, around.snow), panel.pen.Look { radius: 2.5 }) }
+}
+
+priv fn draw_mailbox(mut pen: panel.pen.Pen) {
+    pen.box(-60.0, -26.0, 3.4, 26.0, ink(0x6b4630))
+    pen.box(-69.0, -44.0, 21.0, 19.0, ink(0xd8432f), fading(0xa22f25, 6.0))
+    pen.box(-65.0, -37.0, 13.0, 2.2, ink(0x4b1410), panel.pen.Look { radius: 1.1 })
+    pen.box(-50.0, -47.0, 1.8, 10.0, ink(0xf0c25c))
+    pen.box(-50.0, -47.0, 7.0, 4.4, ink(0xf0c25c), panel.pen.Look { radius: 0.8 })
+}
+
+pub fn draw_garden(mut pen: panel.pen.Pen, around: Surroundings, traffic: Traffic) {
+    pen.lit(around.light.outside) { mut pen =>
+        if traffic.minutes is .Some(minutes) {
+            let away = std.num.clamp(minutes, 0.0, 14.0)
+            draw_bus(mut pen, around, -372.0 - away * 34.0)
+        }
+        draw_bus_stop(mut pen, around)
+        draw_tree(mut pen, around)
+        draw_chess_table(mut pen, around)
+        draw_mailbox(mut pen)
+    }
+}

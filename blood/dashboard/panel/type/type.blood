@@ -1,0 +1,57 @@
+namespace panel.type
+
+pub const BODY: u8 = 0
+pub const STRONG_FACE: u8 = 2
+pub const NUMERAL: u8 = 16
+pub const HEADING: u8 = 17
+priv const FIRST_LETTERS: u64 = 95
+priv const LATIN: u64 = FIRST_LETTERS + 224
+priv const UNKNOWN: u16 = 1000
+priv const ELLIPSIS: str = "…"
+
+priv fn index_of(rune: u32) -> Option<u64> {
+    if rune >= 0x20 && rune < 0x7f { return .Some((rune - 0x20).to_u64()) }
+    if rune >= 0xa0 && rune < 0x180 { return .Some((rune - 0xa0).to_u64() + FIRST_LETTERS) }
+    for index in 0..SIGNS.len() { if SIGNS[index] == rune { return .Some(LATIN + index) } }
+    .None
+}
+
+priv fn advance(face: u8, rune: u32) -> u16 {
+    let index = index_of(rune) ?? return UNKNOWN
+    let units = match face {
+        STRONG_FACE => STRONG[index]
+        NUMERAL => DISPLAY[index]
+        HEADING => TITLE[index]
+        _ => TEXT[index]
+    }
+    if units == 0 { UNKNOWN } else { units }
+}
+
+pub fn width(text: str, face: u8, size: f32) -> f32 {
+    let units: u32 = 0
+    for rune in text.chars() { units += advance(face, rune).to_u32() }
+    units.to_f32() * size / 1000.0
+}
+
+pub fn fitted(text: str, face: u8, size: f32, room: f32) -> str {
+    if width(text, face, size) <= room { return text.clone() }
+    let left = room - width(ELLIPSIS, face, size)
+    let kept = ""
+    for rune in text.chars() {
+        left -= advance(face, rune).to_f32() * size / 1000.0
+        if left < 0.0 { break }
+        kept.push_char(rune)
+    }
+    "${std.text.trim_end(kept)}$ELLIPSIS"
+}
+
+pub fn lines(text: str, face: u8, size: f32, room: f32, limit: u64 = 99) -> Vec<str> {
+    let lines: Vec<str> = []
+    for word in std.text.split(text, " ") {
+        if word == "" { continue }
+        let last = lines.len()
+        let grown = if last > 0 { "${lines[last - 1]} $word" } else { word.clone() }
+        if last > 0 && (last == limit || width(grown, face, size) <= room) { lines[last - 1] = move grown } else { lines.push(word.clone()) }
+    }
+    lines.map({ line => fitted(line, face, size, room) })
+}

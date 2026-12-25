@@ -1,0 +1,101 @@
+namespace panel
+
+priv const DUSK: u32 = 0x070b18
+priv const DARKENING: f32 = 0.62
+
+pub struct Facts {
+    pub air: panel.heaven.Air = panel.heaven.Air {}
+    pub photos: Vec<panel.house.Photo> = []
+    pub sleep: panel.house.Sleep = panel.house.Sleep { score: .None, share: .None }
+    pub shelf: panel.house.Shelf = panel.house.Shelf { books: 30, gifts: 0, day: .None, is_soon: false }
+    pub meals: panel.house.Meals = panel.house.Meals { energy: 0.0, protein: 0.0, carbs: 0.0, fat: 0.0, is_known: false }
+    pub screen: panel.house.Screen = panel.house.Screen { glow: .None, is_december: false }
+    pub training: panel.house.Training = panel.house.Training { days: [0.0; 7], today: 0 }
+    pub rack: panel.house.Rack = panel.house.Rack { hosts: [.Dark; 4], count: 4, shield: .Dark }
+    pub traffic: panel.garden.Traffic = panel.garden.Traffic { minutes: .None }
+    pub notes: Vec<(Room, str)> = []
+}
+
+pub fn Facts.note(facts: Facts, room: Room) -> str {
+    for (noted, text) in facts.notes { if noted == room { return text.clone() } }
+    ""
+}
+
+pub struct Scene {
+    pub stage: Stage
+    pub camera: Camera
+    pub facts: Facts
+    pub light: panel.heaven.Light
+    pub day: calendar.Day
+    pub seconds: f32
+    pub spotlight: Room
+    pub focus: f32
+    pub words: ui.Rect
+}
+
+priv fn draw_room(mut pen: panel.pen.Pen, room: Room, draw: |mut panel.pen.Pen| -> ()) {
+    let walls = room.walls()
+    pen.within(pen.frame.moved(walls.x, walls.y + walls.h)) { mut pen => pen.through_window(0.0, -walls.h, walls.w, walls.h, draw) }
+}
+
+priv fn Scene.draw_rooms(scene: Scene, mut pen: panel.pen.Pen, mood: panel.house.Mood) {
+    let facts = scene.facts
+    panel.house.draw_attic(mut pen, mood, facts.photos, facts.note(.Weather), facts.note(.Photos))
+    draw_room(mut pen, .Recovery, { mut pen => panel.house.draw_bedroom(mut pen, mood, facts.sleep, facts.note(.Recovery)) })
+    draw_room(mut pen, .Lists, { mut pen => panel.house.draw_study(mut pen, mood, facts.shelf, facts.note(.Lists)) })
+    draw_room(mut pen, .Binder, { mut pen => panel.house.draw_cabinet(mut pen, mood, facts.note(.Binder)) })
+    draw_room(mut pen, .Kitchen, { mut pen => panel.house.draw_kitchen(mut pen, mood, facts.meals, facts.note(.Kitchen)) })
+    draw_room(mut pen, .Living, { mut pen => panel.house.draw_living_room(mut pen, mood, facts.screen, facts.note(.Living)) })
+    draw_room(mut pen, .Gym, { mut pen => panel.house.draw_gym(mut pen, mood, facts.training, facts.note(.Gym)) })
+    draw_room(mut pen, .Server, { mut pen => panel.house.draw_server_room(mut pen, mood, facts.rack, facts.note(.Server)) })
+}
+
+priv const GABLE: f32 = 459.0
+
+priv fn Scene.draw_sky_beside(scene: Scene, mut pen: panel.pen.Pen, spot: ui.Rect, ink: ui.Color) {
+    let (left, right) = (spot.x, spot.x + spot.w)
+    let (top, bottom) = (spot.y, spot.y + spot.h)
+    let bend = scene.camera.ground - GABLE * scene.camera.scale
+    let (x, scale) = (scene.camera.x, scene.camera.scale)
+    let (corner, eaves, ridge) = if scene.spotlight == .Photos { (right, x + 494.0 * scale, x + 329.0 * scale) } else { (left, x + 66.0 * scale, x + 231.0 * scale) }
+    pen.polygon([corner, top, ridge, top, eaves, bend], ink)
+    pen.polygon([corner, top, eaves, bend, corner, bottom], ink)
+}
+
+priv fn Scene.draw_shade(scene: Scene, mut pen: panel.pen.Pen) {
+    if scene.focus < 0.01 || scene.spotlight.is_outdoors() { return }
+    let place = scene.camera.placed(scene.spotlight.walls())
+    let (left, top, right, bottom) = (place.x.round(), place.y.round(), (place.x + place.w).round(), (place.y + place.h).round())
+    let (w, h) = (scene.stage.w, scene.stage.h)
+    let ink = panel.pen.rgb(DUSK, DARKENING * scene.focus)
+    pen.start_above()
+    if top > 0.0 { pen.box(0.0, 0.0, w, top, ink) }
+    if bottom < h { pen.box(0.0, bottom, w, h - bottom, ink) }
+    if left > 0.0 { pen.box(0.0, top, left, bottom - top, ink) }
+    if right < w { pen.box(right, top, w - right, bottom - top, ink) }
+    if scene.spotlight is .Weather | .Photos { scene.draw_sky_beside(mut pen, ui.Rect.new(left, top, right - left, bottom - top), ink) }
+}
+
+pub fn Scene.draw(scene: Scene, mut pen: panel.pen.Pen) {
+    let (stage, camera, light, air, seconds) = (scene.stage, scene.camera, scene.light, scene.facts.air, scene.seconds)
+    let snow = if air.snow > 0.0 { 0.35 + 0.65 * air.snow } else { 0.0 }
+    let around = panel.garden.Surroundings { light, air, season: panel.garden.Season.of(scene.day), snow, seconds }
+    let mood = panel.house.Mood { light, around, seconds, lamps: light.lamps, lettering: std.num.clamp(0.87 / camera.scale, 1.0, 1.5) }
+    let drift = (camera.x - stage.x) * 0.12
+    let view = panel.heaven.Outlook { w: stage.w, h: stage.h, horizon: std.num.clamp(camera.ground, stage.h * 0.2, stage.h * 1.6), drift, path: stage.sun_path(), words: scene.words, hush: 1.0 - scene.focus }
+    let reach = panel.garden.Reach { left: -camera.x / camera.scale, right: (stage.w - camera.x) / camera.scale, bottom: (stage.h - camera.ground) / camera.scale }
+    let world = pen.frame.moved(camera.x, camera.ground).scaled(camera.scale)
+    panel.heaven.draw_sky(mut pen, view, light, air, seconds)
+    pen.within(world) { mut pen =>
+        panel.garden.draw_far(mut pen, around, reach)
+        pen.lit(light.outside) { mut pen => panel.garden.draw_near(mut pen, around, reach) }
+        panel.garden.draw_garden(mut pen, around, scene.facts.traffic)
+    }
+    panel.heaven.draw_weather(mut pen, view, light, air, seconds)
+    pen.within(world) { mut pen =>
+        panel.house.draw_back(mut pen, mood)
+        pen.lit(light.inside) { mut pen => scene.draw_rooms(mut pen, mood) }
+        panel.house.draw_front(mut pen, mood, scene.day.month() == 12)
+    }
+    scene.draw_shade(mut pen)
+}

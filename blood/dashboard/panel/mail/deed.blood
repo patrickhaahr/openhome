@@ -1,0 +1,15 @@
+namespace panel.mail
+
+@derive(Eq, Show)
+pub enum Deed<T> { Rest, Doing(T), Done(T), Failed { what: T, failure: Failure } }
+
+pub fn Deed.is_doing<T>(deed: Deed<T>) -> bool { deed is .Doing(_) }
+
+pub fn Deed.is_doing_this<T: std.Eq>(deed: Deed<T>, what: T) -> bool { if deed is .Doing(doing) { doing == what } else { false } }
+
+pub fn Deed.after<T: std.Clone>(what: T, outcome: std.Result<(), Failure>) -> Deed<T> {
+    match outcome {
+        .Ok(_) => .Done(what.clone())
+        .Err(failure) => .Failed { what: what.clone(), failure: failure.clone() }
+    }
+}

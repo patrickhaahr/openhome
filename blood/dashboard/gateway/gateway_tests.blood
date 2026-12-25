@@ -1,0 +1,37 @@
+namespace dashboard.gateway
+
+priv const HOUSE: str = "house.test"
+
+priv fn pressed(path: str, origin: str) -> http.TestReq { http.TestReq.post(path).host(HOUSE).header("origin", origin) }
+
+test "the page reads and changes the home through the listed paths only, with the key added on the way" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        app.Upstream.mount(app.Mock { path: .Some("/api/adguard/pause"), json: .Some(r#"{"minutes":10}"#), status: 409, body: r#"{"error":"busy"}"# })
+        app.Upstream.mount(app.Mock { body: r#"{"state":"fresh"}"# })
+
+        let read = app.get("/api/weather?day=2026-06-01&note=a%20b").raw
+        assert (read.status, read.body_text()?) == (200, r#"{"state":"fresh"}"#)
+        assert read.header("cache-control") == .Some("no-store")
+
+        let change = app.send(pressed("/api/adguard/pause", "https://$HOUSE").body_json(r#"{"minutes":10}"#)).raw
+        assert (change.status, change.body_text()?) == (409, r#"{"error":"busy"}"#)
+
+        for path in ["/api/health", "/api/household-users/x/integrations", "/api/adguard"] { assert app.get(path).status == 404 }
+        assert dashboard.tests.sent() == ["GET /api/weather?day=2026-06-01&note=a%20b", "POST /api/adguard/pause"]
+    }
+}
+
+test "another website cannot press the buttons of the house" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        for origin in ["https://elsewhere.test", "https://$HOUSE.elsewhere.test", "null", ""] { assert app.send(pressed("/api/adguard/disable", origin)).status == 403 }
+        assert app.send(http.TestReq.post("/api/adguard/disable").host(HOUSE)).status == 403
+        assert dashboard.tests.sent() == []
+    }
+}
+
+test "the page learns why OpenHome cannot be asked" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.Connection.parse(.None, .None)), Routes } {
+        let answer = app.get("/api/weather").raw
+        assert (answer.status, answer.body_text()?) == (502, r#"{"connection":"MissingConfiguration"}"#)
+    }
+}

@@ -1,0 +1,61 @@
+namespace panel
+
+priv const EDGE: f32 = 40.0
+priv const ROW: f32 = 50.0
+
+@derive(Copy)
+priv struct Look { ink: ui.Color, soft: ui.Color, theme: panel.kit.Theme, width: f32, clock: f32 }
+
+priv fn draw_row(mut v: ui.View<Msg>, key: str, room: Room, look: Look, mark: |mut ui.View<Msg>|, title: str, note: str) {
+    let glass = v.style(ui.Style { radius: 16.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(look.ink.with_alpha(0.07)), pressed_bg: .Some(look.ink.with_alpha(0.14)) })
+    v.row(key, ui.Box { w: .Fixed { pt: look.width }, h: .Fixed { pt: ROW }, gap: 14.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: glass }) { mut v =>
+        v.stack("mark", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }) { mut v => mark(mut v) }
+        v.col("words", ui.Box { gap: 0.0 }) { mut v =>
+            panel.kit.say(mut v, "title", title, panel.kit.STRONG.sized(18.0), look.ink, look.width - 80.0)
+            if note != "" { panel.kit.say(mut v, "note", note, panel.kit.NOTE, look.soft, look.width - 80.0) }
+        }
+    }
+    v.on_click(.Enter(room))
+}
+
+priv fn draw_weather_row(home: Home, mut v: ui.View<Msg>, look: Look) {
+    let forecast = home.outlook.forecast() ?? return
+    let current = forecast.current ?? return
+    let code = current.weather_code ?? 3
+    let title = "${panel.weather.known(current.temperature_c)}  ${panel.weather.condition(code)}"
+    draw_row(mut v, "weather", .Weather, look, { mut v => panel.kit.sky_symbol(mut v, "sky", panel.kit.Sky.of_code(code), panel.weather.is_night(home.now()), 38.0, look.theme) }, title, panel.weather.advice(forecast, home.now()))
+}
+
+priv fn draw_bus_row(home: Home, mut v: ui.View<Msg>, look: Look) {
+    let now = home.now()
+    let next = home.board.upcoming(now)
+    if next.is_empty() { return }
+    let first = next[0].clone()
+    let others: Vec<str> = []
+    for index in 1..std.num.min(next.len(), 3) { others.push("${next[index].line} in ${panel.travel.countdown(next[index], now)}") }
+    let note = if others.is_empty() { panel.travel.stop_name(home.board) } else { "then ${std.text.join(others, ", ")}" }
+    draw_row(mut v, "bus", .Travel, look, { mut v => panel.travel.line_badge(mut v, first.line, 30.0) }, "${panel.travel.countdown(first, now)}  ${first.destination}", note)
+}
+
+pub fn glance_place(stage: Stage) -> ui.Rect { ui.Rect.new(0.0, 0.0, if stage.is_tall { stage.w } else { stage.x - 34.0 }, 330.0) }
+
+pub fn Home.draw_glance(home: Home, mut v: ui.View<Msg>, stage: Stage, dusk: f32, focus: f32) {
+    if focus > 0.98 { return }
+    let theme = panel.kit.Theme.of(.Weather, dusk)
+    let edge = if stage.w < 560.0 { 20.0 } else { EDGE }
+    let room = if stage.is_tall { stage.w - edge * 2.0 } else { stage.x - edge - 34.0 }
+    let clock = std.num.min(132.0, room / 2.5)
+    let ink = panel.heaven.ink_over_sky(dusk)
+    let look = Look { ink, soft: ink.with_alpha(0.82), theme, width: std.num.min(room, 380.0), clock }
+    let local = home.now().local()
+    let fade = v.style(ui.Style { opacity: 1.0 - focus })
+    let rise = 24.0 * focus
+    v.col("glance", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: edge, top: 30.0 - rise, right: 0.0, bottom: 0.0 }, style: fade }) { mut v =>
+        panel.kit.say(mut v, "time", std.time.format_civil(local, "%H:%M"), panel.kit.FIGURE.sized(look.clock), look.ink)
+        panel.kit.say(mut v, "date", panel.kit.long_date(home.now().day()), panel.kit.HEADING.sized(26.0), look.ink, look.width)
+        v.col("rows", ui.Box { w: .Fixed { pt: look.width }, gap: 6.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            draw_weather_row(home, mut v, look)
+            draw_bus_row(home, mut v, look)
+        }
+    }
+}

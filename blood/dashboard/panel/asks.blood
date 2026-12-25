@@ -1,0 +1,16 @@
+namespace panel
+
+@derive(Eq, Show)
+pub enum Ask {
+    Weather(panel.weather.Ask)
+    Travel(panel.travel.Ask)
+    Server(panel.server.Ask)
+}
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    match ask {
+        .Weather(ask) => ask.letter()
+        .Travel(ask) => ask.letter()
+        .Server(ask) => ask.letter()
+    }
+}

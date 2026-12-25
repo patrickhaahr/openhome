@@ -1,0 +1,174 @@
+namespace panel.garden
+
+@derive(Copy)
+pub struct Surroundings {
+    pub light: panel.heaven.Light
+    pub air: panel.heaven.Air
+    pub season: Season
+    pub snow: f32
+    pub seconds: f32
+}
+
+@derive(Copy)
+pub struct Reach { pub left: f32, pub right: f32, pub bottom: f32 }
+
+priv fn Surroundings.haze(around: Surroundings, share: f32) -> ui.Color { panel.pen.mixed(around.light.middle, around.light.low, share) }
+
+priv fn draw_turbine(mut pen: panel.pen.Pen, x: f32, size: f32, turn: f32, ink: ui.Color) {
+    pen.within(pen.frame.moved(x, -58.0).scaled(size)) { mut pen =>
+        pen.polygon([-1.0, 0.0, -0.45, -30.0, 0.45, -30.0, 1.0, 0.0], ink)
+        for blade in 0..3u32 {
+            pen.within(pen.frame.moved(0.0, -30.0).turned(turn + blade.to_f32() * std.f32.TAU / 3.0)) { mut pen =>
+                pen.polygon([-0.7, 0.0, 0.0, -17.0, 0.7, 0.0], ink)
+            }
+        }
+    }
+}
+
+priv fn draw_town(mut pen: panel.pen.Pen, around: Surroundings) {
+    let ink = panel.pen.mixed(around.haze(0.55), panel.pen.rgb(0x2b3a63), 0.3)
+    let far = panel.pen.mixed(around.haze(0.7), panel.pen.rgb(0x2b3a63), 0.14)
+    for index in 0..26u32 {
+        let x = -640.0 + index.to_f32() * 27.0
+        let (w, h) = (20.0 + 16.0 * panel.heaven.dice(index + 3), 11.0 + 17.0 * panel.heaven.dice(index * 3 + 11))
+        pen.box(x, -46.0 - h, w, h + 14.0, far)
+        if panel.heaven.dice(index + 50) > 0.4 { pen.polygon([x - 1.0, -46.0 - h, x + w * 0.5, -46.0 - h - w * 0.34, x + w + 1.0, -46.0 - h], far) }
+    }
+    pen.box(-236.0, -92.0, 17.0, 56.0, ink)
+    for ring in 0..6u32 {
+        let level = ring.to_f32()
+        let half = 8.0 - level * 1.25
+        pen.polygon([-227.5 - half, -92.0 - level * 7.0, -227.5 - half + 1.6, -99.5 - level * 7.0, -227.5 + half - 1.6, -98.0 - level * 7.0, -227.5 + half, -90.5 - level * 7.0], ink)
+    }
+    pen.line(-227.5, -132.0, -227.5, -143.0, 1.2, ink)
+    pen.disc(-227.5, -143.0, 2.0, 2.0, ink)
+    pen.box(-330.0, -104.0, 12.0, 70.0, ink)
+    pen.polygon([-332.0, -104.0, -324.0, -128.0, -316.0, -104.0], ink)
+    pen.line(-324.0, -124.0, -324.0, -139.0, 1.0, ink)
+    pen.box(-316.0, -66.0, 44.0, 30.0, ink)
+    pen.box(-146.0, -62.0, 40.0, 26.0, ink)
+    pen.box(-142.0, -70.0, 32.0, 10.0, ink)
+    pen.disc(-126.0, -69.0, 15.0, 19.0, ink)
+    pen.box(-128.5, -96.0, 5.0, 12.0, ink)
+    pen.line(-126.0, -96.0, -126.0, -104.0, 1.0, ink)
+    pen.polygon([-420.0, -40.0, -420.0, -84.0, -376.0, -50.0, -376.0, -40.0], ink)
+    pen.box(-417.0, -120.0, 6.0, 40.0, ink)
+    let lit = eased_night(around.light) * 0.85
+    if lit > 0.02 {
+        for index in 0..46u32 {
+            let x = -620.0 + 560.0 * panel.heaven.dice(index * 7 + 1)
+            let y = -42.0 - 22.0 * panel.heaven.dice(index * 5 + 2)
+            pen.box(x, y, 1.7, 2.2, panel.pen.rgb(0xffd58a, lit * (0.35 + 0.65 * panel.heaven.dice(index + 9))))
+        }
+    }
+    for puff in 0..5u32 {
+        let age = std.f32.rem_euclid(around.seconds * 0.045 + puff.to_f32() * 0.2, 1.0)
+        let radius = 4.0 + age * 17.0
+        pen.disc(-414.0 + age * (18.0 + around.air.wind * 6.0), -122.0 - age * 38.0, radius, radius * 0.8, ui.Color { a: 0.5 * (1.0 - age), ..panel.pen.mixed(around.light.low, panel.pen.rgb(0xffffff), 0.5) })
+    }
+}
+
+fn eased_night(light: panel.heaven.Light) -> f32 { 1.0 - panel.heaven.eased(-3.0, 7.0, light.sun.altitude) }
+
+pub fn draw_far(mut pen: panel.pen.Pen, around: Surroundings, reach: Reach) {
+    let span = reach.right - reach.left
+    let water = panel.pen.mixed(around.light.middle, around.light.low, 0.35)
+    pen.box(reach.left, -60.0, span, 40.0, water, panel.pen.Look { end: .Some(panel.pen.mixed(around.light.top, around.light.middle, 0.4)) })
+    for index in 0..14u32 {
+        let glint = 0.5 + 0.5 * std.f32.sin(around.seconds * 0.7 + index.to_f32() * 2.4)
+        pen.box(reach.left + span * panel.heaven.dice(index + 21), -57.0 + 13.0 * panel.heaven.dice(index + 40), 18.0 + 30.0 * panel.heaven.dice(index + 60), 0.8, panel.pen.rgb(0xffffff, 0.12 + 0.2 * glint), panel.pen.Look { radius: 0.4 })
+    }
+    let steel = panel.pen.mixed(around.haze(0.8), panel.pen.rgb(0xffffff), 0.35 * around.light.daylight)
+    for index in 0..8u32 {
+        let turn = around.seconds * (0.25 + around.air.wind * 0.09) + index.to_f32() * 0.9
+        draw_turbine(mut pen, -104.0 - index.to_f32() * 47.0 + 8.0 * panel.heaven.dice(index), 0.82 + 0.1 * panel.heaven.dice(index + 4), turn, steel)
+    }
+    draw_town(mut pen, around)
+}
+
+priv fn draw_hills(mut pen: panel.pen.Pen, around: Surroundings, reach: Reach) {
+    let (light_green, deep_green) = around.season.grass()
+    let white = panel.pen.rgb(0xf2f6fb)
+    let near = panel.pen.mixed(panel.pen.mixed(panel.pen.rgb(deep_green), panel.pen.rgb(0x35507a), 0.28), white, around.snow * 0.72)
+    let far = panel.pen.mixed(panel.pen.mixed(panel.pen.rgb(light_green), panel.pen.rgb(0x7f93b8), 0.5), white, around.snow * 0.8)
+    let (left, right) = (reach.left - 20.0, reach.right + 20.0)
+    pen.blob([left, 0.0, left, -34.0, -430.0, -40.0, -300.0, -52.0, -190.0, -32.0, -90.0, -16.0, 60.0, -36.0, right, -60.0, right, 0.0], far, panel.pen.Look { end: .Some(near) })
+    for index in 0..22u32 {
+        let x = -640.0 + index.to_f32() * 31.0 + 14.0 * panel.heaven.dice(index + 71)
+        let size = 7.0 + 9.0 * panel.heaven.dice(index + 91)
+        pen.disc(x, -30.0 - size * 0.4, size, size * 1.12, panel.pen.mixed(far, near, 0.65), panel.pen.Look { end: .Some(near) })
+    }
+    pen.blob([left, 4.0, left, -22.0, -520.0, -16.0, -330.0, -6.0, -170.0, -22.0, -20.0, -36.0, 160.0, -14.0, right, -20.0, right, 4.0], near, panel.pen.Look { end: .Some(panel.pen.mixed(near, panel.pen.rgb(0x142433), 0.25)) })
+}
+
+priv fn draw_earth(mut pen: panel.pen.Pen, reach: Reach) {
+    let (left, right) = (reach.left - 20.0, reach.right + 20.0)
+    let deep = reach.bottom + 10.0
+    pen.box(left, 6.0, right - left, deep - 6.0, panel.pen.rgb(0x7a5138), panel.pen.Look { end: .Some(panel.pen.rgb(0x3b2a2c)) })
+    pen.blob([left, 58.0, left, 44.0, -300.0, 62.0, -120.0, 78.0, 40.0, 54.0, 300.0, 40.0, right, 66.0, right, deep, 0.0, deep, left, deep, left, deep, left, 58.0], panel.pen.rgb(0x68432f), panel.pen.Look { end: .Some(panel.pen.rgb(0x352629)) })
+    pen.blob([left, 116.0, -400.0, 98.0, -220.0, 118.0, 0.0, 140.0, 260.0, 120.0, 480.0, 104.0, right, 124.0, right, deep, 0.0, deep, left, deep, left, deep, left, 116.0], panel.pen.rgb(0x553629), panel.pen.Look { end: .Some(panel.pen.rgb(0x2d2126)) })
+    for index in 0..64u32 {
+        let (x, y) = (left + (right - left) * panel.heaven.dice(index * 3 + 7), 18.0 + (deep - 26.0) * panel.heaven.dice(index * 5 + 8))
+        let size = 1.4 + 6.5 * panel.heaven.dice(index + 33) * panel.heaven.dice(index + 34)
+        pen.disc(x, y, size * 1.4, size, panel.pen.rgb(0xa98f7c, 0.85), panel.pen.Look { end: .Some(panel.pen.rgb(0x6d5548, 0.85)) })
+    }
+    pen.within(pen.frame.moved(-96.0, 104.0).turned(-0.3)) { mut pen =>
+        pen.disc(0.0, 0.0, 15.0, 14.0, panel.pen.rgb(0xd9c2a4), panel.pen.Look { end: .Some(panel.pen.rgb(0xb3977b)) })
+        for ring in 0..3u32 {
+            let radius = 12.0 - ring.to_f32() * 4.0
+            pen.arc(0.0, 0.0, radius, 0.6, 5.6, 1.4, panel.pen.rgb(0x7d6250, 0.8))
+        }
+        for rib in 0..11u32 {
+            let (sin, cos) = std.f32.sin_cos(0.6 + rib.to_f32() * 0.5)
+            pen.line(cos * 9.0, sin * 9.0, cos * 13.6, sin * 13.0, 0.9, panel.pen.rgb(0x7d6250, 0.55))
+        }
+    }
+    pen.within(pen.frame.moved(-290.0, 92.0).turned(0.35)) { mut pen =>
+        pen.line(-14.0, 0.0, 14.0, 0.0, 4.4, panel.pen.rgb(0xe3d6c2))
+        for (x, y) in [(-15.0f32, -3.0f32), (-15.0, 3.0), (15.0, -3.0), (15.0, 3.0)] { pen.disc(x, y, 3.6, 3.6, panel.pen.rgb(0xe3d6c2)) }
+    }
+    pen.curve([-198.0, 8.0, -192.0, 40.0, -210.0, 62.0, -220.0, 78.0, -214.0, 92.0], 4.0, panel.pen.rgb(0x5b3c2c), .Flat, 0.8)
+    pen.curve([-194.0, 8.0, -180.0, 34.0, -172.0, 58.0, -168.0, 74.0, -156.0, 80.0], 4.4, panel.pen.rgb(0x5b3c2c), .Flat, 0.8)
+    pen.curve([-196.0, 20.0, -198.0, 52.0, -190.0, 82.0], 3.0, panel.pen.rgb(0x5b3c2c), .Flat, 0.8)
+}
+
+priv fn draw_lawn(mut pen: panel.pen.Pen, around: Surroundings, reach: Reach) {
+    let (light_green, deep_green) = around.season.grass()
+    let (left, right) = (reach.left - 20.0, reach.right + 20.0)
+    let white = panel.pen.rgb(0xf4f8fd)
+    let crest = panel.pen.mixed(panel.pen.rgb(light_green), white, around.snow)
+    let root = panel.pen.mixed(panel.pen.rgb(deep_green), panel.pen.rgb(0xc9d6e6), around.snow)
+    for index in 0..150u32 {
+        let x = left + (right - left) * index.to_f32() / 150.0 + 5.0 * panel.heaven.dice(index)
+        let tall = (3.0 + 7.0 * panel.heaven.dice(index + 200)) * (1.0 - around.snow * 0.75)
+        let bend = std.f32.sin(around.seconds * (0.8 + around.air.wind * 0.12) + x * 0.05) * (0.8 + around.air.wind * 0.22)
+        pen.polygon([x - 1.3, 2.0, x + bend, -tall, x + 1.3, 2.0], panel.pen.mixed(crest, root, 0.55 * panel.heaven.dice(index + 300)))
+    }
+    pen.box(left, -1.0, right - left, 12.0, crest, panel.pen.Look { end: .Some(root) })
+    for index in 0..34u32 {
+        let x = left + (right - left) * panel.heaven.dice(index + 410)
+        let size = 7.0 + 12.0 * panel.heaven.dice(index + 420)
+        pen.disc(x, 10.0, size, 2.6 + 3.0 * panel.heaven.dice(index + 440), root)
+    }
+    if around.season is .Spring | .Summer && around.snow < 0.1 {
+        for index in 0..30u32 {
+            let x = left + (right - left) * panel.heaven.dice(index + 610)
+            let y = -5.0 - 5.0 * panel.heaven.dice(index + 620)
+            let petals: [u32; 4] = [0xffffff, 0xffd95e, 0xf08aa0, 0xb9a2f2]
+            pen.line(x, 1.0, x, y, 0.8, root)
+            pen.disc(x, y, 1.7, 1.7, panel.pen.rgb(petals[(index % 4).to_u64()]))
+        }
+    }
+    if around.season is .Autumn && around.snow < 0.1 {
+        for index in 0..40u32 {
+            let x = -330.0 + 330.0 * panel.heaven.dice(index + 710)
+            pen.disc(x, 1.0 - 2.0 * panel.heaven.dice(index + 720), 2.2, 1.1, panel.pen.rgb(if index % 2 == 0 { 0xe08b3a } else { 0xc4552f }))
+        }
+    }
+}
+
+pub fn draw_near(mut pen: panel.pen.Pen, around: Surroundings, reach: Reach) {
+    draw_hills(mut pen, around, reach)
+    draw_earth(mut pen, reach)
+    draw_lawn(mut pen, around, reach)
+}

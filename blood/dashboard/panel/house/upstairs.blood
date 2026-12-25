@@ -1,0 +1,162 @@
+namespace panel.house
+
+@derive(Copy)
+pub struct Sleep { pub score: Option<f32>, pub share: Option<f32> }
+
+@derive(Copy)
+pub struct Shelf { pub books: u32, pub gifts: u32, pub day: Option<u8>, pub is_soon: bool }
+
+priv const PURPLE: (u32, u32) = (0x7a6a9e, 0x5a4b80)
+priv const GREEN: (u32, u32) = (0x3a6b5b, 0x275043)
+priv const WINE: (u32, u32) = (0x8a4051, 0x662c3d)
+priv const OAK: (u32, u32) = (0xc08d5d, 0x916341)
+
+priv fn draw_bed(mut pen: panel.pen.Pen, mood: Mood) {
+    draw_shadow(mut pen, 100.0, 78.0)
+    pen.box(28.0, -70.0, 9.0, 66.0, ink(0x9a6540), fading(0x6d452e, 3.0))
+    pen.box(160.0, -38.0, 8.0, 34.0, ink(0x9a6540), fading(0x6d452e, 3.0))
+    pen.box(34.0, -22.0, 130.0, 12.0, ink(0x7b4d31))
+    pen.box(35.0, -37.0, 128.0, 18.0, ink(0xf5efe6), fading(0xd3c6bb, 5.0))
+    pen.blob([40.0, -36.0, 38.0, -51.0, 54.0, -52.0, 74.0, -53.0, 74.0, -38.0, 60.0, -33.0, 40.0, -36.0], ink(0xffffff), fading(0xd9d2e4))
+    let breath = wave(mood.seconds, 1.1) * 0.8
+    pen.blob([66.0, -20.0, 63.0, -40.0, 80.0, -44.0 - breath, 100.0, -49.0 - breath * 1.6, 124.0, -45.0 - breath, 150.0, -46.0, 163.0, -40.0, 168.0, -26.0, 165.0, -17.0, 116.0, -14.0, 66.0, -20.0], ink(0xe59a6f), fading(0xb8604f))
+    for patch in 0..8u32 {
+        let x = 76.0 + 11.0 * patch.to_f32()
+        pen.disc(x, -30.0 + 5.0 * panel.heaven.dice(patch + 3), 2.2, 2.2, ink(0xffe3b8, 0.75))
+    }
+    pen.blob([64.0, -26.0, 62.0, -43.0, 78.0, -45.0, 90.0, -45.0, 88.0, -36.0, 78.0, -27.0, 64.0, -26.0], ink(0xfaf1e2), fading(0xe2cbb4))
+}
+
+priv fn draw_sleep_arc(mut pen: panel.pen.Pen, sleep: Sleep) {
+    let (from, to) = (std.f32.PI * 1.08, std.f32.PI * 1.92)
+    pen.arc(100.0, -44.0, 62.0, from, to, 5.0, ink(0xffffff, 0.16))
+    if sleep.share is .Some(share) {
+        let end = from + (to - from) * std.num.clamp(share, 0.0, 1.0)
+        pen.arc(100.0, -44.0, 62.0, from, end, 5.0, ink(0xffdf9a))
+        let (sin, cos) = std.f32.sin_cos(end)
+        pen.glow(100.0 + 62.0 * cos, -44.0 + 62.0 * sin, 20.0, ink(0xffdf9a, 0.5))
+        pen.disc(100.0 + 62.0 * cos, -44.0 + 62.0 * sin, 5.0, 5.0, ink(0xfff6dc))
+    }
+    if sleep.score is .Some(score) { pen.write("${score.round().to_u32()}", 100.0, -82.0, 22.0, panel.type.NUMERAL, ink(0xffffff), .Center) }
+}
+
+pub fn draw_bedroom(mut pen: panel.pen.Pen, mood: Mood, sleep: Sleep, note: str) {
+    let w: f32 = 176.0
+    draw_walls(mut pen, w, CEILING, PURPLE, OAK)
+    for index in 0..20u32 { pen.disc(8.0 + 160.0 * panel.heaven.dice(index + 2), -150.0 + 128.0 * panel.heaven.dice(index + 31), 1.1, 1.1, ink(0xffffff, 0.16)) }
+    draw_sleep_arc(mut pen, sleep)
+    draw_rug(mut pen, 44.0, 112.0, 0x4c4070, 0x8b7cb4)
+    draw_bed(mut pen, mood)
+    draw_shadow(mut pen, 15.0, 13.0)
+    pen.box(5.0, -34.0, 20.0, 30.0, ink(0xa9764c), fading(0x7a5135, 2.0))
+    pen.box(8.0, -24.0, 14.0, 1.4, ink(0x4f321f))
+    pen.disc(15.0, -20.0, 1.3, 1.3, ink(0xf0c96b))
+    pen.line(15.0, -34.0, 15.0, -46.0, 2.0, ink(0x4a3b38))
+    pen.polygon([8.0, -46.0, 22.0, -46.0, 19.0, -59.0, 11.0, -59.0], panel.pen.mixed(ink(0xd9c8a8), ink(0xffe3a3), mood.lamps))
+    if mood.lamps > 0.02 { pen.glow(15.0, -50.0, 58.0, ink(0xffb457, 0.4 * mood.lamps)) }
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Recovery", note, 0xffffff)
+}
+
+priv fn draw_bookcase(mut pen: panel.pen.Pen, shelf: Shelf) {
+    draw_shadow(mut pen, 42.0, 40.0)
+    pen.box(8.0, -114.0, 70.0, 110.0, ink(0x8a5a38), fading(0x5f3b27, 2.0))
+    for row in 0..4u32 {
+        let y = -88.0 + row.to_f32() * 26.0
+        pen.box(12.0, y - 22.0, 62.0, 22.0, ink(0x3d2619))
+        let full = std.num.clamp((shelf.books.to_f32() - row.to_f32() * 11.0) / 11.0, 0.25, 1.0)
+        draw_books(mut pen, 13.0, y, 60.0 * full, 21.0, row * 37 + 5)
+        pen.box(8.0, y, 70.0, 3.4, ink(0xa87048))
+    }
+    pen.box(5.0, -118.0, 76.0, 5.0, ink(0xa87048), fading(0x7d5136, 1.0))
+}
+
+priv fn draw_calendar(mut pen: panel.pen.Pen, mood: Mood, shelf: Shelf) {
+    let .Some(day) = shelf.day else { return }
+    let sway = if shelf.is_soon { wave(mood.seconds, 2.2) * 0.05 } else { 0.0 }
+    pen.within(pen.frame.moved(154.0, -116.0).turned(sway)) { mut pen =>
+        pen.box(-14.0, 2.0, 30.0, 36.0, ink(0x0b1020, 0.35), panel.pen.Look { blur: 3.0 })
+        pen.box(-15.0, 0.0, 30.0, 36.0, ink(0xfffdf6), fading(0xe9e0cf, 2.0))
+        pen.box(-15.0, 0.0, 30.0, 10.0, ink(if shelf.is_soon { 0xe0533d } else { 0xc7604a }), panel.pen.Look { radius: 2.0 })
+        for ring in [-8.0f32, 8.0] { pen.box(ring - 1.0, -3.0, 2.0, 6.0, ink(0x4a3b38), panel.pen.Look { radius: 1.0 }) }
+        pen.write("$day", 0.0, 23.0, 19.0, panel.type.NUMERAL, ink(0x2b2230), .Center)
+    }
+}
+
+priv fn draw_gifts(mut pen: panel.pen.Pen, count: u32) {
+    let wraps: [(u32, u32, f32, f32, f32); 3] = [(0xe0533d, 0xffe08a, 142.0, 24.0, 19.0), (0x4d8fc4, 0xffffff, 161.0, 17.0, 14.0), (0xf0c25c, 0xc7604a, 148.0, 15.0, 12.0)]
+    for index in 0..std.num.min(count, 3) {
+        let (paper, ribbon, x, w, h) = wraps[index.to_u64()]
+        let floor = if index == 2 { -28.0f32 } else { -9.0 }
+        pen.box(x, floor - h, w, h, ink(paper), panel.pen.Look { radius: 1.6 })
+        pen.box(x + w * 0.5 - 1.6, floor - h, 3.2, h, ink(ribbon))
+        pen.box(x - 1.0, floor - h - 2.0, w + 2.0, 4.6, ink(paper), panel.pen.Look { radius: 1.4 })
+        for side in [-1.0f32, 1.0] { pen.disc(x + w * 0.5 + side * 3.4, floor - h - 4.0, 3.2, 2.1, ink(ribbon)) }
+    }
+}
+
+pub fn draw_study(mut pen: panel.pen.Pen, mood: Mood, shelf: Shelf, note: str) {
+    let w: f32 = 186.0
+    draw_walls(mut pen, w, CEILING, GREEN, OAK)
+    for stripe in 0..12u32 { pen.box(stripe.to_f32() * 16.0 + 4.0, -CEILING, 1.2, CEILING - 17.0, ink(0xffffff, 0.06)) }
+    draw_calendar(mut pen, mood, shelf)
+    draw_rug(mut pen, 70.0, 100.0, 0xa84d3c, 0xf0c25c)
+    draw_bookcase(mut pen, shelf)
+    draw_frame(mut pen, 93.0, -117.0, 30.0, 42.0, 0x2a2430, 0xe9b44c)
+    pen.disc(108.0, -101.0, 7.5, 7.5, ink(0xd8432f))
+    pen.polygon([95.5, -77.5, 95.5, -88.0, 105.0, -94.0, 113.0, -86.0, 120.5, -91.0, 120.5, -77.5], ink(0x2b3a63))
+    draw_table(mut pen, 88.0, 50.0, 38.0, (0xb57b4a, 0x7d5136))
+    pen.box(95.0, -45.0, 21.0, 3.0, ink(0x3f7fae), panel.pen.Look { radius: 1.0 })
+    pen.box(97.0, -48.0, 18.0, 3.0, ink(0xf1e3c6), panel.pen.Look { radius: 1.0 })
+    pen.box(96.0, -51.0, 20.0, 3.0, ink(0xc7604a), panel.pen.Look { radius: 1.0 })
+    pen.line(128.0, -42.0, 131.0, -60.0, 1.8, ink(0x2a2430))
+    pen.line(131.0, -60.0, 122.0, -68.0, 1.8, ink(0x2a2430))
+    pen.within(pen.frame.moved(121.0, -68.0).turned(-0.5)) { mut pen => pen.blob([-9.0, 5.0, -8.0, -5.0, 0.0, -5.0, 8.0, -5.0, 9.0, 5.0], ink(0xf0c25c), fading(0xc98f38)) }
+    if mood.lamps > 0.02 {
+        pen.glow(118.0, -60.0, 52.0, ink(0xffb457, 0.42 * mood.lamps))
+        pen.polygon([113.0, -64.0, 127.0, -62.0, 136.0, -43.0, 92.0, -43.0], ink(0xffd58a, 0.22 * mood.lamps), panel.pen.Look { finish: .Light })
+    }
+    draw_gifts(mut pen, shelf.gifts)
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Lists", note, 0xffffff)
+}
+
+priv fn draw_card(mut pen: panel.pen.Pen, x: f32, y: f32, w: f32, seed: u32) {
+    let hues: [(u32, u32); 6] = [(0xf0c25c, 0xd9903f), (0x7fb2d9, 0x3f6f9f), (0xe5735c, 0xa83c38), (0x8fbf8a, 0x3f7a5c), (0xc6b2dd, 0x6c5b8c), (0xf3e0c0, 0xc9a26a)]
+    let hue = hues[(seed % 6).to_u64()]
+    let h = w * 1.39
+    pen.box(x, y, w, h, ink(0xfdf3cf), panel.pen.Look { radius: w * 0.09 })
+    pen.box(x + w * 0.08, y + w * 0.16, w * 0.84, w * 0.56, ink(hue.0), fading(hue.1))
+    pen.disc(x + w * 0.5, y + w * 0.45, w * 0.17, w * 0.17, ink(0xffffff, 0.75))
+    for line in 0..3u32 { pen.box(x + w * 0.1, y + w * (0.84 + line.to_f32() * 0.14), w * (0.78 - 0.16 * line.to_f32()), w * 0.055, ink(0x7a6a58, 0.7)) }
+}
+
+pub fn draw_cabinet(mut pen: panel.pen.Pen, mood: Mood, note: str) {
+    let w: f32 = 162.0
+    draw_walls(mut pen, w, CEILING, WINE, OAK)
+    for index in 0..18u32 {
+        let (x, y) = (9.0 + (index % 6).to_f32() * 28.0, -146.0 + (index / 6).to_f32() * 42.0)
+        pen.within(pen.frame.moved(x, y).turned(std.f32.PI * 0.25)) { mut pen => pen.box(-3.0, -3.0, 6.0, 6.0, ink(0xffffff, 0.05)) }
+    }
+    draw_frame(mut pen, 100.0, -121.0, 38.0, 50.0, 0xc79a3d, 0x2a1a22)
+    draw_card(mut pen, 107.0, -114.5, 24.0, 0)
+    pen.box(108.0, -128.0, 22.0, 3.4, ink(0xc79a3d), panel.pen.Look { radius: 1.6 })
+    pen.polygon([108.0, -124.0, 130.0, -124.0, 140.0, -70.0, 98.0, -70.0], ink(0xffd58a, 0.1 + 0.16 * mood.lamps), panel.pen.Look { end: .Some(ink(0xffd58a, 0.0)), finish: .Light })
+    draw_rug(mut pen, 22.0, 118.0, 0x2f3f63, 0xd9a441)
+    draw_shadow(mut pen, 52.0, 34.0)
+    pen.polygon([42.0, -48.0, 62.0, -48.0, 58.0, -9.0, 46.0, -9.0], ink(0x7b4d31), fading(0x56341f))
+    pen.box(30.0, -10.0, 44.0, 5.0, ink(0x8a5a38), panel.pen.Look { radius: 2.0 })
+    pen.within(pen.frame.moved(52.0, -52.0)) { mut pen =>
+        pen.polygon([-39.0, 2.0, 39.0, 2.0, 34.0, 9.0, -34.0, 9.0], ink(0x6d452e))
+        pen.box(-37.0, -47.0, 36.0, 50.0, ink(0x243b63), fading(0x182846, 2.0))
+        pen.box(1.0, -47.0, 36.0, 50.0, ink(0x243b63), fading(0x182846, 2.0))
+        pen.box(-35.0, -45.0, 33.0, 46.0, ink(0xe8edf4), panel.pen.Look { radius: 1.0 })
+        pen.box(2.0, -45.0, 33.0, 46.0, ink(0xe8edf4), panel.pen.Look { radius: 1.0 })
+        for index in 0..18u32 {
+            let page = if index < 9 { -34.0f32 } else { 3.6 }
+            draw_card(mut pen, page + (index % 3).to_f32() * 10.6, -44.0 + ((index % 9) / 3).to_f32() * 15.0, 9.4, index * 5 + 2)
+        }
+        let shine = std.f32.rem_euclid(mood.seconds * 0.12, 1.0) * 110.0 - 50.0
+        if shine < 34.0 && shine > -36.0 { pen.polygon([shine, 1.0, shine + 6.0, -45.0, shine + 12.0, -45.0, shine + 6.0, 1.0], ink(0xffffff, 0.22), panel.pen.Look { finish: .Light }) }
+    }
+    draw_plant(mut pen, mood, 142.0, 0.82, (0xd9a441, 0xa8742c))
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Binder", note, 0xffffff)
+}

@@ -1,0 +1,89 @@
+namespace panel.weather
+
+@derive(Eq, Show)
+pub enum Ask { Read }
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Scrub { hour: u32 }, Release }
+
+pub struct Outlook {
+    pub read: panel.mail.Feed<weather.WeatherRead> = .Nothing
+    pub scrubbed: Option<u32> = .None
+}
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter { match ask { .Read => panel.mail.Letter { path: "/api/weather" } } }
+
+pub fn Outlook.needs(outlook: Outlook) -> Vec<panel.mail.Need> { [panel.mail.Need { ask: .Weather(.Read), every_s: 600 }] }
+
+pub fn Outlook.hear(mut outlook: Outlook, ask: Ask, answer: panel.mail.Answer, now_ms: i64) {
+    match ask { .Read => outlook.read.hear(answer, now_ms) }
+}
+
+pub fn Outlook.on(mut outlook: Outlook, msg: Msg) {
+    match msg {
+        .Scrub { hour } => outlook.scrubbed = .Some(hour)
+        .Release => outlook.scrubbed = .None
+    }
+}
+
+pub fn Outlook.forecast(outlook: Outlook) -> Option<view weather.Forecast> {
+    match outlook.read.value()? {
+        .Fresh(forecast) | .Stale(forecast) => .Some(forecast)
+        .Unavailable(_) => .None
+    }
+}
+
+pub fn Outlook.air(outlook: Outlook) -> panel.heaven.Air {
+    let .Some(forecast) = outlook.forecast() else { return panel.heaven.Air {} }
+    let .Some(current) = forecast.current else { return panel.heaven.Air {} }
+    panel.heaven.Air.of_code(current.weather_code ?? 2, (current.wind_ms ?? 4.0).to_f32(), (current.temperature_c ?? 12.0).to_f32())
+}
+
+pub fn Outlook.sign(outlook: Outlook) -> str {
+    let .Some(forecast) = outlook.forecast() else { return "" }
+    let .Some(current) = forecast.current else { return "" }
+    let words = if current.weather_code is .Some(code) { panel.kit.lowered(condition(code)) } else { "" }
+    if words == "" { known(current.temperature_c) } else { "${known(current.temperature_c)}, $words" }
+}
+
+pub fn Outlook.preview(outlook: Outlook) -> Option<weather.ForecastHour> {
+    let hour = outlook.scrubbed?
+    let forecast = outlook.forecast()?
+    if hour.to_u64() < forecast.hourly.len() { .Some(forecast.hourly[hour.to_u64()]) } else { .None }
+}
+
+pub fn air_in(hour: weather.ForecastHour, now: panel.heaven.Air) -> panel.heaven.Air {
+    let chance = ((hour.precipitation_probability_percent ?? 0.0) / 100.0).to_f32()
+    let fall = std.num.clamp((hour.precipitation_mm ?? 0.0).to_f32() / 2.0, 0.0, 1.0)
+    let warmth = if hour.temperature_c is .Some(celsius) { celsius.to_f32() } else { now.warmth }
+    let is_cold = warmth < 1.0
+    panel.heaven.Air {
+        cover: std.num.clamp(std.num.max(chance * 0.9, now.cover * 0.5) + fall * 0.3, 0.0, 1.0)
+        rain: if is_cold { 0.0 } else { fall }
+        snow: if is_cold { fall } else { 0.0 }
+        wind: if hour.wind_ms is .Some(speed) { speed.to_f32() } else { now.wind }
+        warmth
+    }
+}
+
+pub fn condition(code: u8) -> str {
+    match code {
+        0 => "Clear sky"
+        1 => "Mostly clear"
+        2 => "Partly cloudy"
+        3 => "Overcast"
+        45 | 48 => "Fog"
+        51 | 53 | 55 | 56 | 57 => "Drizzle"
+        61 | 66 | 80 => "Light rain"
+        63 | 81 => "Rain"
+        65 | 67 | 82 => "Heavy rain"
+        71 | 85 => "Light snow"
+        73 | 77 => "Snow"
+        75 | 86 => "Heavy snow"
+        95 => "Thunderstorm"
+        96 | 99 => "Thunder and hail"
+        _ => "Weather code $code"
+    }
+}
+
+pub fn degrees(celsius: f64) -> str { "${celsius.round().to_i64()}°" }

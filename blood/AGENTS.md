@@ -25,8 +25,8 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `openhome` | the API server: `Settings`, `DotEnv`, its layers and at most 32 workers, `Jobs` |
 | `cli` (its own package) | the `openhome` command: `Command` parses, `request` maps it to one API call, `main` prints |
 | `mcp` (its own package) | the MCP adapter: one `Tool` table per area, `Tool.call` turns a tool into one API request, `check` refuses arguments in the Rust adapter's words, `Session` and `Refusal` hold the protocol; `Adapter` keeps connections and streams on the reactor, `Answers` calls the API on workers. Ported tests need the API, so they live in `api/adapter` |
-| `dashboard` (its own package) | what the Dashboard works out and asks the API for, one `dashboard.<area>` namespace each, on the API's own types (`backlight.Selection`, `calendar.Day`). Its server has two pages, `site` (the panel at `/server`) and `connection`, and relays `pictures`, `adguard` and `integrations`; every other page exists only in React |
-| `panel` (its own package, in `dashboard/`) | the AdGuard panel, compiled to `surface.wasm`: `on` is its one transition function, `view` draws, `copy` words, `surface` exports it to `dashboard/web/page.js` |
+| `dashboard` (its own package) | what the Dashboard works out and asks the API for, one `dashboard.<area>` namespace each, on the API's own types (`backlight.Selection`, `calendar.Day`). Its server has two pages, `site` (the house at `/`) and `connection`; `gateway` passes on the API routes that the house may use, `pictures` and `integrations` relay the rest |
+| `panel` (its own package, in `dashboard/`) | the Dashboard itself, one house drawn and run in the browser as `surface.wasm`; see [Browser panel](#browser-panel) |
 | `gates` (its own package) | the repository checks `comments`, `doc-links` and `file-size`; `host` holds the checkout's files and `git` |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
 
@@ -73,13 +73,24 @@ test "removed dates are gone" {
 
 ## Browser panel
 
-- The panel touches neither the network nor the page. Its `Outbox` names the errand to run, the words to speak and the page to visit; `page.js` acts on it and answers with a `Msg` as JSON, so no type or schema exists twice.
-- Test it as `panel_tests` does, through `ui.web.Surface`: press what the page shows, deliver answers with `ui.dispatch_with`, read the outbox.
-- Painted text is invisible to screen readers, only buttons are mirrored into the page: `Panel.summary` has to say everything the panel shows.
-- The browser measures every letter as 7 points and cuts off what is wider than its box ([anomalyco/blood#2814](https://github.com/anomalyco/blood/issues/2814)): write one line with `say`, which reserves the room a wide font needs, and longer text with `paragraph`.
-- The page gives the panel the height that `drawn_height` reports in the `Outbox`; without it the bottom of a tall state is cut off.
-- `ui.kit.button` with `disabled: true` is no control in the browser; use `v.button_box` with `v.describe(ui.DISABLED, note)`.
-- `cmds.after` cannot be cancelled: put the request number in the message and ignore an old one.
+The Dashboard is a house in cross-section under the real sky of Copenhagen; each room is one area. `panel.Home` holds everything, `panel.on` is the one transition function, `panel.draw` draws every frame, `surface` exports both to `dashboard/web/page.js`.
+
+| Part | Holds |
+|---|---|
+| `panel.<area>` (`weather`, `travel`, `server`, ..) | one room: its state, `Ask` with the `letter` it sends, `Msg`, `needs` (what to read and how often), `hear`, `on`, `draw`. A new room is wired into `asks`, `home` and `draw`, and its API routes into `dashboard.gateway.ROUTES` |
+| `panel.mail` | `Mail` keeps one open request per `Ask` and repeats reads, `Feed` is a read value (fresh, stale or missing), `Deed` a change on its way, `Frames` gives each picture a slot while a room wants it |
+| `panel.kit` | paper, letters, buttons, sheets, charts and icons for the rooms |
+| `panel.heaven`, `panel.garden`, `panel.house` | the picture: sky and light by the real sun and moon, land and season, the rooms' walls and furniture |
+| `panel.pen`, `panel.type` | shapes as marks for one shader, and the width of every letter of the fonts |
+
+- The panel touches neither the network nor the page. Its `Outbox` names the requests to send, the pictures to load and the words to speak; `page.js` acts on it and answers with a `PageWord` as JSON.
+- `page.js` runs Blood's own browser host with `render.js` in place of its renderer: the household's iPad has no WebGPU. A mark's shape travels in the flags of a `TriInst` (`pen.blood`, `shaders.js`).
+- Text gets its size from `panel.type`, because the browser measures every letter as 7 points ([anomalyco/blood#2814](https://github.com/anomalyco/blood/issues/2814)): write with `kit.say` and `kit.paragraph`.
+- Every View function is compiled again for each message type, so all rooms draw a `ui.View<panel.Msg>`.
+- Texts of a node are painted before its triangles; words that belong on top stand in a nested `stack`.
+- Only a button's label names it for screen readers. A picture that can be pressed gets `kit.glass` over it.
+- Test a room through `panel.tests.Screen`: open the room, answer its requests, press what the page shows. Nodes that fade in become controls after the first frame, and controls outside the visible part of a sheet do not exist.
+- `cmds.after` cannot be cancelled, so the house has a single `Tick` and works out what is due from the time.
 - `ui` compiles C sources, which find headers only in the compiler's own prefix: `compiler.nix` builds that prefix for `BLOOD_CC`. The release archive lacks the scripts that host a panel, so `browser-host.nix` takes them from Blood's Git tag.
 
 ## Traps in Blood 0.0.23

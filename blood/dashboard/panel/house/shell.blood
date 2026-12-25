@@ -1,0 +1,143 @@
+namespace panel.house
+
+pub const WIDTH: f32 = 560.0
+pub const EAVES: f32 = 344.0
+priv const ROOF: [f32; 12] = [-18.0, -341.0, 58.0, -468.0, 226.0, -541.0, 334.0, -541.0, 502.0, -468.0, 578.0, -341.0]
+priv const BRICK: u32 = 0xb9583f
+priv const BRICK_DEEP: u32 = 0x8f3f33
+priv const PLASTER: u32 = 0xf3e9d9
+priv const PLASTER_DEEP: u32 = 0xd8c8b2
+
+priv fn draw_chimney(mut pen: panel.pen.Pen, mood: Mood) {
+    pen.box(424.0, -572.0, 34.0, 90.0, ink(BRICK), fading(BRICK_DEEP))
+    for row in 0..8u32 {
+        let shift = if row % 2 == 0 { 0.0f32 } else { 6.0 }
+        for column in 0..3u32 { pen.box(425.0 + shift + column.to_f32() * 11.5, -566.0 + row.to_f32() * 9.0, 9.0, 6.4, ink(0xffffff, 0.1), panel.pen.Look { radius: 1.0 }) }
+    }
+    pen.box(420.0, -578.0, 42.0, 8.0, ink(0xd77a5c), fading(0xa24d3b, 1.5))
+    if mood.around.air.warmth > 15.0 { return }
+    let smoke = panel.pen.mixed(mood.light.low, ink(0xffffff), 0.35 + 0.4 * mood.light.daylight)
+    pen.lit(ink(0xffffff)) { mut pen =>
+        for puff in 0..9u32 {
+            let age = std.f32.rem_euclid(mood.seconds * 0.07 + puff.to_f32() / 9.0, 1.0)
+            let push = age * age * (26.0 + mood.around.air.wind * 11.0)
+            let radius = 5.0 + age * 20.0
+            pen.disc(441.0 + push + wave(mood.seconds, 0.5, puff.to_f32() * 1.7) * 5.0 * age, -582.0 - age * 74.0, radius, radius * 0.86, ui.Color { a: 0.55 * (1.0 - age) * std.num.min(age * 9.0, 1.0), ..smoke })
+        }
+    }
+}
+
+priv fn draw_vane(mut pen: panel.pen.Pen, mood: Mood) {
+    pen.line(280.0, -540.0, 280.0, -580.0, 1.8, ink(0x39313a))
+    let swing = wave(mood.seconds, 0.35) * 0.35 + wave(mood.seconds, 1.3) * 0.02 * mood.around.air.wind
+    let facing = std.f32.cos(swing)
+    pen.within(pen.frame.moved(280.0, -580.0).stretched(facing, 1.0)) { mut pen =>
+        pen.line(-17.0, 0.0, 17.0, 0.0, 1.8, ink(0x39313a))
+        pen.polygon([17.0, -4.5, 26.0, 0.0, 17.0, 4.5], ink(0x39313a))
+        pen.polygon([-17.0, -4.0, -26.0, -7.0, -23.0, 0.0, -26.0, 7.0, -17.0, 4.0], ink(0x39313a))
+        pen.blob([-9.0, -2.0, -13.0, -12.0, -8.0, -13.0, -5.0, -8.0, 0.0, -8.0, 4.0, -8.0, 5.0, -15.0, 9.0, -18.0, 10.0, -13.0, 10.0, -4.0, 2.0, -1.0, -4.0, 0.0, -9.0, -2.0], ink(0xc79a3d), fading(0x8f6a2c))
+        pen.polygon([9.0, -16.0, 13.0, -14.0, 9.0, -13.0], ink(0xd8573c))
+    }
+}
+
+pub fn draw_back(mut pen: panel.pen.Pen, mood: Mood) {
+    pen.lit(mood.light.outside) { mut pen =>
+        draw_chimney(mut pen, mood)
+        draw_vane(mut pen, mood)
+        pen.polygon(ROOF, ink(0xc7604a), fading(0x86382f))
+        pen.box(-7.0, -EAVES, WIDTH + 14.0, EAVES, ink(BRICK), fading(BRICK_DEEP))
+        for row in 0..42u32 {
+            let y = -EAVES + 4.0 + row.to_f32() * 8.0
+            pen.box(-7.0, y, 7.0, 0.9, ink(0xf0c9b0, 0.4))
+            pen.box(WIDTH, y, 7.0, 0.9, ink(0xf0c9b0, 0.4))
+        }
+        pen.box(-14.0, 0.0, WIDTH + 28.0, 156.0, ink(0x9b9186), fading(0x5f5852, 3.0))
+        for index in 0..60u32 {
+            let y = 6.0 + 146.0 * panel.heaven.dice(index + 3)
+            let x = if index % 2 == 0 { -12.0 + 8.0 * panel.heaven.dice(index + 5) } else { WIDTH + 3.0 + 8.0 * panel.heaven.dice(index + 5) }
+            pen.disc(x, y, 2.8, 1.8, ink(0x3a3331, 0.3))
+        }
+    }
+    pen.box(0.0, -EAVES, WIDTH, EAVES + 10.0, ink(PLASTER), fading(PLASTER_DEEP))
+}
+
+priv fn draw_tiles(mut pen: panel.pen.Pen, from: (f32, f32), to: (f32, f32), count: u32) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+    let step = std.f32.hypot(dx, dy) / count.to_f32()
+    pen.within(pen.frame.moved(from.0, from.1).turned(std.f32.atan2(dy, dx))) { mut pen =>
+        pen.box(-2.0, -1.0, step * count.to_f32() + 4.0, 13.0, ink(0x8a3a31), fading(0x5f2a2a))
+        for index in 0..count {
+            let x = index.to_f32() * step
+            pen.box(x - 1.0, -6.0, step + 2.6, 11.0, ink(if index % 3 == 1 { 0xd06a50 } else { 0xc55d46 }), fading(0x98423a, 4.0))
+        }
+    }
+}
+
+priv fn draw_roof_snow(mut pen: panel.pen.Pen, depth: f32) {
+    if depth < 0.05 { return }
+    let white = ink(0xf6f9ff, std.num.min(depth * 1.6, 1.0))
+    let look = fading(0xc9d7ec)
+    let thick = 4.0 + 9.0 * depth
+    pen.blob([-22.0, -344.0, 14.0, -420.0, 56.0, -470.0, 60.0, -474.0, 58.0, -470.0 - thick, 2.0, -424.0, -26.0, -352.0, -30.0, -340.0, -22.0, -344.0], white, look)
+    pen.blob([52.0, -470.0, 140.0, -516.0, 226.0, -545.0, 280.0, -549.0, 334.0, -545.0, 420.0, -516.0, 508.0, -470.0, 512.0, -480.0, 500.0, -474.0 - thick, 420.0, -520.0 - thick, 334.0, -546.0 - thick, 280.0, -552.0 - thick, 226.0, -546.0 - thick, 140.0, -520.0 - thick, 52.0, -470.0], white, look)
+    pen.blob([582.0, -344.0, 546.0, -420.0, 504.0, -470.0, 500.0, -474.0, 502.0, -470.0 - thick, 558.0, -424.0, 586.0, -352.0, 590.0, -340.0, 582.0, -344.0], white, look)
+    pen.box(418.0, -583.0 - thick * 0.4, 46.0, 6.0 + thick * 0.4, white, panel.pen.Look { end: look.end, radius: 4.0 })
+    for index in 0..15u32 {
+        let x = -14.0 + index.to_f32() * 41.0
+        let long = (5.0 + 12.0 * panel.heaven.dice(index + 11)) * depth
+        pen.polygon([x - 1.8, -334.0, x + 1.8, -334.0, x, -334.0 + long], ink(0xe4f0ff, 0.85))
+    }
+}
+
+priv fn draw_string_lights(mut pen: panel.pen.Pen, mood: Mood) {
+    let hues: [u32; 4] = [0xff6b57, 0xffd166, 0x6fd08c, 0x7fb7ff]
+    for span in 0..7u32 {
+        let left = -20.0 + span.to_f32() * 85.7
+        pen.curve([left, -338.0, left + 43.0, -316.0, left + 85.7, -338.0], 1.0, ink(0x2c3a35))
+        for bulb in 0..5u32 {
+            let t = (bulb.to_f32() + 0.5) / 5.0
+            let (x, y) = (left + 85.7 * t, -338.0 + 44.0 * t * (1.0 - t))
+            let hue = hues[((span * 5 + bulb) % 4).to_u64()]
+            let twinkle = 0.65 + 0.35 * wave(mood.seconds, 1.4, (span * 5 + bulb).to_f32() * 1.9)
+            pen.lit(ink(0xffffff)) { mut pen =>
+                pen.glow(x, y + 3.0, 14.0, ink(hue, (0.18 + 0.5 * mood.light.lamps) * twinkle))
+                pen.disc(x, y + 3.0, 2.3, 3.0, panel.pen.mixed(ink(hue), ink(0xffffff), 0.25 * twinkle))
+            }
+        }
+    }
+}
+
+priv fn draw_steps(mut pen: panel.pen.Pen, mood: Mood) {
+    for step in 0..3u32 {
+        let low = step.to_f32()
+        pen.box(-46.0 + low * 12.0, -6.0 - low * 6.0, 40.0 - low * 12.0, 6.5, ink(0xd9d2c8), fading(0xa39a8f, 1.0))
+    }
+    pen.box(-9.0, -112.0, 9.0, 94.0, ink(0x2f6a62), fading(0x1f4a4a, 1.0))
+    pen.disc(-10.0, -62.0, 2.2, 2.2, ink(0xe7c15a))
+    pen.polygon([-40.0, -118.0, 0.0, -134.0, 0.0, -120.0, -38.0, -113.0], ink(0xc55d46), fading(0x8a3a31))
+    pen.line(-2.0, -100.0, -34.0, -116.0, 1.6, ink(0x4a3b38))
+    pen.box(-24.0, -112.0, 7.0, 11.0, ink(0x39313a), panel.pen.Look { radius: 1.4 })
+    pen.lit(ink(0xffffff)) { mut pen =>
+        pen.box(-22.6, -109.6, 4.2, 6.6, panel.pen.mixed(ink(0xb8c4cc), ink(0xffe2a0), mood.light.lamps), panel.pen.Look { radius: 1.0 })
+        if mood.light.lamps > 0.05 {
+            pen.glow(-20.5, -104.0, 78.0, ink(0xffb457, 0.42 * mood.light.lamps))
+            pen.haze(-28.0, -8.0, 52.0, 12.0, ink(0xffb457, 0.3 * mood.light.lamps), .Light)
+        }
+    }
+}
+
+pub fn draw_front(mut pen: panel.pen.Pen, mood: Mood, is_december: bool) {
+    pen.lit(mood.light.outside) { mut pen =>
+        draw_tiles(mut pen, (-19.0, -341.0), (58.0, -468.0), 9)
+        draw_tiles(mut pen, (58.0, -468.0), (226.0, -541.0), 11)
+        draw_tiles(mut pen, (226.0, -541.0), (334.0, -541.0), 7)
+        draw_tiles(mut pen, (334.0, -541.0), (502.0, -468.0), 11)
+        draw_tiles(mut pen, (502.0, -468.0), (579.0, -341.0), 9)
+        pen.box(-24.0, -345.0, 26.0, 7.0, ink(0x4d6b70), fading(0x334b52, 3.0))
+        pen.box(WIDTH - 2.0, -345.0, 26.0, 7.0, ink(0x4d6b70), fading(0x334b52, 3.0))
+        pen.box(WIDTH + 8.0, -340.0, 5.0, 340.0, ink(0x4d6b70), panel.pen.Look { radius: 2.0 })
+        draw_roof_snow(mut pen, mood.around.snow)
+        draw_steps(mut pen, mood)
+        if is_december { draw_string_lights(mut pen, mood) }
+    }
+}

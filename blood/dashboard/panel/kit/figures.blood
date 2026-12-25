@@ -1,0 +1,36 @@
+namespace panel.kit
+
+priv const WEEKDAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+pub fn decimal(value: f64, places: u32) -> str {
+    let unit: f64 = if places == 0 { 1.0 } else { if places == 1 { 10.0 } else { 100.0 } }
+    let whole = (value * unit).round() / unit
+    if whole == whole.round() { grouped(whole.to_i64()) } else { "$whole" }
+}
+
+pub fn grouped(value: i64) -> str {
+    let digits = "${if value < 0 { -value } else { value }}"
+    let text = if value < 0 { "−" } else { "" }
+    for index in 0..digits.len() {
+        if index > 0 && (digits.len() - index) % 3 == 0 { text.push(",") }
+        text.push(digits[index..index + 1])
+    }
+    text
+}
+
+pub fn weekday(day: calendar.Day) -> str { WEEKDAYS[((day.since_epoch() + 3) % 7 + 7).to_u64() % 7].clone() }
+
+pub fn month(day: calendar.Day) -> str { MONTHS[(day.month() - 1).to_u64()].clone() }
+
+pub fn long_date(day: calendar.Day) -> str { "${weekday(day)} ${day.day_of_month()} ${month(day)}" }
+
+pub fn short_date(day: calendar.Day) -> str { "${day.day_of_month()} ${month(day)[0..3]}" }
+
+pub fn minutes(total: i64) -> str { if total < 60 { "$total min" } else { "${total / 60} h ${total % 60}" } }
+
+pub fn lowered(text: str) -> str {
+    let lower = ""
+    for rune in text.chars() { lower.push_scalar(if rune >= 0x41 && rune <= 0x5a { rune + 0x20 } else { rune }) }
+    lower
+}

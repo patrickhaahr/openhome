@@ -1,0 +1,39 @@
+namespace panel
+
+priv const SHEET_MARGIN: f32 = 16.0
+priv const NARROWEST_SHEET: f32 = 440.0
+priv const WIDEST_SHEET: f32 = 580.0
+priv const WIDEST_GALLERY: f32 = 760.0
+priv const CLOSEST: f32 = 3.4
+
+@derive(Copy)
+pub struct Camera { pub x: f32, pub ground: f32, pub scale: f32 }
+
+@derive(Copy)
+pub struct Stand { pub sheet: ui.Rect, pub view: ui.Rect }
+
+pub fn Stand.of(room: Room, stage: Stage) -> Stand {
+    if stage.is_tall {
+        let margin = if stage.w < 560.0 { 8.0 } else { SHEET_MARGIN }
+        let top = stage.h * if room.wants_width() { 0.26 } else { 0.32 }
+        return Stand { sheet: ui.Rect.new(margin, top, stage.w - 2.0 * margin, stage.h - top - margin), view: ui.Rect.new(0.0, 0.0, stage.w, top) }
+    }
+    let widest = if room.wants_width() { WIDEST_GALLERY } else { WIDEST_SHEET }
+    let share = if room.wants_width() { 0.62 } else { 0.52 }
+    let width = std.num.clamp(stage.w * share, NARROWEST_SHEET, widest)
+    let left = stage.w - width - SHEET_MARGIN
+    Stand { sheet: ui.Rect.new(left, SHEET_MARGIN, width, stage.h - 2.0 * SHEET_MARGIN), view: ui.Rect.new(0.0, 0.0, left, stage.h) }
+}
+
+pub fn Stage.camera(stage: Stage) -> Camera { Camera { x: stage.x, ground: stage.ground, scale: stage.scale } }
+
+pub fn Camera.facing(room: Room, stage: Stage) -> Camera {
+    let view = Stand.of(room, stage).view
+    let walls = room.walls()
+    let scale = std.num.min(std.num.min(view.w * 0.88 / walls.w, view.h * 0.84 / walls.h), CLOSEST * std.num.max(stage.scale, 0.8))
+    Camera { x: view.x + view.w * 0.5 - (walls.x + walls.w * 0.5) * scale, ground: view.y + view.h * (if room.is_outdoors() { 0.6 } else { 0.5 }) - (walls.y + walls.h * 0.5) * scale, scale }
+}
+
+pub fn Camera.placed(camera: Camera, walls: ui.Rect) -> ui.Rect {
+    ui.Rect.new(camera.x + walls.x * camera.scale, camera.ground + walls.y * camera.scale, walls.w * camera.scale, walls.h * camera.scale)
+}

@@ -8,9 +8,9 @@ pub fn page(title: str, content: html.Html) -> http.Response {
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <base href="/assets/">
         <link rel="icon" href="data:,">
-        <link rel="stylesheet" href="style.css">
+        <link rel="stylesheet" href="page.css">
         <title>$title · OpenHome</title>
-        <nav aria-label="Pages"><a href="/server">Server</a><a href="/connection">Connection</a></nav>
+        <nav aria-label="Pages"><a href="/">Back to the house</a></nav>
         <main>
         $content
         </main>

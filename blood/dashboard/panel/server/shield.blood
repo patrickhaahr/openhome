@@ -1,0 +1,52 @@
+namespace panel.server
+
+priv const EXPIRY_GRACE_MS: i64 = 1_500
+
+pub struct Shield {
+    pub read: panel.mail.Feed<adguard.Protection> = .Nothing
+    pub deed: panel.mail.Deed<dashboard.adguard.AdguardAction> = .Rest
+}
+
+pub fn Shield.seen(shield: Shield) -> Option<dashboard.adguard.Snapshot> {
+    let status = shield.read.value()?
+    let checked_at = calendar.Moment.from_unix_ms(shield.read.at_ms()) ?? return .None
+    .Some(dashboard.adguard.Snapshot { protection: dashboard.adguard.protection_of(status, checked_at), version: status.version.clone(), checked_at })
+}
+
+pub fn Shield.is_expired(shield: Shield, now_ms: i64) -> bool {
+    let .Some(snapshot) = shield.seen() else { return false }
+    if snapshot.protection is .Paused { until } { now_ms >= until.unix_ms() + EXPIRY_GRACE_MS } else { false }
+}
+
+pub fn Shield.can_change(shield: Shield) -> bool { shield.read is .Fresh { .. } && !shield.deed.is_doing() }
+
+fn Shield.needs(shield: Shield, is_near: bool, now_ms: i64) -> Vec<panel.mail.Need> {
+    if shield.deed.is_doing() { return [] }
+    [panel.mail.Need { ask: .Server(.Shield), every_s: if shield.is_expired(now_ms) { 5 } else { if is_near { 20 } else { 60 } } }]
+}
+
+fn Shield.change(mut shield: Shield, action: dashboard.adguard.AdguardAction, mut mail: panel.mail.Mail) {
+    if !shield.can_change() { return }
+    shield.deed = .Doing(action)
+    mail.forget(.Server(.Shield))
+    let _ = mail.send(.Server(.Protect(action)))
+}
+
+fn Shield.learn(mut shield: Shield, answer: panel.mail.Answer, now_ms: i64) {
+    shield.read.hear(answer, now_ms)
+    if shield.deed is .Done(_) && answer.is_ok() { shield.deed = .Rest }
+}
+
+fn Shield.settle(mut shield: Shield, action: dashboard.adguard.AdguardAction, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    match try answer.read<adguard.Protection>() {
+        .Ok(status) => {
+            shield.read = .Fresh { value: status.clone(), at_ms: now_ms }
+            let is_confirmed = if shield.seen() is .Some(snapshot) { action.is_confirmed_by(snapshot.protection) } else { false }
+            shield.deed = if is_confirmed { .Done(action) } else { .Failed { what: action, failure: .Unconfirmed } }
+        }
+        .Err(failure) => {
+            shield.deed = .Failed { what: action, failure: failure.clone() }
+            mail.renew(.Server(.Shield))
+        }
+    }
+}

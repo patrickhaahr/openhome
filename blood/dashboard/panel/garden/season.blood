@@ -1,0 +1,26 @@
+namespace panel.garden
+
+@derive(Copy, Eq, Show)
+pub enum Season { Winter, Spring, Summer, Autumn }
+
+pub fn Season.of(day: calendar.Day) -> Season {
+    match day.month() { 12 | 1 | 2 => .Winter, 3 | 4 | 5 => .Spring, 6 | 7 | 8 => .Summer, _ => .Autumn }
+}
+
+fn Season.grass(season: Season) -> (u32, u32) {
+    match season {
+        .Winter => (0x7f9468, 0x4c6550)
+        .Spring => (0x93bf5e, 0x4f8a4f)
+        .Summer => (0x86b24f, 0x3f7a48)
+        .Autumn => (0xa9a457, 0x62703f)
+    }
+}
+
+fn Season.leaves(season: Season) -> (u32, u32) {
+    match season {
+        .Winter => (0x8f8274, 0x5e5349)
+        .Spring => (0xf6c7d2, 0xdc93a8)
+        .Summer => (0x7fae4f, 0x35693f)
+        .Autumn => (0xeba34a, 0xb8542f)
+    }
+}

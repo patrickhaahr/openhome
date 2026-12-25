@@ -1,0 +1,127 @@
+namespace panel
+
+priv const FRAME_MS: i64 = 50
+priv const BEAT_MS: i64 = 1000
+
+@derive(Eq, Show, std.Json)
+pub enum PageWord { Clock { unix_ms: i64, at_ms: i64 }, Shown, Hidden, Hung { slot: u32, url: str, aspect: Option<f32> }, Kept { text: str } }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Page(PageWord)
+    Answer { request: u32, status: u16, body: Vec<u8> }
+    Tick
+    Enter(Room)
+    Leave
+    Weather(panel.weather.Msg)
+    Travel(panel.travel.Msg)
+    Server(panel.server.Msg)
+}
+
+pub struct Home {
+    pub clock: Clock = Clock {}
+    pub now_ns: u64 = 0
+    pub is_calm: bool = false
+    pub is_shown: bool = false
+    pub place: Place = .Outside
+    pub last_room: Room = .Weather
+    pub told: str = ""
+    pub mail: panel.mail.Mail = panel.mail.Mail.new()
+    pub frames: panel.mail.Frames = panel.mail.Frames.new()
+    pub outlook: panel.weather.Outlook = panel.weather.Outlook {}
+    pub board: panel.travel.Board = panel.travel.Board {}
+    pub rack: panel.server.Rack = panel.server.Rack {}
+}
+
+@derive(std.Json)
+pub struct Outbox { pub errands: Vec<panel.mail.Errand>, pub pictures: Option<Vec<panel.mail.Hanging>>, pub announcement: Option<str>, pub kept: Option<str>, pub visit: Option<str> }
+
+pub fn Home.now_ms(home: Home) -> i64 { home.clock.unix_ms_at(home.now_ns) }
+
+pub fn Home.now(home: Home) -> calendar.Moment { calendar.Moment.from_unix_ms(home.now_ms()) ?? calendar.Day.of(std.time.Date { year: 1970, month: 1, day: 1 }).start() }
+
+pub fn Home.is_in(home: Home, room: Room) -> bool { home.place == .Inside(room) }
+
+priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
+    let now_ms = home.now_ms()
+    let needs = home.outlook.needs()
+    needs.append_move(home.board.needs(home.is_in(.Travel)))
+    needs.append_move(home.rack.needs(home.is_in(.Server), now_ms))
+    needs
+}
+
+priv fn Home.wants(home: Home) -> Vec<str> { [] }
+
+priv fn Home.follow(mut home: Home) {
+    if !home.is_shown || home.clock.unix_ms == 0 { return }
+    home.mail.follow(home.needs(), home.now_ms())
+    home.frames.follow(home.wants())
+}
+
+priv fn Home.hear(mut home: Home, request: u32, answer: panel.mail.Answer) {
+    let now_ms = home.now_ms()
+    let ask = home.mail.settle(request, answer.is_ok(), now_ms) ?? return
+    match ask {
+        .Weather(ask) => home.outlook.hear(ask, answer, now_ms)
+        .Travel(ask) => home.board.hear(ask, answer, now_ms)
+        .Server(ask) => home.rack.hear(ask, answer, now_ms, mut home.mail)
+    }
+}
+
+priv fn Home.beat(home: Home, mut cmds: ui.Cmds<Msg>) {
+    if home.is_shown { cmds.after(std.time.millis(if home.is_calm { BEAT_MS } else { FRAME_MS }), .Tick) }
+}
+
+priv fn Home.heed(mut home: Home, word: PageWord, mut cmds: ui.Cmds<Msg>) {
+    match word {
+        .Clock { unix_ms, at_ms } => home.clock = Clock { unix_ms, at_ms }
+        .Shown => if !home.is_shown {
+            home.is_shown = true
+            home.mail.renew_all()
+            home.beat(mut cmds)
+        }
+        .Hidden => home.is_shown = false
+        .Hung { slot, url, aspect } => home.frames.hear(slot, url, aspect)
+        .Kept { .. } => ()
+    }
+}
+
+pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let now_ms = home.now_ms()
+    match msg {
+        .Page(word) => home.heed(word, mut cmds)
+        .Answer { request, status, body } => home.hear(request, panel.mail.Answer { status, body: body.clone() })
+        .Tick => home.beat(mut cmds)
+        .Enter(room) => {
+            home.place = .Inside(room)
+            home.last_room = room
+        }
+        .Leave => home.place = .Outside
+        .Weather(msg) => home.outlook.on(msg)
+        .Travel(_) => ()
+        .Server(msg) => home.rack.on(msg, now_ms, mut home.mail)
+    }
+    home.follow()
+    cmds
+}
+
+priv fn Home.news(home: Home) -> str {
+    match home.place {
+        .Inside(.Server) => home.rack.shield.news()
+        _ => ""
+    }
+}
+
+pub fn Home.outbox(home: Home) -> Option<Outbox> {
+    let news = home.news()
+    let announcement: Option<str> = if news != home.told { .Some(news) } else { .None }
+    if home.mail.outbox.is_empty() && !home.frames.is_changed && announcement.is_none() { return .None }
+    let pictures: Option<Vec<panel.mail.Hanging>> = if home.frames.is_changed { .Some(home.frames.hangings()) } else { .None }
+    .Some(Outbox { errands: home.mail.outbox.clone(), pictures, announcement, kept: .None, visit: .None })
+}
+
+pub fn Home.posted(mut home: Home) {
+    home.mail.outbox.clear()
+    home.frames.is_changed = false
+    home.told = home.news()
+}

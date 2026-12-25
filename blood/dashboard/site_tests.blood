@@ -23,7 +23,6 @@ test "the browser gets a panel's files compressed, once, and only from their fol
         assert (part.status, part.body.len(), part.header("content-encoding")) == (206, 2000, .None)
 
         for name in ["", "missing.js", "../secret", "%2e%2e/secret"] { assert asset(name, "accept", "*/*").status >= 400 }
-        assert app.get("/").raw.header("location") == .Some("/server")
-        assert (app.get("/server").raw.body_text() ?? "").contains("page.js")
+        assert (app.get("/").raw.body_text() ?? "").contains("page.js")
     }
 }

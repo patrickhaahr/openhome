@@ -1,0 +1,175 @@
+namespace panel.server
+
+priv const STATUS: str = "/api/adguard/status"
+priv const NOT_CONFIGURED: str = r#"{"error":"AdGuard is not configured","status":503}"#
+
+priv fn protection(is_on: bool, paused_ms: i64 = 0) -> str {
+    std.json.encode(adguard.Protection { protection_enabled: is_on, protection_disabled_duration: paused_ms, protection_disabled_until: .None, version: "v0.107.0", running: true })
+}
+
+priv fn open(status: u16, body: str) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Server)?
+    screen.answer("GET", STATUS, status, body)?
+    screen
+}
+
+priv fn wait(mut screen: panel.tests.Screen, seconds: u64, status: u16, body: str) -> u64 fails { NotFound } {
+    let count: u64 = 0
+    for _ in 0..seconds {
+        screen.pass(1)
+        if screen.open_errand("GET", STATUS).is_some() {
+            count += 1
+            screen.answer("GET", STATUS, status, body)?
+        }
+    }
+    count
+}
+
+test "shows observed protection and confirms a pause only from AdGuard's answer" {
+    let screen = open(200, protection(true))?
+    assert screen.shows("Ads are blocked")
+
+    screen.press("1 hour")?
+    assert screen.open_errand("POST", "/api/adguard/pause").get()?.body == .Some(r#"{"minutes":60}"#)
+    assert screen.button("1 hour")?.progress == "pending"
+    assert screen.button("Turn off")?.is_disabled
+    assert screen.shows("Ads are blocked")
+    assert screen.announced.contains("Asking AdGuard to pause for 1 hour")
+
+    screen.answer("POST", "/api/adguard/pause", 200, protection(false, 3_600_000))?
+    assert screen.shows("Paused until 13:00")
+    assert !screen.button("Resume now")?.is_disabled
+    assert screen.announced.contains("AdGuard confirms protection is paused until 13:00")
+}
+
+test "a failed action keeps the observed state, explains it and re-reads AdGuard" {
+    let screen = open(200, protection(true))?
+    screen.press("Turn off")?
+    screen.answer("POST", "/api/adguard/disable", 500, r#"{"error":"An internal error occurred"}"#)?
+    assert screen.shows("Ads are blocked")
+    assert screen.shows("Could not turn protection off. OpenHome could not reach AdGuard.")
+    screen.answer("GET", STATUS, 200, protection(true))?
+    assert screen.shows("Could not turn protection off")
+    assert !screen.button("Turn off")?.is_disabled
+}
+
+test "missing setup shows an unknown state with recovery, never a guessed status" {
+    let screen = open(503, NOT_CONFIGURED)?
+    assert !screen.shows("Ads are") && !screen.shows("Ads and trackers")
+    assert screen.shows("Unknown")
+    assert screen.shows("AdGuard is not configured")
+    assert screen.shows("The dashboard does not guess")
+
+    screen.press("Check again")?
+    screen.answer("GET", STATUS, 200, protection(false))?
+    assert screen.shows("Ads are not blocked")
+    assert !screen.button("Turn on")?.is_disabled
+}
+
+test "a lost read keeps the last confirmed state as stale and pauses actions" {
+    let screen = open(200, protection(true))?
+    assert wait(mut screen, 21, 0, "")? > 0
+    assert screen.shows("Ads are blocked")
+    assert screen.shows("Last confirmed at 12:00. OpenHome is unreachable.")
+    assert screen.button("Turn off")?.is_disabled
+
+    assert wait(mut screen, 10, 200, protection(true))? > 0
+    assert !screen.shows("Last confirmed")
+    assert !screen.button("Turn off")?.is_disabled
+}
+
+test "pause expiry asks AdGuard instead of assuming protection resumed" {
+    let still_paused = protection(false, 300_000)
+    let screen = open(200, still_paused)?
+    assert screen.shows("turns protection back on at 12:05")
+
+    screen.pass(301)
+    let _ = screen.home.now_ms()
+    assert screen.shows("Paused until 12:05")
+    screen.pass(3)
+    assert screen.shows("Waiting for AdGuard to confirm")
+    assert screen.shows("Paused until 12:05")
+
+    screen.answer("GET", STATUS, 200, protection(true))?
+    assert screen.shows("Ads are blocked")
+}
+
+test "a poll started before a change cannot undo the confirmed result" {
+    let screen = open(200, protection(true))?
+    screen.pass(21)
+    let poll = screen.open_errand("GET", STATUS).get()?
+
+    screen.press("Turn off")?
+    screen.answer("POST", "/api/adguard/disable", 200, protection(false))?
+    assert screen.shows("Ads are not blocked")
+    screen.reply(poll.request, 200, protection(true))
+    assert screen.shows("Ads are not blocked")
+}
+
+test "route revalidation retires the old status and recovers after an outage" {
+    let screen = open(200, protection(false))?
+    screen.tell(.Page(.Hidden))
+    assert wait(mut screen, 90, 200, protection(true))? == 0
+    assert screen.shows("Ads are not blocked")
+
+    screen.tell(.Page(.Shown))
+    screen.answer("GET", STATUS, 500, "")?
+    assert screen.shows("Last confirmed")
+    assert screen.button("Turn on")?.is_disabled
+
+    assert wait(mut screen, 10, 200, protection(true))? > 0
+    assert screen.shows("Ads are blocked")
+    assert !screen.button("Turn off")?.is_disabled
+}
+
+test "a successful request with unchanged protection is not a confirmed change" {
+    let screen = open(200, protection(true))?
+    screen.press("Turn off")?
+    screen.answer("POST", "/api/adguard/disable", 200, protection(true))?
+    assert screen.shows("Ads are blocked")
+    assert screen.shows("Could not turn protection off. AdGuard reported a different protection state.")
+    assert !screen.button("Turn off")?.is_disabled
+}
+
+priv fn machine(host: str, status: str, phase: str = "idle", action: Option<hosts.Action> = .None) -> str {
+    std.json.encode(hosts.Status { host: host.clone(), status: status.clone(), action, phase: phase.clone(), operation_id: if phase == "idle" { .None } else { .Some("9b2e") } })
+}
+
+test "a machine restarts only after a second press, and is followed until OpenHome reports the end" {
+    let screen = open(200, protection(true))?
+    screen.answer("GET", "/api/hosts/nika/status", 200, machine("nika", "online"))?
+    screen.answer("GET", "/api/hosts/zaza/status", 200, machine("zaza", "offline"))?
+    assert screen.button("Wake Nika")?.is_disabled && !screen.button("Wake Zaza")?.is_disabled
+    assert screen.button("Shut down Lili")?.is_disabled
+
+    screen.press("Reboot Nika")?
+    assert screen.open_errand("POST", "/api/hosts/nika/reboot").is_none()
+    assert screen.shows("Someone may have to type the disk passphrase at Nika")
+    screen.press("Reboot now")?
+    screen.answer("POST", "/api/hosts/nika/reboot", 202, machine("nika", "online", "pending", .Some(.Reboot)))?
+    assert screen.shows("Reboot requested. Waiting for confirmation…")
+    assert screen.button("Shut down Nika")?.is_disabled
+
+    screen.pass(3)
+    screen.answer("GET", "/api/hosts/nika/status", 200, machine("nika", "online", "completed", .Some(.Reboot)))?
+    assert screen.shows("Reboot completed.")
+}
+
+test "OpenHome's own machine stays awaited while it is away, and its shutdown is never called done" {
+    let lili = "/api/hosts/lili/status"
+    let screen = open(200, protection(true))?
+    screen.answer("GET", lili, 200, machine("lili", "online"))?
+    screen.press("Reboot Lili")?
+    screen.press("Reboot now")?
+    screen.answer("POST", "/api/hosts/lili/reboot", 202, machine("lili", "online", "pending", .Some(.Reboot)))?
+    screen.pass(8)
+    screen.answer("GET", lili, 0, "")?
+    assert screen.shows("Reboot requested. Waiting for confirmation…")
+    screen.pass(8)
+    screen.answer("GET", lili, 200, machine("lili", "online"))?
+
+    screen.press("Shut down Lili")?
+    screen.press("Shut down now")?
+    screen.answer("POST", "/api/hosts/lili/shutdown", 202, machine("lili", "online", "pending", .Some(.Shutdown)))?
+    assert screen.shows("Shutdown scheduled. OpenHome cannot check that the power is off.")
+}

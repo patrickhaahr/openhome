@@ -1,0 +1,59 @@
+namespace panel.mail
+
+priv const SKY: panel.Ask = .Weather(.Read)
+
+priv fn need() -> Vec<Need> { [Need { ask: SKY, every_s: 60 }] }
+
+test "an ask has one open request, returns after its interval and sooner after a failure" {
+    let mail = Mail.new()
+    mail.follow(need(), 0)
+    mail.follow(need(), 90_000)
+    assert mail.outbox == [Errand { request: 1, method: "GET", path: "/api/weather", body: .None }]
+
+    assert mail.settle(1, true, 100_000) == .Some(SKY)
+    mail.follow(need(), 159_999)
+    assert mail.outbox.len() == 1
+    mail.follow(need(), 160_000)
+    assert mail.outbox.len() == 2
+
+    assert mail.settle(2, false, 161_000) == .Some(SKY)
+    mail.follow(need(), 168_999)
+    assert mail.outbox.len() == 2
+    mail.follow(need(), 169_000)
+    assert mail.outbox.len() == 3
+}
+
+test "a forgotten request is asked again and its late answer is ignored" {
+    let mail = Mail.new()
+    assert mail.send(SKY)
+    mail.forget(SKY)
+    assert mail.send(SKY)
+    assert mail.settle(1, true, 0) == .None
+    assert mail.settle(2, true, 0) == .Some(SKY)
+}
+
+test "a failed read keeps the last value as stale, and a first failure has none" {
+    let feed: Feed<u32> = .Nothing
+    feed.hear(Answer { status: 0, body: [] }, 5)
+    assert feed.value().is_none() && feed.failure() == .Some(.Offline)
+    feed.hear(Answer { status: 200, body: std.bytes.of_str("7") }, 10)
+    assert feed.value() is .Some(7) && feed.failure().is_none()
+    feed.hear(Answer { status: 502, body: std.bytes.of_str(r#"{"connection":"Unreachable"}"#) }, 20)
+    assert feed.value() is .Some(7) && feed.at_ms() == 10
+    assert feed.failure() == .Some(.Connection(.Unreachable))
+    feed.hear(Answer { status: 409, body: std.bytes.of_str(r#"{"error":"busy","status":409}"#) }, 30)
+    assert feed.failure() == .Some(.Refused { status: 409, note: "busy" })
+}
+
+test "a picture keeps its slot while it is wanted, and a freed slot serves the next one" {
+    let frames = Frames.new()
+    frames.follow(["a", "b"])
+    frames.hear(1, "b", .Some(1.5))
+    assert frames.is_changed && frames.at("b") == .Some(Hung { slot: 1, aspect: 1.5 }) && frames.at("a") == .None
+
+    frames.follow(["b", "c"])
+    assert frames.at("b") == .Some(Hung { slot: 1, aspect: 1.5 })
+    assert frames.hangings() == [Hanging { slot: 1, url: "b" }, Hanging { slot: 0, url: "c" }]
+    frames.hear(0, "a", .Some(1.0))
+    assert frames.at("c") == .None
+}

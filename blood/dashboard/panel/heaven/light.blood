@@ -1,0 +1,78 @@
+namespace panel.heaven
+
+priv struct Hour { altitude: f32, top: u32, middle: u32, low: u32, outside: u32, inside: u32, lamps: f32 }
+
+priv const HOURS: [Hour; 8] = [
+    Hour { altitude: -18.0, top: 0x060a1f, middle: 0x0d1638, low: 0x1c2a58, outside: 0x33416e, inside: 0xf2cf9e, lamps: 1.0 }
+    Hour { altitude: -11.0, top: 0x0a1133, middle: 0x1b2760, low: 0x40437f, outside: 0x434f83, inside: 0xf4d3a4, lamps: 1.0 }
+    Hour { altitude: -5.0, top: 0x182563, middle: 0x4a468f, low: 0xcf7f86, outside: 0x7a6d9c, inside: 0xf8dcb4, lamps: 0.9 }
+    Hour { altitude: 0.0, top: 0x2f4c97, middle: 0x7565a5, low: 0xffb07c, outside: 0xc79a98, inside: 0xfbe6cb, lamps: 0.6 }
+    Hour { altitude: 4.0, top: 0x4672b6, middle: 0x9a92c4, low: 0xffcf9a, outside: 0xf2cba8, inside: 0xfcecd8, lamps: 0.35 }
+    Hour { altitude: 7.0, top: 0x6ba3dc, middle: 0xb7d0ea, low: 0xffe6c0, outside: 0xffe6cb, inside: 0xfdf3e6, lamps: 0.15 }
+    Hour { altitude: 18.0, top: 0x7ab8ec, middle: 0xb6dcf5, low: 0xf1f3e4, outside: 0xfff8ec, inside: 0xfffaf3, lamps: 0.0 }
+    Hour { altitude: 60.0, top: 0x74b6ee, middle: 0xaedaf6, low: 0xeef5ee, outside: 0xffffff, inside: 0xffffff, lamps: 0.0 }
+]
+priv const OVERCAST: u32 = 0xc3ccd6
+priv const OVERCAST_NIGHT: u32 = 0x141a2c
+priv const DARK_INK_ABOVE: f32 = 5.0
+priv const DARK_INK: u32 = 0x122544
+priv const LIGHT_INK: u32 = 0xffffff
+
+@derive(Copy)
+pub struct Light {
+    pub sun: Body
+    pub moon: Body
+    pub phase: f32
+    pub daylight: f32
+    pub cover: f32
+    pub top: ui.Color
+    pub middle: ui.Color
+    pub low: ui.Color
+    pub outside: ui.Color
+    pub inside: ui.Color
+    pub lamps: f32
+    pub is_bright: bool
+}
+
+pub fn eased(from: f32, to: f32, value: f32) -> f32 {
+    let t = std.num.clamp((value - from) / (to - from), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn between(from: f32, to: f32, share: f32) -> f32 { from + (to - from) * share }
+
+priv fn blend(from: u32, to: u32, share: f32) -> ui.Color { panel.pen.mixed(panel.pen.rgb(from), panel.pen.rgb(to), share) }
+
+pub fn light_at(unix_seconds: f64, cover: f32) -> Light {
+    let sun = sun_at(unix_seconds)
+    let next: u64 = 1
+    while next < HOURS.len() - 1 && HOURS[next].altitude < sun.altitude { next += 1 }
+    let (before, after) = (HOURS[next - 1], HOURS[next])
+    let share = std.num.clamp((sun.altitude - before.altitude) / (after.altitude - before.altitude), 0.0, 1.0)
+    let daylight = eased(-8.0, 6.0, sun.altitude)
+    let grey = blend(OVERCAST_NIGHT, OVERCAST, daylight)
+    let veil = cover * cover
+    let is_bright = sun.altitude > DARK_INK_ABOVE
+    Light {
+        sun
+        moon: moon_at(unix_seconds)
+        phase: moon_phase(unix_seconds)
+        daylight
+        cover
+        top: panel.pen.mixed(blend(before.top, after.top, share), grey, veil * 0.8)
+        middle: panel.pen.mixed(blend(before.middle, after.middle, share), grey, veil * 0.75)
+        low: panel.pen.mixed(blend(before.low, after.low, share), grey, veil * 0.55)
+        outside: panel.pen.mixed(blend(before.outside, after.outside, share), grey, veil * 0.4)
+        inside: blend(before.inside, after.inside, share)
+        lamps: std.num.max(between(before.lamps, after.lamps, share), cover * 0.35 * daylight)
+        is_bright
+    }
+}
+
+pub fn ink_over_sky(dusk: f32) -> ui.Color { blend(DARK_INK, LIGHT_INK, dusk) }
+
+pub fn dice(seed: u32) -> f32 {
+    let mixed = seed.wrapping_mul(0x9e37_79b1) ^ 0x5bd1_e995
+    let stirred = (mixed ^ (mixed >> 15)).wrapping_mul(0x85eb_ca6b)
+    ((stirred ^ (stirred >> 13)) >> 8).to_f32() / 16777216.0
+}

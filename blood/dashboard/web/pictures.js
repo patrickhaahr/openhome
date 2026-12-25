@@ -1,0 +1,83 @@
+const slots = new Map()
+let paper = null
+let onShown = () => {}
+
+export const pictureAt = (slot) => {
+  const held = slots.get(slot)
+
+  return held?.texture ? held : null
+}
+
+export function openPictures(gl) {
+  paper = gl
+  for (const held of slots.values()) held.texture = null
+}
+
+function drop(slot) {
+  const held = slots.get(slot)
+  if (held?.texture) paper.deleteTexture(held.texture)
+  slots.delete(slot)
+}
+
+function upload(image) {
+  const texture = paper.createTexture()
+  paper.bindTexture(paper.TEXTURE_2D, texture)
+  paper.pixelStorei(paper.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+  paper.texImage2D(
+    paper.TEXTURE_2D,
+    0,
+    paper.RGBA,
+    paper.RGBA,
+    paper.UNSIGNED_BYTE,
+    image
+  )
+  paper.generateMipmap(paper.TEXTURE_2D)
+  paper.texParameteri(
+    paper.TEXTURE_2D,
+    paper.TEXTURE_MIN_FILTER,
+    paper.LINEAR_MIPMAP_LINEAR
+  )
+  paper.texParameteri(
+    paper.TEXTURE_2D,
+    paper.TEXTURE_WRAP_S,
+    paper.CLAMP_TO_EDGE
+  )
+  paper.texParameteri(
+    paper.TEXTURE_2D,
+    paper.TEXTURE_WRAP_T,
+    paper.CLAMP_TO_EDGE
+  )
+
+  return texture
+}
+
+async function hang(slot, url) {
+  const held = { url, texture: null, aspect: 1 }
+  slots.set(slot, held)
+  const image = new Image()
+  image.src = url
+  const isDecoded = await image.decode().then(
+    () => true,
+    () => false
+  )
+  if (slots.get(slot) !== held) return
+  if (isDecoded) {
+    held.aspect = image.naturalWidth / image.naturalHeight
+    held.texture = upload(image)
+  }
+  onShown(slot, url, isDecoded ? held.aspect : null)
+}
+
+export function showPictures(wanted) {
+  const urls = new Map(wanted.map(({ slot, url }) => [slot, url]))
+  for (const slot of [...slots.keys()]) if (!urls.has(slot)) drop(slot)
+  for (const [slot, url] of urls) {
+    if (slots.get(slot)?.url === url) continue
+    drop(slot)
+    void hang(slot, url)
+  }
+}
+
+export const whenShown = (tell) => {
+  onShown = tell
+}

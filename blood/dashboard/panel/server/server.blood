@@ -1,0 +1,66 @@
+namespace panel.server
+
+@derive(Eq, Show)
+pub enum Ask {
+    Shield
+    Protect(dashboard.adguard.AdguardAction)
+    Look { host: str }
+    Order { host: str, action: hosts.Action }
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    Check
+    Protect(dashboard.adguard.AdguardAction)
+    Consider { host: str, action: hosts.Action }
+    Drop { host: str }
+    Go { host: str }
+}
+
+pub struct Rack { pub shield: Shield = Shield {}, pub machines: Vec<Machine> = machines() }
+
+priv fn segment(action: hosts.Action) -> str { match action { .Wake => "wake", .Reboot => "reboot", .Shutdown => "shutdown" } }
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    match ask {
+        .Shield => panel.mail.Letter { path: "/api/adguard/status" }
+        .Protect(.Enable) => panel.mail.Letter { path: "/api/adguard/enable", method: "POST" }
+        .Protect(.Disable) => panel.mail.Letter { path: "/api/adguard/disable", method: "POST" }
+        .Protect(.Pause(pause)) => panel.mail.Letter { path: "/api/adguard/pause", method: "POST", body: .Some(std.json.encode(adguard.Pause { minutes: pause.minutes() })) }
+        .Look { host } => panel.mail.Letter { path: "/api/hosts/$host/status" }
+        .Order { host, action } => panel.mail.Letter { path: "/api/hosts/$host/${segment(action)}", method: "POST" }
+    }
+}
+
+pub fn Rack.needs(rack: Rack, is_near: bool, now_ms: i64) -> Vec<panel.mail.Need> {
+    let needs = rack.shield.needs(is_near, now_ms)
+    for machine in rack.machines { if machine.needs(is_near, now_ms) is .Some(need) { needs.push(move need) } }
+    needs
+}
+
+priv fn Rack.with_machine(mut rack: Rack, host: str, act: |mut Machine| -> ()) {
+    let index = rack.machines.find_index({ machine => machine.name == host }) ?? return
+    act(mut rack.machines[index])
+}
+
+pub fn Rack.hear(mut rack: Rack, ask: Ask, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    match ask {
+        .Shield => rack.shield.learn(answer, now_ms)
+        .Protect(action) => rack.shield.settle(action, answer, now_ms, mut mail)
+        .Look { host } => rack.with_machine(host, { mut machine => machine.read.hear(answer, now_ms) })
+        .Order { host, action } => rack.with_machine(host, { mut machine => machine.settle(action, answer, now_ms, mut mail) })
+    }
+}
+
+pub fn Rack.on(mut rack: Rack, msg: Msg, now_ms: i64, mut mail: panel.mail.Mail) {
+    match msg {
+        .Check => {
+            mail.renew(.Server(.Shield))
+            for machine in rack.machines { mail.renew(.Server(.Look { host: machine.name.clone() })) }
+        }
+        .Protect(action) => rack.shield.change(action, mut mail)
+        .Consider { host, action } => rack.with_machine(host, { mut machine => machine.consider(action, now_ms, mut mail) })
+        .Drop { host } => rack.with_machine(host, { mut machine => machine.order = .Rest })
+        .Go { host } => rack.with_machine(host, { mut machine => machine.go(mut mail) })
+    }
+}

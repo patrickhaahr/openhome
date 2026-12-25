@@ -1,0 +1,8 @@
+namespace panel
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Clock { pub unix_ms: i64 = 0, pub at_ms: i64 = 0 }
+
+pub fn Clock.unix_ms_at(clock: Clock, now_ns: u64) -> i64 { clock.unix_ms + (now_ns / 1_000_000).to_i64() - clock.at_ms }
+
+pub fn Clock.unix_seconds_at(clock: Clock, now_ns: u64) -> f64 { clock.unix_ms_at(now_ns).to_f64() / 1000.0 }
