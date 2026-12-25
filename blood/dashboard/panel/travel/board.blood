@@ -1,20 +1,6 @@
 namespace panel.travel
 
-@derive(Eq, Show)
-pub enum Ask { Departures }
-
-@derive(Copy, Eq, Show)
-pub enum Msg { Refresh }
-
 pub struct Board { pub read: panel.mail.Feed<departures.DeparturesRead> = .Nothing }
-
-pub fn Ask.letter(ask: Ask) -> panel.mail.Letter { match ask { .Departures => panel.mail.Letter { path: "/api/departures" } } }
-
-pub fn Board.needs(board: Board, is_near: bool) -> Vec<panel.mail.Need> { [panel.mail.Need { ask: .Travel(.Departures), every_s: if is_near { 20 } else { 40 } }] }
-
-pub fn Board.hear(mut board: Board, ask: Ask, answer: panel.mail.Answer, now_ms: i64) {
-    match ask { .Departures => board.read.hear(answer, now_ms) }
-}
 
 pub fn Board.upcoming(board: Board, now: calendar.Moment) -> Vec<departures.Departure> {
     match board.read.value() {

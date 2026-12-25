@@ -1,0 +1,167 @@
+namespace panel.travel
+
+priv const ROUND_S: f32 = 38.0
+priv const CLOSEST_MARKS: f32 = 2.6
+priv const SQUARE: f32 = 72.0
+priv const GROW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 1.9, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.1, bounce: 0.0 } }
+
+priv fn ink(hex: u32, alpha: f32 = 1.0) -> ui.Color { panel.pen.rgb(hex, alpha) }
+
+priv fn paper(theme: panel.kit.Theme) -> ui.Color { if theme.is_dark { ink(0x262d38) } else { ink(0xf0e7d4) } }
+
+pub fn map_size(width: f32) -> ui.Size { ui.Size { w: width, h: std.num.clamp(width * 0.52, 230.0, 330.0) } }
+
+priv fn Chart.gliding(mut v: ui.View<panel.Msg>, to: Chart, is_held: bool) -> Chart {
+    let hand = if is_held { ui.motion.INSTANT } else { ui.motion.DRIFT }
+    Chart { x: v.spring("chart-x", to.x, hand), y: v.spring("chart-y", to.y, hand), zoom: v.spring("chart-zoom", to.zoom, hand) }
+}
+
+priv struct Sheet { chart: Chart, ground: Ground, size: ui.Size, theme: panel.kit.Theme }
+
+priv fn Sheet.draw_squares(sheet: Sheet, mut pen: panel.pen.Pen) {
+    pen.box(0.0, 0.0, sheet.size.w, sheet.size.h, paper(sheet.theme))
+    let line = if sheet.theme.is_dark { ink(0xffffff, 0.07) } else { ink(0x6b5a35, 0.12) }
+    let middle = sheet.chart.spot(ui.canvas.Pt { x: 0.0, y: 0.0 }, sheet.size)
+    let (left, top) = (std.f32.rem_euclid(middle.x, SQUARE), std.f32.rem_euclid(middle.y, SQUARE))
+    for index in 0..(sheet.size.w / SQUARE).ceil().to_u32() + 1 { pen.box(left + index.to_f32() * SQUARE - 0.5, 0.0, 1.0, sheet.size.h, line) }
+    for index in 0..(sheet.size.h / SQUARE).ceil().to_u32() + 1 { pen.box(0.0, top + index.to_f32() * SQUARE - 0.5, sheet.size.w, 1.0, line) }
+}
+
+priv fn Sheet.draw_tiles(sheet: Sheet, mut pen: panel.pen.Pen, tiles: [Tile], frames: panel.mail.Frames) {
+    let (tint, finish) = if sheet.theme.is_dark { (ink(0xb9c3e0), panel.pen.Finish.Negative) } else { (ink(0xfff6e6), panel.pen.Finish.Flat) }
+    for tile in tiles {
+        let hung = frames.at(tile.url()) ?? continue
+        let place = sheet.chart.frame(tile, sheet.ground, sheet.size)
+        if place.x > sheet.size.w || place.y > sheet.size.h || place.x + place.w < 0.0 || place.y + place.h < 0.0 { continue }
+        pen.picture(hung.slot, place.x, place.y, place.w + 0.6, place.h + 0.6, tint, panel.pen.Look { finish })
+    }
+}
+
+priv fn Sheet.path(sheet: Sheet, trail: Trail, to: f32) -> Vec<f32> {
+    let goal = trail.length() * std.num.min(to, 1.0)
+    let before = sheet.chart.spot(trail.points[0], sheet.size)
+    let path: Vec<f32> = [before.x, before.y]
+    for index in 1..trail.points.len() {
+        if trail.reached[index - 1] >= goal { break }
+        let is_last = trail.reached[index] >= goal || index + 1 == trail.points.len()
+        let at = sheet.chart.spot(if trail.reached[index] > goal { trail.at(to) } else { trail.points[index] }, sheet.size)
+        if !is_last && at.dist(before) < CLOSEST_MARKS { continue }
+        path.push(at.x)
+        path.push(at.y)
+        before = at
+    }
+    path
+}
+
+priv fn Sheet.draw_home(sheet: Sheet, mut pen: panel.pen.Pen) {
+    let at = sheet.chart.spot(ui.canvas.Pt { x: 0.0, y: 0.0 }, sheet.size)
+    pen.haze(at.x, at.y + 3.0, 21.0, 19.0, ink(0x000000, 0.4))
+    pen.disc(at.x, at.y, 14.0, 14.0, sheet.theme.paper)
+    pen.disc(at.x, at.y, 11.8, 11.8, sheet.theme.accent)
+    pen.polygon([at.x - 7.0, at.y + 0.2, at.x, at.y - 6.6, at.x + 7.0, at.y + 0.2], sheet.theme.on_accent)
+    pen.box(at.x - 4.6, at.y - 0.6, 9.2, 6.4, sheet.theme.on_accent, panel.pen.Look { radius: 1.0 })
+}
+
+priv fn Sheet.draw_walker(sheet: Sheet, mut pen: panel.pen.Pen, trail: Trail, activity: route_loop.Activity, share: f32, hue: ui.Color) {
+    let (here, ahead) = (sheet.chart.spot(trail.at(share), sheet.size), sheet.chart.spot(trail.at(share + 0.012), sheet.size))
+    let facing = if ahead.x < here.x { -1.0f32 } else { 1.0f32 }
+    let at = ui.canvas.Pt { x: here.x, y: here.y - 27.0 }
+    pen.haze(here.x, here.y + 1.0, 12.0, 6.0, ink(0x000000, 0.5))
+    pen.polygon([here.x - 7.0, here.y - 13.0, here.x + 7.0, here.y - 13.0, here.x, here.y], hue)
+    pen.disc(at.x, at.y, 19.0, 19.0, hue)
+    pen.disc(at.x, at.y, 16.4, 16.4, sheet.theme.paper)
+    let kind: panel.gym.Kind = if activity == .Running { .Run } else { .Walk }
+    pen.within(pen.frame.moved(at.x - 21.0 * 0.58 * facing, at.y - 23.5 * 0.58).stretched(0.58 * facing, 0.58)) { mut pen => panel.gym.draw_kind(mut pen, kind, sheet.theme.seconds, sheet.theme.ink) }
+}
+
+priv fn Sheet.draw_measure(sheet: Sheet, mut pen: panel.pen.Pen) {
+    let (meters, width) = sheet.chart.measure(sheet.ground)
+    let words = if meters >= 1000 { "${meters / 1000} km" } else { "$meters m" }
+    let floor = sheet.size.h - 14.0
+    let plate = std.num.max(width, panel.kit.LABEL.width(words)) + 24.0
+    pen.box(8.0, floor - 28.0, plate, 34.0, sheet.theme.paper.with_alpha(0.88), panel.pen.Look { radius: 12.0 })
+    pen.write(words, 20.0, floor - 16.0, panel.kit.LABEL.size, panel.kit.LABEL.face, sheet.theme.ink)
+    pen.zigzag([20.0, floor - 6.0, 20.0, floor - 1.0, 20.0 + width, floor - 1.0, 20.0 + width, floor - 6.0], 1.8, sheet.theme.ink)
+}
+
+pub fn trail_ink(index: u64, theme: panel.kit.Theme) -> ui.Color {
+    let hues: [(u32, u32); 3] = [(0xc2412d, 0xff8f7a), (0x2b6cb0, 0x7fb8f5), (0x2f7d4f, 0x7fd6a0)]
+    let (deep, bright) = hues[index % 3]
+    ink(if theme.is_dark { bright } else { deep })
+}
+
+priv fn Planner.activity(planner: Planner) -> route_loop.Activity {
+    if planner.focus == .Active && planner.active_route() is .Some(active) { return active.snapshot.activity }
+    if planner.plan is .Some(plan) { plan.activity } else { .Walking }
+}
+
+priv fn Planner.draw_trails(planner: Planner, mut pen: panel.pen.Pen, sheet: Sheet, grown: f32) {
+    let chosen = if planner.focus is .Loop(index) { index } else { 0 }
+    let ground = paper(sheet.theme)
+    for index in 0..planner.trails.len() {
+        if index == chosen { continue }
+        let path = sheet.path(planner.trails[index], grown)
+        pen.zigzag(path, 6.4, ground)
+        pen.zigzag(path, 3.4, trail_ink(index, sheet.theme).mix_srgb(ground, 0.3))
+    }
+    if chosen >= planner.trails.len() { return }
+    let trail = planner.trails[chosen]
+    let hue = if planner.focus == .Active { sheet.theme.accent } else { trail_ink(chosen, sheet.theme) }
+    let path = sheet.path(trail, grown)
+    pen.zigzag(path, 10.0, ground)
+    pen.zigzag(path, 6.0, hue)
+    let share = if grown < 0.99 { grown } else { std.f32.rem_euclid(sheet.theme.seconds / ROUND_S, 1.0) }
+    if grown >= 0.99 { pen.zigzag(sheet.path(trail, share), 2.0, ink(0xffffff)) }
+    sheet.draw_home(mut pen)
+    sheet.draw_walker(mut pen, trail, planner.activity(), share, hue)
+}
+
+priv fn draw_map_buttons(mut v: ui.View<panel.Msg>, planner: Planner, theme: panel.kit.Theme, size: ui.Size) {
+    v.stack("buttons-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: size.w - panel.kit.TOUCH - 10.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("buttons", ui.Box { w: .Fixed { pt: panel.kit.TOUCH }, gap: 8.0 }) { mut v =>
+            panel.kit.icon_button(mut v, "nearer", "Zoom in", .Plus, theme, .Travel(.Loops(.Zoom(1.0))))
+            panel.kit.icon_button(mut v, "farther", "Zoom out", .Minus, theme, .Travel(.Loops(.Zoom(-1.0))))
+            panel.kit.icon_button(mut v, "fit", if planner.trails.is_empty() { "Center on the origin" } else { "Show the whole route" }, .Target, theme, .Travel(.Loops(.Fit)))
+        }
+    }
+}
+
+priv fn draw_credit(mut v: ui.View<panel.Msg>, theme: panel.kit.Theme, size: ui.Size) {
+    let words = "© OpenStreetMap contributors"
+    let letters = panel.kit.LABEL.sized(13.0)
+    let width = letters.width(words) + 18.0
+    v.stack("credit-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: size.w - width - 8.0, top: size.h - 34.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("credit", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 26.0 }, pad: ui.Insets.xy(9.0, 5.0), style: v.style(ui.Style { bg: .Some(theme.paper.with_alpha(0.88)), radius: 9.0 }) }) { mut v => panel.kit.say(mut v, "words", words, letters, theme.ink) }
+        v.decorative()
+        panel.kit.glass(mut v, "open", words, width, 26.0, 9.0, theme.ink, .Travel(.Credit))
+    }
+}
+
+pub fn draw_map(mut v: ui.View<panel.Msg>, planner: Planner, frames: panel.mail.Frames, theme: panel.kit.Theme, size: ui.Size) {
+    let frame = v.style(ui.Style { radius: 22.0, clip_children: true, bg: .Some(paper(theme)) })
+    v.stack("map", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: frame }) { mut v =>
+        let sheet = Sheet { chart: Chart.gliding(mut v, planner.chart, planner.grip.is_some()), ground: planner.ground ?? Ground.at(12.5692, 55.6869), size, theme }
+        let grown = v.spring("grown", if planner.is_grown { 1.0 } else { 0.0 }, GROW)
+        let tiles: Vec<Tile> = if planner.ground.is_some() { planner.chart.tiles(sheet.ground, size) } else { [] }
+        let earlier: Vec<Tile> = if planner.ground.is_some() && planner.behind is .Some(behind) { behind.tiles(sheet.ground, size) } else { [] }
+        panel.kit.sketch(mut v, "paper", size.w, size.h, { mut pen =>
+            sheet.draw_squares(mut pen)
+            sheet.draw_tiles(mut pen, earlier, frames)
+            sheet.draw_tiles(mut pen, tiles, frames)
+        })
+        panel.kit.sketch(mut v, "routes", size.w, size.h, { mut pen =>
+            if planner.trails.is_empty() { if planner.ground.is_some() { sheet.draw_home(mut pen) } } else { planner.draw_trails(mut pen, sheet, grown) }
+            if planner.ground.is_some() { sheet.draw_measure(mut pen) }
+        })
+        v.rect("pull", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(theme.line), radius: 22.0 }) })
+        v.on_drag({ event => .Some(.Travel(.Loops(.Pull(panel.kit.stroke_of(event))))) })
+        v.decorative()
+        draw_map_buttons(mut v, planner, theme, size)
+        if tiles.any({ tile => frames.at(tile.url()).is_some() }) { draw_credit(mut v, theme, size) }
+    }
+}
+
+pub fn lost_tiles(planner: Planner, frames: panel.mail.Frames, size: ui.Size) -> bool {
+    let ground = planner.ground ?? return false
+    planner.chart.tiles(ground, size).any({ tile => frames.is_lost(tile.url()) })
+}

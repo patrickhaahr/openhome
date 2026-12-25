@@ -6,10 +6,11 @@ priv const SOFT: u32 = 0x4_0000
 priv const LIGHT: u32 = 0x8_0000
 priv const GRAIN: u32 = 0x10_0000
 priv const PICTURE: u32 = 0x20_0000
+priv const NEGATIVE: u32 = 0x40_0000
 priv const PICTURE_SLOT_SHIFT: u32 = 24
 
 @derive(Copy, Eq, Show)
-pub enum Finish { Flat, Grain, Light }
+pub enum Finish { Flat, Grain, Light, Negative }
 
 @derive(Copy)
 pub struct Look {
@@ -99,7 +100,7 @@ pub fn Pen.lit(mut pen: Pen, ambient: ui.Color, draw: |mut Pen| -> ()) {
 }
 
 fn Finish.flags(finish: Finish) -> u32 {
-    match finish { .Flat => 0, .Grain => GRAIN, .Light => LIGHT }
+    match finish { .Flat => 0, .Grain => GRAIN, .Light => LIGHT, .Negative => NEGATIVE }
 }
 
 fn Pen.shaded(pen: Pen, ink: ui.Color, finish: Finish) -> ui.Color {

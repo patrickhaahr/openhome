@@ -73,6 +73,7 @@ export const MARK_SOFT = 1 << 18
 export const MARK_LIGHT = 1 << 19
 export const MARK_GRAIN = 1 << 20
 export const MARK_PICTURE = 1 << 21
+export const MARK_NEGATIVE = 1 << 22
 export const PICTURE_SLOT_SHIFT = 24
 
 const has = (flag) => `(flags & ${flag}u) != 0u`
@@ -130,7 +131,9 @@ float boxCover(float distance, float blur) {
 vec4 pictured(vec4 tint) {
   float aspect = extent.x / extent.y;
   vec2 shown = pictureAspect > aspect ? vec2(aspect / pictureAspect, 1.0) : vec2(1.0, pictureAspect / aspect);
-  return vec4(texture(picture, local / extent.xy * 0.5 * shown + 0.5).rgb * tint.rgb, tint.a);
+  vec3 seen = texture(picture, local / extent.xy * 0.5 * shown + 0.5).rgb;
+  if (${has(MARK_NEGATIVE)}) seen = 0.15 + 0.85 * clamp(seen + 1.0 - 2.0 * dot(seen, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+  return vec4(seen * tint.rgb, tint.a);
 }
 
 void main() {

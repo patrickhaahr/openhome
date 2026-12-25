@@ -8,7 +8,7 @@ pub struct Hung { pub slot: u32, pub aspect: f32 }
 @derive(Eq, Show, std.Json)
 pub struct Hanging { pub slot: u32, pub url: str }
 
-priv struct Frame { slot: u32, url: str, hung: Option<Hung> }
+priv struct Frame { slot: u32, url: str, hung: Option<Hung> = .None, is_lost: bool = false }
 
 pub struct Frames { priv frames: Vec<Frame> = [], pub is_changed: bool = false }
 
@@ -26,7 +26,7 @@ pub fn Frames.follow(mut frames: Frames, wanted: [str]) {
     if frames.frames.len() != before { frames.is_changed = true }
     for url in wanted {
         if frames.frames.len() >= MOST || frames.frames.any({ frame => frame.url == url }) { continue }
-        frames.frames.push(Frame { slot: frames.free_slot(), url: url.clone(), hung: .None })
+        frames.frames.push(Frame { slot: frames.free_slot(), url: url.clone() })
         frames.is_changed = true
     }
 }
@@ -34,6 +34,18 @@ pub fn Frames.follow(mut frames: Frames, wanted: [str]) {
 pub fn Frames.hear(mut frames: Frames, slot: u32, url: str, aspect: Option<f32>) {
     let index = frames.frames.find_index({ frame => frame.slot == slot && frame.url == url }) ?? return
     frames.frames[index].hung = if aspect is .Some(aspect) { .Some(Hung { slot, aspect }) } else { .None }
+    frames.frames[index].is_lost = aspect.is_none()
+}
+
+pub fn Frames.is_lost(frames: Frames, url: str) -> bool { frames.frames.any({ frame => frame.is_lost && frame.url == url }) }
+
+pub fn Frames.retry(mut frames: Frames) {
+    for index in 0..frames.frames.len() {
+        if !frames.frames[index].is_lost { continue }
+        frames.frames[index].slot = frames.free_slot()
+        frames.frames[index].is_lost = false
+        frames.is_changed = true
+    }
 }
 
 pub fn Frames.at(frames: Frames, url: str) -> Option<Hung> { (frames.frames.find({ frame => frame.url == url })?).hung }

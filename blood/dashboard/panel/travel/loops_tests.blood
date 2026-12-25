@@ -1,0 +1,226 @@
+namespace panel.travel
+
+priv const PLAN: str = "/api/routes/loops"
+priv const ACTIVE: str = "/api/routes/active"
+priv const ORIGIN: route_loop.Point = route_loop.Point { longitude: 12.5692, latitude: 55.6869 }
+priv const FIVE_KM: str = r#"{"activity":"walking","target":{"kind":"distance","meters":5000},"step_length_cm":75}"#
+priv const LOOP_A: str = "Loop A, 5.10 km, 100 m (2.0%) longer than 5.00 km, within ±10%"
+priv const LOOP_B: str = "Loop B, 4.75 km, 250 m (5.0%) shorter than 5.00 km, within ±10%"
+
+priv fn measured(id: str, meters: f64, target: f64, stride_cm: f64) -> route_loop.GeneratedLoop {
+    let reach = meters / 400_000.0
+    let (longitude, latitude) = (ORIGIN.longitude, ORIGIN.latitude)
+    route_loop.GeneratedLoop {
+        id: id.clone()
+        distance_meters: meters
+        deviation_meters: meters - target
+        deviation_percent: (meters - target) / target * 100.0
+        within_tolerance: std.f64.abs(meters - target) <= target * 0.1
+        estimated_steps: (meters * 100.0 / stride_cm).round().to_u32()
+        geometry: route_loop.LineString { kind: "LineString", coordinates: [ORIGIN, route_loop.Point { longitude: longitude + reach, latitude }, route_loop.Point { longitude, latitude: latitude + reach }, ORIGIN] }
+    }
+}
+
+priv fn five_km() -> route_loop.LoopPlan {
+    route_loop.LoopPlan {
+        activity: .Walking
+        target: .Distance { meters: 5000 }
+        step_length_cm: 75
+        tolerance_percent: 10.0
+        sought: 3
+        search: .Complete
+        loops: [measured("a", 5100.0, 5000.0, 75.0), measured("b", 4750.0, 5000.0, 75.0), measured("c", 5320.0, 5000.0, 75.0)]
+    }
+}
+
+priv fn generated(plan: route_loop.LoopPlan) -> str { std.json.encode(route_loop.LoopRead.Generated { plan: plan.clone() }) }
+
+priv fn selected(index: u64) -> str {
+    let plan = five_km()
+    let snapshot = route_loop.RouteSnapshot { activity: plan.activity, target: plan.target, step_length_cm: plan.step_length_cm, tolerance_percent: plan.tolerance_percent, route: plan.loops[index].clone() }
+    std.json.encode(route_loop.ActiveRouteRead.Selected { route: route_loop.ActiveRoute { version: 1, snapshot } })
+}
+
+priv fn open_with(status: u16, active: str) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Travel)?
+    screen.press("Walk or run")?
+    screen.answer("GET", "/api/map", 200, r#"{"state":"configured","origin":{"latitude":55.6869,"longitude":12.5692,"source":"demo"}}"#)?
+    screen.answer("GET", ACTIVE, status, active)?
+    screen
+}
+
+priv fn plan_with(mut screen: panel.tests.Screen, body: str) fails { NotFound } {
+    screen.press("Plan loops")?
+    screen.answer("POST", PLAN, 200, body)?
+}
+
+priv fn set_out() -> panel.tests.Screen fails { NotFound } { open_with(200, r#"{"state":"none"}"#)? }
+
+priv fn write(mut screen: panel.tests.Screen, blank: Blank, text: str) { screen.tell(.Travel(.Loops(.Write { blank, text: text.clone() }))) }
+
+priv fn focus(screen: panel.tests.Screen) -> Focus { screen.home.travel.planner.focus }
+
+test "compares three measured 5 km walking loops from authenticated Axum on the map" {
+    let screen = set_out()?
+    assert screen.shows("Up to three loops") && screen.shows("From the demo origin in central Copenhagen")
+    screen.press("Plan loops")?
+    assert screen.open_errand("POST", PLAN).get()?.body == .Some(FIVE_KM)
+    assert screen.button("Planning…")?.is_disabled
+    screen.answer("POST", PLAN, 200, generated(five_km()))?
+    assert screen.announced == "Found 3 loops. Each starts and ends near the origin."
+    for words in ["5.00 km walking loops", "100 m (2.0%) longer than 5.00 km, within ±10%", "About 6,800 steps, estimated from a 75 cm step"] { assert screen.shows(words) }
+    assert focus(screen) == .Loop(0) && screen.home.travel.planner.trails.len() == 3
+    let home = ui.canvas.Pt { x: 0.0, y: 0.0 }
+    for trail in screen.home.travel.planner.trails { assert trail.at(0.0) == home && trail.at(1.0) == home }
+    screen.press(LOOP_B)?
+    assert focus(screen) == .Loop(1) && screen.home.travel.planner.trails.len() == 3
+    assert screen.shows("250 m (5.0%) shorter than 5.00 km, within ±10%")
+}
+
+test "plans running loops from a step target and a running step length" {
+    let screen = set_out()?
+    screen.press("Run")?
+    screen.press("Steps")?
+    write(mut screen, .Steps, "10000")
+    write(mut screen, .Stride, "100")
+    screen.press("Plan loops")?
+    assert screen.open_errand("POST", PLAN).get()?.body == .Some(r#"{"activity":"running","target":{"kind":"steps","steps":10000},"step_length_cm":100}"#)
+    let plan = route_loop.LoopPlan { activity: .Running, target: .Steps { steps: 10_000, meters: 10_000 }, step_length_cm: 100, loops: [measured("a", 9800.0, 10_000.0, 100.0)], ..five_km() }
+    screen.answer("POST", PLAN, 200, generated(plan))?
+    assert screen.shows("10,000 steps (10.00 km) running loops") && screen.shows("estimated from a 100 cm step")
+}
+
+test "shows Axum's reason for an unsupported target and asks for missing input" {
+    let screen = set_out()?
+    screen.press("Custom")?
+    write(mut screen, .Kilometers, "30")
+    screen.press("Plan loops")?
+    screen.answer("POST", PLAN, 400, r#"{"error":"Target distance must be between 1 km and 25 km, in whole metres"}"#)?
+    assert screen.shows("Target not accepted") && screen.shows("Target distance must be between 1 km and 25 km, in whole metres")
+    screen.press("Steps")?
+    write(mut screen, .Steps, "")
+    screen.press("Plan loops")?
+    assert screen.shows("Enter a whole number of steps.") && screen.announced == "Enter a whole number of steps."
+    assert screen.count("POST", PLAN) == 0 && screen.home.travel.planner.trails.is_empty()
+}
+
+test "explains an unrepresentable target before sending it" {
+    let cases: [(str, Blank, str, str); 2] = [("Steps", .Steps, "9007199254740992", "Enter a whole number of steps."), ("Custom", .Kilometers, "0.0004", "Enter a distance in kilometres.")]
+    for (target, blank, text, reason) in cases {
+        let screen = set_out()?
+        screen.press(target)?
+        write(mut screen, blank, text)
+        screen.press("Plan loops")?
+        assert screen.shows(reason) && screen.count("POST", PLAN) == 0
+    }
+}
+
+test "keeps earlier loops usable when a later request fails, and never draws an invalid route" {
+    let screen = set_out()?
+    plan_with(mut screen, generated(five_km()))?
+    screen.press("10 km")?
+    plan_with(mut screen, r#"{"state":"unavailable","reason":"provider-unavailable"}"#)?
+    assert screen.shows("Route planner unavailable") && screen.shows("Still showing the earlier 5.00 km walking loops.")
+    assert !screen.button(LOOP_B)?.is_disabled
+    let astray = five_km()
+    astray.loops[1].geometry.coordinates[1] = route_loop.Point { longitude: 200.0, latitude: 95.0 }
+    plan_with(mut screen, generated(astray))?
+    assert screen.shows("Route planning unavailable") && screen.shows("Still showing the earlier")
+    assert screen.home.travel.planner.plan == .Some(five_km())
+}
+
+test "explains too few matching loops and labels deviations without calling them matches" {
+    let screen = set_out()?
+    plan_with(mut screen, generated(route_loop.LoopPlan { search: .Exhausted, loops: [measured("a", 5100.0, 5000.0, 75.0), measured("b", 4300.0, 5000.0, 75.0)], ..five_km() }))?
+    let reason = "The search used all its attempts. Only 1 distinct loop came within ±10% of the target. The closest others are shown with their deviation."
+    assert screen.shows(reason) && screen.announced.contains(reason)
+    assert !screen.button("Loop B, 4.30 km, 700 m (14.0%) shorter than 5.00 km, outside ±10%")?.is_disabled
+}
+
+test "selects the compared loop through Axum and restores it after unmount and reload" {
+    let screen = set_out()?
+    plan_with(mut screen, generated(five_km()))?
+    screen.press(LOOP_B)?
+    screen.press("Select Loop B")?
+    assert screen.open_errand("PUT", ACTIVE).get()?.body == .Some(r#"{"route_id":"b"}"#)
+    screen.answer("PUT", ACTIVE, 200, selected(1))?
+    assert screen.shows("Loop selected. Your phone can retrieve it.") && screen.button("Active route selected")?.is_disabled
+    let later = open_with(200, selected(1))?
+    assert later.shows("4.75 km walking loop") && later.home.travel.planner.plan.is_none()
+    later.press("Show on the map")?
+    assert focus(later) == .Active && later.home.travel.planner.trails.len() == 1
+}
+
+test "announces a pending selection and retains the confirmed route after a failed replacement" {
+    let screen = open_with(200, selected(0))?
+    plan_with(mut screen, generated(five_km()))?
+    screen.press(LOOP_B)?
+    screen.press("Select Loop B")?
+    assert screen.announced == "Saving the selected loop…"
+    for name in ["Plan loops", LOOP_A, LOOP_B] { assert screen.button(name)?.is_disabled }
+    screen.answer("PUT", ACTIVE, 502, r#"{"connection":"Unreachable"}"#)?
+    assert screen.shows("Selection could not be confirmed.") && screen.shows("5.10 km walking loop")
+    screen.press("Check selection")?
+    assert screen.announced == "Checking the selected route…"
+    screen.answer("GET", ACTIVE, 200, selected(0))?
+    assert focus(screen) == .Loop(0) && screen.button("Active route selected")?.is_disabled
+}
+
+test "failed reads and pruned choices offer recovery without claiming an empty or changed selection" {
+    let screen = open_with(500, r#"{"error":"synthetic"}"#)?
+    assert screen.shows("An earlier selection may still be saved") && !screen.button("Check selection")?.is_disabled
+    plan_with(mut screen, generated(five_km()))?
+    screen.press("Select Loop A")?
+    screen.answer("PUT", ACTIVE, 409, r#"{"error":"This loop is no longer available. Plan loops again."}"#)?
+    assert screen.shows("This loop is no longer available. Plan loops again") && !screen.shows("Loop selected.")
+}
+
+test "showing the saved route synchronizes the choice with the map" {
+    let screen = open_with(200, selected(0))?
+    plan_with(mut screen, generated(five_km()))?
+    screen.press(LOOP_B)?
+    screen.press("Show on the map")?
+    assert focus(screen) == .Loop(0) && screen.button("Active route selected")?.is_disabled
+    screen.press("10 km")?
+    let farther = route_loop.LoopPlan { target: .Distance { meters: 10_000 }, loops: [measured("d", 9800.0, 10_000.0, 75.0)], ..five_km() }
+    plan_with(mut screen, generated(farther))?
+    screen.press("Show on the map")?
+    assert focus(screen) == .Active && screen.button("Choose a loop to select")?.is_disabled
+    screen.press("Loop A, 9.80 km, 200 m (2.0%) shorter than 10.00 km, within ±10%")?
+    assert focus(screen) == .Loop(0) && screen.home.travel.planner.trails.len() == 1 && !screen.button("Select Loop A")?.is_disabled
+}
+
+test "labels a private map origin and keeps setup and connection failures explicit" {
+    let cases: [(u16, str, str); 3] = [
+        (200, r#"{"state":"configured","origin":{"latitude":55.5,"longitude":12.25,"source":"private"}}"#, "From your private origin"),
+        (200, r#"{"state":"unavailable","reason":"missing-configuration"}"#, "Map setup needed. OpenHome has no map origin and there is no default location."),
+        (502, r#"{"connection":"Unreachable"}"#, "Map unavailable."),
+    ]
+    for (status, body, words) in cases {
+        let screen = panel.tests.Screen.open(.Travel)?
+        screen.press("Walk or run")?
+        screen.answer("GET", "/api/map", status, body)?
+        assert screen.shows(words)
+    }
+}
+
+test "the chart keeps the loops in view and asks only for the pictures under it" {
+    let size = ui.Size { w: 583.0, h: 300.0 }
+    let ground = Ground.at(ORIGIN.longitude, ORIGIN.latitude)
+    let trails = [ground.trail(route.geometry.coordinates) for route in five_km().loops]
+    let chart = Chart.around(trails, size).get()?
+    for trail in trails {
+        for at in trail.points {
+            let spot = chart.spot(at, size)
+            assert spot.x >= 0.0 && spot.x <= size.w && spot.y >= 0.0 && spot.y <= size.h
+        }
+    }
+    let close = Chart { x: 0.0, y: 0.0, zoom: 16.0 }
+    let tiles = close.tiles(ground, size)
+    assert tiles.len() <= 12 && tiles.any({ tile => tile.url() == "https://tile.openstreetmap.org/16/35056/20508.png" })
+    for tile in tiles {
+        let frame = close.frame(tile, ground, size)
+        assert frame.w == 256.0 && frame.x < size.w && frame.x + frame.w > 0.0 && frame.y < size.h && frame.y + frame.h > 0.0
+    }
+    assert close.pulled(30.0, -12.0).spot(ui.canvas.Pt { x: 0.0, y: 0.0 }, size) == ui.canvas.Pt { x: size.w * 0.5 + 30.0, y: size.h * 0.5 - 12.0 }
+}

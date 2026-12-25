@@ -5,20 +5,20 @@ namespace route_loop
 priv struct Selection { route_id: str }
 
 @derive(std.Json)
-priv struct RouteSnapshot {
-    activity: Activity
-    target: Target
-    step_length_cm: u32
-    tolerance_percent: f64
-    @std.Json(flatten: true) route: GeneratedLoop
+pub struct RouteSnapshot {
+    pub activity: Activity
+    pub target: Target
+    pub step_length_cm: u32
+    pub tolerance_percent: f64
+    @std.Json(flatten: true) pub route: GeneratedLoop
 }
 
 @derive(std.Json)
-priv struct ActiveRoute { version: i64, @std.Json(flatten: true) snapshot: RouteSnapshot }
+pub struct ActiveRoute { pub version: i64, @std.Json(flatten: true) pub snapshot: RouteSnapshot }
 
 @derive(std.Json)
 @std.Json(tag: "state", rename_all: "kebab-case")
-priv enum ActiveRouteRead {
+pub enum ActiveRouteRead {
     None
     Selected { route: ActiveRoute }
 }

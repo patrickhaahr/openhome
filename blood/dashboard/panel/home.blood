@@ -31,6 +31,7 @@ pub struct Home {
     pub clock: Clock = Clock {}
     pub now_ns: u64 = 0
     pub is_calm: bool = false
+    pub canvas: ui.Size = ui.Size { w: 1024.0, h: 768.0 }
     pub is_shown: bool = false
     pub place: Place = .Outside
     pub last_room: Room = .Weather
@@ -38,7 +39,7 @@ pub struct Home {
     pub mail: panel.mail.Mail = panel.mail.Mail.new()
     pub frames: panel.mail.Frames = panel.mail.Frames.new()
     pub outlook: panel.weather.Outlook = panel.weather.Outlook {}
-    pub board: panel.travel.Board = panel.travel.Board {}
+    pub travel: panel.travel.Travel = panel.travel.Travel {}
     pub rack: panel.server.Rack = panel.server.Rack {}
     pub people: People = People {}
     pub den: panel.living.Den = panel.living.Den {}
@@ -60,10 +61,12 @@ pub fn Home.now(home: Home) -> calendar.Moment { calendar.Moment.from_unix_ms(ho
 
 pub fn Home.is_in(home: Home, room: Room) -> bool { home.place == .Inside(room) }
 
+priv fn Home.map(home: Home) -> ui.Size { panel.travel.map_size(panel.kit.content_of(Stand.of(.Travel, Stage.fitting(home.canvas.w, home.canvas.h)).sheet).w) }
+
 priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
     let now_ms = home.now_ms()
     let needs = home.outlook.needs()
-    needs.append_move(home.board.needs(home.is_in(.Travel)))
+    needs.append_move(home.travel.needs(home.is_in(.Travel)))
     needs.append_move(home.rack.needs(home.is_in(.Server), now_ms))
     needs.append_move(home.den.needs(home.is_in(.Living)))
     needs.append_move(home.study.needs(home.is_in(.Lists), home.people))
@@ -82,6 +85,7 @@ priv fn Home.wants(home: Home) -> Vec<str> {
     if home.is_in(.Lists) { wanted.append_move(home.study.wants(home.people)) }
     if home.is_in(.Binder) { wanted.append_move(home.cabinet.wants(home.people.one())) }
     if home.is_in(.Kitchen) { wanted.append_move(home.kitchen.wants(home.now().day())) }
+    if home.is_in(.Travel) { wanted.append_move(home.travel.wants(home.frames, home.map())) }
     wanted
 }
 
@@ -97,7 +101,7 @@ priv fn Home.hear(mut home: Home, request: u32, answer: panel.mail.Answer) {
     match ask {
         .People => home.people.read.hear(answer, now_ms)
         .Weather(ask) => home.outlook.hear(ask, answer, now_ms)
-        .Travel(ask) => home.board.hear(ask, answer, now_ms)
+        .Travel(ask) => home.travel.hear(ask, answer, now_ms, home.map())
         .Server(ask) => home.rack.hear(ask, answer, now_ms, mut home.mail)
         .Living(ask) => home.den.hear(ask, answer, now_ms, mut home.mail)
         .Study(ask) => home.study.hear(ask, answer, now_ms, mut home.mail)
@@ -139,6 +143,7 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             home.den.strip.beat(now_ms, mut home.mail)
             home.loft.beat(now_ms)
             home.chess.beat(now_ms)
+            home.travel.beat()
             home.beat(mut cmds)
         }
         .Enter(room) => {
@@ -147,7 +152,7 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         }
         .Leave => home.place = .Outside
         .Weather(msg) => home.outlook.on(msg)
-        .Travel(_) => ()
+        .Travel(msg) => home.travel.on(msg, home.map(), mut home.mail, mut home.frames)
         .Server(msg) => home.rack.on(msg, now_ms, mut home.mail)
         .Living(msg) => home.den.on(msg, now_ms, mut home.mail)
         .Photos(msg) => home.loft.on(msg, now_ms, mut home.mail)
@@ -168,6 +173,7 @@ priv fn Home.news(home: Home) -> str {
         .Inside(.Server) => home.rack.shield.news()
         .Inside(.Living) => home.den.news()
         .Inside(.Chess) => home.chess.news()
+        .Inside(.Travel) => home.travel.news()
         _ => ""
     }
 }

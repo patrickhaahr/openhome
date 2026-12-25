@@ -1,3 +1,5 @@
+const NAMES_ITS_VISITORS = "https://tile.openstreetmap.org/"
+
 const slots = new Map()
 let paper = null
 let onShown = () => {}
@@ -56,7 +58,9 @@ async function hang(slot, url) {
   slots.set(slot, held)
   const image = new Image()
   image.crossOrigin = "anonymous"
-  image.referrerPolicy = "no-referrer"
+  image.referrerPolicy = url.startsWith(NAMES_ITS_VISITORS)
+    ? "strict-origin-when-cross-origin"
+    : "no-referrer"
   image.src = url
   const isDecoded = await image.decode().then(
     () => true,

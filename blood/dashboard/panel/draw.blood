@@ -6,7 +6,7 @@ priv const ROUND_MS: u64 = 14_400_000
 priv fn Home.facts(home: Home, air: panel.heaven.Air, seconds: f32) -> Facts {
     Facts {
         air
-        traffic: panel.garden.Traffic { minutes: home.board.minutes(home.now()) }
+        traffic: panel.garden.Traffic { minutes: home.travel.board.minutes(home.now()) }
         rack: home.rack.lamps()
         photos: home.loft.prints(home.frames)
         shelf: home.study.dates.shelf()
@@ -41,7 +41,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
     let now = home.now()
     match room {
         .Weather => panel.weather.draw(mut v, home.outlook, now.day(), theme, width)
-        .Travel => panel.travel.draw(mut v, home.board, now, theme, width)
+        .Travel => panel.travel.draw(mut v, home.travel, home.frames, now, theme, ui.Size { w: content.w, h: content.h })
         .Server => panel.server.draw(mut v, home.rack, home.now_ms(), theme, width)
         .Living => panel.living.draw(mut v, home.den, now, theme, width)
         .Lists => panel.study.draw(mut v, home.study, home.people, home.frames, theme, width)
@@ -57,7 +57,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
 
 priv fn Home.note(home: Home, room: Room) -> str {
     match room {
-        .Travel => panel.travel.stop_name(home.board)
+        .Travel => home.travel.note()
         .Chess => home.chess.note()
         _ => ""
     }

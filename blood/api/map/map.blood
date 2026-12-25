@@ -14,11 +14,11 @@ pub struct InvalidOrigin { pub message: str }
 
 @derive(std.Json)
 @std.Json(rename_all: "kebab-case")
-priv enum Unavailable { MissingConfiguration }
+pub enum Unavailable { MissingConfiguration }
 
 @derive(std.Json)
 @std.Json(tag: "state", rename_all: "kebab-case")
-priv enum Reading {
+pub enum Reading {
     Configured { origin: Origin }
     Unavailable { reason: Unavailable }
 }

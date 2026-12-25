@@ -1,0 +1,123 @@
+namespace panel.travel
+
+priv const GAP: f32 = 10.0
+
+priv fn draw_origin_state(mut v: ui.View<panel.Msg>, planner: Planner, theme: panel.kit.Theme, width: f32) {
+    if planner.origin.value() is .Some(.Unavailable { .. }) { panel.kit.notice(mut v, "origin", .Warning, "Map setup needed. OpenHome has no map origin and there is no default location.", theme, width) }
+    if planner.origin.value().is_none() && planner.origin.failure() is .Some(failure) { panel.kit.notice(mut v, "origin", .Warning, "Map unavailable. ${failure.words()}", theme, width) }
+}
+
+priv fn draw_loop(mut v: ui.View<panel.Msg>, index: u64, route: route_loop.GeneratedLoop, plan: route_loop.LoopPlan, is_chosen: bool, is_busy: bool, theme: panel.kit.Theme, width: f32) {
+    let style = v.style(ui.Style { bg: .Some(if is_chosen { theme.pressed } else { theme.raised }), border_w: if is_chosen { 2.0 } else { 1.0 }, border: .Some(if is_chosen { trail_ink(index, theme) } else { theme.line }), radius: 18.0, opacity: if is_busy { 0.6 } else { 1.0 } })
+    let height = 74.0f32
+    v.stack_ix(index, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style }) { mut v =>
+        v.col("face", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(14.0, 10.0), gap: 3.0 }) { mut v =>
+            v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                panel.kit.sketch(mut v, "dot", 12.0, 12.0, { mut pen => pen.disc(6.0, 6.0, 6.0, 6.0, trail_ink(index, theme)) })
+                panel.kit.say(mut v, "letter", "Loop ${letter(index)}", panel.kit.LABEL, theme.soft, width - 74.0)
+                panel.kit.symbol(mut v, "fit", if route.within_tolerance { .Check } else { .Warning }, 18.0, if route.within_tolerance { theme.accent } else { theme.alarm })
+            }
+            panel.kit.say(mut v, "length", kilometers(route.distance_meters), panel.kit.FIGURE.sized(25.0), theme.ink, width - 28.0)
+        }
+        v.decorative()
+        panel.kit.glass(mut v, "look", "Loop ${letter(index)}, ${kilometers(route.distance_meters)}, ${deviation_words(route, plan)}", width, height, 18.0, theme.ink, .Travel(.Loops(.Look(index))))
+        v.describe((if is_chosen { ui.SELECTED } else { 0 }) | (if is_busy { ui.DISABLED } else { 0 }), "")
+    }
+}
+
+priv fn Planner.choose_label(planner: Planner) -> str {
+    if planner.choosing == .Saving { return "Selecting…" }
+    let .Loop(index) = planner.focus else { return "Choose a loop to select" }
+    if planner.is_selected() { "Active route selected" } else { "Select Loop ${letter(index)}" }
+}
+
+priv fn draw_plan(mut v: ui.View<panel.Msg>, planner: Planner, plan: route_loop.LoopPlan, theme: panel.kit.Theme, width: f32) {
+    let is_saving = planner.choosing is .Saving | .Checking
+    let each = (width - 2.0 * GAP) / 3.0
+    panel.kit.heading(mut v, "found", panel.kit.capital(plan_words(plan)), theme, width)
+    v.row("loops", ui.Box { w: .Fixed { pt: width }, gap: GAP }) { mut v =>
+        for index in 0..plan.loops.len() { draw_loop(mut v, index, plan.loops[index], plan, planner.focus == .Loop(index), is_saving, theme, each) }
+    }
+    v.col("about", ui.Box { gap: 4.0 }) { mut v =>
+        if planner.looked_at() is .Some(route) {
+            panel.kit.paragraph(mut v, "deviation", "${deviation_words(route, plan)}.", panel.kit.STRONG, theme.ink, width)
+            panel.kit.paragraph(mut v, "steps", "${steps_words(route.estimated_steps, plan.step_length_cm)}.", panel.kit.NOTE, theme.soft, width)
+        }
+        if shortfall_words(plan) is .Some(shortfall) { panel.kit.paragraph(mut v, "shortfall", shortfall, panel.kit.NOTE, theme.soft, width) }
+    }
+    let is_free = !planner.is_busy() && !planner.is_selected() && planner.looked_at().is_some()
+    panel.kit.button(mut v, "choose", planner.choose_label(), .Strong, theme, .Travel(.Loops(.Choose)), if is_free { .Ready } else { if planner.choosing == .Saving { .Busy } else { .Off } })
+    panel.kit.say(mut v, "comparing", "Comparing loops does not change the route on your phone.", panel.kit.NOTE, theme.soft, width)
+}
+
+priv fn draw_blank(mut v: ui.View<panel.Msg>, planner: Planner, blank: Blank, label: str, value: str, theme: panel.kit.Theme, width: f32) {
+    panel.kit.field(mut v, label, label, value, theme, width, { move text => .Travel(.Loops(.Write { blank, text: move text })) })
+}
+
+priv fn draw_wish(mut v: ui.View<panel.Msg>, planner: Planner, theme: panel.kit.Theme, width: f32) {
+    let wish = planner.wish
+    panel.kit.card(mut v, "wish", theme, width, { mut v, room =>
+        let activities: [(str, route_loop.Activity); 2] = [("Walk", .Walking), ("Run", .Running)]
+        let goals: [(str, Goal); 4] = [("5 km", .Five), ("10 km", .Ten), ("Custom", .Distance), ("Steps", .Steps)]
+        let is_wide = room > 460.0
+        let first = if is_wide { 156.0 } else { room }
+        let kinds = [panel.kit.choice(label, wish.activity == activity, panel.Msg.Travel(.Loops(.Activity(activity)))) for (label, activity) in activities]
+        let targets = [panel.kit.choice(label, wish.goal == goal, panel.Msg.Travel(.Loops(.Goal(goal)))) for (label, goal) in goals]
+        if is_wide {
+            v.row("choices", ui.Box { gap: 12.0 }) { mut v =>
+                panel.kit.segments(mut v, "activity", kinds, theme, first)
+                panel.kit.segments(mut v, "goal", targets, theme, room - first - 12.0)
+            }
+        } else {
+            panel.kit.segments(mut v, "activity", kinds, theme, room)
+            panel.kit.segments(mut v, "goal", targets, theme, room)
+        }
+        let each = (room - 12.0) * 0.5
+        v.row("blanks", ui.Box { gap: 12.0, align: .End }) { mut v =>
+            if wish.goal == .Distance { draw_blank(mut v, planner, .Kilometers, "Distance in km", wish.kilometers, theme, each) }
+            if wish.goal == .Steps { draw_blank(mut v, planner, .Steps, "Steps", wish.steps, theme, each) }
+            draw_blank(mut v, planner, .Stride, if wish.activity == .Running { "Running step length in cm" } else { "Walking step length in cm" }, wish.stride(), theme, each)
+        }
+        if planner.planning is .Incomplete(problem) { panel.kit.say(mut v, "problem", problem.words, panel.kit.STRONG, theme.alarm, room) }
+        panel.kit.button(mut v, "plan", if planner.planning is .Asking { "Planning…" } else { "Plan loops" }, .Strong, theme, .Travel(.Loops(.Plan)), if planner.planning is .Asking { .Busy } else { if planner.is_busy() { .Off } else { .Ready } })
+    })
+}
+
+priv fn draw_active(mut v: ui.View<panel.Msg>, planner: Planner, theme: panel.kit.Theme, width: f32) {
+    panel.kit.card(mut v, "active", theme, width, { mut v, room =>
+        panel.kit.heading(mut v, "title", "On your phone", theme, room)
+        let ability: panel.kit.Ability = if planner.is_busy() { .Off } else { .Ready }
+        if planner.active_route() is .Some(active) {
+            let route = active.snapshot.route
+            panel.kit.say(mut v, "route", "${kilometers(route.distance_meters)} ${activity_name(active.snapshot.activity)} loop", panel.kit.STRONG, theme.ink, room)
+            panel.kit.paragraph(mut v, "target", "Target: ${target_words(active.snapshot.target)}. ${steps_words(route.estimated_steps, active.snapshot.step_length_cm)}. A walk or run starts on the phone.", panel.kit.NOTE, theme.soft, room)
+            panel.kit.button(mut v, "show", "Show on the map", .Soft, theme, .Travel(.Loops(.ShowActive)), ability)
+        } else if planner.active.value().is_some() {
+            panel.kit.paragraph(mut v, "none", "No route selected yet. Compare loops, then select one for your phone.", panel.kit.NOTE, theme.soft, room)
+        } else if planner.active.failure().is_some() {
+            panel.kit.paragraph(mut v, "unread", "Could not read the selected route. An earlier selection may still be saved on OpenHome.", panel.kit.NOTE, theme.alarm, room)
+        } else { panel.kit.say(mut v, "asking", "Looking up the selected route…", panel.kit.NOTE, theme.soft, room) }
+        let words = planner.choosing_words()
+        if words != "" { panel.kit.paragraph(mut v, "choosing", words, panel.kit.NOTE, if planner.choosing is .Failed { .. } { theme.alarm } else { theme.ink }, room) }
+        if planner.choosing is .Failed { .. } || planner.active.failure().is_some() { panel.kit.button(mut v, "verify", "Check selection", .Soft, theme, .Travel(.Loops(.Verify)), ability) }
+    }, 10.0)
+}
+
+priv fn draw_loops(mut v: ui.View<panel.Msg>, planner: Planner, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let size = map_size(width)
+    draw_map(mut v, planner, frames, theme, size)
+    draw_origin_state(mut v, planner, theme, width)
+    if lost_tiles(planner, frames, size) {
+        v.row("lost", ui.Box { w: .Fixed { pt: width }, gap: 12.0, align: .Center }) { mut v =>
+            panel.kit.paragraph(mut v, "words", "Some map pictures did not load. Routes are still drawn to scale.", panel.kit.NOTE, theme.soft, width - 190.0)
+            panel.kit.button(mut v, "reload", "Load the map again", .Soft, theme, .Travel(.Reload), .Ready, 178.0)
+        }
+    }
+    if planner.planning is .Failed(trouble) {
+        let earlier = if planner.plan is .Some(plan) { " Still showing the earlier ${plan_words(plan)}." } else { "" }
+        panel.kit.notice(mut v, "trouble", .Warning, "${trouble.title}. ${trouble.detail}$earlier", theme, width)
+    }
+    if planner.plan is .Some(plan) { draw_plan(mut v, planner, plan, theme, width) } else { panel.kit.paragraph(mut v, "idea", "Up to three loops on footways and streets that return to the origin.", panel.kit.NOTE, theme.soft, width) }
+    draw_wish(mut v, planner, theme, width)
+    draw_active(mut v, planner, theme, width)
+}

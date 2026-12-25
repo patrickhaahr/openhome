@@ -1,0 +1,67 @@
+namespace panel.travel
+
+@derive(Eq, Show)
+pub struct Trouble { pub title: str, pub detail: str }
+
+priv const LETTERS: [str; 3] = ["A", "B", "C"]
+
+pub fn letter(index: u64) -> str { if index < 3 { LETTERS[index].clone() } else { "${index + 1}" } }
+
+pub fn activity_name(activity: route_loop.Activity) -> str { match activity { .Walking => "walking", .Running => "running" } }
+
+pub fn kilometers(meters: f64) -> str {
+    let hundredths = std.f64.round(meters / 10.0).to_i64()
+    let rest = hundredths % 100
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest km"
+}
+
+pub fn target_words(target: route_loop.Target) -> str {
+    match target {
+        .Distance { meters } => kilometers(meters.to_f64())
+        .Steps { steps, meters } => "${panel.kit.grouped(steps.to_i64())} steps (${kilometers(meters.to_f64())})"
+    }
+}
+
+pub fn plan_words(plan: route_loop.LoopPlan) -> str { "${target_words(plan.target)} ${activity_name(plan.activity)} loops" }
+
+priv fn tolerance_words(plan: route_loop.LoopPlan) -> str { "±${panel.kit.decimal(plan.tolerance_percent, 1)}%" }
+
+pub fn deviation_words(route: route_loop.GeneratedLoop, plan: route_loop.LoopPlan) -> str {
+    let target = kilometers(plan.target.meters().to_f64())
+    if route.deviation_meters == 0.0 { return "Exactly the $target target" }
+    let tenths = std.f64.round(std.f64.abs(route.deviation_percent) * 10.0).to_i64()
+    let amount = "${std.f64.abs(route.deviation_meters).to_i64()} m (${tenths / 10}.${tenths % 10}%) ${if route.deviation_meters > 0.0 { "longer" } else { "shorter" }} than $target"
+    "$amount, ${if route.within_tolerance { "within" } else { "outside" }} ${tolerance_words(plan)}"
+}
+
+pub fn steps_words(steps: u32, step_length_cm: u32) -> str { "About ${panel.kit.grouped(steps.to_i64())} steps, estimated from a $step_length_cm cm step" }
+
+pub fn shortfall_words(plan: route_loop.LoopPlan) -> Option<str> {
+    let matching = plan.loops.filter({ route => route.within_tolerance }).len()
+    if matching >= plan.sought { return .None }
+    let within = "within ${tolerance_words(plan)} of the target"
+    let found = if matching == 0 { "No loop came $within." } else { "Only ${panel.kit.counted(matching, "distinct loop")} came $within." }
+    let rest = if plan.loops.len() > matching { " The closest others are shown with their deviation." } else { "" }
+    let why = if plan.search == .Interrupted { "The route planner stopped before the search finished." } else { "The search used all its attempts." }
+    .Some("$why $found$rest")
+}
+
+pub fn found_words(plan: route_loop.LoopPlan) -> str {
+    let found = "Found ${panel.kit.counted(plan.loops.len(), "loop")}. Each starts and ends near the origin."
+    if shortfall_words(plan) is .Some(shortfall) { "$found $shortfall" } else { found }
+}
+
+pub fn unavailable_trouble(reason: route_loop.LoopUnavailable) -> Trouble {
+    match reason {
+        .MissingOrigin => Trouble { title: "Map origin needed", detail: "Loops start at the private map origin. Set it on OpenHome first." }
+        .MissingProvider => Trouble { title: "Route planning not set up", detail: "Connect OpenHome to the household's openrouteservice instance to plan loops." }
+        .ProviderUnavailable => Trouble { title: "Route planner unavailable", detail: "The household route planner could not plan loops right now. Try again shortly." }
+        .NoRoute => Trouble { title: "No loop found", detail: "The route planner found no loop from the origin. No route was invented." }
+        .UnsuitableRoute => Trouble { title: "No suitable loop", detail: "Every proposed loop started too far from the origin, did not close or was far from the target, so none is shown." }
+    }
+}
+
+pub fn failure_trouble(failure: panel.mail.Failure) -> Trouble {
+    if failure is .Refused { status: 400, note } { return Trouble { title: "Target not accepted", detail: note.clone() } }
+    Trouble { title: "Route planning unavailable", detail: failure.words() }
+}

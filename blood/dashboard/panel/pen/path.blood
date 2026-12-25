@@ -3,6 +3,7 @@ namespace panel.pen
 priv const PIXELS_PER_STEP: f32 = 7.0
 priv const MOST_STEPS: f32 = 24.0
 priv const FLATNESS: f32 = 0.08
+priv const LONGEST_CORNER: f32 = 1.5
 
 priv fn steps(from: ui.canvas.Pt, control: ui.canvas.Pt, to: ui.canvas.Pt, scale: f32) -> u64 {
     let bend = std.f32.hypot(from.x - 2.0 * control.x + to.x, from.y - 2.0 * control.y + to.y) * scale
@@ -103,6 +104,22 @@ pub fn Pen.ribbon(mut pen: Pen, rows: [(f32, f32, f32, f32)], tones: [(f32, ui.C
     }
 }
 
+priv fn heading(from: ui.canvas.Pt, to: ui.canvas.Pt) -> ui.canvas.Pt {
+    let length = std.num.max(from.dist(to), 0.0001)
+    ui.canvas.Pt { x: (to.x - from.x) / length, y: (to.y - from.y) / length }
+}
+
+priv fn Pen.corner_edge(pen: Pen, index: u64) -> ui.canvas.Pt {
+    let here = pen.path[index]
+    let into = heading(if index == 0 { here } else { pen.path[index - 1] }, here)
+    let out = if index + 1 < pen.path.len() { heading(here, pen.path[index + 1]) } else { into }
+    let way = if index == 0 { out } else { ui.canvas.Pt { x: (into.x + out.x) * 0.5, y: (into.y + out.y) * 0.5 } }
+    let straight = std.f32.hypot(way.x, way.y)
+    if straight < 0.05 { return ui.canvas.Pt { x: -into.y, y: into.x } }
+    let reach = std.num.min(1.0 / straight, LONGEST_CORNER) / straight
+    ui.canvas.Pt { x: -way.y * reach, y: way.x * reach }
+}
+
 priv fn Pen.stroke_path(mut pen: Pen, width: f32, ink: ui.Color, finish: Finish, taper: f32) {
     let count = pen.path.len()
     if count < 2 { return }
@@ -111,14 +128,10 @@ priv fn Pen.stroke_path(mut pen: Pen, width: f32, ink: ui.Color, finish: Finish,
     let edges: Option<(ui.canvas.Pt, ui.canvas.Pt)> = .None
     for index in 0..count {
         let here = pen.path[index]
-        let back = pen.path[if index == 0 { 0 } else { index - 1 }]
-        let ahead = pen.path[std.num.min(index + 1, count - 1)]
-        let (dx, dy) = (ahead.x - back.x, ahead.y - back.y)
-        let length = std.num.max(std.f32.hypot(dx, dy), 0.0001)
+        let edge = pen.corner_edge(index)
         let reach = half * (1.0 - taper * index.to_f32() / (count - 1).to_f32())
-        let (nx, ny) = (-dy / length * reach, dx / length * reach)
-        let left = pen.frame.point(here.x + nx, here.y + ny)
-        let right = pen.frame.point(here.x - nx, here.y - ny)
+        let left = pen.frame.point(here.x + edge.x * reach, here.y + edge.y * reach)
+        let right = pen.frame.point(here.x - edge.x * reach, here.y - edge.y * reach)
         if edges is .Some((a, b)) {
             pen.marks.push(ui.engine.tri_solid(a.x, a.y, b.x, b.y, left.x, left.y, shade, pen.alpha, ui.engine.NO_CLIP, finish.flags()))
             pen.marks.push(ui.engine.tri_solid(b.x, b.y, right.x, right.y, left.x, left.y, shade, pen.alpha, ui.engine.NO_CLIP, finish.flags()))

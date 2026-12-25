@@ -1,0 +1,74 @@
+namespace panel.travel
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Departures, Loops }
+
+@derive(Eq, Show)
+pub enum Ask { Departures, Origin, Active, Plan(str), Select(str) }
+
+@derive(Eq)
+pub enum Msg { Show(Tab), Loops(PlanMsg), Reload, Credit }
+
+pub struct Travel {
+    pub tab: Tab = .Departures
+    pub board: Board = Board {}
+    pub planner: Planner = Planner {}
+}
+
+@derive(std.Json)
+priv struct Selection { route_id: str }
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    match ask {
+        .Departures => panel.mail.Letter { path: "/api/departures" }
+        .Origin => panel.mail.Letter { path: "/api/map" }
+        .Active => panel.mail.Letter { path: "/api/routes/active" }
+        .Plan(body) => panel.mail.Letter { path: "/api/routes/loops", method: "POST", body: .Some(body.clone()) }
+        .Select(id) => panel.mail.Letter { path: "/api/routes/active", method: "PUT", body: .Some(std.json.encode(Selection { route_id: id.clone() })) }
+    }
+}
+
+pub fn Travel.needs(travel: Travel, is_near: bool) -> Vec<panel.mail.Need> {
+    let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Travel(.Departures), every_s: if is_near { 20 } else { 40 } }]
+    if is_near && travel.tab == .Loops {
+        needs.push(panel.mail.Need { ask: .Travel(.Origin), every_s: 3600 })
+        needs.push(panel.mail.Need { ask: .Travel(.Active), every_s: 300 })
+    }
+    needs
+}
+
+pub fn Travel.wants(travel: Travel, frames: panel.mail.Frames, size: ui.Size) -> Vec<str> { if travel.tab == .Loops { travel.planner.wants(frames, size) } else { [] } }
+
+pub fn Travel.hear(mut travel: Travel, ask: Ask, answer: panel.mail.Answer, now_ms: i64, size: ui.Size) {
+    if ask == .Departures { travel.board.read.hear(answer, now_ms) } else { travel.planner.hear(ask, answer, now_ms, size) }
+}
+
+pub fn Travel.on(mut travel: Travel, msg: Msg, size: ui.Size, mut mail: panel.mail.Mail, mut frames: panel.mail.Frames) {
+    match msg {
+        .Show(tab) => travel.tab = tab
+        .Loops(msg) => travel.planner.on(msg, size, mut mail)
+        .Reload => frames.retry()
+        .Credit => mail.visit = .Some("https://www.openstreetmap.org/copyright")
+    }
+}
+
+pub fn Travel.beat(mut travel: Travel) { travel.planner.is_grown = true }
+
+pub fn Travel.news(travel: Travel) -> str { if travel.tab == .Loops { travel.planner.news() } else { "" } }
+
+pub fn Travel.note(travel: Travel) -> str {
+    if travel.tab == .Departures { return stop_name(travel.board) }
+    match travel.planner.origin.value() {
+        .Some(.Configured { origin }) => if origin.source == .Demo { "From the demo origin in central Copenhagen" } else { "From your private origin" }
+        _ => ""
+    }
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, travel: Travel, frames: panel.mail.Frames, now: calendar.Moment, theme: panel.kit.Theme, room: ui.Size) {
+    let tabs: [(str, Tab); 2] = [("Departures", .Departures), ("Walk or run", .Loops)]
+    panel.kit.segments(mut v, "view", [panel.kit.choice(label, travel.tab == tab, panel.Msg.Travel(.Show(tab))) for (label, tab) in tabs], theme, room.w)
+    match travel.tab {
+        .Departures => draw_departures(mut v, travel.board, now, theme, room.w)
+        .Loops => draw_loops(mut v, travel.planner, frames, theme, room.w)
+    }
+}

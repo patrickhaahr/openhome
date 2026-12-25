@@ -1,5 +1,7 @@
 namespace panel
 
+priv const STEPS_PER_POINT: f32 = 16.0
+
 priv struct State { home: Home, surface: ui.web.Surface<Msg> }
 
 @inline
@@ -11,7 +13,7 @@ priv fn on_state<T>(handle: u64, move absent: T, act: |mut State| -> T) -> T {
 
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
-    std.hot.box_new<State>(State { home: Home { is_calm: reduced }, surface: ui.web.Surface.open<Msg>(width, height, reduced) })
+    std.hot.box_new<State>(State { home: Home { is_calm: reduced, canvas: ui.Size { w: width, h: height } }, surface: ui.web.Surface.open<Msg>(width, height, reduced) })
 }
 
 @export("close_surface")
@@ -21,6 +23,7 @@ pub fn close_surface(handle: u64) -> bool { std.hot.try_box_drop<State>(handle) 
 pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
     on_state(handle, 0, { mut state =>
         state.home.now_ns = now_ns
+        if kind == ui.engine.EV_RESIZE { state.home.canvas = ui.Size { w: a.to_f32() / STEPS_PER_POINT, h: b.to_f32() / STEPS_PER_POINT } }
         ui.web.write_header(state.surface.step_with(mut state.home, now_ns, kind, mods, a, b, draw, on), mut header)
     })
 }

@@ -44,4 +44,4 @@ pub fn Room.walls(room: Room) -> ui.Rect {
 
 pub fn Room.is_outdoors(room: Room) -> bool { room is .Chess | .Travel | .Mailbox }
 
-pub fn Room.wants_width(room: Room) -> bool { room is .Photos | .Binder | .Chess }
+pub fn Room.wants_width(room: Room) -> bool { room is .Photos | .Binder | .Chess | .Travel }

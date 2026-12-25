@@ -1,0 +1,66 @@
+namespace panel.travel
+
+@derive(Copy, Eq, Show)
+pub enum Goal { Five, Ten, Distance, Steps }
+
+@derive(Copy, Eq, Show)
+pub enum Blank { Kilometers, Steps, Stride }
+
+@derive(Eq, Show)
+pub struct Problem { pub blank: Blank, pub words: str }
+
+@derive(Eq)
+pub struct Wish {
+    pub activity: route_loop.Activity = .Walking
+    pub goal: Goal = .Five
+    pub kilometers: str = "7.5"
+    pub steps: str = "10000"
+    pub walking_stride: str = "75"
+    pub running_stride: str = "100"
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "kebab-case")
+priv enum Target { Distance { meters: u64 }, Steps { steps: u64 } }
+
+@derive(std.Json)
+priv struct Request { activity: route_loop.Activity, target: Target, step_length_cm: u64 }
+
+priv const MOST: u64 = 4_294_967_295
+
+priv fn holds_only(text: str, is_fine: |u8| -> bool) -> bool { std.text.find_byte_from(text, 0, { byte => !is_fine(byte) }).is_none() }
+
+priv fn whole_number(text: str) -> Option<u64> {
+    let digits = std.text.trim(text)
+    if digits == "" || digits.len() > 10 || !holds_only(digits, std.text.is_ascii_digit) { return .None }
+    let number = std.num.parse_u64(digits) ?? return .None
+    if number > 0 && number <= MOST { .Some(number) } else { .None }
+}
+
+priv fn meters_in(kilometers: str) -> Option<u64> {
+    let text = std.text.replace(std.text.trim(kilometers), ",", ".")
+    if text == "" || text.starts_with(".") || text.ends_with(".") || !holds_only(text, { byte => byte == 0x2e || std.text.is_ascii_digit(byte) }) { return .None }
+    let meters = std.f64.round((std.num.parse_f64(text) ?? return .None) * 1000.0)
+    if meters >= 1.0 && meters <= MOST.to_f64() { .Some(meters.to_u64()) } else { .None }
+}
+
+pub fn Wish.stride(wish: Wish) -> str { if wish.activity == .Walking { wish.walking_stride.clone() } else { wish.running_stride.clone() } }
+
+pub fn Wish.write(mut wish: Wish, blank: Blank, text: str) {
+    match blank {
+        .Kilometers => wish.kilometers = text.clone()
+        .Steps => wish.steps = text.clone()
+        .Stride => if wish.activity == .Walking { wish.walking_stride = text.clone() } else { wish.running_stride = text.clone() }
+    }
+}
+
+pub fn Wish.request(wish: Wish) -> str fails { Problem } {
+    let target: Target = match wish.goal {
+        .Five => .Distance { meters: 5000 }
+        .Ten => .Distance { meters: 10_000 }
+        .Distance => .Distance { meters: meters_in(wish.kilometers) ?? fail Problem { blank: .Kilometers, words: "Enter a distance in kilometres." } }
+        .Steps => .Steps { steps: whole_number(wish.steps) ?? fail Problem { blank: .Steps, words: "Enter a whole number of steps." } }
+    }
+    let step_length_cm = whole_number(wish.stride()) ?? fail Problem { blank: .Stride, words: "Enter the step length in whole centimetres." }
+    std.json.encode(Request { activity: wish.activity, target, step_length_cm })
+}

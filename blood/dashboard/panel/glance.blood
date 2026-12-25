@@ -28,12 +28,12 @@ priv fn draw_weather_row(home: Home, mut v: ui.View<Msg>, look: Look) {
 
 priv fn draw_bus_row(home: Home, mut v: ui.View<Msg>, look: Look) {
     let now = home.now()
-    let next = home.board.upcoming(now)
+    let next = home.travel.board.upcoming(now)
     if next.is_empty() { return }
     let first = next[0].clone()
     let others: Vec<str> = []
     for index in 1..std.num.min(next.len(), 3) { others.push("${next[index].line} in ${panel.travel.countdown(next[index], now)}") }
-    let note = if others.is_empty() { panel.travel.stop_name(home.board) } else { "then ${std.text.join(others, ", ")}" }
+    let note = if others.is_empty() { panel.travel.stop_name(home.travel.board) } else { "then ${std.text.join(others, ", ")}" }
     draw_row(mut v, "bus", .Travel, look, { mut v => panel.travel.line_badge(mut v, first.line, 30.0) }, "${panel.travel.countdown(first, now)}  ${first.destination}", note)
 }
 

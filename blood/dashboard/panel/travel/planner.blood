@@ -1,0 +1,214 @@
+namespace panel.travel
+
+@derive(Eq)
+pub enum Planning { Rest, Asking, Incomplete(Problem), Failed(Trouble) }
+
+@derive(Copy, Eq, Show)
+pub enum Focus { Nothing, Loop(u64), Active }
+
+@derive(Copy, Eq, Show)
+pub enum Choosing { Rest, Saving, Checking, Saved, Failed { is_gone: bool } }
+
+@derive(Eq)
+pub enum PlanMsg {
+    Activity(route_loop.Activity)
+    Goal(Goal)
+    Write { blank: Blank, text: str }
+    Plan
+    Look(u64)
+    ShowActive
+    Choose
+    Verify
+    Pull(panel.kit.Stroke)
+    Zoom(f32)
+    Fit
+}
+
+pub struct Planner {
+    pub wish: Wish = Wish {}
+    pub planning: Planning = .Rest
+    pub plan: Option<route_loop.LoopPlan> = .None
+    pub trails: Vec<Trail> = []
+    pub focus: Focus = .Nothing
+    pub origin: panel.mail.Feed<map.Reading> = .Nothing
+    pub active: panel.mail.Feed<route_loop.ActiveRouteRead> = .Nothing
+    pub choosing: Choosing = .Rest
+    pub ground: Option<Ground> = .None
+    pub chart: Chart = Chart {}
+    pub behind: Option<Chart> = .None
+    pub grip: Option<Chart> = .None
+    pub is_grown: bool = false
+}
+
+pub fn Planner.is_busy(planner: Planner) -> bool { planner.planning is .Asking || planner.choosing is .Saving | .Checking }
+
+pub fn Planner.active_route(planner: Planner) -> Option<view route_loop.ActiveRoute> {
+    let read = planner.active.value() ?? return .None
+    if read is .Selected { route } { .Some(route) } else { .None }
+}
+
+pub fn Planner.looked_at(planner: Planner) -> Option<view route_loop.GeneratedLoop> {
+    let .Loop(index) = planner.focus else { return .None }
+    if planner.plan is .Some(plan) && index < plan.loops.len() { .Some(plan.loops[index]) } else { .None }
+}
+
+pub fn Planner.is_selected(planner: Planner) -> bool {
+    if planner.looked_at() is .Some(route) && planner.active_route() is .Some(active) { route.id == active.snapshot.route.id } else { false }
+}
+
+priv fn is_sound(line: [route_loop.Point]) -> bool {
+    line.len() > 1 && !line.any({ at => !(at.longitude >= -180.0 && at.longitude <= 180.0 && at.latitude >= -85.0 && at.latitude <= 85.0) })
+}
+
+priv fn Planner.look(mut planner: Planner, chart: Chart) {
+    if chart.level() != planner.chart.level() { planner.behind = .Some(planner.chart) }
+    planner.chart = chart
+}
+
+priv fn Planner.redraw(mut planner: Planner, size: ui.Size) {
+    let trails: Vec<Trail> = []
+    if planner.ground is .Some(ground) {
+        if planner.focus == .Active {
+            if planner.active_route() is .Some(active) { trails.push(ground.trail(active.snapshot.route.geometry.coordinates)) }
+        } else if planner.plan is .Some(plan) {
+            for route in plan.loops { trails.push(ground.trail(route.geometry.coordinates)) }
+        }
+    }
+    planner.trails = move trails
+    planner.look(Chart.around(planner.trails, size) ?? Chart {})
+}
+
+priv fn Planner.show_active(mut planner: Planner, size: ui.Size) {
+    let id = if planner.active_route() is .Some(active) { active.snapshot.route.id.clone() } else { return }
+    let index: Option<u64> = if planner.plan is .Some(plan) { plan.loops.find_index({ route => route.id == id }) } else { .None }
+    planner.focus = if index is .Some(index) { .Loop(index) } else { .Active }
+    if planner.ground.is_none() && planner.active_route() is .Some(active) { planner.ground = .Some(Ground.at(active.snapshot.route.geometry.coordinates[0].longitude, active.snapshot.route.geometry.coordinates[0].latitude)) }
+    planner.is_grown = false
+    planner.redraw(size)
+}
+
+priv fn Planner.receive(mut planner: Planner, answer: panel.mail.Answer, size: ui.Size) {
+    let read = match try answer.read<route_loop.LoopRead>() { .Ok(read) => read, .Err(failure) => {
+        planner.planning = .Failed(failure_trouble(failure))
+        return
+    } }
+    match read {
+        .Unavailable { reason } => planner.planning = .Failed(unavailable_trouble(reason))
+        .Generated { plan } => {
+            if plan.loops.is_empty() || plan.loops.any({ route => !is_sound(route.geometry.coordinates) }) {
+                planner.planning = .Failed(failure_trouble(.Garbled))
+                return
+            }
+            let first = plan.loops[0].geometry.coordinates[0]
+            if planner.ground.is_none() { planner.ground = .Some(Ground.at(first.longitude, first.latitude)) }
+            planner.plan = .Some(plan.clone())
+            planner.planning = .Rest
+            planner.focus = .Loop(0)
+            planner.is_grown = false
+            planner.redraw(size)
+        }
+    }
+}
+
+pub fn Planner.hear(mut planner: Planner, ask: Ask, answer: panel.mail.Answer, now_ms: i64, size: ui.Size) {
+    match ask {
+        .Departures => ()
+        .Origin => {
+            planner.origin.hear(answer, now_ms)
+            let ground: Option<Ground> = if planner.origin.value() is .Some(.Configured { origin }) { .Some(Ground.at(origin.longitude, origin.latitude)) } else { .None }
+            if ground.is_some() && ground != planner.ground {
+                planner.ground = ground
+                planner.redraw(size)
+            }
+        }
+        .Plan(_) => planner.receive(answer, size)
+        .Active => {
+            planner.active.hear(answer, now_ms)
+            if planner.choosing != .Checking { return }
+            planner.choosing = if answer.is_ok() && planner.active.failure().is_none() { .Rest } else { .Failed { is_gone: false } }
+            if planner.choosing == .Rest { planner.show_active(size) }
+        }
+        .Select(_) => {
+            let is_kept = match try answer.read<route_loop.ActiveRouteRead>() { .Ok(.Selected { .. }) => true, _ => false }
+            if is_kept { planner.active.hear(answer, now_ms) }
+            planner.choosing = if is_kept { .Saved } else { .Failed { is_gone: answer.status == 409 } }
+        }
+    }
+}
+
+priv fn Planner.plan_loops(mut planner: Planner, mut mail: panel.mail.Mail) {
+    match try planner.wish.request() {
+        .Ok(body) => if mail.send(.Travel(.Plan(body.clone()))) { planner.planning = .Asking }
+        .Err(problem) => planner.planning = .Incomplete(problem.clone())
+    }
+}
+
+priv fn Planner.pull(mut planner: Planner, stroke: panel.kit.Stroke) {
+    if stroke.hold == .Start { planner.grip = .Some(planner.chart) }
+    let grip = planner.grip ?? return
+    planner.look(grip.pulled(stroke.dx, stroke.dy))
+    if stroke.hold == .End { planner.grip = .None }
+}
+
+pub fn Planner.on(mut planner: Planner, msg: PlanMsg, size: ui.Size, mut mail: panel.mail.Mail) {
+    match msg {
+        .Pull(stroke) => planner.pull(stroke)
+        .Zoom(step) => planner.look(planner.chart.nearer(step))
+        .Fit => planner.redraw(size)
+        _ => ()
+    }
+    if planner.is_busy() { return }
+    match msg {
+        .Activity(activity) => planner.wish.activity = activity
+        .Goal(goal) => planner.wish.goal = goal
+        .Write { blank, text } => planner.wish.write(blank, text)
+        .Plan => planner.plan_loops(mut mail)
+        .Look(index) => {
+            let was_active = planner.focus == .Active
+            planner.focus = .Loop(index)
+            planner.choosing = .Rest
+            if was_active { planner.redraw(size) }
+        }
+        .ShowActive => planner.show_active(size)
+        .Choose => if planner.looked_at() is .Some(route) { if mail.send(.Travel(.Select(route.id.clone()))) { planner.choosing = .Saving } }
+        .Verify => {
+            planner.choosing = .Checking
+            mail.renew(.Travel(.Active))
+        }
+        .Pull(_) | .Zoom(_) | .Fit => ()
+    }
+    if msg is .Activity(_) | .Goal(_) | .Write { .. } { if planner.planning is .Incomplete(_) { planner.planning = .Rest } }
+}
+
+pub fn Planner.wants(planner: Planner, frames: panel.mail.Frames, size: ui.Size) -> Vec<str> {
+    let wanted: Vec<str> = []
+    let ground = planner.ground ?? return wanted
+    for tile in planner.chart.tiles(ground, size) { wanted.push(tile.url()) }
+    if planner.behind is .Some(behind) && wanted.any({ url => frames.at(url).is_none() }) { for tile in behind.tiles(ground, size) { wanted.push(tile.url()) } }
+    wanted
+}
+
+pub fn Planner.choosing_words(planner: Planner) -> str {
+    let words = match planner.choosing {
+        .Rest => ""
+        .Saving => "Saving the selected loop…"
+        .Checking => "Checking the selected route…"
+        .Saved => "Loop selected. Your phone can retrieve it."
+        .Failed { is_gone: true } => "This loop is no longer available. Plan loops again to select a route."
+        .Failed { is_gone: false } => "Selection could not be confirmed. Check the saved route or try selecting again."
+    }
+    if planner.choosing is .Failed { .. } && planner.active_route().is_some() { "$words The last confirmed active route is still shown." } else { words }
+}
+
+pub fn Planner.news(planner: Planner) -> str {
+    match planner.planning {
+        .Asking => "Looking for loops…"
+        .Incomplete(problem) => problem.words.clone()
+        .Failed(trouble) => "${trouble.title}. ${trouble.detail}"
+        .Rest => {
+            let words = planner.choosing_words()
+            if words != "" { return words }
+            if planner.plan is .Some(plan) { found_words(plan) } else { "" }
+        }
+    }
+}

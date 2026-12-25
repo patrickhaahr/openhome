@@ -41,7 +41,7 @@ pub fn stop_name(board: Board) -> str {
     }
 }
 
-pub fn draw(mut v: ui.View<panel.Msg>, board: Board, now: calendar.Moment, theme: panel.kit.Theme, width: f32) {
+fn draw_departures(mut v: ui.View<panel.Msg>, board: Board, now: calendar.Moment, theme: panel.kit.Theme, width: f32) {
     if board.read.failure() is .Some(failure) { panel.kit.notice(mut v, "failure", .Warning, failure.words(), theme, width) }
     if board.read.value() is .Some(.Unavailable { reason }) {
         let text = match reason { .MissingConfiguration => "OpenHome has no bus stop to follow.", .ProviderUnavailable => "The bus company does not answer right now." }

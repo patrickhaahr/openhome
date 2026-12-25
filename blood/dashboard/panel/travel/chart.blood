@@ -1,0 +1,120 @@
+namespace panel.travel
+
+priv const LEVEL: f32 = 16.0
+priv const WORLD: f64 = 16777216.0
+priv const EQUATOR_M: f64 = 40075016.686
+priv const SPARE: f32 = 30.0
+priv const HEADROOM: f32 = 58.0
+priv const FARTHEST: f32 = 10.0
+priv const NEAREST: f32 = 18.0
+pub const LOCAL: f32 = 14.0
+
+@derive(Copy, Eq, Show)
+pub struct Chart { pub x: f32 = 0.0, pub y: f32 = 0.0, pub zoom: f32 = LOCAL }
+
+@derive(Copy, Eq, Show)
+pub struct Tile { pub z: u32, pub x: i64, pub y: i64 }
+
+@derive(Copy, Eq, Show)
+pub struct Ground { pub east: f64, pub south: f64, pub latitude: f64 }
+
+pub struct Trail { pub points: Vec<ui.canvas.Pt>, pub reached: Vec<f32> }
+
+priv fn eastward(longitude: f64) -> f64 { (longitude / 360.0 + 0.5) * WORLD }
+
+priv fn southward(latitude: f64) -> f64 { (0.5 - std.f64.ln(std.f64.tan(std.f64.PI * (0.25 + latitude / 360.0))) / (2.0 * std.f64.PI)) * WORLD }
+
+pub fn Ground.at(longitude: f64, latitude: f64) -> Ground { Ground { east: eastward(longitude), south: southward(latitude), latitude } }
+
+pub fn Ground.place(ground: Ground, longitude: f64, latitude: f64) -> ui.canvas.Pt {
+    ui.canvas.Pt { x: (eastward(longitude) - ground.east).to_f32(), y: (southward(latitude) - ground.south).to_f32() }
+}
+
+pub fn Ground.trail(ground: Ground, line: [route_loop.Point]) -> Trail {
+    let trail = Trail { points: [], reached: [] }
+    let length = 0.0f32
+    for index in 0..line.len() {
+        let at = ground.place(line[index].longitude, line[index].latitude)
+        if index > 0 { length += at.dist(trail.points[index - 1]) }
+        trail.points.push(at)
+        trail.reached.push(length)
+    }
+    trail
+}
+
+pub fn Trail.length(trail: Trail) -> f32 { if trail.reached.is_empty() { 0.0 } else { trail.reached[trail.reached.len() - 1] } }
+
+pub fn Trail.at(trail: Trail, share: f32) -> ui.canvas.Pt {
+    let goal = trail.length() * std.num.clamp(share, 0.0, 1.0)
+    let next = std.num.max(trail.reached.find_index({ reached => reached >= goal }) ?? 0, 1)
+    if next >= trail.points.len() { return trail.points[0] }
+    let (from, to) = (trail.reached[next - 1], trail.reached[next])
+    let part = if to > from { (goal - from) / (to - from) } else { 0.0 }
+    let (a, b) = (trail.points[next - 1], trail.points[next])
+    ui.canvas.Pt { x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part }
+}
+
+priv fn Chart.scale(chart: Chart) -> f32 { std.f32.exp2(chart.zoom - LEVEL) }
+
+pub fn Chart.spot(chart: Chart, at: ui.canvas.Pt, size: ui.Size) -> ui.canvas.Pt {
+    let scale = chart.scale()
+    ui.canvas.Pt { x: (at.x - chart.x) * scale + size.w * 0.5, y: (at.y - chart.y) * scale + size.h * 0.5 }
+}
+
+pub fn Chart.pulled(chart: Chart, dx: f32, dy: f32) -> Chart { Chart { x: chart.x - dx / chart.scale(), y: chart.y - dy / chart.scale(), ..chart } }
+
+pub fn Chart.nearer(chart: Chart, step: f32) -> Chart { Chart { zoom: std.num.clamp(chart.zoom + step, FARTHEST, NEAREST), ..chart } }
+
+pub fn Chart.around(trails: [Trail], size: ui.Size) -> Option<Chart> {
+    let bounds: Option<(f32, f32, f32, f32)> = .None
+    for trail in trails {
+        for at in trail.points {
+            let (left, top, right, bottom) = bounds ?? (at.x, at.y, at.x, at.y)
+            bounds = .Some((std.num.min(left, at.x), std.num.min(top, at.y), std.num.max(right, at.x), std.num.max(bottom, at.y)))
+        }
+    }
+    let (left, top, right, bottom) = bounds ?? return .None
+    let across = (size.w - 2.0 * SPARE) / std.num.max(right - left, 1.0)
+    let down = (size.h - SPARE - HEADROOM) / std.num.max(bottom - top, 1.0)
+    let chart = Chart { x: (left + right) * 0.5, y: (top + bottom) * 0.5, zoom: std.num.clamp(LEVEL + std.f32.log2(std.num.min(across, down)), FARTHEST, LEVEL) }
+    .Some(chart.pulled(0.0, (HEADROOM - SPARE) * 0.5))
+}
+
+pub fn Chart.level(chart: Chart) -> u32 { (chart.zoom + 0.35).round().to_u32() }
+
+priv fn Tile.width(tile: Tile) -> f64 { WORLD / std.f64.exp2(tile.z.to_f64()) }
+
+pub fn Chart.tiles(chart: Chart, ground: Ground, size: ui.Size) -> Vec<Tile> {
+    let z = chart.level()
+    let each = Tile { z, x: 0, y: 0 }.width()
+    let most = (WORLD / each).to_i64() - 1
+    let reach = 0.5 / chart.scale().to_f64()
+    let (x, y) = (ground.east + chart.x.to_f64(), ground.south + chart.y.to_f64())
+    let (left, right) = ((x - size.w.to_f64() * reach) / each, (x + size.w.to_f64() * reach) / each)
+    let (top, bottom) = ((y - size.h.to_f64() * reach) / each, (y + size.h.to_f64() * reach) / each)
+    let tiles: Vec<Tile> = []
+    for row in std.num.max(top.floor().to_i64(), 0)..=std.num.min(bottom.floor().to_i64(), most) {
+        for column in std.num.max(left.floor().to_i64(), 0)..=std.num.min(right.floor().to_i64(), most) { tiles.push(Tile { z, x: column, y: row }) }
+    }
+    tiles
+}
+
+pub fn Chart.frame(chart: Chart, tile: Tile, ground: Ground, size: ui.Size) -> ui.Rect {
+    let each = tile.width()
+    let corner = ui.canvas.Pt { x: (tile.x.to_f64() * each - ground.east).to_f32(), y: (tile.y.to_f64() * each - ground.south).to_f32() }
+    let at = chart.spot(corner, size)
+    let width = each.to_f32() * chart.scale()
+    ui.Rect.new(at.x, at.y, width, width)
+}
+
+pub fn Tile.url(tile: Tile) -> str { "https://tile.openstreetmap.org/${tile.z}/${tile.x}/${tile.y}.png" }
+
+pub fn Chart.measure(chart: Chart, ground: Ground) -> (u32, f32) {
+    let meters_per_point = EQUATOR_M * std.f64.cos(ground.latitude * std.f64.PI / 180.0) / (WORLD * chart.scale().to_f64())
+    let lengths: [u32; 9] = [10_000, 5000, 2000, 1000, 500, 200, 100, 50, 20]
+    for meters in lengths {
+        let points = (meters.to_f64() / meters_per_point).to_f32()
+        if points <= 120.0 { return (meters, points) }
+    }
+    (20, (20.0 / meters_per_point).to_f32())
+}
