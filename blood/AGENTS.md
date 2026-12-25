@@ -13,14 +13,14 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 
 | Namespace | Holds |
 |---|---|
-| `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `add_routes` and `add_route`, `RequireKey`, `Gzip`, `Unrouted`, and the server that every binary shares: `with_workers` forks a reactor and its workers, `serve` runs one of them, `Handoff` passes the requests on, `stop_on_signal` ends them |
+| `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `add_routes` and `add_route`, `RequireKey`, `Gzip`, `Unrouted`, and the server that every binary shares: `Desk` hires workers when a request finds none at rest and lets them go after ten idle seconds, `with_workers` forks the reactor and whoever the desk hires, `serve` runs one of them, `stop_on_signal` ends them |
 | `db` | query wrappers that fail with `web.Failure`, `write` transactions, `Noop` and `Food` databases, migrations |
 | `calendar` | `Day` and `Moment` (JSON, order, Copenhagen day and wall clock), `today()` |
 | `photo` (its own package) | `Encoder`: JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides, one at a time; links libavif through `native.c` |
 | `sockets` (its own package) | `Lan` (UDP to a broadcast address) and `Local` (Unix sockets), which `std.sys.Net` cannot open; native symbols `connect`, `setsockopt`, `socket` |
 | `bluez` | Bluetooth LE through the BlueZ D-Bus service: `Bus`, `Peripheral`, `Channel`; tests play a device with `bluez.Radio.Fake` |
 | `markup` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send; Blood's own `html` package decodes entities and writes pages |
-| `openhome` | the API server: `Settings`, `DotEnv`, its layers and 32 workers, `Jobs` |
+| `openhome` | the API server: `Settings`, `DotEnv`, its layers and at most 32 workers, `Jobs` |
 | `cli` (its own package) | the `openhome` command: `Command` parses, `request` maps it to one API call, `main` prints |
 | `mcp` (its own package) | the MCP adapter: one `Tool` table per area, `Tool.call` turns a tool into one API request, `check` refuses arguments in the Rust adapter's words, `Session` and `Refusal` hold the protocol; `Adapter` keeps connections and streams on the reactor, `Answers` calls the API on workers. Ported tests need the API, so they live in `api/adapter` |
 | `dashboard` (its own package) | what the Dashboard works out and asks the API for, one `dashboard.<area>` namespace each, on the API's own types (`backlight.Selection`, `calendar.Day`). Its server has two pages, `site` (the panel at `/server`) and `connection`, and relays `pictures`, `adguard` and `integrations`; every other page exists only in React |
@@ -58,7 +58,7 @@ test "removed dates are gone" {
 - An area is plain functions with `needs`, plus one `X.Routes(config)` layer over `http.App`: `routes` forwards then calls `web.add_routes`, or `web.add_route` for a route with its own policy; `handle` calls `respond`, which matches `(req.method(), req.route_pattern())` and returns `.None` for other areas.
 - Configuration for an optional integration is `Option<Config>`; a missing one answers 503 with the source's message.
 - Expected failures are `web.Failure` values. `failure.or_taken("..")` turns a unique violation into a 409; `web.coded(status, code, message)` adds a machine-readable code; anything unexpected is `.Internal(detail)`, logged and hidden.
-- One reactor holds the connections and `web.Handoff` passes each request to a worker, so a slow upstream holds up only its own request. Routes added past `web.add_route` run on the reactor and hold up everyone.
+- One reactor holds the connections and `web.Desk` passes each request to the worker that rested last, so a slow upstream holds up only its own request and memory follows how many requests overlap: every worker keeps about 2.5 MiB until it leaves. Routes added past `web.add_route` run on the reactor and hold up everyone.
 - Every worker builds its own `X.Routes(config)`, so state that outlives a request (caches, schedules) lives in a `pub shareable service` whose `.Live` layer holds `std.sync.Shared<std.sync.Mutex<State>>`. Never keep the lock across an upstream request.
 - A background job is one function that makes a single pass, logs its own failures and returns the nanoseconds until the next pass. `openhome.Jobs` owns the loops and cancels them when the workers have drained: that aborts HTTP requests but not `std.sys.Clock.sleep`, so a pass that sleeps between items checks `std.tasks.scope_cancelled()`.
 - Readers that need the same refresh share it through `std.sync.SingleFlight` (`weather` is the example).
@@ -117,6 +117,8 @@ test "removed dates are gone" {
 - `/assets/*file` takes the rest of a path, still percent-encoded, as `http.serve_file` expects it. `{param}` never matches an empty segment, `%2F`, a control character or a trailing dot or space, so such a request is answered before the area sees it; `http.RoutePolicy { encoding: .Encoded }` hands the segment over undecoded. `RoutePolicy { max_body: .. }` lifts the server's body limit for one route.
 - `..base` moves the fields it takes: write `..base.clone()` to keep `base`. `a ?? b` on borrowed fields fails with `view_escapes`.
 - A `priv layer` cannot be provided from another file, a shareable layer cannot need a service that is not shareable (so `http.WorkerPool` cannot serve handlers that need `sql.Db`), and a parameter named like a function hides it.
+- A `linear struct` of your own cannot be shared with a `fork`, not even its channels: put them in a `shareable service` layer. A layer's `let` and `defer` call only free functions with places as arguments (`defer clear(move queue)`), and a `provide` around an `@inline` helper that takes closures belongs one function further out.
+- A task in a loop must be joined: keep its handle and replace it when its successor starts (`web.with_workers`). A `fork` copies captured numbers but borrows an enum, so a loop variable of an enum type is refused.
 - A closure over a field inside a `fork`'s closure is refused; give the task its own method. A closure called from several branches can fail with `UseUninit`; return a list instead.
 - `Semaphore.acquire_timeout` waits in real time, and sleeping on the pinned clock returns at once: a test of a queue needs `std.sys.Clock.Live` or a scaled clock.
 - A run with refused code or a failed assertion in a forked task can hang: start it with `timeout`.

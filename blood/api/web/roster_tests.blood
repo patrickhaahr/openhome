@@ -1,0 +1,29 @@
+namespace web
+
+test "a request goes to the worker that rested last, and hires one only when nobody rests" {
+    let roster = Roster.new(3)
+    assert [roster.place(), roster.place()] == [Placement.Hire { post: 0 }, .Hire { post: 1 }]
+    assert [roster.turn(0), roster.turn(1), roster.turn(0), roster.turn(1)] == [Turn.Take, .Take, .Rest, .Rest]
+    assert roster.place() == .Hand { post: 1 }
+    assert roster.turn(1) == .Rest
+    assert roster.place() == .Hand { post: 1 }
+    assert roster.place() == .Hand { post: 0 }
+    assert roster.place() == .Hire { post: 2 }
+}
+
+test "requests past the last post wait for the first worker that is done" {
+    let roster = Roster.new(1)
+    assert [roster.place(), roster.place()] == [Placement.Hire { post: 0 }, .Wait]
+    assert [roster.turn(0), roster.turn(0), roster.turn(0)] == [Turn.Take, .Take, .Rest]
+}
+
+test "a resting worker may leave and its post is filled again, but not once it was handed a request" {
+    let roster = Roster.new(1)
+    assert roster.place() == .Hire { post: 0 }
+    assert [roster.turn(0), roster.turn(0)] == [Turn.Take, .Rest]
+    assert roster.place() == .Hand { post: 0 }
+    assert !roster.leave(0)
+    assert roster.turn(0) == .Rest
+    assert roster.leave(0)
+    assert roster.place() == .Hire { post: 0 }
+}

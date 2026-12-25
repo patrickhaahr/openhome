@@ -3,8 +3,6 @@ namespace web
 priv const LIMIT: http.OffloadOptions = http.OffloadOptions { max_in_flight: 512 }
 priv const MAX_RESPONSE: u64 = 64 * 1024 * 1024
 
-pub linear struct Job { priv ticket: http.OffloadJob<http.Outcome>, priv request: http.Request }
-
 priv fn drop_all(move answers: http.OffloadQueue<http.Outcome>) { answers.close_drain({ move _ => () }) }
 
 priv fn wake_with(answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>>, move wake: http.OffloadWake) {
@@ -15,11 +13,11 @@ priv fn wake_with(answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>>, move
 
 priv fn finish(move answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>>) { drop_all(std.sync.Mutex.into_inner(move answers)) }
 
-priv fn submit(answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>>, jobs: std.sync.Channel<Job>, conn: http.ConnId, move request: http.Request) -> Result<(), (http.Overloaded, http.Request)> {
+priv fn submit(answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>>, conn: http.ConnId, move request: http.Request) -> Result<(), (http.Overloaded, http.Request)> needs { Desk } {
     let admitted: Result<http.OffloadJob<http.Outcome>, http.Overloaded> = answers.with({ mut queue => try queue.try_submit(conn) })
     match move admitted {
         .Err(overloaded) => .Err((overloaded, move request))
-        .Ok(ticket) => match jobs.send(Job { ticket: move ticket, request: move request }) {
+        .Ok(ticket) => match Desk.send(Job { ticket: move ticket, request: move request }) {
             .Ok(_) => .Ok(())
             .Err(.Closed { item } | .Full { item }) => {
                 let Job { ticket, request } = move item
@@ -30,7 +28,7 @@ priv fn submit(answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>>, jobs: s
     }
 }
 
-pub layer Handoff(jobs: std.sync.Channel<Job>): http.WorkerLane {
+layer Handoff: http.WorkerLane needs { Desk } {
     let answers: std.sync.Mutex<http.OffloadQueue<http.Outcome>> = std.sync.Mutex.new(http.OffloadQueue.new<http.Outcome>(LIMIT))
     defer finish(move answers)
 
@@ -46,24 +44,17 @@ pub layer Handoff(jobs: std.sync.Channel<Job>): http.WorkerLane {
     fn release_reactor(_reactor: u64) { answers.with({ mut queue => queue.close() }) }
 
     fn try_submit(_reactor: u64, conn: http.ConnId, _meta: http.RequestMeta, move request: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
-        submit(answers, jobs, conn, move request)
+        submit(answers, conn, move request)
     }
 
     fn drain_into(_reactor: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 { answers.with({ mut queue => queue.drain_into(mut out) }) }
     fn in_flight() -> u64 { answers.with({ mut queue => queue.in_flight() }) }
 }
 
-pub fn work(jobs: std.sync.Channel<Job>) needs { http.App } {
+fn work(post: u64) needs { Desk, http.App } {
     loop {
-        let job = jobs.recv() catch { std.sync.ChannelClosed => return }
+        let job = Desk.next(post) ?? return
         let Job { ticket, request } = move job
         let _ = ticket.complete(.Reply(http.App.handle(mut request)))
     }
-}
-
-pub fn drop_jobs(move jobs: std.sync.Channel<Job>) {
-    jobs.close_drain({ move job =>
-        let Job { ticket, .. } = move job
-        ticket.cancel()
-    })
 }

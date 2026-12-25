@@ -4,7 +4,7 @@ priv const DRAIN_MS: u64 = 10_000
 priv const TICK_MS: u64 = 250
 priv const MAX_BODY: u64 = 2 * 1024 * 1024
 
-pub enum Role { Reactor, Worker }
+pub const PATIENCE_NS: u64 = 10_000_000_000
 
 @derive(Copy, Eq, Show)
 pub enum ServeFailure { Routes, Socket { kind: std.sys.IoKind } }
@@ -13,9 +13,9 @@ priv layer StopOn(stop: std.sync.WaitFlag): http.Ticker {
     fn on_tick(_now_ms: u64) -> http.TickAction { if stop.is_set() { .Stop } else { .Continue } }
 }
 
-priv fn accept(listener: std.os.Fd, jobs: std.sync.Channel<Job>, stop: std.sync.WaitFlag) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { ServeFailure } {
+priv fn accept(listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Desk, http.App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { ServeFailure } {
     let options = http.ServeOptions { config: http.Config { max_body: MAX_BODY }, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
-    provide { http.Exchange.FromApp, http.PipeLane.None, http.SseHub.None, Handoff(jobs), StopOn(stop) } {
+    provide { http.Exchange.FromApp, http.PipeLane.None, http.SseHub.None, Handoff, StopOn(stop) } {
         http.serve_exchange_on(listener, options) catch {
             std.sys.IoError { kind, .. } => fail .Socket { kind }
             _ => fail .Routes
@@ -23,13 +23,15 @@ priv fn accept(listener: std.os.Fd, jobs: std.sync.Channel<Job>, stop: std.sync.
     }
 }
 
-pub fn serve(role: Role, listener: std.os.Fd, jobs: std.sync.Channel<Job>, stop: std.sync.WaitFlag) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { ServeFailure } {
+pub enum Role { Reactor, Worker { post: u64 } }
+
+pub fn serve(role: Role, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Desk, http.App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { ServeFailure } {
     match role {
         .Reactor => {
-            defer jobs.close()
-            accept(listener, jobs, stop)?
+            defer Desk.close()
+            accept(listener, stop)?
         }
-        .Worker => work(jobs)
+        .Worker { post } => work(post)
     }
 }
 
@@ -41,15 +43,18 @@ pub fn stop_on_signal(signals: std.sys.SignalWatcher, stop: std.sync.WaitFlag) n
 }
 
 @inline
-pub fn with_workers(count: u64, stop: std.sync.WaitFlag, lane: |Role, std.sync.Channel<Job>| -> Result<(), ServeFailure>) needs { std.tasks.Tasks } fails { ServeFailure } {
+pub fn with_workers(stop: std.sync.WaitFlag, reactor: || -> Result<(), ServeFailure>, worker: |u64| -> Result<(), ServeFailure>) needs { Desk, std.tasks.Tasks } fails { ServeFailure } {
     defer stop.notify_all()
-    let jobs = std.sync.Channel.unbounded<Job>()
-    defer drop_jobs(move jobs)
     scope {
-        let lanes = Vec.new_linear<std.tasks.Task<Result<(), ServeFailure>, std.tasks.NoError>>()
-        for index in 0..count + 1 { lanes.push_linear(fork { lane(if index == 0 { Role.Reactor } else { Role.Worker }, jobs) }) }
-        let served: Result<(), ServeFailure> = .Ok(())
-        for running in move lanes { if running.join_ok() is .Err(failure) { served = .Err(failure) } }
+        let serving: std.tasks.Task<Result<(), ServeFailure>, std.tasks.NoError> = fork { reactor() }
+        let staff = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while Desk.opening() is .Some(post) {
+            staff.push_linear(fork { let _ = worker(post) })
+            let refilled = post + 1 < staff.len_linear()
+            if refilled { if (try staff.swap_remove(post)) is .Ok(predecessor) { predecessor.join_ok() } }
+        }
+        for hired in move staff { hired.join_ok() }
+        let served = serving.join_ok()
         served?
     }
 }

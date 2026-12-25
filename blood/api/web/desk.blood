@@ -1,0 +1,73 @@
+namespace web
+
+pub linear struct Job { ticket: http.OffloadJob<http.Outcome>, request: http.Request }
+
+pub shareable service Desk {
+    fn send(move job: Job) -> Result<(), std.sync.SendError<Job>>
+    fn next(post: u64) -> Option<Job>
+    fn opening() -> Option<u64>
+    fn close()
+}
+
+pub layer Desk.Staffed(posts: u64, patience_ns: u64): Desk {
+    let roster: std.sync.Mutex<Roster> = full_roster(posts)
+    defer dismiss(move roster)
+    let trays: Vec<std.sync.Channel<Job>> = empty_trays(posts)
+    defer clear_trays(move trays)
+    let queue: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
+    defer clear(move queue)
+    let openings: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    defer drop_openings(move openings)
+
+    fn send(move job: Job) -> Result<(), std.sync.SendError<Job>> {
+        match roster.with({ mut roster => roster.place() }) {
+            .Hand { post } => trays.view_linear()[post].send(move job)
+            .Hire { post } => {
+                let sent = queue.send(move job)
+                let _ = openings.send(post)
+                move sent
+            }
+            .Wait => queue.send(move job)
+        }
+    }
+
+    fn next(post: u64) -> Option<Job> {
+        if roster.with({ mut roster => roster.turn(post) }) == .Take { return (try queue.recv()).ok() }
+        match trays.view_linear()[post].recv_timeout(patience_ns) {
+            .Ok(job) => return .Some(move job)
+            .Err(.Closed) => return .None
+            .Err(.Timeout) => ()
+        }
+        if roster.with({ mut roster => roster.leave(post) }) { return .None }
+        (try trays.view_linear()[post].recv()).ok()
+    }
+
+    fn opening() -> Option<u64> { (try openings.recv()).ok() }
+
+    fn close() {
+        openings.close()
+        queue.close()
+        for tray in trays.view_linear() { tray.close() }
+    }
+}
+
+priv fn full_roster(posts: u64) -> std.sync.Mutex<Roster> { std.sync.Mutex.new(Roster.new(posts)) }
+
+priv fn empty_trays(posts: u64) -> Vec<std.sync.Channel<Job>> {
+    let trays = Vec.new_linear<std.sync.Channel<Job>>()
+    for _ in 0..posts { trays.push_linear(std.sync.Channel.new<Job>(1)) }
+    move trays
+}
+
+priv fn drop_openings(move openings: std.sync.Channel<u64>) { std.sync.Channel.release(move openings) }
+
+priv fn dismiss(move roster: std.sync.Mutex<Roster>) { let _ = std.sync.Mutex.into_inner(move roster) }
+
+priv fn clear_trays(move trays: Vec<std.sync.Channel<Job>>) { for tray in move trays { clear(move tray) } }
+
+priv fn clear(move jobs: std.sync.Channel<Job>) {
+    jobs.close_drain({ move job =>
+        let Job { ticket, .. } = move job
+        ticket.cancel()
+    })
+}

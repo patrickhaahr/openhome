@@ -1,0 +1,43 @@
+namespace web
+
+@derive(Copy, Eq, Show)
+enum Placement {
+    Hand { post: u64 }
+    Hire { post: u64 }
+    Wait
+}
+
+@derive(Copy, Eq, Show)
+enum Turn { Take, Rest }
+
+@derive(Eq, Show)
+struct Roster {
+    vacant: Vec<u64>
+    resting: Vec<u64>
+    waiting: u64
+}
+
+fn Roster.new(posts: u64) -> Roster { Roster { vacant: [posts - 1 - n for n in 0..posts], resting: [], waiting: 0 } }
+
+fn Roster.place(mut roster: Roster) -> Placement {
+    if roster.resting.try_pop() is .Some(post) { return .Hand { post } }
+    roster.waiting += 1
+    if roster.vacant.try_pop() is .Some(post) { return .Hire { post } }
+    .Wait
+}
+
+fn Roster.turn(mut roster: Roster, post: u64) -> Turn {
+    if roster.waiting == 0 {
+        roster.resting.push(post)
+        return .Rest
+    }
+    roster.waiting -= 1
+    .Take
+}
+
+fn Roster.leave(mut roster: Roster, post: u64) -> bool {
+    let place = roster.resting.index_of(post) catch { std.NotFound => return false }
+    let _ = roster.resting.try_remove(place)
+    roster.vacant.push(post)
+    true
+}

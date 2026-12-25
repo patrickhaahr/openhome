@@ -21,7 +21,7 @@ pub bundle Backend = { Machine, Shared, sql.Db, db.Noop, db.Food, hosts.Hosts, p
 priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 priv const PUBLIC_SHOPS: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true }
 
-priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, jobs: std.sync.Channel<web.Job>, stop: std.sync.WaitFlag) needs { Backend } fails { web.ServeFailure } {
+priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend, web.Desk } fails { web.ServeFailure } {
     provide {
         web.Unrouted
         fitness.Fitness.Routes
@@ -65,13 +65,13 @@ priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, jobs: std.
             web.RequireKey(settings.api_key)
             noop_push.Receiver.Routes(settings.push_token.clone())
         } {
-            web.serve(role, listener, jobs, stop)?
+            web.serve(role, listener, stop)?
         }
     }
 }
 
-priv fn lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { web.ServeFailure } {
-    web.with_workers(WORKERS, stop, { role, jobs => try lane(role, settings, listener, jobs, stop) })?
+priv fn lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend, web.Desk } fails { web.ServeFailure } {
+    web.with_workers(stop, { => try lane(.Reactor, settings, listener, stop) }, { post => try lane(.Worker { post }, settings, listener, stop) })?
 }
 
 priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { StartFailure } {
@@ -85,7 +85,7 @@ priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { Sta
     let bound = "${settings.address}"
     std.Log.info("Listening", [.Str("address", bound)])
     scope {
-        let serving = fork { lanes(settings, listener, stop)? }
+        let serving = fork { provide { web.Desk.Staffed(WORKERS, web.PATIENCE_NS) } { lanes(settings, listener, stop)? } }
         let background = fork { jobs.run() }
         web.stop_on_signal(signals, stop)
         let served = serving.join()
