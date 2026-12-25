@@ -1,0 +1,11 @@
+namespace panel.kit
+
+test "chart levels are round figures inside the range" {
+    assert levels(0.0, 2260.0) == [0.0, 1000.0, 2000.0]
+    assert levels(76.8, 78.6) == [77.0, 77.5, 78.0, 78.5]
+    assert levels(-0.45, 0.3) == [-0.25, 0.0, 0.25]
+}
+
+test "a line breaks where a value is missing" {
+    assert unbroken([.Some(1.0), .Some(2.0), .None, .Some(4.0), .None]) == [(0, 1), (3, 3)]
+}

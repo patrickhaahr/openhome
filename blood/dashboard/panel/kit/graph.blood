@@ -1,0 +1,93 @@
+namespace panel.kit
+
+priv const GUTTER: f32 = 48.0
+priv const FOOT: f32 = 24.0
+
+@derive(Copy)
+pub enum Mark { Bars, Line { fill: f32 }, Dashes, Dots }
+
+pub struct Row { pub mark: Mark, pub ink: ui.Color, pub values: Vec<Option<f32>> }
+
+pub fn levels(low: f32, high: f32) -> Vec<f32> {
+    let span = std.num.max(high - low, 0.001)
+    let unit = std.f32.pow(10.0, std.f32.log10(span / 3.0).floor())
+    let step = unit * 10.0
+    for nice in [5.0f32, 2.5, 2.0, 1.0] { if span / (unit * nice) <= 3.6 { step = unit * nice } }
+    let first = (low / step).ceil()
+    [(first + index.to_f32()) * step for index in 0..6u32 if (first + index.to_f32()) * step <= high]
+}
+
+priv fn known(rows: [Row]) -> Vec<f32> {
+    let values: Vec<f32> = []
+    for row in rows { for value in row.values { if value is .Some(value) { values.push(value) } } }
+    values
+}
+
+priv fn unbroken(values: [Option<f32>]) -> Vec<(u64, u64)> {
+    let runs: Vec<(u64, u64)> = []
+    let first: Option<u64> = .None
+    for index in 0..values.len() {
+        if values[index].is_none() { continue }
+        let start = first ?? index
+        first = .Some(start)
+        if index + 1 < values.len() && values[index + 1].is_some() { continue }
+        runs.push((start, index))
+        first = .None
+    }
+    runs
+}
+
+priv fn draw_row(mut pen: panel.pen.Pen, plot: Plot, row: Row, step: f32, theme: Theme) {
+    let floor = plot.y + plot.h
+    let x_of = plot.x + step * 0.5
+    match row.mark {
+        .Bars => {
+            let wide = std.num.clamp(step * 0.66, 1.4, 30.0)
+            for index in 0..row.values.len() {
+                let x = x_of + step * index.to_f32()
+                match row.values[index] {
+                    .Some(value) => {
+                        let top = plot.level(value)
+                        pen.box(x - wide * 0.5, top, wide, std.num.max(floor - top, 2.0), row.ink, panel.pen.Look { radius: std.num.min(wide * 0.3, 6.0) })
+                    }
+                    .None => if step > 4.0 { pen.disc(x, floor - 4.0, 1.8, 1.8, theme.soft.with_alpha(0.6)) }
+                }
+            }
+        }
+        .Dots => for index in 0..row.values.len() { if row.values[index] is .Some(value) { pen.disc(x_of + step * index.to_f32(), plot.level(value), 2.4, 2.4, row.ink) } }
+        .Line { .. } | .Dashes => for (from, to) in unbroken(row.values) {
+            let points: Vec<ui.canvas.Pt> = [ui.canvas.Pt { x: x_of + step * index.to_f32(), y: plot.level(row.values[index] ?? 0.0) } for index in from..to + 1]
+            if row.mark is .Line { fill } {
+                draw_trend(mut pen, plot, points, row.ink, fill)
+                continue
+            }
+            for index in 1..points.len() { if index % 2 == 1 || step > 12.0 { pen.line(points[index - 1].x + 2.0, points[index - 1].y, points[index].x - 2.0, points[index].y, 2.0, row.ink) } }
+        }
+    }
+}
+
+pub fn graph<Msg>(mut v: ui.View<Msg>, key: str, label: str, rows: [Row], ends: (str, str), from_zero: bool, theme: Theme, width: f32, height: f32, picked: Option<u64>, write: |f64| -> str, send: |u64, Hold| -> Msg) {
+    let count = if rows.is_empty() { 0 } else { rows[0].values.len() }
+    if count == 0 { return }
+    let values = known(rows)
+    if from_zero { values.push(0.0) }
+    let around = Plot.around(0.0, 8.0, width - GUTTER, height - FOOT - 8.0, values)
+    let plot = Plot { low: if from_zero { 0.0 } else { around.low }, ..around }
+    let step = plot.w / count.to_f32()
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v => sketch(mut v, "ink", width, height, { mut pen =>
+        if picked is .Some(index) { pen.box(step * index.to_f32() - 1.0, plot.y - 6.0, step + 2.0, plot.h + 6.0, theme.pressed, panel.pen.Look { radius: 6.0 }) }
+        for level in levels(plot.low, plot.high) {
+            let y = plot.level(level)
+            pen.box(0.0, y - 0.5, plot.w, 1.0, theme.line)
+            pen.write(write(level.to_f64()), width, y, 12.5, panel.type.BODY, theme.soft, .Right)
+        }
+        for row in rows { draw_row(mut pen, plot, row, step, theme) }
+        pen.write(ends.0.clone(), 0.0, height - 8.0, 12.5, panel.type.BODY, theme.soft)
+        pen.write(ends.1.clone(), plot.w, height - 8.0, 12.5, panel.type.BODY, theme.soft, .Right)
+    }) }
+    v.describe(0, label)
+    v.on_drag({ event =>
+        let place = std.num.clamp((event.x - event.rect.x) / step, 0.0, count.to_f32() - 1.0)
+        .Some(send(place.to_u64(), hold_of(event.kind)))
+    })
+}

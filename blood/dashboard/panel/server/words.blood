@@ -2,8 +2,6 @@ namespace panel.server
 
 priv struct Explained { tag: str, detail: str }
 
-priv fn clock(moment: calendar.Moment) -> str { std.time.format_civil(moment.local(), "%H:%M") }
-
 priv fn pause_label(pause: dashboard.adguard.Pause) -> str { match pause { .TenMinutes => "10 min", .OneHour => "1 hour", .EightHours => "8 hours" } }
 
 priv fn action_name(action: dashboard.adguard.AdguardAction) -> str {
@@ -18,7 +16,7 @@ priv fn headline(protection: dashboard.adguard.Protection) -> str {
     match protection {
         .On => "Ads are blocked"
         .Off => "Ads are not blocked"
-        .Paused { until } => "Paused until ${clock(until)}"
+        .Paused { until } => "Paused until ${panel.kit.clock(until)}"
         .Stopped => "Filtering has stopped"
     }
 }
@@ -28,9 +26,9 @@ priv fn meaning(protection: dashboard.adguard.Protection, is_expired: bool) -> s
         .On => "Ads and trackers are blocked for every device on the home network."
         .Off => "Ads and trackers get through until protection is turned back on."
         .Paused { until } => if is_expired {
-            "The pause was due to end at ${clock(until)}. Waiting for AdGuard to confirm protection is back on."
+            "The pause was due to end at ${panel.kit.clock(until)}. Waiting for AdGuard to confirm protection is back on."
         } else {
-            "AdGuard turns protection back on at ${clock(until)}."
+            "AdGuard turns protection back on at ${panel.kit.clock(until)}."
         }
         .Stopped => "AdGuard reports that DNS filtering is not running. Check the AdGuard server."
     }
@@ -40,7 +38,7 @@ priv fn confirmation(protection: dashboard.adguard.Protection) -> str {
     match protection {
         .On => "AdGuard confirms protection is on."
         .Off => "AdGuard confirms protection is off."
-        .Paused { until } => "AdGuard confirms protection is paused until ${clock(until)}."
+        .Paused { until } => "AdGuard confirms protection is paused until ${panel.kit.clock(until)}."
         .Stopped => "AdGuard reports that filtering is not running."
     }
 }
@@ -75,7 +73,7 @@ priv fn failed_change(action: dashboard.adguard.AdguardAction, failure: panel.ma
 }
 
 priv fn staleness(last: dashboard.adguard.Snapshot, failure: panel.mail.Failure) -> str {
-    "Last confirmed at ${clock(last.checked_at)}. ${explained(reason(failure)).detail}"
+    "Last confirmed at ${panel.kit.clock(last.checked_at)}. ${explained(reason(failure)).detail}"
 }
 
 priv fn doubt(failure: panel.mail.Failure) -> str {

@@ -1,0 +1,134 @@
+namespace panel.kitchen
+
+pub const TABLE: f32 = 246.0
+pub const JAR: f32 = 148.0
+priv const PLATE: f32 = 106.0
+priv const RIM: f32 = 82.0
+priv const STRAND: f32 = 17.0
+
+priv fn ink(hex: u32, alpha: f32 = 1.0) -> ui.Color { panel.pen.rgb(hex, alpha) }
+
+pub fn draw_cloth(mut pen: panel.pen.Pen, w: f32, theme: panel.kit.Theme) {
+    let (light, check) = if theme.is_dark { (ink(0x5a2f22), ink(0xffb47a, 0.1)) } else { (ink(0xfff6ea), ink(0xe0733c, 0.13)) }
+    pen.box(0.0, 0.0, w, TABLE, light, panel.pen.Look { radius: 22.0 })
+    pen.through_window(11.0, 11.0, w - 22.0, TABLE - 22.0) { mut pen =>
+        let square: f32 = 22.0
+        for column in 0..(w / square / 2.0).ceil().to_u32() { pen.box(column.to_f32() * 2.0 * square, 0.0, square, TABLE, check) }
+        for row in 0..(TABLE / square / 2.0).ceil().to_u32() { pen.box(0.0, row.to_f32() * 2.0 * square, w, square, check) }
+    }
+}
+
+priv fn draw_cutlery(mut pen: panel.pen.Pen, x: f32, y: f32) {
+    let (silver, shade) = (ink(0xdfe4ec), ink(0x98a2b3))
+    let fork = x - PLATE - 34.0
+    pen.box(fork - 3.0, y - 22.0, 6.0, 92.0, silver, panel.pen.Look { end: .Some(shade), radius: 3.0 })
+    pen.box(fork - 11.0, y - 40.0, 22.0, 24.0, silver, panel.pen.Look { radius: 9.0 })
+    for tine in 0..4u32 { pen.box(fork - 11.0 + tine.to_f32() * 6.2, y - 72.0, 3.4, 42.0, silver, panel.pen.Look { radius: 1.7 }) }
+    let knife = x + PLATE + 34.0
+    pen.box(knife - 3.5, y + 2.0, 7.0, 68.0, silver, panel.pen.Look { end: .Some(shade), radius: 3.5 })
+    pen.blob([knife - 3.5, y + 4.0, knife - 5.0, y - 40.0, knife + 2.0, y - 72.0, knife + 9.0, y - 44.0, knife + 6.5, y + 4.0], silver, panel.pen.Look { end: .Some(shade) })
+}
+
+priv fn draw_strand(mut pen: panel.pen.Pen, x: f32, y: f32, from: f32, to: f32, hue: ui.Color) {
+    let cap = STRAND * 0.5 / RIM
+    let top = -0.5 * std.f32.PI
+    if to - from < 2.0 * cap + 0.02 {
+        let (sin, cos) = std.f32.sin_cos(top + (from + to) * 0.5)
+        let round = std.num.clamp((to - from) * RIM * 0.5, 2.0, STRAND * 0.5)
+        pen.disc(x + RIM * cos, y + RIM * sin, round, round, hue)
+        return
+    }
+    pen.arc(x, y, RIM, top + from + cap, top + to - cap, STRAND, hue)
+    pen.arc(x, y, RIM + 3.4, top + from + cap, top + to - cap, 3.0, ink(0xffffff, 0.34))
+}
+
+pub fn draw_plate(mut pen: panel.pen.Pen, x: f32, day: Day, theme: panel.kit.Theme) {
+    let y = TABLE * 0.5
+    draw_cutlery(mut pen, x, y)
+    pen.disc(x, y + 7.0, PLATE + 5.0, PLATE + 5.0, ink(0x3a1a0c, if theme.is_dark { 0.5 } else { 0.16 }))
+    pen.disc(x, y, PLATE, PLATE, ink(0xffffff), panel.pen.Look { end: .Some(ink(0xe9ebf0)) })
+    pen.arc(x, y, PLATE - 5.0, 0.0, std.f32.TAU, 1.6, ink(0xe0733c, 0.55))
+    pen.arc(x, y, RIM, 0.0, std.f32.TAU, STRAND, ink(0xeceef3))
+    let slices = energy_split(day.totals)
+    let sum = 0.0f64
+    for slice in slices { sum += slice.kcal }
+    let whole = if day.targets is .Available { calorie_target_kcal, .. } { std.num.max(calorie_target_kcal, sum) } else { sum }
+    let turn: f32 = 0.0
+    for slice in slices {
+        let next = turn + (slice.kcal / std.num.max(whole, 1.0)).to_f32() * std.f32.TAU
+        draw_strand(mut pen, x, y, turn + 0.012, next - 0.012, ink(slice.hue))
+        turn = next
+    }
+    let (figure, words) = plate_words(day)
+    pen.write(figure.clone(), x, y - 8.0, if figure.len() > 5 { 34.0 } else { 42.0 }, panel.type.NUMERAL, ink(0x2a1a14), .Center)
+    pen.write(words, x, y + 25.0, 15.0, panel.type.STRONG_FACE, ink(0x6d5247), .Center)
+}
+
+pub fn plate_words(day: Day) -> (str, str) {
+    if day.meal_logs.is_empty() { return ("–", "nothing logged") }
+    match day.targets {
+        .Available { remaining_kcal, .. } => (panel.kit.decimal(if remaining_kcal < 0.0 { -remaining_kcal } else { remaining_kcal }, 0), if remaining_kcal < 0.0 { "kcal over" } else { "kcal left" })
+        .Unavailable { .. } => if day.totals.energy_kcal.value is .Some(kcal) { (panel.kit.decimal(kcal, 0), "kcal eaten") } else { ("–", "kcal unknown") }
+    }
+}
+
+pub fn draw_empty_plate(mut pen: panel.pen.Pen, x: f32) {
+    pen.disc(x, TABLE * 0.5, PLATE, PLATE, ink(0xffffff, 0.5))
+    pen.disc(x, TABLE * 0.5, RIM - 9.0, RIM - 9.0, ink(0xffffff, 0.5))
+}
+
+pub fn draw_jar(mut pen: panel.pen.Pen, w: f32, level: f32, hue: u32, seconds: f32, theme: panel.kit.Theme) {
+    let (left, right, top, floor) = (10.0f32, w - 10.0, 26.0f32, JAR - 34.0)
+    let high = floor - top - 26.0
+    pen.box(left, top, right - left, floor - top, if theme.is_dark { ink(0xffffff, 0.09) } else { ink(0xffffff) }, panel.pen.Look { radius: 20.0 })
+    let surface = floor - 4.0 - high * std.num.clamp(level, 0.0, 1.0)
+    if level > 0.004 {
+        let (full, span) = (ink(hue), right - left - 8.0)
+        pen.through_window(left + 4.0, surface, span, floor - 4.0 - surface) { mut pen =>
+            pen.box(left + 4.0, floor - 4.0 - high - 40.0, span, high + 40.0, full, panel.pen.Look { end: .Some(full.mix_srgb(ink(0x2a1208), 0.22)), radius: 16.0 })
+        }
+        let swell = 2.6 * std.num.min(level * 5.0, 1.0)
+        let edge: Vec<f32> = []
+        for point in 0..13u32 {
+            let share = point.to_f32() / 12.0
+            edge.push(left + 4.0 + share * span)
+            edge.push(surface - swell * (1.0 + std.f32.sin(share * 9.0 + seconds * 1.9)))
+        }
+        for point in 0..13u32 {
+            edge.push(right - 4.0 - point.to_f32() / 12.0 * span)
+            edge.push(surface + 0.5)
+        }
+        pen.crescent(edge, full)
+    }
+    pen.box(left + 8.0, top + 12.0, 7.0, floor - top - 34.0, ink(0xffffff, 0.42), panel.pen.Look { radius: 3.5 })
+    for (x, y, wide, tall) in [(left, top, right - left, 1.4f32), (left, floor - 1.4, right - left, 1.4)] { pen.box(x + 18.0, y, wide - 36.0, tall, theme.soft.with_alpha(0.5)) }
+    for x in [left, right - 1.4] { pen.box(x, top + 18.0, 1.4, floor - top - 36.0, theme.soft.with_alpha(0.5)) }
+    for (x, y, from) in [(left + 20.0, top + 20.0, std.f32.PI), (right - 20.0, top + 20.0, 1.5 * std.f32.PI), (right - 20.0, floor - 20.0, 0.0f32), (left + 20.0, floor - 20.0, 0.5 * std.f32.PI)] { pen.arc(x, y, 19.3, from, from + 0.5 * std.f32.PI, 1.4, theme.soft.with_alpha(0.5)) }
+    pen.box(left + 12.0, 8.0, right - left - 24.0, 19.0, ink(0xc58d57), panel.pen.Look { end: .Some(ink(0x99683c)), radius: 6.0 })
+    pen.box(left + 12.0, 13.0, right - left - 24.0, 2.0, ink(0xffffff, 0.25))
+}
+
+pub fn draw_bottle(mut pen: panel.pen.Pen, nutrient: micronutrients.NutrientStatus, x: f32, floor: f32, is_open: bool, theme: panel.kit.Theme) {
+    let hue = match nutrient.group { .Vitamins => ink(0xe88b3c), .Minerals => ink(0x3f9d94), .FattyAcids => ink(0xe0b63c) }
+    let cork = match nutrient.upper_limit_status { .Some(.CutDown) => ink(0xd4372c), .Some(.Caution) => ink(0xf0a31c), _ => ink(0xb98a5e) }
+    let lift: f32 = if is_open { 7.0 } else { 0.0 }
+    let top = floor - 58.0 - lift
+    if is_open { pen.haze(x, floor - 26.0, 34.0, 40.0, theme.accent.with_alpha(0.3)) }
+    pen.box(x - 8.0, top, 16.0, 9.0, cork, panel.pen.Look { radius: 2.5 })
+    pen.box(x - 10.0, top + 7.0, 20.0, 8.0, theme.line, panel.pen.Look { radius: 2.0 })
+    pen.box(x - 18.0, top + 13.0, 36.0, 45.0, if theme.is_dark { ink(0xffffff, 0.12) } else { ink(0xd9e6e2) }, panel.pen.Look { radius: 8.0 })
+    let share = if nutrient.percent_of_recommended is .Some(percent) { std.num.clamp((percent / 100.0).to_f32(), 0.0, 1.0) } else { 0.0 }
+    if share > 0.01 {
+        pen.through_window(x - 18.0, top + 13.0 + 45.0 * (1.0 - share), 36.0, 45.0 * share) { mut pen =>
+            pen.box(x - 16.0, top + 15.0, 32.0, 41.0, hue, panel.pen.Look { end: .Some(hue.mix_srgb(ink(0x2a1208), 0.2)), radius: 7.0 })
+        }
+    }
+    pen.box(x - 13.0, top + 18.0, 3.5, 24.0, ink(0xffffff, 0.4), panel.pen.Look { radius: 1.7 })
+    pen.box(x - 15.0, top + 28.0, 30.0, 17.0, ink(0xfffaf0, if share > 0.0 || !theme.is_dark { 0.94 } else { 0.72 }), panel.pen.Look { radius: 3.0 })
+    pen.write(short_name(nutrient.key), x, top + 36.8, 12.5, panel.type.STRONG_FACE, if nutrient.percent_of_recommended.is_some() { ink(0x2a1a14) } else { ink(0x85756c) }, .Center)
+}
+
+pub fn draw_board(mut pen: panel.pen.Pen, w: f32, y: f32) {
+    pen.box(0.0, y, w, 7.0, ink(0xb9824f), panel.pen.Look { end: .Some(ink(0x8c5c34)), radius: 2.0 })
+    pen.box(6.0, y + 7.0, w - 12.0, 5.0, ink(0x2a1208, 0.18), panel.pen.Look { blur: 4.0 })
+}

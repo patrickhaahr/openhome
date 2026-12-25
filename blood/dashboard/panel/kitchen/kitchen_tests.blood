@@ -1,0 +1,142 @@
+namespace panel.kitchen
+
+priv const TODAY: str = "/api/nutrition/days/2026-06-01"
+priv const YESTERDAY: str = "/api/nutrition/days/2026-05-31"
+priv const WEEK: str = "/api/nutrition/summary?from=2026-06-01&to=2026-06-01&aggregation=day"
+priv const GOAL: str = "/api/nutrition/goal"
+
+priv fn total(value: Option<f64>, unit: str) -> meal_logs.Total { meal_logs.Total { value, unit: .Some(unit.clone()), unknown_portions: 0, food: value, supplements: .None } }
+
+priv fn totals(kcal: Option<f64>, protein: Option<f64>) -> meal_logs.KeyNutrients<meal_logs.Total> {
+    meal_logs.KeyNutrients { energy_kcal: total(kcal, "kcal"), protein: total(protein, "g"), available_carbohydrate: total(.None, "g"), fat: total(.None, "g"), dietary_fibre: total(.None, "g"), alcohol: total(.None, "g") }
+}
+
+priv fn portion(name: str, brand: Option<str>, kcal: f64) -> meal_logs.Portion {
+    let none = meal_logs.PortionAmount { value: .None, unit: .None, source: .None }
+    let product: Option<meals.PortionProduct> = if brand is .Some(brand) { .Some(meals.PortionProduct { barcode: "2001234567893", name: .Some("Vanilla Skyr"), brand: .Some(brand.clone()) }) } else { .None }
+    let nutrients = meal_logs.KeyNutrients { energy_kcal: meal_logs.PortionAmount { value: .Some(kcal), unit: .Some("kcal"), source: .Some(.Food) }, protein: none.clone(), available_carbohydrate: none.clone(), fat: none.clone(), dietary_fibre: none.clone(), alcohol: none.clone() }
+    meal_logs.Portion { food_id: 60, product, name_da: name.clone(), name_en: name.clone(), grams: 70.0, dataset_version: "6.1", nova_class: .Some(1), nutrients }
+}
+
+priv fn meal(id: str, time: str, name: Option<str>, portions: Vec<meal_logs.Portion>, kcal: f64) -> meal_logs.MealLog {
+    meal_logs.MealLog { id: id.clone(), eaten_at: "2026-06-01T$time:00+02:00", day: "2026-06-01", meal_name: name.clone(), note: .Some("after the run"), photo: .None, portions: portions.clone(), supplement_doses: [], totals: totals(.Some(kcal), .Some(20.0)) }
+}
+
+priv fn targets(eaten: f64) -> nutrition.Targets {
+    let monday = calendar.Day.parse("2026-06-01") ?? calendar.Day.of(std.time.Date { year: 2026, month: 6, day: 1 })
+    .Available {
+        week_start: monday
+        week_fixed: true
+        trend_weight_kg: 77.7
+        bmr_kcal: 1700.0
+        estimated_expenditure_kcal: 2264.0
+        expenditure_basis: nutrition.ExpenditureBasis { window_start: monday, window_end: monday, logged_days: 20, data_estimate_kcal: .None, prior_kcal: 2600.0, blend_weight: 1.0 }
+        goal: nutrition.Goal { direction: .Lose, rate_kg_per_week: 0.5, effective_from: .None }
+        calorie_target_kcal: 1744.0
+        bmr_floor_applied: false
+        eaten_kcal: eaten
+        remaining_kcal: 1744.0 - eaten
+        macros: nutrition.MacroTargets { protein: nutrition.ProteinTarget { target_g: 171.0, eaten_g: 90.0, status: .Below }, fat: nutrition.FatFloor { floor_g: 54.0, eaten_g: 60.0, status: .Met }, carbs: nutrition.CarbsTarget { target_g: 143.0, eaten_g: 196.0 } }
+    }
+}
+
+priv fn nutrient(key: str, name: str, percent: Option<f64>, limits: Vec<micronutrients.UpperLimitStatus>, worst: micronutrients.LimitStatus) -> micronutrients.NutrientStatus {
+    micronutrients.NutrientStatus { key: key.clone(), name: name.clone(), group: .Vitamins, unit: "µg", amount: percent.map({ move share => share / 10.0 }), food: .Some(0.15), supplements: .Some(25.0), unknown_portions: 0, recommended_intake: 10.0, adequate_intake: key == "vitamin_k", percent_of_recommended: percent, source: "", upper_limits: limits.clone(), upper_limit_status: .Some(worst) }
+}
+
+priv fn day(meals: Vec<meal_logs.MealLog>, eaten: f64, shelf: Vec<micronutrients.NutrientStatus>) -> Day {
+    let today = calendar.Day.parse("2026-06-01") ?? calendar.Day.of(std.time.Date { year: 2026, month: 6, day: 1 })
+    let nutrient: std.json.Value = std.json.Value.parse(r#"{"key":"iron","name_en":"Iron","unit":"mg","value":5.95,"unit":"mg","supplements":2.0}"#) ?? .Null
+    Day {
+        totals: totals(if meals.is_empty() { .None } else { .Some(eaten) }, .None)
+        targets: targets(eaten)
+        micronutrients: .Available { sex: .Male, age: 34, age_band: "25-50", reference_energy_mj: 11.3, trailing_window: micronutrients.TrailingWindow { from: today.plus(-6), to: today, logged_days: 6 }, nutrients: shelf.clone(), sources: [] }
+        nutrients: [nutrient]
+        compounds: []
+        supplement_doses: [supplements.DoseSummary { supplement_id: "d", name: "Vitamin D3", dose_unit: .Capsule, doses: 2.0 }]
+        nova: foods.NovaShare { nova_1_share: .Some(0.8925), nova_1_kcal: 946.0, classified_kcal: 1060.0, unclassified_portions: 1 }
+        meal_logs: meals.clone()
+        source: foods.Source { name: "Food", version: "6.1", credit: "© The Danish Food Composition Database", licence: "CC BY 4.0" }
+        label_source: products.LABEL_SOURCE.clone()
+    }
+}
+
+priv fn open(day: Day) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Kitchen)?
+    screen.answer("GET", TODAY, 200, std.json.encode(day))?
+    screen.pass(1)
+    screen
+}
+
+test "opens on today with the day's Meal Logs in time order, totals, all nutrients and the credit" {
+    let screen = open(day([meal("a", "13:04", .Some("Protein oats"), [portion("Oat flakes", .None, 259.0)], 352.0), meal("b", "18:10", .None, [portion("Chicken, raw", .None, 300.0), portion("Rice, boiled", .None, 125.0)], 425.0)], 1320.0, []))?
+    assert screen.shows("Today") && screen.shows("1,320 of 1,744 kcal") && screen.shows("424")
+    assert screen.shows("89 %") && screen.shows("1 unclassified portion left out") && screen.shows("Vitamin D3, 2 capsules")
+    screen.press("Chicken and rice at 18:10")?
+    assert screen.shows("Rice, boiled") && screen.shows("“after the run”")
+    screen.press("All nutrients")?
+    assert screen.shows("5.95 mg (2 from supplements)")
+    assert screen.shows("© The Danish Food Composition Database (CC BY 4.0)") && !screen.shows("Open Food Facts")
+}
+
+test "a Product Portion is named with its brand and the day credits Open Food Facts" {
+    let screen = open(day([meal("a", "13:04", .None, [portion("Skyr", .Some("Synthetic Dairy"), 114.0)], 114.0)], 114.0, []))?
+    screen.press("Vanilla Skyr at 13:04")?
+    assert screen.shows("Vanilla Skyr · Synthetic Dairy") && screen.shows("Open Food Facts contributors (ODbL)")
+}
+
+test "an empty day says nothing was logged and leaves unknown totals as dashes" {
+    let screen = open(day([], 0.0, []))?
+    assert screen.shows("Nothing logged") && screen.shows("–") && !screen.shows("0 kcal left")
+    assert screen.home.kitchen.sign(calendar.Day.parse("2026-06-01").get()?) == "Nothing logged yet"
+}
+
+test "the Day view stays whole while the Food database is importing or OpenHome is unreachable" {
+    let screen = panel.tests.Screen.open(.Kitchen)?
+    screen.answer("GET", TODAY, 503, r#"{"code":"food_database_unavailable","error":"The Food database is being imported","state":"importing","status":503}"#)?
+    assert screen.shows("The Food database is being imported")
+    screen.press("Previous day")?
+    screen.pass(1)
+    screen.answer("GET", YESTERDAY, 502, r#"{"connection":"Unreachable"}"#)?
+    assert screen.shows("OpenHome is unreachable.")
+}
+
+test "a backfilled meal shows on its own earlier day, which can step forward again" {
+    let screen = open(day([], 0.0, []))?
+    assert screen.button("Next day")?.is_disabled && screen.count("GET", YESTERDAY) == 1
+    screen.press("Previous day")?
+    screen.answer("GET", YESTERDAY, 200, std.json.encode(day([meal("a", "08:00", .Some("Porridge"), [], 300.0)], 300.0, [])))?
+    assert screen.shows("Yesterday") && screen.shows("Porridge")
+    screen.tell(.Kitchen(.Sweep(panel.kit.Stroke { dx: -120.0, dy: 4.0, hold: .End })))
+    screen.pass(1)
+    assert screen.shows("Today") && !screen.shows("Porridge")
+    screen.tell(.Kitchen(.Sweep(panel.kit.Stroke { dx: -120.0, dy: 4.0, hold: .End })))
+    assert screen.home.kitchen.day == .None
+}
+
+test "the day shows its Calorie Target, eaten and remaining with macro progress, and saves the goal from today" {
+    let screen = open(day([meal("a", "13:04", .Some("Feast"), [], 1900.0)], 1900.0, []))?
+    assert screen.shows("156") && screen.shows("kcal over") && screen.shows("90 of 171 g") && screen.shows("floor reached")
+    screen.press("Change")?
+    screen.press("Lean bulk 0.25 kg a week")?
+    screen.press("Keep the weight")?
+    assert screen.count("PUT", GOAL) == 1
+    assert screen.open_errand("PUT", GOAL).get()?.body == .Some(r#"{"direction":"lean_bulk","rate_kg_per_week":0.25}"#)
+    screen.answer("PUT", GOAL, 422, r#"{"error":"Choose a slower rate"}"#)?
+    assert screen.shows("The goal was not saved. Choose a slower rate")
+    screen.press("Keep the weight")?
+    screen.answer("PUT", GOAL, 200, "{}")?
+    assert screen.count("GET", TODAY) == 1 && !screen.home.kitchen.is_aiming
+}
+
+test "the day shows vitamins and minerals against their Recommended Intakes, adequate intakes, the supplement split, a caution and a red cut down" {
+    let caution = micronutrients.UpperLimitStatus { applies_to: .Total, limit: 100.0, amount: .Some(150.0), seven_day_average: .Some(40.0), averaged_days: 6, status: .Caution, source: "" }
+    let cut_down = micronutrients.UpperLimitStatus { applies_to: .Supplements, limit: 100.0, amount: .Some(150.0), seven_day_average: .Some(120.0), averaged_days: 6, status: .CutDown, source: "" }
+    let screen = open(day([], 0.0, [nutrient("vitamin_a", "Vitamin A", .Some(1500.0), [caution], .Caution), nutrient("vitamin_d", "Vitamin D", .Some(251.5), [cut_down], .CutDown), nutrient("vitamin_k", "Vitamin K", .None, [], .Clear)]))?
+    screen.press("Vitamin A 1,500 %")?
+    assert screen.shows("Above the Upper Limit today: 150 of 100 µg") && screen.shows("Food 0.15 µg · supplements 25 µg")
+    screen.press("Vitamin D 251 %")?
+    assert screen.shows("Cut down: 7-day average 120 of 100 µg from supplements")
+    screen.press("Vitamin K unknown")?
+    assert screen.shows("No known amount, of 10 µg, an adequate intake")
+}

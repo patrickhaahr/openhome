@@ -27,6 +27,8 @@ pub fn long_date(day: calendar.Day) -> str { "${weekday(day)} ${day.day_of_month
 
 pub fn short_date(day: calendar.Day) -> str { "${day.day_of_month()} ${month(day)[0..3]}" }
 
+pub fn clock(moment: calendar.Moment) -> str { std.time.format_civil(moment.local(), "%H:%M") }
+
 pub fn minutes(total: i64) -> str { if total < 60 { "$total min" } else { "${total / 60} h ${total % 60}" } }
 
 pub fn lowered(text: str) -> str {

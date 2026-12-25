@@ -1,0 +1,28 @@
+namespace panel.mail
+
+priv struct Page<K, T> { key: K, read: Feed<T> }
+
+pub struct Pages<K, T> { priv pages: Vec<Page<K, T>> }
+
+pub fn Pages.new<K, T>() -> Pages<K, T> { Pages { pages: [] } }
+
+pub fn Pages.feed<K: std.Eq, T>(pages: Pages<K, T>, key: K) -> Option<view Feed<T>> { .Some(pages.pages[pages.pages.find_index({ page => page.key == key })?].read) }
+
+pub fn Pages.at<K: std.Eq, T>(pages: Pages<K, T>, key: K) -> Option<view T> {
+    let feed = pages.feed(key)?
+    feed.value()
+}
+
+pub fn Pages.hear<K: std.Eq + std.Clone, T: std.Json + std.Storable>(mut pages: Pages<K, T>, key: K, answer: Answer, now_ms: i64) {
+    if pages.feed(key).is_none() { pages.pages.push(Page { key: key.clone(), read: .Nothing }) }
+    let index = pages.pages.find_index({ page => page.key == key }) ?? return
+    pages.pages[index].read.hear(answer, now_ms)
+}
+
+pub fn Pages.let_go<K: std.Clone, T>(mut pages: Pages<K, T>, is_wanted: |K| -> bool) -> Vec<K> {
+    let dropped = [page.key.clone() for page in pages.pages if !is_wanted(page.key)]
+    pages.pages.retain({ page => is_wanted(page.key) })
+    dropped
+}
+
+pub fn Pages.keys<K: std.Clone, T>(pages: Pages<K, T>) -> Vec<K> { [page.key.clone() for page in pages.pages] }

@@ -1,0 +1,99 @@
+namespace panel.kitchen
+
+pub const PROTEIN: u32 = 0xe0654f
+pub const CARBS: u32 = 0xe9b13f
+pub const FAT: u32 = 0x5f9fcf
+pub const ALCOHOL: u32 = 0x9a5a86
+
+pub struct Slice { pub name: str, pub hue: u32, pub kcal: f64 }
+
+pub fn amount(value: f64) -> str { panel.kit.decimal(value, if value >= 100.0 { 0 } else { if value >= 10.0 { 1 } else { 2 } }) }
+
+fn slices(protein: f64, carbs: f64, fat: f64, alcohol: f64) -> Vec<Slice> {
+    let slices: Vec<Slice> = [
+        Slice { name: "Protein", hue: PROTEIN, kcal: protein }
+        Slice { name: "Carbs", hue: CARBS, kcal: carbs }
+        Slice { name: "Fat", hue: FAT, kcal: fat }
+        Slice { name: "Alcohol", hue: ALCOHOL, kcal: alcohol }
+    ]
+    slices.filter({ slice => slice.kcal > 0.0 })
+}
+
+pub fn energy_split(totals: meal_logs.KeyNutrients<meal_logs.Total>) -> Vec<Slice> {
+    slices((totals.protein.value ?? 0.0) * 4.0, (totals.available_carbohydrate.value ?? 0.0) * 4.0, (totals.fat.value ?? 0.0) * 9.0, (totals.alcohol.value ?? 0.0) * 7.0)
+}
+
+priv fn share_words(share: micronutrients.Share) -> str {
+    match share {
+        .Total => ""
+        .Supplements => " from supplements"
+        .PreformedVitaminA => " as retinol"
+        .SupplementalFolate => " as folic acid from supplements"
+        .NicotinicAcid => " as nicotinic acid from supplements"
+        .Nicotinamide => " as nicotinamide from supplements"
+    }
+}
+
+pub fn limit_words(nutrient: micronutrients.NutrientStatus) -> str {
+    let worst: micronutrients.LimitStatus = if nutrient.upper_limits.any({ limit => limit.status == .CutDown }) { .CutDown } else { .Caution }
+    let limit = nutrient.upper_limits.find({ limit => limit.status == worst }) ?? return ""
+    let most = "${amount(limit.limit)} ${nutrient.unit}${share_words(limit.applies_to)}"
+    if worst == .CutDown && limit.seven_day_average is .Some(average) { return "Cut down: 7-day average ${amount(average)} of $most" }
+    if limit.amount is .Some(today) { "Above the Upper Limit today: ${amount(today)} of $most" } else { "" }
+}
+
+pub fn nova_words(nova: foods.NovaShare) -> str {
+    let count = nova.unclassified_portions
+    let left_out = if count == 0 { "" } else { " · $count unclassified ${if count == 1 { "portion" } else { "portions" }} left out" }
+    if nova.nova_1_share.is_none() { return "Nothing classified yet$left_out" }
+    "Unprocessed or minimally processed, of ${amount(nova.classified_kcal)} classified kcal$left_out"
+}
+
+pub fn goal_words(direction: nutrition.Direction, rate: f64) -> str {
+    match direction {
+        .Lose => "Lose ${amount(rate)} kg a week"
+        .Maintain => "Keep the weight"
+        .LeanBulk => "Lean bulk ${amount(rate)} kg a week"
+    }
+}
+
+pub fn dose_words(doses: f64, unit: supplements.DoseUnit) -> str {
+    let word = match unit { .Tablet => "tablet", .Capsule => "capsule", .Scoop => "scoop", .Ml => "ml" }
+    "${amount(doses)} $word${if doses == 1.0 || unit == .Ml { "" } else { "s" }}"
+}
+
+pub fn short_name(key: str) -> str {
+    let names: [(str, str); 27] = [
+        ("vitamin_a", "A"), ("vitamin_d", "D"), ("vitamin_e", "E"), ("vitamin_k", "K"), ("vitamin_b1", "B1"), ("vitamin_b2", "B2"), ("niacin_equivalent", "B3")
+        ("vitamin_b6", "B6"), ("folate", "B9"), ("vitamin_b12", "B12"), ("biotin", "B7"), ("pantothenic_acid", "B5"), ("vitamin_c", "C"), ("choline", "Cho")
+        ("calcium", "Ca"), ("phosphorus", "P"), ("magnesium", "Mg"), ("potassium", "K"), ("iron", "Fe"), ("zinc", "Zn"), ("copper", "Cu"), ("iodine", "I")
+        ("selenium", "Se"), ("manganese", "Mn"), ("molybdenum", "Mo"), ("fluoride", "F"), ("epa_dha", "EPA")
+    ]
+    for (known, short) in names { if known == key { return short.clone() } }
+    panel.kit.capital(key[0..std.num.min(key.len(), 3)])
+}
+
+pub fn meal_name(meal: meal_logs.MealLog) -> str {
+    if meal.meal_name is .Some(name) { return name.clone() }
+    let names = [portion_name(portion) for portion in meal.portions]
+    if names.is_empty() { return if meal.supplement_doses.is_empty() { "A meal" } else { "Supplements" } }
+    let first = std.text.split(names[0], ",")[0].clone()
+    if names.len() == 1 { return first }
+    let second = std.text.split(names[1], ",")[0]
+    if names.len() == 2 { "$first and ${panel.kit.lowered_first(second)}" } else { "$first, ${panel.kit.lowered_first(second)} and ${names.len() - 2} more" }
+}
+
+pub fn portion_name(portion: meal_logs.Portion) -> str {
+    let product = portion.product ?? return portion.name_en.clone()
+    if product.name is .Some(name) { name.clone() } else { portion.name_en.clone() }
+}
+
+pub fn mean_of(periods: [nutrition.Period], value: |nutrition.Period| -> Option<f64>, days: |nutrition.Period| -> u64) -> Option<f64> {
+    let (sum, counted) = (0.0f64, 0u64)
+    for period in periods {
+        let mean = value(period) ?? continue
+        sum += mean * days(period).to_f64()
+        counted += days(period)
+    }
+    if counted == 0 { .None } else { .Some(sum / counted.to_f64()) }
+}

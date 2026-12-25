@@ -1,0 +1,193 @@
+namespace panel.kitchen
+
+priv const CELL: f32 = 15.0
+priv const NAMES: f32 = 104.0
+
+priv fn day_of(period: nutrition.Period, by: nutrition.Aggregation) -> str {
+    match by {
+        .Day => panel.kit.long_date(period.start)
+        .Week => "Week of ${panel.kit.short_date(period.start)}"
+        .Month => "${panel.kit.month(period.start)} ${period.start.year()}"
+    }
+}
+
+priv fn kcal(value: Option<f64>) -> str { if value is .Some(value) { "${panel.kit.decimal(value, 0)} kcal" } else { "–" } }
+
+priv fn grams(value: Option<f64>) -> str { if value is .Some(value) { "${panel.kit.decimal(value, 0)} g" } else { "–" } }
+
+pub fn weekly(change: f64) -> str {
+    let size = panel.kit.decimal(if change < 0.0 { -change } else { change }, 2)
+    if size == "0" { "no change" } else { "${if change < 0.0 { "−" } else { "+" }}$size kg a week" }
+}
+
+priv fn row(summary: nutrition.NutritionSummary, mark: panel.kit.Mark, ink: ui.Color, value: |nutrition.Period| -> Option<f64>) -> panel.kit.Row {
+    let values: Vec<Option<f32>> = []
+    for period in summary.periods { values.push(if value(period) is .Some(known) { Option<f32>.Some(known.to_f32()) } else { .None }) }
+    panel.kit.Row { mark, ink, values }
+}
+
+priv struct Words { title: str, figure: str, note: str }
+
+priv fn calorie_words(summary: nutrition.NutritionSummary, pointed: Option<u64>) -> Words {
+    if pointed is .Some(index) && index < summary.periods.len() {
+        let period = summary.periods[index]
+        let eaten = if period.energy.eaten_kcal.is_none() { "Not logged" } else { kcal(period.energy.eaten_kcal) }
+        return Words { title: day_of(period, summary.aggregation), figure: eaten, note: "target ${kcal(period.energy.calorie_target_kcal)} · burned ${kcal(period.energy.estimated_expenditure_kcal)}" }
+    }
+    let eaten = mean_of(summary.periods, { period => period.energy.eaten_kcal }, { period => period.intake_days })
+    let target = mean_of(summary.periods, { period => period.energy.calorie_target_kcal }, { period => period.days })
+    let burned = mean_of(summary.periods, { period => period.energy.estimated_expenditure_kcal }, { period => period.days })
+    Words { title: "Calories a logged day", figure: kcal(eaten), note: "target ${kcal(target)} · Estimated Expenditure ${kcal(burned)}" }
+}
+
+priv fn protein_words(summary: nutrition.NutritionSummary, pointed: Option<u64>) -> Words {
+    if pointed is .Some(index) && index < summary.periods.len() {
+        let period = summary.periods[index]
+        return Words { title: day_of(period, summary.aggregation), figure: if period.protein.eaten_g.is_none() { "Not logged" } else { grams(period.protein.eaten_g) }, note: "target ${grams(period.protein.target_g)}" }
+    }
+    let eaten = mean_of(summary.periods, { period => period.protein.eaten_g }, { period => period.known_days.protein })
+    let target = mean_of(summary.periods, { period => period.protein.target_g }, { period => period.days })
+    Words { title: "Protein a logged day", figure: grams(eaten), note: "target ${grams(target)}" }
+}
+
+priv fn weight_words(summary: nutrition.NutritionSummary, pointed: Option<u64>) -> Words {
+    let known = summary.periods.filter({ period => period.weight.trend_weight_kg.is_some() })
+    let index = pointed ?? summary.periods.len()
+    if index < summary.periods.len() {
+        let period = summary.periods[index]
+        let scale = if period.weight.scale_weight_kg is .Some(scale) { "on the scale ${amount(scale)} kg" } else { "no weigh-in" }
+        return Words { title: day_of(period, summary.aggregation), figure: if period.weight.trend_weight_kg is .Some(trend) { "${amount(trend)} kg" } else { "–" }, note: scale }
+    }
+    if known.is_empty() { return Words { title: "Trend Weight", figure: "–", note: "No Body Weight in this range" } }
+    let last = known[known.len() - 1]
+    let change = if last.weight_change.kg_per_week is .Some(change) { weekly(change) } else { "" }
+    Words { title: "Trend Weight", figure: "${amount(last.weight.trend_weight_kg ?? 0.0)} kg", note: "$change · goal ${weekly(last.weight_change.goal_kg_per_week)}" }
+}
+
+priv fn draw_chart(mut v: ui.View<panel.Msg>, key: str, chart: Chart, words: Words, rows: [panel.kit.Row], summary: nutrition.NutritionSummary, pointed: Option<u64>, theme: panel.kit.Theme, width: f32) {
+    let periods = summary.periods
+    panel.kit.card(mut v, key, theme, width, { mut v, room =>
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            panel.kit.say(mut v, "title", words.title, panel.kit.LABEL, theme.soft, room)
+            panel.kit.say(mut v, "figure", words.figure, panel.kit.HEADING.sized(26.0), theme.ink, room)
+            panel.kit.say(mut v, "note", words.note, panel.kit.NOTE, theme.soft, room)
+        }
+        if periods.is_empty() { return }
+        let ends = (panel.kit.short_date(periods[0].start), panel.kit.short_date(periods[periods.len() - 1].end))
+        panel.kit.graph(mut v, "graph", "${words.title}, ${words.figure}, ${words.note}", rows, ends, chart != .Weight, theme, room, 176.0, pointed, { level => panel.kit.decimal(level, if chart == .Weight { 1 } else { 0 }) }, { index, hold => .Kitchen(.Point { chart, index, hold }) })
+    }, 10.0)
+}
+
+priv fn draw_sources(mut v: ui.View<panel.Msg>, summary: nutrition.NutritionSummary, theme: panel.kit.Theme, width: f32) {
+    let periods = summary.periods
+    let slices = slices(
+        mean_of(periods, { period => period.macro_energy.protein_kcal }, { period => period.known_days.protein }) ?? 0.0
+        mean_of(periods, { period => period.macro_energy.carbohydrate_kcal }, { period => period.known_days.carbohydrate }) ?? 0.0
+        mean_of(periods, { period => period.macro_energy.fat_kcal }, { period => period.known_days.fat }) ?? 0.0
+        mean_of(periods, { period => period.macro_energy.alcohol_kcal }, { period => period.known_days.alcohol }) ?? 0.0
+    )
+    let sum = 0.0f64
+    for slice in slices { sum += slice.kcal }
+    if sum == 0.0 { return }
+    let (classified, unprocessed) = (0.0f64, 0.0f64)
+    for period in periods {
+        classified += period.nova.classified_kcal
+        unprocessed += period.nova.nova_1_kcal
+    }
+    panel.kit.card(mut v, "sources", theme, width, { mut v, room =>
+        panel.kit.say(mut v, "title", "Where the energy came from", panel.kit.LABEL, theme.soft, room)
+        panel.kit.sketch(mut v, "bar", room, 30.0, { mut pen =>
+            let x: f32 = 0.0
+            for slice in slices {
+                let wide = (slice.kcal / sum).to_f32() * (room - 4.0 * (slices.len() - 1).to_f32())
+                pen.box(x, 0.0, wide, 30.0, panel.pen.rgb(slice.hue), panel.pen.Look { radius: 8.0 })
+                x += wide + 4.0
+            }
+        })
+        let shares = ["${slice.name} ${panel.kit.decimal(slice.kcal / sum * 100.0, 0)} %" for slice in slices]
+        if classified > 0.0 { shares.push("${panel.kit.decimal(unprocessed / classified * 100.0, 0)} % is NOVA 1, unprocessed or minimally processed") }
+        panel.kit.paragraph(mut v, "shares", std.text.join(shares, " · "), panel.kit.NOTE, theme.ink, room)
+    }, 10.0)
+}
+
+priv fn cell_ink(coverage: micronutrients.NutrientCoverage, theme: panel.kit.Theme) -> ui.Color {
+    if coverage.seven_day_average_above_upper_limit == .Some(true) { return panel.pen.rgb(0xd4372c) }
+    if (coverage.days_above_upper_limit ?? 0) > 0 { return panel.pen.rgb(0xf0a31c) }
+    let percent = coverage.percent_of_recommended ?? return theme.line
+    let share = std.num.clamp((percent / 100.0).to_f32(), 0.0, 1.0)
+    panel.pen.rgb(0xf3d9a4).mix_srgb(panel.pen.rgb(0x2f8a63), share)
+}
+
+priv fn draw_coverage(mut v: ui.View<panel.Msg>, summary: nutrition.NutritionSummary, theme: panel.kit.Theme, width: f32) {
+    panel.kit.heading(mut v, "coverage", "Vitamins and minerals", theme, width)
+    let .Available { nutrients, shortfall, .. } = summary.micronutrients else {
+        if summary.micronutrients is .Unavailable { reason, .. } { panel.kit.paragraph(mut v, "coverage-reason", "$reason. Sex and birth date are set in the workout room.", panel.kit.NOTE, theme.soft, width) }
+        return
+    }
+    let short = nutrients.filter({ nutrient => nutrient.lasting_shortfall })
+    let lacking = ["${nutrient.name} ${panel.kit.decimal(nutrient.coverage.percent_of_recommended ?? 0.0, 0)} %" for nutrient in short]
+    let least = panel.kit.decimal(shortfall.below_percent, 0)
+    panel.kit.paragraph(mut v, "shortfalls", if lacking.is_empty() { "No Lasting Shortfall: no nutrient with ${shortfall.min_logged_days} known days stays below $least % of its Recommended Intake." } else { "Lasting Shortfall: ${std.text.join(lacking, ", ")}" }, panel.kit.BODY, theme.ink, width)
+    let high = nutrients.len().to_f32() * CELL + 4.0
+    let each = (width - NAMES - 44.0) / std.num.max(summary.periods.len(), 1).to_f32()
+    v.stack("heat", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: high } }) { mut v =>
+        panel.kit.sketch(mut v, "cells", width, high, { mut pen =>
+            for index in 0..nutrients.len() {
+                let nutrient = nutrients[index]
+                let y = CELL * index.to_f32()
+                pen.write(panel.type.fitted(nutrient.name, panel.type.BODY, 12.5, NAMES - 8.0), 0.0, y + CELL * 0.5, 12.5, panel.type.BODY, if nutrient.lasting_shortfall { theme.accent } else { theme.ink })
+                pen.write(if nutrient.coverage.percent_of_recommended is .Some(percent) { "${panel.kit.decimal(percent, 0)} %" } else { "–" }, width, y + CELL * 0.5, 12.5, panel.type.STRONG_FACE, if nutrient.lasting_shortfall { theme.accent } else { theme.ink }, .Right)
+                for column in 0..summary.periods.len() {
+                    let period = summary.periods[column].micronutrients
+                    let ink = theme.line
+                    if period is .Some(period) { if period.nutrients.find({ coverage => coverage.key == nutrient.coverage.key }) is .Some(coverage) { ink = cell_ink(coverage, theme) } }
+                    pen.box(NAMES + each * column.to_f32(), y + 1.0, std.num.max(each - 1.5, 1.0), CELL - 2.5, ink, panel.pen.Look { radius: 2.0 })
+                }
+            }
+        })
+    }
+    v.describe(0, "Share of the Recommended Intake for each nutrient over time")
+    panel.kit.paragraph(mut v, "legend", "Green is the full Recommended Intake, sand is little, grey is unknown. Amber: a day above the Upper Limit. Red: cut down.", panel.kit.NOTE.sized(13.0), theme.soft, width)
+}
+
+fn draw_trends(mut v: ui.View<panel.Msg>, kitchen: Kitchen, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let reaches: [(str, i64); 4] = [("30 days", 30), ("90 days", 90), ("180 days", 180), ("A year", 365)]
+    let ranges = [panel.kit.choice(label, kitchen.reach == days, panel.Msg.Kitchen(.Reach(days))) for (label, days) in reaches]
+    panel.kit.segments(mut v, "reach", ranges, theme, width)
+    let ways: [(str, nutrition.Aggregation); 3] = [("By day", .Day), ("By week", .Week), ("By month", .Month)]
+    let groups = [panel.kit.choice(label, kitchen.by == by, panel.Msg.Kitchen(.Group(by))) for (label, by) in ways]
+    panel.kit.segments(mut v, "group", groups, theme, width)
+    let span = kitchen.trend(today)
+    if kitchen.spans.feed(span) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "", theme, width, .Kitchen(.Check)) } else { panel.kit.say(mut v, "asking", "Reading the logbook…", panel.kit.BODY, theme.soft, width) }
+    let summary = kitchen.spans.at(span) ?? return
+    let days = summary.logged_days + summary.missing_days
+    panel.kit.paragraph(mut v, "logged", "${summary.logged_days} of $days days logged. Days without Meal Logs are left out of the means, never counted as zero.", panel.kit.NOTE, theme.soft, width)
+    let target = theme.ink
+    draw_chart(mut v, "calories", .Calories, calorie_words(summary, kitchen.pointed_in(.Calories)), [
+        row(summary, .Bars, theme.accent, { period => period.energy.eaten_kcal })
+        row(summary, .Dashes, theme.soft, { period => period.energy.estimated_expenditure_kcal })
+        row(summary, .Line { fill: 0.0 }, target, { period => period.energy.calorie_target_kcal })
+    ], summary, kitchen.pointed_in(.Calories), theme, width)
+    draw_chart(mut v, "protein", .Protein, protein_words(summary, kitchen.pointed_in(.Protein)), [
+        row(summary, .Bars, panel.pen.rgb(PROTEIN), { period => period.protein.eaten_g })
+        row(summary, .Line { fill: 0.0 }, target, { period => period.protein.target_g })
+    ], summary, kitchen.pointed_in(.Protein), theme, width)
+    draw_chart(mut v, "weight", .Weight, weight_words(summary, kitchen.pointed_in(.Weight)), [
+        row(summary, .Dots, theme.soft, { period => period.weight.scale_weight_kg })
+        row(summary, .Line { fill: 0.16 }, theme.accent, { period => period.weight.trend_weight_kg })
+    ], summary, kitchen.pointed_in(.Weight), theme, width)
+    draw_sources(mut v, summary, theme, width)
+    draw_coverage(mut v, summary, theme, width)
+    let credits = ["${source.credit} (${source.licence})" for source in summary.sources]
+    if summary.label_source is .Some(label) { credits.push("${label.credit} (${label.licence})") }
+    panel.kit.paragraph(mut v, "credit", "Nutrient values ${std.text.join(credits, ". ")}", panel.kit.NOTE.sized(13.0), theme.soft, width)
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, kitchen: Kitchen, frames: panel.mail.Frames, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let views: [panel.kit.Choice<panel.Msg>; 2] = [
+        panel.kit.choice("Day", !kitchen.has_trends, .Kitchen(.Show { has_trends: false }))
+        panel.kit.choice("Trends", kitchen.has_trends, .Kitchen(.Show { has_trends: true }))
+    ]
+    panel.kit.segments(mut v, "view", views, theme, width)
+    if kitchen.has_trends { draw_trends(mut v, kitchen, today, theme, width) } else { draw_day(mut v, kitchen, frames, today, theme, width) }
+}

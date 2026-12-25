@@ -1,0 +1,36 @@
+namespace panel.kitchen
+
+pub struct Quantity { pub name: str, pub value: Option<f64>, pub unit: str, pub supplements: f64 }
+
+@derive(std.Json)
+pub struct Day {
+    pub totals: meal_logs.KeyNutrients<meal_logs.Total>
+    pub targets: nutrition.Targets
+    pub micronutrients: micronutrients.Micronutrients
+    pub nutrients: Vec<std.json.Value>
+    pub compounds: Vec<supplements.Compound>
+    pub supplement_doses: Vec<supplements.DoseSummary>
+    pub nova: foods.NovaShare
+    pub meal_logs: Vec<meal_logs.MealLog>
+    pub source: foods.Source
+    pub label_source: products.LabelSource
+}
+
+priv fn text_at(read: std.json.Value, key: str) -> Option<str> {
+    let value = read.get_first_view(key)?
+    value.as_str()
+}
+
+priv fn number_at(read: std.json.Value, key: str) -> Option<f64> {
+    let value = read.get_first_view(key)?
+    value.as_f64()
+}
+
+pub fn quantity_of(read: std.json.Value) -> Quantity {
+    Quantity {
+        name: text_at(read, "name_en") ?? text_at(read, "key") ?? ""
+        value: number_at(read, "value")
+        unit: text_at(read, "unit") ?? ""
+        supplements: number_at(read, "supplements") ?? 0.0
+    }
+}

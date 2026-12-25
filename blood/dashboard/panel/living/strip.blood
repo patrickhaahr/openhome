@@ -170,8 +170,6 @@ fn Strip.dim(mut strip: Strip, percent: u8, hold: panel.kit.Hold, now_ms: i64, m
     if hold == .End { strip.save_bedtime(now_ms, mut mail) }
 }
 
-priv fn clock(moment: calendar.Moment) -> str { std.time.format_civil(moment.local(), "%H:%M") }
-
 pub fn selection_name(selection: backlight.Selection) -> str {
     match selection {
         .Off => "Off"
@@ -205,11 +203,11 @@ pub fn Strip.words(strip: Strip) -> str {
     let .Some(status) = strip.status() else {
         return if strip.read.failure() is .Some(failure) { failure.words() } else { "Asking OpenHome…" }
     }
-    if strip.read.failure() is .Some(failure) { return "Last read at ${clock(calendar.Moment.from_unix_ms(strip.read.at_ms()) ?? return failure.words())}. ${failure.words()}" }
+    if strip.read.failure() is .Some(failure) { return "Last read at ${panel.kit.clock(calendar.Moment.from_unix_ms(strip.read.at_ms()) ?? return failure.words())}. ${failure.words()}" }
     if status.setup == .Incomplete { return "TV Sync has no saved settings yet. Save them first; Off works already." }
     if status.reachability == .Unconfigured { return "The backlight is not configured in OpenHome." }
     if status.command == .Failed || status.reachability == .Unreachable { return "The backlight does not answer. OpenHome keeps trying." }
     if status.command == .Pending || status.recovery is .Pending | .Retrying { return "Waiting for the backlight…" }
     if status.control_source == .Automatic { return routine_words(status) }
-    if status.override_expires_at is .Some(until) { "Your choice until ${clock(until)}, then automatic again." } else { "Your choice until you choose again." }
+    if status.override_expires_at is .Some(until) { "Your choice until ${panel.kit.clock(until)}, then automatic again." } else { "Your choice until you choose again." }
 }

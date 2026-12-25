@@ -1,0 +1,59 @@
+namespace panel.kit
+
+priv const STRIP: f32 = 86.0
+priv const BEAD: f32 = 19.0
+
+@derive(Copy)
+pub struct Bead { pub share: Option<f32>, pub ink: ui.Color }
+
+pub fn day_name(day: calendar.Day, today: calendar.Day) -> str {
+    match day.until(today) {
+        0 => "Today"
+        1 => "Yesterday"
+        _ => if day.year() == today.year() { long_date(day) } else { "${long_date(day)} ${day.year()}" }
+    }
+}
+
+pub fn day_bar<Msg>(mut v: ui.View<Msg>, day: calendar.Day, today: calendar.Day, theme: Theme, width: f32, go: |calendar.Day| -> Msg) {
+    let is_today = day == today
+    v.row("day-bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: TOUCH }, gap: 12.0, align: .Center }) { mut v =>
+        icon_button(mut v, "earlier", "Previous day", .Back, theme, go(day.plus(-1)))
+        say(mut v, "name", day_name(day, today), HEADING.sized(23.0), theme.ink, width - 2.0 * TOUCH - 24.0 - if is_today { 0.0 } else { 98.0 }, .Center)
+        v.describe_heading()
+        if !is_today { button(mut v, "today", "Today", .Soft, theme, go(today), .Ready, 86.0) }
+        icon_button(mut v, "later", "Next day", .Forward, theme, go(day.plus(1)), if day.until(today) > 0 { .Ready } else { .Off })
+    }
+}
+
+pub fn week_strip<Msg>(mut v: ui.View<Msg>, chosen: calendar.Day, today: calendar.Day, beads: [Bead], theme: Theme, width: f32, go: |calendar.Day| -> Msg) {
+    let monday = chosen.monday()
+    let each = width / 7.0
+    let thumb = v.spring("week-thumb", monday.until(chosen).to_f32() * each, ui.motion.MORPH)
+    v.stack("week", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: STRIP } }) { mut v =>
+        sketch(mut v, "beads", width, STRIP, { mut pen =>
+            pen.box(thumb + 4.0, 0.0, each - 8.0, STRIP, theme.pressed, panel.pen.Look { radius: 20.0 })
+            for index in 0..7u64 {
+                let day = monday.plus(index.to_i64())
+                let x = each * (index.to_f32() + 0.5)
+                let is_ahead = today.until(day) > 0
+                pen.write(weekday(day)[0..3].clone(), x, 15.0, 13.0, panel.type.STRONG_FACE, if day == chosen { theme.ink } else { theme.soft }, .Center)
+                pen.arc(x, 54.0, BEAD, 0.0, std.f32.TAU, 5.0, theme.line)
+                if index < beads.len() && beads[index].share is .Some(share) {
+                    let round = std.num.clamp(share, 0.0, 1.0)
+                    if round > 0.01 { pen.arc(x, 54.0, BEAD, -0.5 * std.f32.PI, -0.5 * std.f32.PI + std.f32.TAU * round, 5.0, beads[index].ink) }
+                }
+                pen.write("${day.day_of_month()}", x, 54.5, 15.0, panel.type.STRONG_FACE, if is_ahead { theme.soft.with_alpha(0.55) } else { theme.ink }, .Center)
+            }
+        })
+        v.row("days", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for index in 0..7u64 {
+                let day = monday.plus(index.to_i64())
+                if today.until(day) > 0 { break }
+                v.stack_ix(index, ui.Box { w: .Fixed { pt: each }, h: .Fill }) { mut v =>
+                    glass(mut v, "day", long_date(day), each, STRIP, 20.0, theme.ink, go(day))
+                    v.describe(if day == chosen { ui.SELECTED } else { 0 }, "")
+                }
+            }
+        }
+    }
+}

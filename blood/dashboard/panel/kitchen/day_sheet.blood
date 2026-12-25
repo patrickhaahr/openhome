@@ -1,0 +1,141 @@
+namespace panel.kitchen
+
+priv fn draw_table(mut v: ui.View<panel.Msg>, kitchen: Kitchen, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let shown = kitchen.shown(today)
+    let reel = v.spring("reel", today.until(shown).to_f32() - kitchen.swipe.dx / width, kitchen.swipe.hand())
+    v.stack("table", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: TABLE }, style: v.style(ui.Style { radius: 22.0, clip_children: true }) }) { mut v =>
+        panel.kit.sketch(mut v, "cloth", width, TABLE, { mut pen =>
+            draw_cloth(mut pen, width, theme)
+            for offset in reel.floor().to_i64()..reel.floor().to_i64() + 2 {
+                let shift = offset.to_f32() - reel
+                if std.f32.abs(shift) >= 1.0 { continue }
+                let x = width * 0.5 + shift * (width + 30.0)
+                if kitchen.days.at(today.plus(offset)) is .Some(day) { draw_plate(mut pen, x, day, theme) } else { draw_empty_plate(mut pen, x) }
+            }
+        })
+    }
+    if kitchen.days.at(shown) is .Some(day) {
+        let (figure, words) = plate_words(day)
+        v.describe(0, "$figure $words")
+    }
+    v.on_drag({ event => .Some(.Kitchen(.Sweep(panel.kit.stroke_of(event)))) })
+}
+
+priv fn draw_macro(mut v: ui.View<panel.Msg>, index: u64, name: str, eaten: f64, target: f64, note: str, hue: u32, theme: panel.kit.Theme, w: f32) {
+    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
+    let level = v.spring("level-$index", share(eaten, target), ui.motion.DRIFT)
+    v.col_ix(index, ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 2.0 }) { mut v =>
+        panel.kit.sketch(mut v, "jar", w, JAR - 30.0, { mut pen => draw_jar(mut pen, w, level, hue, seconds + index.to_f32(), theme) })
+        panel.kit.say(mut v, "name", name, panel.kit.STRONG, theme.ink, w, .Center)
+        panel.kit.say(mut v, "amount", "${panel.kit.decimal(eaten, 0)} of ${panel.kit.decimal(target, 0)} g", panel.kit.NOTE, theme.ink, w, .Center)
+        panel.kit.say(mut v, "note", note, panel.kit.LABEL, theme.soft, w, .Center)
+    }
+}
+
+priv fn draw_targets(mut v: ui.View<panel.Msg>, day: Day, theme: panel.kit.Theme, width: f32) {
+    match day.targets {
+        .Available { calorie_target_kcal, eaten_kcal, estimated_expenditure_kcal, trend_weight_kg, bmr_kcal, bmr_floor_applied, macros, .. } => {
+            panel.kit.say(mut v, "eaten", "${panel.kit.decimal(eaten_kcal, 0)} of ${panel.kit.decimal(calorie_target_kcal, 0)} kcal", panel.kit.HEADING, theme.ink, width, .Center)
+            let each = (width - 24.0) / 3.0
+            v.row("jars", ui.Box { gap: 12.0 }) { mut v =>
+                draw_macro(mut v, 0, "Protein", macros.protein.eaten_g, macros.protein.target_g, if macros.protein.status == .Met { "reached" } else { "to eat" }, PROTEIN, theme, each)
+                draw_macro(mut v, 1, "Carbs", macros.carbs.eaten_g, macros.carbs.target_g, if macros.carbs.eaten_g > macros.carbs.target_g { "over" } else { "" }, CARBS, theme, each)
+                draw_macro(mut v, 2, "Fat", macros.fat.eaten_g, macros.fat.floor_g, if macros.fat.status == .Met { "floor reached" } else { "below the floor" }, FAT, theme, each)
+            }
+            let held = if bmr_floor_applied { " · held at BMR ${panel.kit.decimal(bmr_kcal, 0)} kcal" } else { "" }
+            panel.kit.paragraph(mut v, "basis", "Estimated Expenditure ${panel.kit.decimal(estimated_expenditure_kcal, 0)} kcal · Trend Weight ${amount(trend_weight_kg)} kg$held", panel.kit.NOTE, theme.soft, width)
+        }
+        .Unavailable { reason, .. } => panel.kit.notice(mut v, "no-target", .Flame, "No Calorie Target yet. $reason. Height, sex, birth date and weight are set in the workout room.", theme, width)
+    }
+}
+
+priv fn draw_extras(mut v: ui.View<panel.Msg>, day: Day, theme: panel.kit.Theme, width: f32) {
+    let taken = ["${dose.name}, ${dose_words(dose.doses, dose.dose_unit)}" for dose in day.supplement_doses]
+    for compound in day.compounds { taken.push("${compound.name} ${amount(compound.value)} ${compound.unit}") }
+    if !taken.is_empty() {
+        panel.kit.heading(mut v, "supplements", "Supplements", theme, width)
+        panel.kit.paragraph(mut v, "taken", std.text.join(taken, " · "), panel.kit.BODY, theme.ink, width)
+    }
+    v.row("nova", ui.Box { w: .Fixed { pt: width }, gap: 14.0, align: .Center }) { mut v =>
+        panel.kit.say(mut v, "share", if day.nova.nova_1_share is .Some(share) { "${panel.kit.decimal(share * 100.0, 0)} %" } else { "–" }, panel.kit.FIGURE.sized(32.0), theme.ink)
+        panel.kit.paragraph(mut v, "words", "NOVA 1. ${nova_words(day.nova)}", panel.kit.NOTE, theme.soft, width - 96.0)
+    }
+}
+
+priv fn draw_all(mut v: ui.View<panel.Msg>, kitchen: Kitchen, day: Day, theme: panel.kit.Theme, width: f32) {
+    panel.kit.button(mut v, "all", if kitchen.is_listing { "Hide the nutrients" } else { "All nutrients" }, .Soft, theme, .Kitchen(.List(!kitchen.is_listing)))
+    if !kitchen.is_listing { return }
+    panel.kit.card(mut v, "list", theme, width, { mut v, room =>
+        for index in 0..day.nutrients.len() {
+            let nutrient = quantity_of(day.nutrients[index])
+            v.row_ix(index, ui.Box { w: .Fixed { pt: room }, align: .Center }) { mut v =>
+                panel.kit.say(mut v, "name", nutrient.name, panel.kit.NOTE, theme.ink, room - 170.0)
+                v.space()
+                let extra = if nutrient.supplements > 0.0 { " (${amount(nutrient.supplements)} from supplements)" } else { "" }
+                panel.kit.say(mut v, "amount", if nutrient.value is .Some(value) { "${amount(value)} ${nutrient.unit}$extra" } else { "–" }, panel.kit.NOTE, theme.ink, 0.0)
+            }
+        }
+    }, 6.0)
+}
+
+fn draw_goal(mut v: ui.View<panel.Msg>, kitchen: Kitchen, day: Day, theme: panel.kit.Theme, width: f32) {
+    let .Available { goal, .. } = day.targets else { return }
+    panel.kit.card(mut v, "goal", theme, width, { mut v, room =>
+        v.row("goal-row", ui.Box { w: .Fixed { pt: room }, align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                panel.kit.say(mut v, "label", "Nutrition Goal", panel.kit.LABEL, theme.soft)
+                panel.kit.say(mut v, "goal", goal_words(goal.direction, goal.rate_kg_per_week), panel.kit.STRONG, theme.ink)
+            }
+            v.space()
+            panel.kit.button(mut v, "aim", if kitchen.is_aiming { "Close" } else { "Change" }, .Soft, theme, .Kitchen(.Aim(!kitchen.is_aiming)))
+        }
+        if kitchen.is_aiming {
+            panel.kit.paragraph(mut v, "from", "A new goal counts from today.", panel.kit.NOTE, theme.soft, room)
+            let ways: [(nutrition.Direction, f64); 6] = [(.Lose, 0.75), (.Lose, 0.5), (.Lose, 0.25), (.Maintain, 0.0), (.LeanBulk, 0.1), (.LeanBulk, 0.25)]
+            for row in 0..3u64 {
+                v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
+                    for (direction, rate) in ways[row * 2..row * 2 + 2] { panel.kit.chip(mut v, (rate * 100.0).to_u64(), goal_words(direction, rate), direction == goal.direction && rate == goal.rate_kg_per_week, theme, .Kitchen(.Goal { direction, rate })) }
+                }
+            }
+        }
+        match kitchen.deed {
+            .Doing(what) => panel.kit.say(mut v, "saving", "Saving “$what”…", panel.kit.NOTE, theme.soft, room)
+            .Failed { failure, .. } => panel.kit.paragraph(mut v, "failed", "The goal was not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room)
+            _ => ()
+        }
+    })
+}
+
+fn draw_day(mut v: ui.View<panel.Msg>, kitchen: Kitchen, frames: panel.mail.Frames, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let shown = kitchen.shown(today)
+    panel.kit.day_bar(mut v, shown, today, theme, width, { day => .Kitchen(.Go(day)) })
+    panel.kit.week_strip(mut v, shown, today, beads(kitchen, today, theme), theme, width, { day => .Kitchen(.Go(day)) })
+    draw_table(mut v, kitchen, today, theme, width)
+    if kitchen.days.feed(shown) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "Setting the table…", theme, width, .Kitchen(.Check)) }
+    let day = kitchen.days.at(shown) ?? return
+    draw_targets(mut v, day, theme, width)
+    panel.kit.heading(mut v, "meals", if day.meal_logs.is_empty() { "Nothing logged" } else { "Meals" }, theme, width)
+    if day.meal_logs.is_empty() { panel.kit.paragraph(mut v, "no-meals", "Meals logged through the agent appear here at the time they were eaten.", panel.kit.NOTE, theme.soft, width) }
+    v.col("meal-list", ui.Box { gap: 10.0 }) { mut v => for index in 0..day.meal_logs.len() { draw_meal(mut v, index, day.meal_logs[index], day.meal_logs[index].id == kitchen.meal, frames, theme, width) } }
+    draw_extras(mut v, day, theme, width)
+    draw_micronutrients(mut v, kitchen, day, theme, width)
+    draw_all(mut v, kitchen, day, theme, width)
+    draw_goal(mut v, kitchen, day, theme, width)
+    let has_products = day.meal_logs.any({ meal => meal.portions.any({ portion => portion.product.is_some() }) })
+    panel.kit.paragraph(mut v, "credit", "Nutrient values ${day.source.credit} (${day.source.licence})${if has_products { ". ${day.label_source.credit} (${day.label_source.licence})" } else { "" }}", panel.kit.NOTE.sized(13.0), theme.soft, width)
+}
+
+priv fn beads(kitchen: Kitchen, today: calendar.Day, theme: panel.kit.Theme) -> Vec<panel.kit.Bead> {
+    let monday = kitchen.shown(today).monday()
+    let blank = panel.kit.Bead { share: .None, ink: theme.accent }
+    let summary = kitchen.spans.at(kitchen.week(today)) ?? return []
+    let beads: Vec<panel.kit.Bead> = [blank for _ in 0..7u32]
+    for period in summary.periods {
+        let place = monday.until(period.start)
+        if place < 0 || place > 6 { continue }
+        let eaten = period.energy.eaten_kcal ?? continue
+        let target = period.energy.calorie_target_kcal ?? eaten
+        beads[place.to_u64()] = panel.kit.Bead { share: .Some((eaten / std.num.max(target, 1.0)).to_f32()), ink: if eaten > target * 1.02 { panel.pen.rgb(ALCOHOL) } else { theme.accent } }
+    }
+    beads
+}

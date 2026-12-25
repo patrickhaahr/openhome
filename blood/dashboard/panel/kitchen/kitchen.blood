@@ -1,0 +1,187 @@
+namespace panel.kitchen
+
+@derive(Copy, Eq)
+pub struct Span { pub from: calendar.Day, pub to: calendar.Day, pub by: nutrition.Aggregation }
+
+@derive(Eq)
+pub enum Ask { Day(calendar.Day), Span(Span), Save(panel.mail.Letter) }
+
+@derive(Copy, Eq, Show)
+pub enum Chart { Calories, Protein, Weight }
+
+@derive(Eq)
+pub enum Msg {
+    Check
+    Show { has_trends: bool }
+    Go(calendar.Day)
+    Sweep(panel.kit.Stroke)
+    Unfold(str)
+    Bottle(str)
+    List(bool)
+    Aim(bool)
+    Goal { direction: nutrition.Direction, rate: f64 }
+    Reach(i64)
+    Group(nutrition.Aggregation)
+    Point { chart: Chart, index: u64, hold: panel.kit.Hold }
+}
+
+@derive(std.Json)
+priv struct GoalBody { direction: nutrition.Direction, rate_kg_per_week: f64 }
+
+pub struct Kitchen {
+    pub days: panel.mail.Pages<calendar.Day, Day> = panel.mail.Pages.new<calendar.Day, Day>()
+    pub spans: panel.mail.Pages<Span, nutrition.NutritionSummary> = panel.mail.Pages.new<Span, nutrition.NutritionSummary>()
+    pub day: Option<calendar.Day> = .None
+    pub has_trends: bool = false
+    pub swipe: panel.kit.Swipe = panel.kit.Swipe {}
+    pub meal: str = ""
+    pub nutrient: str = ""
+    pub is_listing: bool = false
+    pub is_aiming: bool = false
+    pub deed: panel.mail.Deed<str> = .Rest
+    pub reach: i64 = 30
+    pub by: nutrition.Aggregation = .Day
+    pub pointed: Option<(Chart, u64)> = .None
+}
+
+priv fn aggregation_word(by: nutrition.Aggregation) -> str { match by { .Day => "day", .Week => "week", .Month => "month" } }
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    match ask {
+        .Day(day) => panel.mail.Letter { path: "/api/nutrition/days/${day.text()}" }
+        .Span(span) => panel.mail.Letter { path: "/api/nutrition/summary?from=${span.from.text()}&to=${span.to.text()}&aggregation=${aggregation_word(span.by)}" }
+        .Save(letter) => letter.clone()
+    }
+}
+
+pub fn photo_url(photo: meal_logs.Photo, size: str) -> str { "/meal-photo/${photo.id}/$size" }
+
+pub fn Kitchen.shown(kitchen: Kitchen, today: calendar.Day) -> calendar.Day { kitchen.day ?? today }
+
+pub fn Kitchen.week(kitchen: Kitchen, today: calendar.Day) -> Span {
+    let monday = kitchen.shown(today).monday()
+    Span { from: monday, to: std.num.min(monday.plus(6), today), by: .Day }
+}
+
+pub fn Kitchen.trend(kitchen: Kitchen, today: calendar.Day) -> Span { Span { from: today.plus(1 - kitchen.reach), to: today, by: kitchen.by } }
+
+priv fn Kitchen.wanted_days(kitchen: Kitchen, today: calendar.Day) -> Vec<calendar.Day> {
+    let shown = kitchen.shown(today)
+    let wanted: Vec<calendar.Day> = [today]
+    for day in [shown.plus(-1), shown, shown.plus(1)] { if day.until(today) > 0 { wanted.push(day) } }
+    wanted
+}
+
+pub fn Kitchen.needs(kitchen: Kitchen, is_near: bool, today: calendar.Day) -> Vec<panel.mail.Need> {
+    let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Kitchen(.Day(today)), every_s: if is_near { 60 } else { 300 } }]
+    if !is_near { return needs }
+    if kitchen.has_trends {
+        needs.push(panel.mail.Need { ask: .Kitchen(.Span(kitchen.trend(today))), every_s: 900 })
+        return needs
+    }
+    for day in kitchen.wanted_days(today) { if day != today { needs.push(panel.mail.Need { ask: .Kitchen(.Day(day)), every_s: 900 }) } }
+    needs.push(panel.mail.Need { ask: .Kitchen(.Span(kitchen.week(today))), every_s: 300 })
+    needs
+}
+
+pub fn Kitchen.wants(kitchen: Kitchen, today: calendar.Day) -> Vec<str> {
+    let day = kitchen.days.at(kitchen.shown(today)) ?? return []
+    let wanted: Vec<str> = []
+    for meal in day.meal_logs {
+        let photo = meal.photo ?? continue
+        wanted.push(photo_url(photo, "thumbnail"))
+        if meal.id == kitchen.meal { wanted.push(photo_url(photo, "photo")) }
+    }
+    wanted
+}
+
+pub fn Kitchen.hear(mut kitchen: Kitchen, ask: Ask, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    match ask {
+        .Day(day) => kitchen.days.hear(day, answer, now_ms)
+        .Span(span) => kitchen.spans.hear(span, answer, now_ms)
+        .Save(_) => {
+            if kitchen.deed is .Doing(what) { kitchen.deed = panel.mail.Deed.after(what, answer.outcome()) }
+            if answer.is_ok() { kitchen.is_aiming = false }
+            kitchen.renew(mut mail)
+        }
+    }
+}
+
+priv fn Kitchen.renew(mut kitchen: Kitchen, mut mail: panel.mail.Mail) {
+    for day in kitchen.days.keys() { mail.renew(.Kitchen(.Day(day))) }
+    for span in kitchen.spans.keys() { mail.renew(.Kitchen(.Span(span))) }
+}
+
+priv fn Kitchen.tidy(mut kitchen: Kitchen, today: calendar.Day, mut mail: panel.mail.Mail) {
+    let days = kitchen.wanted_days(today)
+    let spans: [Span; 2] = [kitchen.week(today), kitchen.trend(today)]
+    for day in kitchen.days.let_go({ day => days.contains(day) }) { mail.renew(.Kitchen(.Day(day))) }
+    for span in kitchen.spans.let_go({ span => span == spans[0] || span == spans[1] }) { mail.renew(.Kitchen(.Span(span))) }
+}
+
+priv fn Kitchen.go(mut kitchen: Kitchen, day: calendar.Day, today: calendar.Day) {
+    if today.until(day) > 0 { return }
+    kitchen.day = if day == today { .None } else { .Some(day) }
+    kitchen.meal = ""
+    kitchen.nutrient = ""
+}
+
+pub fn Kitchen.on(mut kitchen: Kitchen, msg: Msg, today: calendar.Day, mut mail: panel.mail.Mail) {
+    match msg {
+        .Check => kitchen.renew(mut mail)
+        .Show { has_trends } => kitchen.has_trends = has_trends
+        .Go(day) => kitchen.go(day, today)
+        .Sweep(stroke) => {
+            let step = kitchen.swipe.follow(stroke)
+            if step != 0 { kitchen.go(kitchen.shown(today).plus(step), today) }
+        }
+        .Unfold(id) => kitchen.meal = if kitchen.meal == id { "" } else { id.clone() }
+        .Bottle(key) => kitchen.nutrient = if kitchen.nutrient == key { "" } else { key.clone() }
+        .List(is_listing) => kitchen.is_listing = is_listing
+        .Aim(is_aiming) => {
+            kitchen.is_aiming = is_aiming
+            kitchen.deed = .Rest
+        }
+        .Goal { direction, rate } => if !kitchen.deed.is_doing() {
+            let body = std.json.encode(GoalBody { direction, rate_kg_per_week: rate })
+            let _ = mail.send(.Kitchen(.Save(panel.mail.Letter { path: "/api/nutrition/goal", method: "PUT", body: .Some(body) })))
+            kitchen.deed = .Doing(goal_words(direction, rate))
+        }
+        .Reach(days) => {
+            kitchen.reach = days
+            kitchen.by = if days == 30 { .Day } else { if days == 365 { .Month } else { .Week } }
+        }
+        .Group(by) => kitchen.by = by
+        .Point { chart, index, hold } => kitchen.pointed = if hold == .End { .None } else { .Some((chart, index)) }
+    }
+    kitchen.tidy(today, mut mail)
+}
+
+pub fn share(eaten: f64, target: f64) -> f32 { std.num.clamp((eaten / std.num.max(target, 1.0)).to_f32(), 0.0, 1.0) }
+
+pub fn Kitchen.pointed_in(kitchen: Kitchen, chart: Chart) -> Option<u64> {
+    let (pointed, index) = kitchen.pointed?
+    if pointed == chart { .Some(index) } else { .None }
+}
+
+pub fn Kitchen.meals(kitchen: Kitchen, today: calendar.Day) -> panel.house.Meals {
+    let empty = panel.house.Meals { energy: 0.0, protein: 0.0, carbs: 0.0, fat: 0.0, is_known: false }
+    let day = kitchen.days.at(today) ?? return empty
+    let .Available { calorie_target_kcal, eaten_kcal, macros, .. } = day.targets else { return empty }
+    panel.house.Meals {
+        energy: share(eaten_kcal, calorie_target_kcal)
+        protein: share(macros.protein.eaten_g, macros.protein.target_g)
+        carbs: share(macros.carbs.eaten_g, macros.carbs.target_g)
+        fat: share(macros.fat.eaten_g, macros.fat.floor_g)
+        is_known: true
+    }
+}
+
+pub fn Kitchen.sign(kitchen: Kitchen, today: calendar.Day) -> str {
+    let day = kitchen.days.at(today) ?? return ""
+    if day.meal_logs.is_empty() { return "Nothing logged yet" }
+    match day.targets {
+        .Available { remaining_kcal, .. } => if remaining_kcal < 0.0 { "${panel.kit.decimal(-remaining_kcal, 0)} kcal over" } else { "${panel.kit.decimal(remaining_kcal, 0)} kcal left" }
+        .Unavailable { .. } => if day.totals.energy_kcal.value is .Some(kcal) { "${panel.kit.decimal(kcal, 0)} kcal eaten" } else { "" }
+    }
+}
