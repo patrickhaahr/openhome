@@ -1,0 +1,81 @@
+namespace panel
+
+priv struct State { panel: Panel, surface: ui.web.Surface<Msg> }
+
+@inline
+priv fn on_state<T>(handle: u64, move absent: T, act: |mut State| -> T) -> T {
+    let .Some(state) = std.hot.try_box_take<State>(handle) else { return absent }
+    defer { std.hot.box_put<State>(handle, move state) }
+    act(mut state)
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<State>(State { panel: Panel {}, surface: ui.web.Surface.open<Msg>(width, height, reduced) })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool { std.hot.try_box_drop<State>(handle) }
+
+@export("step_surface")
+pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
+    on_state(handle, 0, { mut state => ui.web.write_header(state.surface.step_with(mut state.panel, now_ns, kind, mods, a, b, draw, on), mut header) })
+}
+
+@export("edit_surface")
+pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8]) -> bool {
+    on_state(handle, false, { mut state => state.surface.edit_with(mut state.panel, id, time_ns, basis, command, anchor, caret, data, draw, on) })
+}
+
+@export("tell_surface")
+pub fn tell_surface(handle: u64, message: [u8]) -> bool {
+    let msg = std.json.decode_bytes<Msg>(message) ?? return false
+    on_state(handle, false, { mut state =>
+        ui.dispatch_with(mut state.surface.win, mut state.panel, move msg, draw, on)
+        true
+    })
+}
+
+@export("read_surface_outbox")
+pub fn read_surface_outbox(handle: u64, mut out: [u8]) -> u32 {
+    on_state(handle, 0, { mut state =>
+        let text = std.json.encode(state.panel.outbox())
+        std.slice.copy_from<u8>(mut out, text).to_u32()
+    })
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_text(mut out) }) }
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_quads(mut out) }) }
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_tris(mut out) }) }
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_icons(mut out) }) }
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_runs(mut out) }) }
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_glyphs(mut out) }) }
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_strokes(mut out) }) }
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_images(mut out) }) }
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_clips(mut out) }) }
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_controls(mut out) }) }
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_names(mut out) }) }
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_surfaces(mut out) }) }

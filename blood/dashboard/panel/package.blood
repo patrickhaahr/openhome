@@ -1,0 +1,10 @@
+Package {
+    name: "openhome-panel"
+    version: "0.2.15"
+    deps: [
+        Dep { name: "openhome-dashboard", source: .Workspace, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.web", source: .Blood }
+    ]
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "tell_surface", "read_surface_*"] }
+}

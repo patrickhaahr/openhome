@@ -47,3 +47,21 @@ test "rejected AdGuard credentials are distinct from an absent integration" {
         assert reason(read()) == .Some(.RejectedLogin)
     }
 }
+
+test "reads upstream protection from the AdGuard status payload" {
+    let at = calendar.Moment.parse("2026-06-01T10:00:00Z").get()?
+    let status = adguard.Protection { protection_enabled: true, protection_disabled_duration: 0, protection_disabled_until: .None, version: "x", running: true }
+    assert protection_of(status, at) == .On
+    status.protection_enabled = false
+    status.protection_disabled_duration = 600_000
+    assert protection_of(status, at) == .Paused { until: calendar.Moment.parse("2026-06-01T10:10:00Z").get()? }
+    status.protection_disabled_duration = 0
+    assert protection_of(status, at) == .Off
+    status.protection_enabled = true
+    status.running = false
+    assert protection_of(status, at) == .Stopped
+
+    assert failure_of(503, "AdGuard is not configured") == .NotConfigured
+    assert failure_of(503, "") == .Connection(.Unavailable)
+    assert failure_of(500, "") == .UpstreamFailed
+}

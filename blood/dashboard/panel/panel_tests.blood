@@ -1,0 +1,195 @@
+namespace panel
+
+priv struct Screen { panel: Panel, surface: ui.web.Surface<Msg>, clock_ns: u64 }
+
+priv struct Button { id: u64, progress: str, disabled: bool }
+
+priv fn moment(text: str) -> calendar.Moment fails { NotFound } { calendar.Moment.parse(text).get()? }
+
+priv fn seen(protection: dashboard.adguard.Protection) -> dashboard.adguard.AdguardRead fails { NotFound } {
+    .Available(dashboard.adguard.Snapshot { protection, version: "v0.107.0", checked_at: moment("2026-06-01T10:00:00Z")? })
+}
+
+priv fn paused(until: str) -> dashboard.adguard.AdguardRead fails { NotFound } { seen(.Paused { until: moment(until)? })? }
+
+priv fn failed(reason: dashboard.adguard.AdguardFailure) -> dashboard.adguard.AdguardRead fails { NotFound } {
+    .Unavailable { reason, checked_at: moment("2026-06-01T10:00:00Z")? }
+}
+
+fn Screen.step(mut screen: Screen, event: u32 = ui.engine.EV_TICK, action: u32 = 0, control: u64 = 0) {
+    let (low, high) = (control.to_u32().to_i32(), (control >> 32).to_u32().to_i32())
+    let _ = screen.surface.step_with(mut screen.panel, screen.clock_ns, event, action, low, high, draw, on)
+}
+
+fn Screen.pass(mut screen: Screen, seconds: u64) {
+    screen.clock_ns += seconds * 1_000_000_000
+    screen.step()
+}
+
+fn Screen.tell(mut screen: Screen, move msg: Msg) {
+    ui.dispatch_with(mut screen.surface.win, mut screen.panel, move msg, draw, on)
+    screen.step()
+}
+
+fn Screen.answer(mut screen: Screen, move read: dashboard.adguard.AdguardRead) {
+    let request = screen.panel.request
+    screen.tell(.Answer { request, read: move read })
+}
+
+fn Screen.open(move initial: dashboard.adguard.AdguardRead) -> Screen {
+    let screen = Screen { panel: Panel {}, surface: ui.web.Surface.open<Msg>(900.0, 600.0, false), clock_ns: 0 }
+    screen.pass(1)
+    screen.tell(.Shown)
+    screen.answer(move initial)
+    screen
+}
+
+priv fn words(bytes: [u8], at: u32, len: u32) -> str { std.text.from_utf8_slice(bytes[at.to_u64()..(at + len).to_u64()]) ?? "" }
+
+fn Screen.button(screen: Screen, name: str) -> Button fails { NotFound } {
+    let names = screen.surface.win.a11y.curr.name_bytes()
+    let control = screen.surface.controls.find({ control => words(names, control.label_at, control.label_len) == name }).get()?
+    Button { id: control.id, progress: words(names, control.value_at, control.value_len), disabled: control.flags & ui.DISABLED != 0 }
+}
+
+fn Screen.shows(screen: Screen, text: str) -> bool {
+    (std.text.from_utf8_slice(screen.surface.win.slab.v.decl.bytes.view_of()) ?? "").contains(text)
+}
+
+fn Screen.press(mut screen: Screen, name: str) fails { NotFound } {
+    let button = screen.button(name)?
+    screen.step(ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS, button.id)
+}
+
+fn Screen.wait(mut screen: Screen, seconds: u64, reads: dashboard.adguard.AdguardRead) -> u64 {
+    let count: u64 = 0
+    for _ in 0..seconds {
+        screen.pass(1)
+        if screen.panel.operation is .Checking {
+            count += 1
+            screen.answer(reads.clone())
+        }
+    }
+    count
+}
+
+test "shows observed protection and confirms a pause only from AdGuard's answer" {
+    let screen = Screen.open(seen(.On)?)
+    assert screen.shows("Ads and trackers are blocked")
+
+    screen.press("1 hour")?
+    assert screen.panel.errand().get()?.change == .Some(std.json.encode(dashboard.adguard.AdguardAction.Pause(.OneHour)))
+    assert screen.button("1 hour")?.progress == "pending"
+    assert screen.button("Turn off")?.disabled
+    assert screen.shows("Ads and trackers are blocked")
+    assert screen.panel.announcement().contains("Asking AdGuard to pause for 1 hour")
+
+    screen.answer(paused("2026-06-01T11:00:00Z")?)
+    assert screen.shows("Paused → 13:00")
+    assert !screen.button("Resume now")?.disabled
+    assert screen.panel.announcement().contains("AdGuard confirms protection is paused")
+}
+
+test "a failed action keeps the observed state, explains it and re-reads AdGuard" {
+    let screen = Screen.open(seen(.On)?)
+    screen.press("Turn off")?
+    screen.answer(failed(.UpstreamFailed)?)
+    assert screen.panel.operation == .Checking
+    screen.answer(seen(.On)?)
+
+    assert screen.shows("Ads and trackers are blocked")
+    assert screen.shows("Could not turn protection off")
+    assert screen.button("Turn off")?.progress == "failed"
+    assert !screen.button("Turn off")?.disabled
+}
+
+test "missing setup shows an unknown state with recovery, never a guessed status" {
+    let screen = Screen.open(failed(.NotConfigured)?)
+    assert !screen.shows("Ads and trackers")
+    assert screen.shows("Unknown")
+    assert screen.shows("AdGuard is not configured")
+    assert !screen.button("Open Connection")?.disabled
+
+    screen.press("Check again")?
+    screen.answer(seen(.Off)?)
+    assert screen.shows("Ads and trackers are not blocked")
+    assert !screen.button("Turn on")?.disabled
+}
+
+test "a lost read keeps the last confirmed state as stale and pauses actions" {
+    let screen = Screen.open(seen(.On)?)
+    assert screen.wait(20, failed(.Connection(.Unreachable))?) == 1
+    assert screen.shows("Ads and trackers are blocked")
+    assert screen.shows("Last confirmed")
+    assert screen.shows("OpenHome is unreachable")
+    assert screen.button("Turn off")?.disabled
+
+    assert screen.wait(20, seen(.On)?) == 1
+    assert !screen.shows("Last confirmed")
+    assert !screen.button("Turn off")?.disabled
+}
+
+test "pause expiry asks AdGuard instead of assuming protection resumed" {
+    let still_paused = paused("2026-06-01T10:05:00Z")?
+    let screen = Screen.open(still_paused.clone())
+    assert screen.shows("turns protection back on at")
+
+    let _ = screen.wait(5 * 60 + 2, still_paused)
+    assert screen.shows("Paused → 12:05")
+    assert screen.shows("Waiting for AdGuard to confirm")
+
+    assert screen.wait(20, seen(.On)?) > 0
+    assert screen.shows("Ads and trackers are blocked")
+}
+
+test "a poll started before a change cannot undo the confirmed result" {
+    let screen = Screen.open(seen(.On)?)
+    screen.pass(20)
+    let poll = screen.panel.errand().get()?
+    assert poll.change == .None
+
+    screen.press("Turn off")?
+    screen.answer(seen(.Off)?)
+    assert screen.shows("Ads and trackers are not blocked")
+    screen.tell(.Answer { request: poll.request, read: seen(.On)? })
+    assert screen.shows("Ads and trackers are not blocked")
+    assert !screen.button("Check AdGuard now")?.disabled
+}
+
+test "route revalidation retires the old status and recovers after an outage" {
+    let screen = Screen.open(seen(.Off)?)
+    screen.tell(.Hidden)
+    assert screen.wait(60, seen(.On)?) == 0
+    assert screen.shows("Ads and trackers are not blocked")
+
+    screen.tell(.Shown)
+    screen.answer(failed(.UpstreamFailed)?)
+    assert screen.shows("Last confirmed")
+    assert screen.button("Turn on")?.disabled
+
+    screen.tell(.Shown)
+    screen.answer(seen(.On)?)
+    assert screen.shows("Ads and trackers are blocked")
+    assert !screen.button("Turn off")?.disabled
+}
+
+test "a successful request with unchanged protection is not a confirmed change" {
+    let screen = Screen.open(seen(.On)?)
+    screen.press("Turn off")?
+    screen.answer(seen(.On)?)
+    assert screen.shows("Ads and trackers are blocked")
+    assert screen.shows("Could not turn protection off")
+    assert !screen.button("Turn off")?.disabled
+}
+
+test "a request that is never answered counts as lost, and its late answer is ignored" {
+    let screen = Screen.open(seen(.On)?)
+    screen.press("Turn off")?
+    let asked = screen.panel.request
+    screen.pass(40)
+    assert screen.shows("Could not turn protection off")
+    assert screen.panel.operation == .Checking
+
+    screen.tell(.Answer { request: asked, read: seen(.Off)? })
+    assert screen.shows("Ads and trackers are blocked")
+}

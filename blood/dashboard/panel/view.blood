@@ -1,0 +1,141 @@
+namespace panel
+
+priv const GROUND: u32 = 0xf4f4f0
+priv const INK: u32 = 0x121418
+priv const MUTED: u32 = 0x5a5f69
+priv const SUN: u32 = 0xff5b1f
+priv const DANGER: u32 = 0xb42318
+priv const PLATE: u32 = 0xe3e3df
+priv const NARROW: f32 = 620.0
+
+priv fn shade(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn line(size: f32, face: u8, rgb: u32, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(shade(rgb)) })
+}
+
+@derive(Copy)
+priv struct Look { is_primary: bool = false, is_disabled: bool = false }
+
+priv fn plate(key: str, label: str, look: Look, note: str, move msg: Msg, mut v: ui.View<Msg>) {
+    let (fill, ink) = if look.is_primary { (INK, GROUND) } else { (PLATE, INK) }
+    let shape = v.style(ui.Style {
+        font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center)
+        color: .Some(shade(ink))
+        bg: .Some(shade(fill))
+        corners: .Capsule
+        pad: ui.Insets.xy(22.0, 0.0)
+        opacity: if look.is_disabled { 0.45 } else { 1.0 }
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 48.0 }, shape, move msg)
+    v.describe(if look.is_disabled { ui.DISABLED } else { 0 }, note)
+}
+
+fn Panel.progress_of(panel: Panel, action: dashboard.adguard.AdguardAction) -> str {
+    if panel.operation == .Changing(action) { return "pending" }
+    if panel.outcome is .Some(.Failed { action: failed, .. }) && failed == action { "failed" } else { "" }
+}
+
+priv fn header(panel: Panel, mut v: ui.View<Msg>) {
+    v.row("header", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.text("heading", "Ad blocking", line(22.0, ui.FACE_MEDIUM, INK, mut v))
+        v.space()
+        v.text("freshness", panel.freshness(), line(14.0, ui.FACE_REGULAR, MUTED, mut v))
+        plate("check", "Check AdGuard now", Look { is_disabled: panel.operation != .Idle }, "", .Check, mut v)
+    }
+}
+
+priv fn dot(protection: Option<dashboard.adguard.Protection>, mut v: ui.View<Msg>) {
+    let (fill, rim): (ui.Color, u32) = match protection {
+        .Some(.On) => (shade(SUN), SUN)
+        .Some(.Paused { .. }) => (ui.Color.clear(), SUN)
+        .Some(.Stopped) => (ui.Color.clear(), DANGER)
+        .Some(.Off) | .None => (ui.Color.clear(), MUTED)
+    }
+    let ring = v.style(ui.Style { corners: .Circle, border_w: 4.0, border: .Some(shade(rim)), bg: .Some(fill) })
+    v.rect("dot", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, style: ring })
+    v.decorative()
+}
+
+priv fn title(text: str, protection: Option<dashboard.adguard.Protection>, mut v: ui.View<Msg>) {
+    v.row("title", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        dot(protection, mut v)
+        v.text("headline", text, line(52.0, ui.FACE_MEDIUM, INK, mut v))
+    }
+}
+
+priv fn status(snapshot: dashboard.adguard.Snapshot, is_stale: bool, is_expired: bool, mut v: ui.View<Msg>) {
+    v.col("status", ui.Box { gap: 10.0, style: v.style(ui.Style { opacity: if is_stale { 0.6 } else { 1.0 } }) }) { mut v =>
+        title(headline(snapshot.protection), .Some(snapshot.protection), mut v)
+        v.text("meaning", meaning(snapshot.protection, is_expired), line(17.0, ui.FACE_REGULAR, MUTED, mut v))
+        if snapshot.version != "" { v.text("version", "AdGuard Home ${snapshot.version}", line(14.0, ui.FACE_REGULAR, MUTED, mut v)) }
+    }
+}
+
+priv fn connection_link(mut v: ui.View<Msg>) { plate("connection", "Open Connection", Look {}, "", .Connect, mut v) }
+
+priv fn notice(key: str, lead: str, reason: dashboard.adguard.AdguardFailure, mut v: ui.View<Msg>) {
+    let why = explained(reason)
+    v.row(key, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        ui.kit.callout(mut v, "why", .Danger, why.tag, "$lead ${why.detail}", .Light)
+        if needs_setup(reason) { connection_link(mut v) }
+    }
+}
+
+priv fn choice(panel: Panel, key: str, label: str, is_primary: bool, action: dashboard.adguard.AdguardAction, mut v: ui.View<Msg>) {
+    plate(key, label, Look { is_primary, is_disabled: !panel.can_change() }, panel.progress_of(action), .Change(action), mut v)
+}
+
+priv fn pauses(panel: Panel, protection: dashboard.adguard.Protection, mut v: ui.View<Msg>) {
+    v.row("pauses", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.text("for", if protection is .Paused { .. } { "Pause instead for" } else { "Pause for" }, line(14.0, ui.FACE_MEDIUM, MUTED, mut v))
+        let lengths: [dashboard.adguard.Pause; 3] = [.TenMinutes, .OneHour, .EightHours]
+        for pause in lengths {
+            choice(panel, pause_label(pause), pause_label(pause), false, .Pause(pause), mut v)
+        }
+    }
+}
+
+priv fn choices(panel: Panel, protection: dashboard.adguard.Protection, mut v: ui.View<Msg>) {
+    match protection {
+        .On => choice(panel, "off", "Turn off", false, .Disable, mut v)
+        .Paused { .. } => choice(panel, "resume", "Resume now", true, .Enable, mut v)
+        .Off | .Stopped => choice(panel, "on", "Turn on", true, .Enable, mut v)
+    }
+    pauses(panel, protection, mut v)
+}
+
+priv fn confirmed(panel: Panel, snapshot: dashboard.adguard.Snapshot, lost: Option<dashboard.adguard.AdguardFailure>, mut v: ui.View<Msg>) {
+    status(snapshot, lost.is_some(), panel.is_expired(), mut v)
+    if lost is .Some(reason) { notice("stale", "Last confirmed at ${clock(snapshot.checked_at)}.", reason, mut v) }
+    if v.width() < NARROW {
+        v.col("actions", ui.Box { gap: 16.0 }) { mut v => choices(panel, snapshot.protection, mut v) }
+    } else {
+        v.row("actions", ui.Box { gap: 24.0, align: .Center }) { mut v => choices(panel, snapshot.protection, mut v) }
+    }
+    if panel.outcome is .Some(.Failed { action, reason }) { notice("failed", "Could not ${action_name(action)}.", reason, mut v) }
+}
+
+priv fn unknown(panel: Panel, reason: dashboard.adguard.AdguardFailure, mut v: ui.View<Msg>) {
+    let why = explained(reason)
+    title("Unknown", .None, mut v)
+    v.text("why", "${why.tag}. ${why.detail} The dashboard does not guess whether ads are being blocked.", line(17.0, ui.FACE_REGULAR, MUTED, mut v))
+    v.row("recovery", ui.Box { gap: 12.0 }) { mut v =>
+        let is_checking = panel.operation is .Checking
+        plate("again", if is_checking { "Checking…" } else { "Check again" }, Look { is_primary: true, is_disabled: is_checking }, "", .Check, mut v)
+        if needs_setup(reason) || reason == .NotConfigured { connection_link(mut v) }
+    }
+}
+
+pub fn draw(panel: Panel, mut v: ui.View<Msg>) {
+    let page = v.style(ui.Style { bg: .Some(shade(GROUND)), pad: ui.Insets.all(24.0) })
+    v.col("adguard", ui.Box { h: .Fill, gap: 28.0, style: page }) { mut v =>
+        header(panel, mut v)
+        match panel.known {
+            .Nothing => ()
+            .Confirmed(snapshot) => confirmed(panel, snapshot, .None, mut v)
+            .Stale { last, reason } => confirmed(panel, last, .Some(reason), mut v)
+            .Unknown { reason } => unknown(panel, reason, mut v)
+        }
+    }
+}

@@ -30,8 +30,8 @@ priv fn protection_of(status: adguard.Protection, checked_at: calendar.Moment) -
     .Paused { until: calendar.Moment.from_unix_ms(checked_at.unix_ms() + status.protection_disabled_duration) ?? checked_at }
 }
 
-priv fn failure_of(response: http.ClientResponse) -> AdguardFailure {
-    match (response.status, dashboard.error_message(response)) {
+priv fn failure_of(status: u16, message: str) -> AdguardFailure {
+    match (status, message) {
         (503, "AdGuard rejected the configured credentials") => .RejectedLogin
         (503, "AdGuard is not configured") => .NotConfigured
         (400 | 422, _) => .Invalid
@@ -42,7 +42,7 @@ priv fn failure_of(response: http.ClientResponse) -> AdguardFailure {
 
 priv fn answered(call: dashboard.Call) -> adguard.Protection needs { dashboard.OpenHome } fails { AdguardFailure } {
     let response = dashboard.OpenHome.send(call) catch { failure => fail .Connection(failure) }
-    if !response.is_ok() { fail failure_of(response) }
+    if !response.is_ok() { fail failure_of(response.status, dashboard.error_message(response)) }
     response.json() ?? fail .Connection(.Unavailable)
 }
 

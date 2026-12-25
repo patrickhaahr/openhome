@@ -1,0 +1,83 @@
+namespace panel
+
+priv struct Explained { tag: str, detail: str }
+
+priv fn clock(moment: calendar.Moment) -> str { std.time.format_civil(moment.local(), "%H:%M") }
+
+priv fn pause_label(pause: dashboard.adguard.Pause) -> str { match pause { .TenMinutes => "10 min", .OneHour => "1 hour", .EightHours => "8 hours" } }
+
+priv fn action_name(action: dashboard.adguard.AdguardAction) -> str {
+    match action {
+        .Enable => "turn protection on"
+        .Disable => "turn protection off"
+        .Pause(pause) => "pause for ${pause_label(pause)}"
+    }
+}
+
+priv fn headline(protection: dashboard.adguard.Protection) -> str {
+    match protection {
+        .On => "On"
+        .Off => "Off"
+        .Paused { until } => "Paused → ${clock(until)}"
+        .Stopped => "Stopped"
+    }
+}
+
+priv fn meaning(protection: dashboard.adguard.Protection, is_expired: bool) -> str {
+    match protection {
+        .On => "Ads and trackers are blocked for every device on the home network."
+        .Off => "Ads and trackers are not blocked until protection is turned back on."
+        .Paused { until } => if is_expired {
+            "The pause was due to end at ${clock(until)}. Waiting for AdGuard to confirm protection is back on."
+        } else {
+            "AdGuard turns protection back on at ${clock(until)}."
+        }
+        .Stopped => "AdGuard reports that DNS filtering is not running. Check the AdGuard server."
+    }
+}
+
+priv fn confirmation(protection: dashboard.adguard.Protection) -> str {
+    match protection {
+        .On => "AdGuard confirms protection is on."
+        .Off => "AdGuard confirms protection is off."
+        .Paused { until } => "AdGuard confirms protection is paused until ${clock(until)}."
+        .Stopped => "AdGuard reports that filtering is not running."
+    }
+}
+
+priv fn explained(reason: dashboard.adguard.AdguardFailure) -> Explained {
+    match reason {
+        .Connection(.MissingConfiguration) => Explained { tag: "Not set up", detail: "Connect OpenHome to see and change ad blocking." }
+        .Connection(.InvalidConfiguration) => Explained { tag: "Check setup", detail: "The OpenHome connection needs a correction. Open Connection for setup help." }
+        .Connection(.RejectedCredential) => Explained { tag: "Key rejected", detail: "OpenHome rejected the API key. Open Connection for setup help." }
+        .Connection(.Unreachable) => Explained { tag: "Offline", detail: "OpenHome is unreachable. Check the connection and try again." }
+        .Connection(.Unavailable) => Explained { tag: "Not responding", detail: "OpenHome is not responding normally. Try again in a moment." }
+        .NotConfigured => Explained { tag: "Not set up", detail: "AdGuard is not configured in OpenHome. Ask the installer to add the AdGuard address and login, then check again." }
+        .RejectedLogin => Explained { tag: "Login rejected", detail: "Check the AdGuard username and password configured on the OpenHome server, then try again." }
+        .UpstreamFailed => Explained { tag: "AdGuard silent", detail: "OpenHome could not reach AdGuard. Check that the AdGuard server is running, then try again." }
+        .Unconfirmed => Explained { tag: "Not confirmed", detail: "AdGuard reported a different protection state. Check again or retry." }
+        .Invalid => Explained { tag: "Refused", detail: "AdGuard refused that change. Check the state and try again." }
+    }
+}
+
+priv fn needs_setup(reason: dashboard.adguard.AdguardFailure) -> bool {
+    reason is .Connection(.MissingConfiguration | .InvalidConfiguration | .RejectedCredential)
+}
+
+pub fn Panel.announcement(panel: Panel) -> str {
+    if panel.operation is .Changing(action) { return "Asking AdGuard to ${action_name(action)}…" }
+    match panel.outcome {
+        .None => ""
+        .Some(.Done(protection)) => confirmation(protection)
+        .Some(.Failed { action, reason }) => "Could not ${action_name(action)}. ${explained(reason).detail}"
+    }
+}
+
+fn Panel.freshness(panel: Panel) -> str {
+    if panel.operation is .Checking { return "Checking AdGuard…" }
+    match panel.known {
+        .Nothing | .Unknown { .. } => "Not confirmed yet"
+        .Confirmed(snapshot) => "Checked ${clock(snapshot.checked_at)}"
+        .Stale { last, .. } => "Last confirmed ${clock(last.checked_at)}"
+    }
+}
