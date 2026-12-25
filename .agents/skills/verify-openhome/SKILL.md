@@ -91,4 +91,4 @@ Delete old runs by hand when they're no longer needed: `~/.local/state/openhome-
 | `scripts/mcp.sh tools/list` / `scripts/mcp.sh call <tool> '<json>'` | Call the MCP adapter like Hermes |
 | `scripts/down.sh` | Stop this checkout's run, keep evidence |
 
-Keep the feature map honest with `/pstack:maintain-verification-skill` when features change.
+Keep the feature map honest with the workflow in `~/.agents/pstack/skills/maintain-verification-skill/SKILL.md` when features change.
