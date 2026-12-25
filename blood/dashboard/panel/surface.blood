@@ -39,7 +39,7 @@ pub fn tell_surface(handle: u64, message: [u8]) -> bool {
 @export("read_surface_outbox")
 pub fn read_surface_outbox(handle: u64, mut out: [u8]) -> u32 {
     on_state(handle, 0, { mut state =>
-        let text = std.json.encode(state.panel.outbox())
+        let text = std.json.encode(state.panel.outbox(drawn_height(state.surface.win)))
         std.slice.copy_from<u8>(mut out, text).to_u32()
     })
 }

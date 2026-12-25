@@ -7,9 +7,9 @@ priv const WEEK_DAYS: i64 = 7
 @derive(Copy, Eq, std.Json, http.ParamValue)
 @std.Json(rename_all: "snake_case")
 pub enum Aggregation {
-    @http.ParamValue(rename: "day") Day
-    @http.ParamValue(rename: "week") Week
-    @http.ParamValue(rename: "month") Month
+    @http.ParamValue(name: "day") Day
+    @http.ParamValue(name: "week") Week
+    @http.ParamValue(name: "month") Month
 }
 
 @derive(http.Query)

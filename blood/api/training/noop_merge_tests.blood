@@ -98,5 +98,5 @@ test "one activity recorded twice keeps the richer row" {
     assert merge_workouts([manual.clone(), longer.clone()]) == [longer.clone()]
     let copy = manual.clone()
     copy.device_id = COMPUTED_DEVICE_ID.clone()
-    assert merge_workouts([manual.clone(), copy.clone()]) == [manual.clone()]
+    assert merge_workouts([manual.clone(), copy]) == [manual]
 }

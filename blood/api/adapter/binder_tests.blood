@@ -82,7 +82,7 @@ test "binder entries carry card values and the binder value" {
 
 priv struct Shelf { client: Client, owner: str, entries: Vec<str> }
 
-priv fn two_entries() -> Shelf needs { http.App, Wire } fails { mcp.Unusable, NotFound } {
+priv fn two_entries() -> Shelf needs { http.App, Wire } fails { mcp.Unusable } {
     let owner = app.owner("Member A")
     let client = connect()?
     let entries: Vec<str> = []

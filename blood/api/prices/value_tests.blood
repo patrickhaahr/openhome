@@ -88,7 +88,7 @@ test "a binder value sums quantities of priced entries and counts the rest" {
     let cheap = valuer.card(.Some(1.0), .Some("2026-11-12"))
     let old = valuer.card(.Some(10.0), .Some("2026-06-09"))
     let none = valuer.card(.None, .None)
-    let total = BinderValue.total([(3, cheap), (2, old), (5, none.clone()), (1, Valuation.unpriced(.JapanesePrinting))])
+    let total = BinderValue.total([(3, cheap), (2, old), (5, none), (1, Valuation.unpriced(.JapanesePrinting))])
     assert total == BinderValue {
         usd: cents(23.0)
         eur: cents(11.5)

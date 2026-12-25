@@ -13,24 +13,41 @@ priv const INSET: f32 = 16.0
 
 priv fn shade(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
-priv fn line(size: f32, face: u8, rgb: u32, mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(shade(rgb)) })
+priv fn widest_em(byte: u8) -> f32 {
+    match byte {
+        ' ' | '.' | ',' | ':' | '-' | 'I' | 'f' | 'i' | 'j' | 'l' | 'r' | 't' => 0.42
+        'M' | 'W' | 'm' | 'w' => 1.0
+        _ if std.text.is_ascii_upper(byte) => 0.79
+        _ if byte < 0x80 => 0.64
+        _ if byte >= 0xc0 => 1.0
+        _ => 0.0
+    }
 }
 
-priv fn lines(text: str, limit: u64) -> Vec<str> {
+priv fn room(text: str, size: f32, face: u8 = ui.FACE_REGULAR) -> f32 {
+    let ems = 0.0f32
+    for at in 0..text.len() { ems += widest_em(text.byte(at)) }
+    let laid_out = ui.OutlineText {}.advance * text.char_count().to_f32() * size / 13.0
+    std.num.max(ems * size * (if face == ui.FACE_SEMIBOLD { 1.12 } else { 1.0 }), laid_out).ceil()
+}
+
+priv fn say(key: str, text: str, size: f32, face: u8, rgb: u32, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(shade(rgb)) })
+    v.text_box(key, text, .Fixed { pt: room(text, size, face) }, .Hug, style)
+}
+
+priv fn lines(text: str, width: f32, size: f32) -> Vec<str> {
     let lines: Vec<str> = []
     for word in std.text.split(text, " ") {
         let last = lines.len()
-        if last > 0 && lines[last - 1].char_count() + 1 + word.char_count() <= limit { lines[last - 1].push(" $word") } else { lines.push(word.clone()) }
+        if last > 0 && room("${lines[last - 1]} $word", size) <= width { lines[last - 1].push(" $word") } else { lines.push(word.clone()) }
     }
     lines
 }
 
 priv fn paragraph(key: str, text: str, width: f32, size: f32, rgb: u32, mut v: ui.View<Msg>) {
-    let letter = ui.OutlineText {}.advance * size / 13.0
     v.col(key, ui.Box { gap: 2.0 }) { mut v =>
-        let style = line(size, ui.FACE_REGULAR, rgb, mut v)
-        for part in lines(text, (width / letter).to_u64()) { v.text(part, part, style) }
+        for part in lines(text, width, size) { say(part, part, size, ui.FACE_REGULAR, rgb, mut v) }
     }
 }
 
@@ -47,7 +64,7 @@ priv fn plate(key: str, label: str, look: Look, note: str, move msg: Msg, mut v:
         pad: ui.Insets.xy(22.0, 0.0)
         opacity: if look.is_disabled { 0.45 } else { 1.0 }
     })
-    v.button_box(key, label, .Hug, .Fixed { pt: 48.0 }, shape, move msg)
+    v.button_box(key, label, .Fixed { pt: room(label, 15.0) + 2.0 * 22.0 }, .Fixed { pt: 48.0 }, shape, move msg)
     v.describe(if look.is_disabled { ui.DISABLED } else { 0 }, note)
 }
 
@@ -64,14 +81,14 @@ priv fn flow(key: str, gap: f32, mut v: ui.View<Msg>, body: |mut ui.View<Msg>|) 
 }
 
 priv fn header(panel: Panel, mut v: ui.View<Msg>) {
-    v.row("header", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+    flow("header", 12.0, mut v, { mut v =>
         v.col("subject", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
-            v.text("heading", "Ad blocking", line(22.0, ui.FACE_MEDIUM, INK, mut v))
-            v.text("freshness", panel.freshness(), line(14.0, ui.FACE_REGULAR, MUTED, mut v))
+            say("heading", "Ad blocking", 22.0, ui.FACE_MEDIUM, INK, mut v)
+            say("freshness", panel.freshness(), 14.0, ui.FACE_REGULAR, MUTED, mut v)
         }
-        v.space()
+        if v.width() >= NARROW { v.space() }
         plate("check", "Check AdGuard now", Look { is_disabled: panel.operation != .Idle }, "", .Check, mut v)
-    }
+    })
 }
 
 priv fn dot(protection: Option<dashboard.adguard.Protection>, mut v: ui.View<Msg>) {
@@ -89,7 +106,7 @@ priv fn dot(protection: Option<dashboard.adguard.Protection>, mut v: ui.View<Msg
 priv fn title(text: str, protection: Option<dashboard.adguard.Protection>, mut v: ui.View<Msg>) {
     v.row("title", ui.Box { gap: 14.0, align: .Center }) { mut v =>
         dot(protection, mut v)
-        v.text("headline", text, line(if v.width() < NARROW { 36.0 } else { 52.0 }, ui.FACE_MEDIUM, INK, mut v))
+        say("headline", text, if v.width() < NARROW { 36.0 } else { 52.0 }, ui.FACE_MEDIUM, INK, mut v)
     }
 }
 
@@ -97,7 +114,7 @@ priv fn status(snapshot: dashboard.adguard.Snapshot, is_stale: bool, is_expired:
     v.col("status", ui.Box { gap: 10.0, style: v.style(ui.Style { opacity: if is_stale { 0.6 } else { 1.0 } }) }) { mut v =>
         title(headline(snapshot.protection), .Some(snapshot.protection), mut v)
         paragraph("meaning", meaning(snapshot.protection, is_expired), v.width() - 2.0 * MARGIN, 17.0, MUTED, mut v)
-        if snapshot.version != "" { v.text("version", "AdGuard Home ${snapshot.version}", line(14.0, ui.FACE_REGULAR, MUTED, mut v)) }
+        if snapshot.version != "" { say("version", "AdGuard Home ${snapshot.version}", 14.0, ui.FACE_REGULAR, MUTED, mut v) }
     }
 }
 
@@ -106,7 +123,7 @@ priv fn connection_link(mut v: ui.View<Msg>) { plate("connection", "Open Connect
 priv fn notice(key: str, reason: dashboard.adguard.AdguardFailure, detail: str, mut v: ui.View<Msg>) {
     let warning = v.style(ui.Style { bg: .Some(shade(WARNING)), radius: 12.0, pad: ui.Insets.all(INSET) })
     v.col(key, ui.Box { gap: 8.0, style: warning }) { mut v =>
-        v.text("tag", explained(reason).tag, line(15.0, ui.FACE_SEMIBOLD, DANGER, mut v))
+        say("tag", explained(reason).tag, 15.0, ui.FACE_SEMIBOLD, DANGER, mut v)
         paragraph("detail", detail, v.width() - 2.0 * (MARGIN + INSET), 15.0, INK, mut v)
         if needs_setup(reason) { connection_link(mut v) }
     }
@@ -118,7 +135,7 @@ priv fn choice(panel: Panel, key: str, label: str, is_primary: bool, action: das
 
 priv fn pauses(panel: Panel, protection: dashboard.adguard.Protection, mut v: ui.View<Msg>) {
     flow("pauses", 8.0, mut v, { mut v =>
-        v.text("for", if protection is .Paused { .. } { "Pause instead for" } else { "Pause for" }, line(14.0, ui.FACE_MEDIUM, MUTED, mut v))
+        say("for", if protection is .Paused { .. } { "Pause instead for" } else { "Pause for" }, 14.0, ui.FACE_MEDIUM, MUTED, mut v)
         v.row("lengths", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
             let lengths: [dashboard.adguard.Pause; 3] = [.TenMinutes, .OneHour, .EightHours]
             for pause in lengths { choice(panel, pause_label(pause), pause_label(pause), false, .Pause(pause), mut v) }
@@ -145,22 +162,29 @@ priv fn confirmed(panel: Panel, snapshot: dashboard.adguard.Snapshot, lost: Opti
 priv fn unknown(panel: Panel, reason: dashboard.adguard.AdguardFailure, mut v: ui.View<Msg>) {
     title("Unknown", .None, mut v)
     paragraph("why", doubt(reason), v.width() - 2.0 * MARGIN, 17.0, MUTED, mut v)
-    v.row("recovery", ui.Box { gap: 12.0 }) { mut v =>
+    flow("recovery", 12.0, mut v, { mut v =>
         let is_checking = panel.operation is .Checking
         plate("again", if is_checking { "Checking…" } else { "Check again" }, Look { is_primary: true, is_disabled: is_checking }, "", .Check, mut v)
         if needs_setup(reason) || reason == .NotConfigured { connection_link(mut v) }
-    }
+    })
+}
+
+pub fn drawn_height(scene: ui.Scene<Msg>) -> u32 {
+    let content = scene.rect_of(ui.Id.root().child("page").child("adguard")) ?? ui.Rect.zero()
+    (content.h + 2.0 * MARGIN).ceil().to_u32()
 }
 
 pub fn draw(panel: Panel, mut v: ui.View<Msg>) {
     let page = v.style(ui.Style { bg: .Some(shade(GROUND)), pad: ui.Insets.all(MARGIN) })
-    v.col("adguard", ui.Box { h: .Fill, gap: 28.0, style: page }) { mut v =>
-        header(panel, mut v)
-        match panel.known {
-            .Nothing => ()
-            .Confirmed(snapshot) => confirmed(panel, snapshot, .None, mut v)
-            .Stale { last, reason } => confirmed(panel, last, .Some(reason), mut v)
-            .Unknown { reason } => unknown(panel, reason, mut v)
+    v.col("page", ui.Box { h: .Fill, style: page }) { mut v =>
+        v.col("adguard", ui.Box { gap: 28.0 }) { mut v =>
+            header(panel, mut v)
+            match panel.known {
+                .Nothing => ()
+                .Confirmed(snapshot) => confirmed(panel, snapshot, .None, mut v)
+                .Stale { last, reason } => confirmed(panel, last, .Some(reason), mut v)
+                .Unknown { reason } => unknown(panel, reason, mut v)
+            }
         }
     }
 }

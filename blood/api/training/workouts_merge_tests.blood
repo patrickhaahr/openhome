@@ -31,7 +31,7 @@ test "requires the api key" {
     provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
         provide { sql.sqlite.Open(app.MAIN, trusted: true), training.Training.Routes, web.RequireKey(app.KEY) } {
             let request = http.TestReq.get("/api/training/days/2026-09-26/workouts")
-            for reply in [app.send(request.clone()), app.send(request.clone().bearer("wrong-key"))] {
+            for reply in [app.send(request), app.send(request.clone().bearer("wrong-key"))] {
                 assert reply.status == 401
                 assert reply.json("") == app.json(r#"{"error":"Missing or invalid API key","status":401}"#)
             }

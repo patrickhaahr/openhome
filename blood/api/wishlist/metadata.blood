@@ -79,7 +79,7 @@ priv fn preview(value: str) -> Preview needs { Shops, http.HostLookup, std.sys.C
 }
 
 priv fn suggestion(value: str, max: u64) -> Option<str> {
-    let text = html.collapsed(value)
+    let text = markup.collapsed(value)
     if text == "" || text.char_count() > max || web.has_control(text) { .None } else { .Some(text) }
 }
 

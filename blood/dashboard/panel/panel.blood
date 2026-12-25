@@ -49,7 +49,7 @@ pub struct Panel {
 pub struct Errand { pub request: u64, pub path: str, pub change: Option<str> }
 
 @derive(Eq, Show, std.Json)
-pub struct Outbox { pub errand: Option<Errand>, pub summary: str, pub announcement: str, pub visit: Option<str> }
+pub struct Outbox { pub errand: Option<Errand>, pub summary: str, pub announcement: str, pub visit: Option<str>, pub height: u32 }
 
 pub fn Known.last(known: Known) -> Option<dashboard.adguard.Snapshot> {
     match known {
@@ -84,8 +84,8 @@ pub fn Panel.can_change(panel: Panel) -> bool { panel.known is .Confirmed(_) && 
 
 pub fn Panel.is_expired(panel: Panel) -> bool { panel.expired.is_some() && panel.expired == panel.known.paused_until() }
 
-pub fn Panel.outbox(panel: Panel) -> Outbox {
-    Outbox { errand: panel.errand(), summary: panel.summary(), announcement: panel.announcement(), visit: panel.visit.clone() }
+pub fn Panel.outbox(panel: Panel, height: u32) -> Outbox {
+    Outbox { errand: panel.errand(), summary: panel.summary(), announcement: panel.announcement(), visit: panel.visit.clone(), height }
 }
 
 pub fn Panel.errand(panel: Panel) -> Option<Errand> {

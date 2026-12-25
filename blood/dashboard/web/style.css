@@ -79,9 +79,3 @@ h1 {
   touch-action: pan-y;
   user-select: none;
 }
-
-@media (max-width: 667px) {
-  #surface {
-    height: 780px;
-  }
-}

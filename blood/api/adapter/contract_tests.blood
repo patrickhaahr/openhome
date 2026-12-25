@@ -176,7 +176,7 @@ test "rejects dot path arguments" {
 test "rejects clients without the api key" {
     provide { Forwarding } {
         for request in [initialize(), initialize().bearer("wrong-key"), initialize().header("authorization", app.KEY)] {
-            let reply = send(request.clone())?
+            let reply = send(request)?
             assert reply.status == 401
             assert reply.header("www-authenticate") == .Some("Bearer")
             assert app.json(reply.body_text()?) == app.json(r#"{"error":"Missing or invalid API key","status":401}"#)

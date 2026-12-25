@@ -15,7 +15,7 @@ const spoken = document.querySelector("#summary")
 let panel
 let pointer = OUTSIDE
 let announce = () => false
-let outbox = { errand: null, summary: "", announcement: "", visit: null }
+let outbox = { errand: null, summary: "", announcement: "", visit: null, height: 0 }
 
 WebAssembly.instantiate = async (bytes, imports) => {
   const { module, instance } = await instantiate(bytes, imports)
@@ -51,7 +51,9 @@ function readOutbox() {
 function deliver() {
   const before = outbox
   outbox = readOutbox()
-  const { errand, summary, announcement, visit } = outbox
+  const { errand, summary, announcement, visit, height } = outbox
+
+  if (height !== before.height) surface.style.height = `${height}px`
 
   if (summary !== before.summary) spoken.textContent = summary
 

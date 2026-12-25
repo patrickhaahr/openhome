@@ -14,10 +14,10 @@ priv fn meta(page: Page, names: [str]) -> Option<str> {
 
 priv fn read_page(source: str, wanted: [str]) -> Page {
     let page = Page {}
-    for token in html.tokens(source) {
+    for token in markup.tokens(source) {
         match token {
             .Open { name, attributes } if name == "meta" => page.note(attributes, wanted)
-            .Raw { name, text } if name == "title" && page.title is .None => { page.title = .Some(html.decode(text, false)) }
+            .Raw { name, text } if name == "title" && page.title is .None => { page.title = .Some(html.decode_entities(text)) }
             _ => ()
         }
     }

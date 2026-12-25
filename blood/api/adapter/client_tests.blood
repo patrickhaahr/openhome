@@ -24,7 +24,7 @@ priv fn event(move raw: http.TestRes) -> app.Reply {
     app.Reply { status: raw.status, body, raw }
 }
 
-pub fn connect(api_key: str = app.KEY) -> Client needs { Wire } fails { mcp.Unusable, NotFound } {
+pub fn connect(api_key: str = app.KEY) -> Client needs { Wire } fails { mcp.Unusable } {
     let greeting = event(send(initialize().bearer(app.KEY), api_key)?)
     assert greeting.status == 200
     let session = (greeting.raw.header("mcp-session-id") ?? "").to_owned()

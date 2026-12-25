@@ -91,7 +91,7 @@ priv fn load(owner_id: Option<str>, id: Option<str>) -> Vec<BinderEntry> needs {
 }
 
 priv fn list(owner_id: Option<str>) -> Entries needs { sql.Db, std.sys.Clock } fails { web.Failure } {
-    let entries = load(owner_id.clone(), .None)?
+    let entries = load(owner_id, .None)?
     let owners = db.column<str>(sql"SELECT id FROM household_users WHERE $owner_id IS NULL OR id = $owner_id ORDER BY name, id")?
     let binder_values = owners.map({ owner => OwnerValue {
         owner_id: owner.clone()

@@ -3,8 +3,8 @@ namespace watchlist
 @derive(Copy, Eq, Hash, Show, std.Json, http.ParamValue)
 @std.Json(rename_all: "lowercase")
 pub enum Kind {
-    @http.ParamValue(rename: "movie") Movie
-    @http.ParamValue(rename: "series") Series
+    @http.ParamValue(name: "movie") Movie
+    @http.ParamValue(name: "series") Series
 }
 
 impl sql.Param for Kind { fn write_sql(kind: Kind, mut b: sql.QueryBuilder) { b.push_to_val(kind) } }
@@ -14,9 +14,9 @@ impl sql.FromVal for Kind { fn from_val(value: sql.Val) -> Kind fails { sql.Erro
 @derive(Copy, Eq, Show, std.Json, http.ParamValue)
 @std.Json(rename_all: "lowercase")
 pub enum Status {
-    @http.ParamValue(rename: "planned") Planned
-    @http.ParamValue(rename: "watching") Watching
-    @http.ParamValue(rename: "completed") Completed
+    @http.ParamValue(name: "planned") Planned
+    @http.ParamValue(name: "watching") Watching
+    @http.ParamValue(name: "completed") Completed
 }
 
 impl sql.Param for Status { fn write_sql(status: Status, mut b: sql.QueryBuilder) { b.push_to_val(status) } }

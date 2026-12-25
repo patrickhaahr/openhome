@@ -114,7 +114,7 @@ priv fn chunk(kind: str, data: [u8]) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move bytes)
 }
 
-priv fn profiled_png(profile: [u8]) -> Vec<u8> fails { image.Error, std.compress.deflate.Error } {
+priv fn profiled_png(profile: [u8]) -> Vec<u8> fails { image.Error } {
     let pixels: Vec<u8> = []
     for _ in 0u32..32 * 32 { pixels.push_bytes([128, 200, 64, 255]) }
     let plain = image.png_encode(image.Image { w: 32, h: 32, pixels })?

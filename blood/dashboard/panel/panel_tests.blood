@@ -110,9 +110,9 @@ test "missing setup shows an unknown state with recovery, never a guessed status
     assert screen.shows("AdGuard is not configured")
     assert screen.panel.summary().contains("The dashboard does not guess")
     screen.press("Open Connection")?
-    assert screen.panel.outbox().visit == .Some("/connection")
+    assert screen.panel.visit == .Some("/connection")
     screen.tell(.Hidden)
-    assert screen.panel.outbox().visit == .None
+    assert screen.panel.visit == .None
     screen.tell(.Shown)
     screen.answer(failed(.NotConfigured)?)
 
@@ -201,7 +201,31 @@ test "a request that is never answered counts as lost, and its late answer is ig
     assert screen.shows("Ads and trackers are blocked")
 }
 
+test "the panel asks the page for the height that its content takes" {
+    let screen = Screen.open(seen(.On)?)
+    let calm = drawn_height(screen.surface.win)
+    screen.press("Turn off")?
+    screen.answer(failed(.UpstreamFailed)?)
+    let explained = drawn_height(screen.surface.win)
+    assert calm > 200 && explained > calm
+    screen.answer(seen(.On)?)
+    screen.press("Turn off")?
+    screen.answer(seen(.Off)?)
+    assert drawn_height(screen.surface.win) == calm
+}
+
 test "a paragraph breaks between words and keeps an overlong word whole" {
-    assert lines("AdGuard turns protection back on at 10:45.", 20) == ["AdGuard turns", "protection back on", "at 10:45."]
-    assert lines("a protection", 5) == ["a", "protection"]
+    assert lines("AdGuard turns protection back on at 10:45.", 110.0, 10.0) == ["AdGuard turns", "protection back on", "at 10:45."]
+    assert lines("a protection", 30.0, 10.0) == ["a", "protection"]
+}
+
+test "a text gets at least the room that DejaVu Sans, a wide system font, takes for it" {
+    let measured: Vec<(str, f32, u8, f32)> = [
+        ("On", 52.0, ui.FACE_MEDIUM, 73.9)
+        ("Paused → 11:16", 52.0, ui.FACE_MEDIUM, 412.8)
+        ("OpenHome", 15.0, ui.FACE_REGULAR, 84.4)
+        ("Resume now", 15.0, ui.FACE_MEDIUM, 95.9)
+        ("AdGuard silent", 15.0, ui.FACE_SEMIBOLD, 126.0)
+    ]
+    for (text, size, face, taken) in measured { assert room(text, size, face) >= taken }
 }

@@ -20,7 +20,7 @@ pub fn is_allowed_image(raw: str, is_fixture: bool) -> bool {
 }
 
 priv fn plain_text(source: str) -> str {
-    let text = html.visible_text(source)
+    let text = markup.visible_text(source)
     let kept = 0u64
     for (at, _) in std.text.char_indices(text) {
         if kept == MAX_SYNOPSIS { return text[..at].clone() }

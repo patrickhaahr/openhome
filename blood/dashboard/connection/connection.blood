@@ -2,17 +2,6 @@ namespace dashboard.connection
 
 priv const PATIENCE_MS: u64 = 4_000
 
-priv const CHECK_AGAIN: str = r#"<p><a class="plate" href="/connection">Check again</a></p>
-<p class="muted">The API key stays on the dashboard server. It is never saved on this iPad.</p>
-"#
-
-priv const SETUP: str = r#"<section aria-labelledby="setup">
-<h2 id="setup">For the installer</h2>
-<p>Set these private environment variables on the dashboard server, then restart it and check again.</p>
-<dl><dt><code>OPENHOME_API_URL</code><dd>API base URL<dt><code>API_KEY</code><dd>The key configured on the API</dl>
-</section>
-"#
-
 @derive(std.Json)
 priv struct Reported { status: str }
 
@@ -50,18 +39,30 @@ priv fn explained(failure: Option<dashboard.ConnectionFailure>) -> Outcome {
     }
 }
 
-priv fn draw(failure: Option<dashboard.ConnectionFailure>, checked_at: calendar.Moment) -> http.SafeHtml {
+priv fn setup() -> html.Html {
+    html"""
+        <section aria-labelledby="setup">
+        <h2 id="setup">For the installer</h2>
+        <p>Set these private environment variables on the dashboard server, then restart it and check again.</p>
+        <dl><dt><code>OPENHOME_API_URL</code><dd>API base URL<dt><code>API_KEY</code><dd>The key configured on the API</dl>
+        </section>
+        """
+}
+
+priv fn draw(failure: Option<dashboard.ConnectionFailure>, checked_at: calendar.Moment) -> html.Html {
     let outcome = explained(failure)
-    let out = http.HtmlBuf.new()
-    out.elem("h1", [], outcome.title)
-    out.elem("p", [], outcome.detail)
-    out.elem("p", [("role", "status"), ("class", if failure is .None { "signal connected" } else { "signal" })], outcome.label)
-    out.raw("<p class=\"muted\">Last checked ")
-    out.elem("time", [("datetime", checked_at.text())], std.time.format_civil(checked_at.local(), "%e %b %Y, %T"))
-    out.raw("</p>\n")
-    out.raw(CHECK_AGAIN)
-    if failure == .Some(.MissingConfiguration) { out.raw(SETUP) }
-    out.finish()
+    let signal = if failure is .None { "signal connected" } else { "signal" }
+    let when = std.time.format_civil(checked_at.local(), "%e %b %Y, %T")
+    let advice: Option<html.Html> = if failure == .Some(.MissingConfiguration) { .Some(setup()) } else { .None }
+    html"""
+        <h1>${outcome.title}</h1>
+        <p>${outcome.detail}</p>
+        <p role="status" class="$signal">${outcome.label}</p>
+        <p class="muted">Last checked <time datetime="${checked_at.text()}">$when</time></p>
+        <p><a class="plate" href="/connection">Check again</a></p>
+        <p class="muted">The API key stays on the dashboard server. It is never saved on this iPad.</p>
+        $advice
+        """
 }
 
 pub layer Routes: http.App needs { http.App, dashboard.OpenHome, std.sys.Clock } {

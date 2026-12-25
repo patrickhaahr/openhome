@@ -37,7 +37,7 @@ test "a late noop sync adds workouts beside the logged ones" {
             assert before.text("noop/freshness") == "partial"
 
             let evening = NoopActivity { start_ts: 1_790_438_400, end_ts: 1_790_442_600, sport: "Calisthenics" }
-            push_workouts(IMPORTED, 1_790_373_600, REAL_TO, [morning_run.clone(), evening.clone()], "2026-09-27T03:00:00.000Z")?
+            push_workouts(IMPORTED, 1_790_373_600, REAL_TO, [morning_run.clone(), evening], "2026-09-27T03:00:00.000Z")?
             push_workouts(COMPUTED, 1_790_373_600, REAL_TO, [], "2026-09-27T03:00:00.000Z")?
 
             let after = workouts_on("2026-09-26")

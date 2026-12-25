@@ -1,6 +1,6 @@
 # Blood port guidance
 
-A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.22. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed.
+A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.23. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed.
 
 - `just blood-test [PATH|-k TEXT]` runs tests, `just blood-check` is the gate, `just blood-parity [PATH]` lists source tests without a Blood counterpart.
 - `just blood-dashboard` builds the Dashboard server and what its panel needs into `build/dashboard`. Start `openhome-dashboard` there with `OPENHOME_API_URL` and `API_KEY`; `DASHBOARD_BIND_ADDR` moves it from `0.0.0.0:3000`.
@@ -19,7 +19,7 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `photo` (its own package) | `Encoder`: JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides, one at a time; links libavif through `native.c` |
 | `sockets` (its own package) | `Lan` (UDP to a broadcast address) and `Local` (Unix sockets), which `std.sys.Net` cannot open; native symbols `connect`, `setsockopt`, `socket` |
 | `bluez` | Bluetooth LE through the BlueZ D-Bus service: `Bus`, `Peripheral`, `Channel`; tests play a device with `bluez.Radio.Fake` |
-| `html` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send |
+| `markup` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send; Blood's own `html` package decodes entities and writes pages |
 | `openhome` | the API server: `Settings`, `DotEnv`, its layers and 32 workers, `Jobs` |
 | `cli` (its own package) | the `openhome` command: `Command` parses, `request` maps it to one API call, `main` prints |
 | `mcp` (its own package) | the MCP adapter: one `Tool` table per area, `Tool.call` turns a tool into one API request, `check` refuses arguments in the Rust adapter's words, `Session` and `Refusal` hold the protocol; `Adapter` keeps connections and streams on the reactor, `Answers` calls the API on workers. Ported tests need the API, so they live in `api/adapter` |
@@ -72,18 +72,19 @@ test "removed dates are gone" {
 - The panel touches neither the network nor the page. Its `Outbox` names the errand to run, the words to speak and the page to visit; `page.js` acts on it and answers with a `Msg` as JSON, so no type or schema exists twice.
 - Test it as `panel_tests` does, through `ui.web.Surface`: press what the page shows, deliver answers with `ui.dispatch_with`, read the outbox.
 - Painted text is invisible to screen readers, only buttons are mirrored into the page: `Panel.summary` has to say everything the panel shows.
-- The browser paints a text node on one line, squeezed into its box, and measures it with fixed-width metrics: split text with `paragraph` and leave room.
+- The browser measures every letter as 7 points and cuts off what is wider than its box ([anomalyco/blood#2814](https://github.com/anomalyco/blood/issues/2814)): write one line with `say`, which reserves the room a wide font needs, and longer text with `paragraph`.
+- The page gives the panel the height that `drawn_height` reports in the `Outbox`; without it the bottom of a tall state is cut off.
 - `ui.kit.button` with `disabled: true` is no control in the browser; use `v.button_box` with `v.describe(ui.DISABLED, note)`.
 - `cmds.after` cannot be cancelled: put the request number in the message and ignore an old one.
 - `ui` compiles C sources, which find headers only in the compiler's own prefix: `compiler.nix` builds that prefix for `BLOOD_CC`. The release archive lacks the scripts that host a panel, so `browser-host.nix` takes them from Blood's Git tag.
 
-## Traps in Blood 0.0.22
+## Traps in Blood 0.0.23
 
 - Arithmetic, indexing and narrowing trap, and a trap ends the server: bound request data first, use `get_view` and checked operations.
 - `"""` needs a line break after the opening quotes; `r#".."#` does not interpolate; `$` is `$$`, also in `sql".."`; `"${1.0}"` prints `1.0`.
-- `catch` takes a bare binder only when one error type is left, and its arms name the type (`web.Failure.NotFound(_)`).
-- Closures cannot be stored, cannot name a failure type and use the services visible where they are written, so `provide` goes inside `db.write`'s closure.
-- `try` wraps one failure type unless its target is an `Option`; `(try f()) is .Ok(x)` tests a failing call in a condition; a bare `.None` in an `if`/`else` needs a typed `let`.
+- `catch` arms name the error type (`web.Failure.NotFound(_)`).
+- A closure can be stored only as a `fn(T) -> R` and only if it captures nothing. Closures cannot name a failure type and use the services visible where they are written, so `provide` goes inside `db.write`'s closure.
+- `try` wraps one failure type unless its target is an `Option`; `(try f()) is .Ok(x)` tests a failing call in a condition; a `match` whose first arm is a bare `.None` needs a typed `let`.
 - A closure that crosses into a worker cannot capture `sql.Db`. A function with `needs { sql.Db }` may run in a `fork`; a helper that takes the closure needs `@inline` and exactly one call site, and cannot pass the closure on. `?` cannot leave a `fork`: keep the `Result` in a `std.tasks.Task<_, std.tasks.NoError>` and read it with `join_ok` (`web.with_workers` is the example).
 - A long `needs` list is a `pub bundle Name = { .. }` of services, which `needs { Name }` accepts.
 - A layer operation cannot return a view of layer state; clone it. A `bundle` cannot pass arguments to its members.
@@ -103,7 +104,7 @@ test "removed dates are gone" {
 - Bind `"$error"` and other interpolated strings to a local before passing them to `std.Log`.
 - `INSERT .. VALUES ((SELECT ..), ..)` fails at run time: write `INSERT .. SELECT`. bsqlite never uses an index for `IN (..)`: on a large table join `WITH k (key) AS MATERIALIZED (SELECT value FROM json_each($list))` instead, and write `CROSS JOIN` to keep the join order (`meal_logs.load` is the example).
 - A missing `std.FieldPatch` member fails to decode unless the field has `= .Unchanged`.
-- `match` has no range patterns, `()` no `Eq`, `std.Uuid` no `std.Json`, `str` no `.bytes()` (`std.bytes.of_str`), and `std.url.push_query` adds no `&`.
+- `match` has no range patterns, `std.Uuid` no `std.Json`, `str` no `.bytes()` (`std.bytes.of_str`), and `std.url.push_query` adds no `&`.
 - `namespace` is a keyword; string constants cannot be match patterns (use guards); `"""` strings process escapes.
 - A slice (`[T]`) has `any`, `all` and `find_index` but no `map`; take `Vec<T>` when you need `map`.
 - Tuples compare with `==` but have no `.cmp`; chain `a.x.cmp(b.x).then(a.y.cmp(b.y))`.
@@ -111,7 +112,7 @@ test "removed dates are gone" {
 - `Val` does not turn an integer column into `f64`; use `CAST(x AS REAL)` where SQLite may hold an integer.
 - `DROP COLUMN` fails while a trigger names the table; `ON CONFLICT DO UPDATE SET rowid = (SELECT ..)` fails at run time.
 - `@std.Json(flatten)` refuses enums and `Option`. A tuple variant that holds a struct encodes as `{"V":{"0":..}}`: use a struct variant. Tuples have no `std.Json`.
-- `http.ParamValue` accepts `movie` and `Movie` unless each variant has a `rename`; `http.Query` reads `1` and `0` as booleans.
+- `http.ParamValue` accepts `movie` and `Movie` unless each variant has a `name`; `http.Query` reads `1` and `0` as booleans.
 - `/assets/*file` takes the rest of a path, still percent-encoded, as `http.serve_file` expects it. `{param}` never matches an empty segment, `%2F`, a control character or a trailing dot or space, so such a request is answered before the area sees it; `http.RoutePolicy { encoding: .Encoded }` hands the segment over undecoded. `RoutePolicy { max_body: .. }` lifts the server's body limit for one route.
 - `..base` moves the fields it takes: write `..base.clone()` to keep `base`. `a ?? b` on borrowed fields fails with `view_escapes`.
 - A `priv layer` cannot be provided from another file, a shareable layer cannot need a service that is not shareable (so `http.WorkerPool` cannot serve handlers that need `sql.Db`), and a parameter named like a function hides it.

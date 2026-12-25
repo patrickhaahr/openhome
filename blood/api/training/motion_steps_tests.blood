@@ -2,7 +2,7 @@ namespace training.routes_tests
 
 priv fn wear(device: str, from: i64, to: i64) needs { db.Noop } fails { sql.Error } {
     provide { db.OnNoop } {
-        let _ = sql.exec("INSERT INTO gravity_sample(source_id, device_id, ts, x, y, z) $NUMBERS, second(ts) AS (SELECT $from + a.n + 1000 * b.n FROM number a, number b WHERE a.n < 1000 AND b.n < 200) SELECT ?, ?, ts, ts % 2, 0, 0 FROM second WHERE ts < $to", [sql.text(SOURCE.clone()), sql.text(device.clone())])?
+        let _ = sql.exec("INSERT INTO gravity_sample(source_id, device_id, ts, x, y, z) $NUMBERS, second(ts) AS (SELECT $from + a.n + 1000 * b.n FROM number a, number b WHERE a.n < 1000 AND b.n < 200) SELECT ?, ?, ts, ts % 2, 0, 0 FROM second WHERE ts < $to", [sql.text(SOURCE.clone()), sql.text(device)])?
     }
 }
 

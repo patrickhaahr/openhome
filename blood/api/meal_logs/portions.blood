@@ -25,7 +25,7 @@ priv fn per_100g(portion: ValidPortion, food: foods.FoodSnapshot, product: Optio
         if !values.contains(value.key) { values.insert(value.key.clone(), StoredValue { value: value.value, unit: value.unit.clone(), source: .Food }) }
     }
     for key in portion.estimates.keys() {
-        if values.get_cloned(key) is .Some(known) {
+        if values.get_view(key) is .Some(known) {
             let holder = if known.source == .Label { "the Product's label" } else { "the Food" }
             fail .Validation("estimates.$key: $holder already has a value; estimate only values no source has")
         }

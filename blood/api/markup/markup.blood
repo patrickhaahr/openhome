@@ -1,0 +1,138 @@
+namespace markup
+
+priv const RAW_ELEMENTS: [str; 9] = ["title", "textarea", "script", "style", "noscript", "iframe", "xmp", "noembed", "noframes"]
+
+pub enum Token {
+    Text(str)
+    Open { name: str, attributes: Vec<(str, str)> }
+    Raw { name: str, text: str }
+    Close(str)
+}
+
+priv fn byte_at(source: str, at: u64) -> u8 { if at < source.len() { source.byte(at) } else { 0 } }
+
+priv fn ends_name(byte: u8) -> bool { std.text.is_ascii_space(byte) || byte == '/' || byte == '>' }
+
+priv fn comment_end(source: str, opening: u64) -> u64 {
+    let from = opening + 2
+    while (try std.text.find_from(source, "--", from)).ok() is .Some(dashes) {
+        if byte_at(source, dashes + 2) == '>' { return dashes + 3 }
+        if dashes >= opening + 4 && std.text.matches_at(source, dashes + 2, "!>") { return dashes + 4 }
+        from = dashes + 1
+    }
+    source.len()
+}
+
+priv fn declaration_end(source: str, opening: u64) -> u64 {
+    if std.text.matches_at(source, opening, "<!--") { return comment_end(source, opening) }
+    let end = std.text.find_from(source, ">", opening) ?? return source.len()
+    end + 1
+}
+
+priv fn raw_text_end(source: str, name: str, start: u64) -> u64 {
+    let from = start
+    while (try std.text.find_from(source, "</", from)).ok() is .Some(closing) {
+        let end = closing + 2 + name.len()
+        if end < source.len() && ends_name(source.byte(end)) && std.bytes.eq_ignore_ascii_case(source, closing + 2, end, name) { return closing }
+        from = closing + 2
+    }
+    source.len()
+}
+
+priv fn read_value(source: str, start: u64) -> Option<(u64, u64, u64)> {
+    let quote = byte_at(source, start)
+    if quote == '"' || quote == '\'' {
+        let end = std.text.find_byte_from(source, start + 1, { byte => byte == quote }) ?? return .None
+        return .Some((start + 1, end, end + 1))
+    }
+    let end = std.text.find_byte_from(source, start, { byte => std.text.is_ascii_space(byte) || byte == '>' }) ?? return .None
+    .Some((start, end, end))
+}
+
+priv fn read_attributes(source: str, after_name: u64) -> Option<(Vec<(str, str)>, u64)> {
+    let attributes: Vec<(str, str)> = []
+    let at = after_name
+    loop {
+        let start = std.text.find_byte_from(source, at, { byte => !std.text.is_ascii_space(byte) && byte != '/' }) ?? return .None
+        if source.byte(start) == '>' { return .Some((attributes, start + 1)) }
+        let name_end = std.text.find_byte_from(source, start + 1, { byte => ends_name(byte) || byte == '=' }) ?? return .None
+        let name = std.text.ascii_lower_str(source[start..name_end].clone())
+        let next = std.text.skip_bytes(source, name_end, { byte => std.text.is_ascii_space(byte) })
+        at = name_end
+        let value = ""
+        if byte_at(source, next) == '=' {
+            let (from, to, after) = read_value(source, std.text.skip_bytes(source, next + 1, { byte => std.text.is_ascii_space(byte) })) ?? return .None
+            value = html.decode_entities_in(source[from..to].clone(), .Attribute)
+            at = after
+        }
+        attributes.push((name, value))
+    }
+}
+
+pub fn tokens(source: str) -> Vec<Token> {
+    let tokens: Vec<Token> = []
+    let from = 0u64
+    let at = 0u64
+    while (try std.text.find_from(source, "<", at)).ok() is .Some(opening) {
+        let is_closing = byte_at(source, opening + 1) == '/'
+        let start = if is_closing { opening + 2 } else { opening + 1 }
+        let first = byte_at(source, start)
+        let is_element = std.text.is_ascii_alpha(first)
+        if !is_element && !is_closing && first != '!' && first != '?' {
+            at = start
+            continue
+        }
+        if opening > from { tokens.push(.Text(source[from..opening].clone())) }
+        if !is_element {
+            at = declaration_end(source, opening)
+            from = at
+            continue
+        }
+        let name_end = std.text.find_byte_from(source, start, { byte => ends_name(byte) }) ?? return tokens
+        let name = std.text.ascii_lower_str(source[start..name_end].clone())
+        let (attributes, next) = read_attributes(source, name_end) ?? return tokens
+        at = next
+        if is_closing {
+            tokens.push(.Close(name))
+        } else {
+            tokens.push(.Open { name: name.clone(), attributes })
+            if RAW_ELEMENTS.any({ element => element == name }) {
+                at = raw_text_end(source, name, next)
+                tokens.push(.Raw { name, text: source[next..at].clone() })
+            }
+        }
+        from = at
+    }
+    if from < source.len() { tokens.push(.Text(source[from..].clone())) }
+    tokens
+}
+
+pub fn visible_text(source: str) -> str {
+    let words = ""
+    let hidden = 0u64
+    for token in tokens(source) {
+        match token {
+            .Open { name, .. } if name == "template" => { hidden += 1 }
+            .Close(name) if name == "template" => { hidden = hidden.saturating_sub(1) }
+            .Text(text) if hidden == 0 => words.push("${html.decode_entities(text)} ")
+            .Raw { name, text } if hidden == 0 && name != "script" && name != "style" => words.push("${html.decode_entities(text)} ")
+            _ => ()
+        }
+    }
+    collapsed(words)
+}
+
+pub fn collapsed(text: str) -> str {
+    let words = ""
+    let is_gap = false
+    for char in std.text.chars(text) {
+        if std.text.is_whitespace(std.text.Char(char)) {
+            is_gap = words != ""
+            continue
+        }
+        if is_gap { words.push(" ") }
+        is_gap = false
+        std.text.push_scalar(mut words, char)
+    }
+    words
+}
