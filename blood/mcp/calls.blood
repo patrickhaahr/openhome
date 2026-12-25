@@ -1,0 +1,129 @@
+namespace mcp
+
+priv const MAX_ANSWER: u64 = 64 * 1024 * 1024
+priv const SEARCH: str = "?q={query}"
+priv const DOT_SEGMENT: str = r#"{"error":"Tool arguments must not be '.' or '..' path segments","status":400}"#
+priv const UNREACHABLE: str = r#"{"error":"The OpenHome API could not be reached","status":null}"#
+priv const DELETED: str = r#"{"deleted":true}"#
+
+@derive(Eq, Show)
+pub enum ToolResult {
+    Answered { json: str }
+    Refused { json: str }
+    Misused { reason: str }
+}
+
+priv fn text_content(text: str) -> str { "\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]" }
+
+pub fn ToolResult.encode(result: ToolResult) -> str {
+    match result {
+        .Answered { json } => "{${text_content(json)},\"structuredContent\":$json,\"isError\":false}"
+        .Refused { json } => "{${text_content(json)},\"structuredContent\":$json,\"isError\":true}"
+        .Misused { reason } => "{${text_content("failed to deserialize parameters: $reason")},\"isError\":true}"
+    }
+}
+
+priv fn given(arguments: std.json.Value, name: str) -> Option<str> {
+    let value = arguments.get_view(name) ?? return .None
+    if value.is_null() { .None } else { .Some(value.as_str() ?? value.encode()) }
+}
+
+priv fn object(members: Vec<str>) -> str { "{${std.text.join(members, ",")}}" }
+
+priv fn without_nulls(value: std.json.Value) -> str {
+    match value {
+        .List { items } => "[${std.text.join(Vec.from_fn(items.len(), { index => without_nulls(items.get(index)) }), ",")}]"
+        .Object { keys, values } => {
+            let members: Vec<str> = []
+            for index in 0..keys.len() {
+                if !values.get(index).is_null() { members.push("${std.json.encode(keys.get(index))}:${without_nulls(values.get(index))}") }
+            }
+            object(members)
+        }
+        _ => value.encode()
+    }
+}
+
+priv fn null_clears(property: std.json.Value) -> bool { text_at(property, r"$ref").starts_with(r"#/$defs/Patch") }
+
+priv fn Tool.unplaced(tool: Tool, schema: std.json.Value) -> Vec<str> { property_names(schema).filter({ name => !tool.path.contains("{$name}") }) }
+
+priv fn Tool.target(tool: Tool, arguments: std.json.Value) -> Option<str> {
+    let target = ""
+    for segment in std.text.split(std.text.strip_suffix(tool.path, SEARCH) ?? tool.path.clone(), "/") {
+        if !segment.starts_with("{") {
+            target.push("/$segment")
+            continue
+        }
+        let value = given(arguments, segment[1..segment.len() - 1]) ?? continue
+        if value == "." || value == ".." { return .None }
+        target.push("/")
+        std.url.encode_component(mut target, value)
+    }
+    .Some(target)
+}
+
+priv fn ask(mut query: str, name: str, value: Option<str>) {
+    if value is .Some(text) {
+        query.push(if query == "" { "?" } else { "&" })
+        std.url.push_query(mut query, name, text)
+    }
+}
+
+priv fn Tool.query(tool: Tool, schema: std.json.Value, arguments: std.json.Value) -> str {
+    let query = ""
+    if tool.path.ends_with(SEARCH) { ask(mut query, "q", given(arguments, "query")) }
+    for name in tool.unplaced(schema) { ask(mut query, name, given(arguments, name)) }
+    query
+}
+
+priv fn Tool.body(tool: Tool, schema: std.json.Value, arguments: std.json.Value) -> str {
+    let members: Vec<str> = []
+    for name in tool.unplaced(schema) {
+        let property = (schema.get_view("properties") ?? continue).get_view(name) ?? continue
+        let value = arguments.get_view(name) ?? property.get_view("default") ?? continue
+        if !value.is_null() || null_clears(property) { members.push("\"$name\":${without_nulls(value)}") }
+    }
+    object(members)
+}
+
+priv fn Tool.send(tool: Tool, api: Api, target: str, schema: std.json.Value, arguments: std.json.Value) -> http.ClientResponse needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
+    let url = "${api.url}/api$target"
+    let timeout = http.ClientTimeout { connect_ms: tool.timeout_ms, headers_ms: tool.timeout_ms, idle_ms: tool.timeout_ms, total_ms: tool.timeout_ms }
+    let request = match tool.method {
+        .Get => http.ClientRequest.get("$url${tool.query(schema, arguments)}")
+        .Delete => http.ClientRequest.delete(url)
+        _ => http.ClientRequest.new(tool.method, url).with_json_body(tool.body(schema, arguments))
+    }
+    http.Call.execute(request.with_bearer(api.key.secret)?.with_header("Accept", "application/json")?.with_timeout(timeout).with_max_response_bytes(MAX_ANSWER))?
+}
+
+priv fn Tool.result(tool: Tool, response: http.ClientResponse) -> ToolResult {
+    if tool.method == .Delete && response.status == 204 { return .Answered { json: DELETED } }
+    match try std.json.Value.parse_bytes(response.body) {
+        .Ok(body) if response.is_ok() => .Answered { json: if body.is_array() { "{\"items\":${body.encode()}}" } else { body.encode() } }
+        .Ok(body) if body.get_view("error").is_some() => .Refused { json: body.encode() }
+        _ => {
+            let wanted = if response.is_ok() { "result" } else { "error" }
+            let error = "The OpenHome API answered ${response.status} ${http.reason(response.status)} without a JSON $wanted"
+            .Refused { json: "{\"error\":\"$error\",\"status\":${response.status}}" }
+        }
+    }
+}
+
+priv fn unreachable(error: str) -> ToolResult needs { std.Log } {
+    std.Log.warn("OpenHome API request failed", [.Str("error", error)])
+    .Refused { json: UNREACHABLE }
+}
+
+pub fn Tool.call(tool: Tool, api: Api, arguments: std.json.Value) -> ToolResult needs { http.Call, std.Log } {
+    let schema = std.json.Value.parse(tool.schema) ?? .Null
+    check(schema, schema, arguments) catch { Mismatch { reason } => return .Misused { reason } }
+    let target = tool.target(arguments) ?? return .Refused { json: DOT_SEGMENT }
+    let response = tool.send(api, target, schema, arguments) catch {
+        http.ClientError.Request { kind, .. } => return unreachable("$kind")
+        http.ClientError.Response { kind, .. } => return unreachable("$kind")
+        error => return unreachable("$error")
+    }
+    tool.result(response)
+}

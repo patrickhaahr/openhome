@@ -1,0 +1,31 @@
+namespace mcp
+
+priv const SECOND: u64 = 1_000_000_000
+
+priv layer Dice: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } { std.rand.stream_bytes(7, n) }
+}
+
+test "a session ends when it is deleted or idle for five minutes" {
+    let used = Session.new(0).after(.Request, 299 * SECOND)
+    assert used == .Live { answers: 1, expires_ns: 599 * SECOND }
+    assert used.after(.Notice, 598 * SECOND) == .Live { answers: 1, expires_ns: 898 * SECOND }
+    assert used.after(.Look, 598 * SECOND) == used
+    assert used.after(.Request, 599 * SECOND) == .Ended
+    assert used.after(.Delete, 300 * SECOND) == .Ended
+    assert Session.Ended.after(.Request, 0) == .Ended
+}
+
+test "a listening stream beats every fifteen seconds until its session ends" {
+    provide { std.sys.Clock.Test, Dice, Sessions.Live } {
+        let listener = Listener.primed(Sessions.open()?)
+        let heard = std.bytes.Bytes.new()
+        for _ in 0..60 {
+            assert Listener.step(mut listener, mut heard) == .Wait
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+        }
+        assert heard.to_str()? == "data: \nid: 0\nretry: 3000\n\n:\n\n:\n\n:\n\n"
+        Sessions.end_all()
+        assert Listener.step(mut listener, mut heard) == .Done
+    }
+}

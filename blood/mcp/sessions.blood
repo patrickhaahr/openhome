@@ -1,0 +1,56 @@
+namespace mcp
+
+priv const IDLE_NS: u64 = 300_000_000_000
+
+@derive(Copy, Eq, Show)
+pub enum Session {
+    Live { answers: u64, expires_ns: u64 }
+    Ended
+}
+
+@derive(Copy, Eq, Show)
+pub enum SessionEvent { Request, Notice, Look, Delete }
+
+pub fn Session.new(now_ns: u64) -> Session { .Live { answers: 0, expires_ns: now_ns + IDLE_NS } }
+
+pub fn Session.after(session: Session, event: SessionEvent, now_ns: u64) -> Session {
+    let .Live { answers, expires_ns } = session else { return .Ended }
+    if now_ns >= expires_ns { return .Ended }
+    match event {
+        .Request => .Live { answers: answers + 1, expires_ns: now_ns + IDLE_NS }
+        .Notice => .Live { answers, expires_ns: now_ns + IDLE_NS }
+        .Look => session
+        .Delete => .Ended
+    }
+}
+
+pub shareable service Sessions {
+    fn open() -> str fails { std.os.Errno }
+    fn on(id: str, event: SessionEvent) -> Session
+    fn end_all()
+}
+
+pub layer Sessions.Live: Sessions needs { std.sys.Clock, std.sys.Random } {
+    let held: std.sync.Shared<std.sync.Mutex<Map<str, Session>>> = std.sync.Shared.new_mutex(Map.new())
+
+    fn open() -> str fails { std.os.Errno } {
+        let id = std.Uuid.v4()?.text()
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(held, { mut sessions =>
+            sessions.retain({ _, session => session.after(.Look, now) != .Ended })
+            sessions.insert(id.clone(), Session.new(now))
+        })
+        id
+    }
+
+    fn on(id: str, event: SessionEvent) -> Session {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(held, { mut sessions =>
+            let next = (sessions.lookup(id) ?? .Ended).after(event, now)
+            if next == .Ended { let _ = sessions.remove(id) } else { sessions.insert(id.clone(), next) }
+            next
+        })
+    }
+
+    fn end_all() { std.sync.Shared.with_mutex(held, { mut sessions => sessions.clear() }) }
+}

@@ -1,0 +1,73 @@
+namespace mcp
+
+priv const JSON: str = "application/json"
+priv const EVENTS: str = "text/event-stream"
+
+pub enum Refusal {
+    Key
+    Path
+    Host
+    Method
+    NotAcceptable { wanted: str }
+    MediaType
+    Unreadable { reason: str }
+    Version { asked: str }
+    Handshake { id: jsonrpc.Id, header: str, params: str }
+    SessionRequired
+    UnknownSession
+    NoHandshake
+    Internal { reason: str }
+}
+
+pub fn Refusal.response(refusal: Refusal) -> http.Response needs { std.Log } {
+    match refusal {
+        .Key => http.Response.text(401, r#"{"error":"Missing or invalid API key","status":401}"#).with_content_type(JSON).with_header("WWW-Authenticate", "Bearer")
+        .Path => http.Response.empty(404)
+        .Host => http.Response.text(403, "Forbidden: Host header is not allowed")
+        .Method => http.Response.text(405, "Method Not Allowed").with_header("Allow", "GET, POST, DELETE")
+        .NotAcceptable { wanted } => http.Response.text(406, "Not Acceptable: Client must accept $wanted")
+        .MediaType => http.Response.text(415, "Unsupported Media Type: Content-Type must be $JSON")
+        .Unreadable { reason } => http.Response.text(415, "fail to deserialize request body $reason")
+        .Version { asked } => http.Response.text(400, "Bad Request: Unsupported MCP-Protocol-Version: $asked")
+        .Handshake { id, header, params } => {
+            let error = jsonrpc.RpcError.new(jsonrpc.ERR_INVALID_REQUEST, "Invalid Request: MCP-Protocol-Version header ($header) does not match initialize params.protocolVersion ($params)")
+            http.Response.text(400, jsonrpc.encode_response(jsonrpc.Response.err(id.clone(), error)) ?? "").with_content_type(JSON)
+        }
+        .SessionRequired => http.Response.text(400, "Bad Request: Session ID is required")
+        .UnknownSession => http.Response.text(404, "Not Found: Session not found")
+        .NoHandshake => http.Response.text(422, "Unexpected message, expect initialize request")
+        .Internal { reason } => {
+            std.Log.error("Request failed", [.Str("error", reason)])
+            http.Response.empty(500)
+        }
+    }
+}
+
+priv fn authority(text: str) -> (str, Option<u16>) {
+    let url = std.url.parse("http://$text") ?? return (text.lower(), .None)
+    (std.text.trim_bytes(url.host, { byte => byte == '[' || byte == ']' }), url.port)
+}
+
+pub fn Config.allows(config: Config, header: str) -> bool {
+    let (host, port) = authority(header)
+    config.allowed_hosts.any({ entry =>
+        let (allowed_host, allowed_port) = authority(entry)
+        allowed_host == host && (allowed_port.is_none() || allowed_port == port)
+    })
+}
+
+pub fn Config.admit(config: Config, req: http.Request) fails { Refusal } {
+    if !config.key.matches(req.bearer() ?? "") { fail .Key }
+    if req.match_status == 404 { fail .Path }
+    if !config.allows(req.header("Host") ?? "") { fail .Host }
+    let accept = req.header("Accept") ?? ""
+    match req.method() {
+        .Post => {
+            if !accept.contains(JSON) || !accept.contains(EVENTS) { fail .NotAcceptable { wanted: "both $JSON and $EVENTS" } }
+            if !(req.header("Content-Type") ?? "").starts_with(JSON) { fail .MediaType }
+        }
+        .Get => if !accept.contains(EVENTS) { fail .NotAcceptable { wanted: EVENTS } }
+        .Delete => ()
+        _ => fail .Method
+    }
+}

@@ -1,0 +1,103 @@
+namespace adapter
+
+pub const BARCODE: str = "2001234567893"
+pub const TMDB_MOVIE: i64 = 42
+pub const SKYR: str = r#"[{"food_id":1693,"grams":150}]"#
+
+pub bundle Adapter = { http.Call.Loopback, mcp.Sessions.Live }
+pub bundle Forwarding = { app.Machine, http.Call.FromClient, mcp.Sessions.Live }
+pub bundle Cards = { app.Machine, photo.Native, photo.Encoder.Live, cards.Turns.Live }
+pub bundle Kitchen = { app.Machine, photo.Native, photo.Encoder.Live, foods.Catalog.Live }
+pub bundle Providers = { app.Machine, std.tasks.PoolTasks, integrations.Traffic.Live }
+pub bundle Mirror = { training.Training.Routes, recovery.Recovery.Routes, workout_detail.WorkoutDetail.Routes }
+pub bundle Diary = { foods.Foods.Routes, supplements.Supplements.Routes, meals.Meals.Routes, nutrition.Nutrition.Routes }
+
+pub fn member(name: str) -> str needs { http.App } {
+    let added = app.post("/api/household-users", "{\"name\":\"$name\"}")
+    assert added.status == 201
+    added.json("")
+}
+
+pub fn no_secrets() -> integrations.SecretFiles { integrations.SecretFiles { members: .None, keys: .None, applications: .None } }
+
+pub fn no_providers() -> integrations.Providers { integrations.Providers.new(Map.new(), .None, false) }
+
+pub fn catalogue() -> Option<tmdb.Catalog> { tmdb.Catalog.new("synthetic-provider-token", "${app.UPSTREAM}/3/") }
+
+pub fn mount_tmdb() needs { app.Upstream } {
+    let movie = """
+        {"id":$TMDB_MOVIE,"title":"A Quiet Orbit","overview":"An entirely fictional journey among the stars.","poster_path":"/synthetic.jpg","release_date":"2020-02-29"}
+        """
+    app.Upstream.mount(app.Mock { path: .Some("/3/search/movie"), body: "{\"results\":[$movie]}" })
+    app.Upstream.mount(app.Mock { path: .Some("/3/find/tt1234567"), body: "{\"movie_results\":[$movie],\"tv_results\":[]}" })
+    app.Upstream.mount(app.Mock { path: .Some("/3/movie/$TMDB_MOVIE"), body: movie })
+    app.Upstream.mount(app.Mock { status: 404, body: "{}" })
+}
+
+pub fn mount_label() needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { path: .Some("/api/v2/product/$BARCODE"), body: """
+        {"code":"$BARCODE","status":1,"product":{"product_name":"Vanilla Skyr","brands":"Synthetic Dairy","generic_name":"Skyr","nova_group":3,
+         "nutriments":{"energy-kcal_100g":76,"proteins_100g":9.5,"carbohydrates_100g":8.6,"fat_100g":0.4,"salt_100g":0.1,"vitamin-d_100g":0.000001}}}
+        """ })
+    app.Upstream.mount(app.Mock { status: 404, body: r#"{"status":0}"# })
+}
+
+pub fn mount_cards() needs { app.Upstream, std.sys.Clock } {
+    let shown = binder.fixtures.picture(1, 1)
+    let observed = binder.fixtures.day(1)
+    binder.fixtures.mount_listing("OP99-001", [
+        binder.fixtures.Variant { code: "OP99-001", id: "OP99-001", observed: observed.clone(), name: "\"Invented Captain (001)\"" }
+        binder.fixtures.Variant { code: "OP99-001", id: "OP99-001_p1", observed: observed.clone(), name: "\"Invented Captain (001) (Parallel)\"" }
+    ])
+    for id in ["OP99-001", "OP99-001_p1"] { binder.fixtures.mount_image(id, shown) }
+    app.Upstream.mount(app.Mock { status: 404, body: r#"{"error":"Card not found."}"# })
+}
+
+pub fn stock_cards() needs { app.Upstream, sql.Db, std.sys.Clock } fails { web.Failure } {
+    mount_cards()
+    binder.fixtures.store_day(binder.fixtures.day(1), "1.1081", "7.4754")?
+}
+
+pub fn open_foods(imported: bool) needs { db.Food, foods.Catalog } fails { web.Failure, sql.Error } {
+    let pin = foods.DatasetPin.pinned()
+    if imported {
+        provide { db.OnFood } {
+            let _ = db.run(sql"INSERT INTO dataset (id, version, sha256, imported_at) VALUES (1, ${pin.version}, ${pin.sha256}, '2026-10-30T00:00:00Z')")?
+            sql.exec_script("INSERT INTO parameter (parameter_id, key, name_da, name_en, group_da, group_en, unit, per_100g, sort_key) VALUES
+                (356, 'energy_kcal', 'Energi (kcal)', 'Energy (kcal)', 'Makronæringstoffer m.m.', 'Macro nutrients etc.', 'kcal', 1, 1030),
+                (218, 'protein', 'Protein', 'Protein', 'Makronæringstoffer m.m.', 'Macro nutrients etc.', 'g', 1, 1110),
+                (252, 'waste', 'Svind', 'Waste', 'Faktorer m.m.', 'Factors etc.', '%', 0, 20010),
+                (363, 'density', 'Massefylde', 'Density', 'Faktorer m.m.', 'Factors etc.', 'g/ml', 0, 20210);
+                INSERT INTO food (food_id, name_da, name_en, food_group_id, food_group_da, food_group_en) VALUES
+                (1693, 'Skyr, 0.2 % fedt', 'Skyr, 0.2 % fat', 3, 'Syrnede mælkeprodukter', 'Fermented milk products');
+                INSERT INTO food_value (food_id, parameter_id, value) VALUES
+                (1693, 356, 62.0), (1693, 218, 11.0), (1693, 252, 0.0), (1693, 363, 1.03);")?
+        }
+    }
+    assert foods.open(pin)? != imported
+}
+
+pub fn assert_importing(result: app.Reply) {
+    assert result.text("code") == "food_database_unavailable"
+    assert result.text("state") == "importing"
+    assert result.int("status") == 503
+}
+
+pub fn mirror_noop() needs { db.Noop, std.sys.Random } fails { web.Failure, sql.Error } {
+    let accepted = "2026-09-26T01:51:38.318Z"
+    for (device, strain) in [("my-whoop", 3.1f64), ("my-whoop-noop", 0.0)] {
+        let day = training.routes_tests.DailyMetric { day: "2026-09-14", strain: .Some(strain) }
+        training.routes_tests.push_days(device, "2026-09-13", "2026-09-27", [day], accepted)?
+        training.routes_tests.push_nights(device, 1_789_250_400, 1_790_460_000, [], accepted)?
+    }
+    training.routes_tests.push_workouts("my-whoop", 1_789_250_400, 1_790_460_000, [training.routes_tests.NoopActivity {
+        start_ts: 1_789_401_600, end_ts: 1_789_406_100, sport: "Calisthenics", duration_s: .Some(4500.0), avg_hr: .Some(88.0), max_hr: .Some(141.0)
+    }], accepted)?
+    training.routes_tests.push_workouts("my-whoop-noop", 1_789_250_400, 1_790_460_000, [], accepted)?
+}
+
+pub fn log_training() needs { sql.Db } fails { web.Failure } {
+    let _ = training.routes_tests.log_workout("2026-09-14", .Some("Pull"), .None, [training.routes_tests.Entry {
+        sets: [training.routes_tests.Performed { reps: .Some(5), weight_kg: .Some(12.5), rpe: .Some(10), notes: .Some("+2 partials") }]
+    }])?
+}

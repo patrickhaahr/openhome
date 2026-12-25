@@ -1,0 +1,130 @@
+namespace adapter
+
+test "metric trend passes through daily points and api errors" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_noop()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Mirror, web.RequireKey(app.KEY), Adapter } {
+            log_training()?
+            let client = connect()?
+            let range = r#"{"metric":"body_weight","from_day":"2026-09-14","to_day":"2026-09-15"}"#
+            let direct = app.get("/api/training/trends/body_weight/2026-09-14/2026-09-15")
+            assert client.call("metric_trend", range)?.json("") == direct.json("")
+            assert direct.json("daily_points/0/value") == "null"
+            assert direct.int("weekly_summaries/0/observed_days") == 0
+
+            let invalid = client.refused("metric_trend", with(range, "to_day", r#""2026-12-15""#))?
+            assert invalid.json("") == app.get("/api/training/trends/body_weight/2026-09-14/2026-12-15").json("")
+            client.close()?
+        }
+    }
+}
+
+test "training context passes through days and api errors" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_noop()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Mirror, web.RequireKey(app.KEY), Adapter } {
+            log_training()?
+            let client = connect()?
+            let direct = app.get("/api/training/context/2026-09-13/2026-09-14")
+            assert client.call("training_context", r#"{"from_day":"2026-09-13","to_day":"2026-09-14"}"#)?.json("") == direct.json("")
+            assert direct.json("days/0/workouts") == "[]"
+            assert direct.num("days/1/workouts/0/exercises/0/best_added_weight_kg") == 12.5
+            assert direct.text("days/1/noop_workouts/0/start") == "2026-09-14T18:00:00+02:00"
+            assert direct.text("days/1/noop/recovery/freshness") == "confirmed"
+            assert direct.json("days/1/noop/workouts") == app.json(r#"{"freshness":"confirmed","coverage":{"workouts":"covered"}}"#)
+
+            let too_long = client.refused_with("training_context", r#"{"from_day":"2026-09-13","to_day":"2026-12-31"}"#, 400)?
+            assert too_long.json("") == app.get("/api/training/context/2026-09-13/2026-12-31").json("")
+            client.close()?
+        }
+    }
+}
+
+test "sleep recent passes through nights and api bounds" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_noop()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Mirror, web.RequireKey(app.KEY), Adapter } {
+            let client = connect()?
+            assert client.call("sleep_recent", r#"{"n":1}"#)?.json("") == app.get("/api/training/sleep/recent/1").json("")
+            assert client.refused("sleep_recent", r#"{"n":15}"#)?.json("") == app.get("/api/training/sleep/recent/15").json("")
+            client.close()?
+        }
+    }
+}
+
+test "returns the api exercise history and errors unchanged" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_noop()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Mirror, web.RequireKey(app.KEY), Adapter } {
+            log_training()?
+            let client = connect()?
+            let range = r#"{"exercise_name":"Pull-up","from_day":"2026-09-14","to_day":"2026-09-14"}"#
+            let direct = app.get("/api/training/exercises/Pull-up/history/2026-09-14/2026-09-14")
+            assert client.call("exercise_history", range)?.json("") == direct.json("")
+            assert direct.int("workouts/0/entries/0/sets/0/reps") == 5
+            let _ = client.refused_with("exercise_history", with(range, "exercise_name", r#""Unknown""#), 404)?
+            client.close()?
+        }
+    }
+}
+
+test "returns the api recovery day unchanged" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_noop()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Mirror, web.RequireKey(app.KEY), Adapter } {
+            let client = connect()?
+            let direct = app.get("/api/training/days/2026-09-14/recovery")
+            assert client.call("recovery_on_day", r#"{"day":"2026-09-14"}"#)?.json("") == direct.json("")
+            assert direct.json("derived_scores/strain") == app.json(r#"{"value":3.1,"unit":"score_0_100","source":"my-whoop"}"#)
+            assert direct.text("noop/freshness") == "confirmed"
+            client.close()?
+        }
+    }
+}
+
+test "returns the api workouts on a day unchanged" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_noop()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Mirror, web.RequireKey(app.KEY), Adapter } {
+            log_training()?
+            let client = connect()?
+            let direct = app.get("/api/training/days/2026-09-14/workouts")
+            assert client.call("workouts_on_day", r#"{"day":"2026-09-14"}"#)?.json("") == direct.json("")
+            assert direct.json("workouts/0/exercises/0/sets") == app.json(r#"[{"set_number":1,"reps":5,"added_weight_kg":12.5,"hold_duration_s":null,"rpe":10,"notes":"+2 partials"}]"#)
+            assert direct.text("noop_workouts/0/start") == "2026-09-14T18:00:00+02:00"
+            assert direct.json("noop/coverage") == app.json(r#"{"workouts":"covered"}"#)
+
+            let invalid = client.refused_with("workouts_on_day", r#"{"day":"2026-02-30"}"#, 400)?
+            assert invalid.json("") == app.get("/api/training/days/2026-02-30/workouts").json("")
+            client.close()?
+        }
+    }
+}
+
+test "noop workout detail forwards one workout and api errors unchanged" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        mirror_noop()?
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Mirror, web.RequireKey(app.KEY), Adapter } {
+            let client = connect()?
+            let path = "/api/training/noop-workouts/my-whoop/2026-09-14T18:00:00+02:00"
+            let day = app.get("/api/training/days/2026-09-14/workouts")
+            let listed = "{\"source\":${day.json("noop_workouts/0/source")},\"start\":${day.json("noop_workouts/0/start")}}"
+            let direct = app.get(path)
+            assert client.call("noop_workout_detail", listed)?.json("") == direct.json("")
+            assert direct.json("start") == day.json("noop_workouts/0/start")
+            assert direct.json("hr") == app.json(r#"{"basis":"workout_row","avg_bpm":88.0,"min_bpm":null,"max_bpm":141.0}"#)
+
+            let with_sport = client.call("noop_workout_detail", with(listed, "sport", day.json("noop_workouts/0/sport")))?
+            assert with_sport.json("") == app.get("$path/Calisthenics").json("")
+            assert with_sport.json("") == direct.json("")
+            let other_sport = client.refused_with("noop_workout_detail", with(listed, "sport", r#""Running""#), 404)?
+            assert other_sport.json("") == app.get("$path/Running").json("")
+
+            let invalid = client.refused_with("noop_workout_detail", r#"{"source":"my-whoop","start":"2026-09-14"}"#, 400)?
+            assert invalid.json("") == app.get("/api/training/noop-workouts/my-whoop/2026-09-14").json("")
+            let escaping = client.refused_with("noop_workout_detail", with(listed, "source", r#""my-whoop/../../health""#), 400)?
+            assert escaping.text("error") == "The OpenHome API answered 400 Bad Request without a JSON error"
+            client.close()?
+        }
+    }
+}

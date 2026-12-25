@@ -1,0 +1,208 @@
+namespace mcp
+
+pub const WATCHLIST_TOOLS: [Tool; 11] = [
+    Tool {
+        name: "watchlist_entries"
+        path: "watchlist/entries"
+        description: r#"List household-visible Watchlist Entries with optional owner_id and planned/watching/completed status filters. Returns {items: [...]} with stable IDs, media kind, title, personal status, date added and completion date. Use household_users to discover owners with empty lists. Does not infer viewing history."#
+        hints: r#"{"readOnlyHint":true,"openWorldHint":false}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "properties":{
+                "owner_id":{"description":"Omit for all owners, or use a stable ID from `household_users`.","type":["string","null"]},
+                "status":{"anyOf":[{"$ref":"#/$defs/WatchStatus"},{"type":"null"}],"description":"Omit for all statuses, or filter planned/watching/completed."}
+            },
+            "$defs":{
+                "WatchStatus":{"enum":["planned","watching","completed"],"type":"string"}
+            }
+        }"##
+    }
+    Tool {
+        name: "add_watchlist_entry"
+        method: .Post
+        path: "watchlist/entries"
+        description: r#"Add a movie or whole-series plan for an explicit owner_id discovered with household_users. Pass tmdb_id from search_watchlist_titles to store TMDB's title, overview, poster and release date; omit it for a manual plan with the given title and no metadata. Missing owner returns one clarification question with choices and writes nothing. Generate a unique request_id per intention; reuse identical arguments and ID after an uncertain response. Accepted retries return replayed=true; changed arguments conflict. New entries start planned and can sync to Trakt when linked."#
+        hints: r#"{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["kind","title","request_id"],
+            "properties":{
+                "kind":{"$ref":"#/$defs/MediaKind","description":"Add a movie or whole series. Record individual episodes after adding the series."},
+                "owner_id":{"description":"Stable Household User ID from `household_users`. Omission returns clarification, never a guessed owner.","type":["string","null"]},
+                "request_id":{"description":"Unique intended addition ID, 1-128 characters. Reuse identical arguments and ID after an uncertain response.","type":"string"},
+                "title":{"description":"Title, 1-500 characters. With `tmdb_id` the stored title comes from TMDB instead.","type":"string"},
+                "tmdb_id":{"description":"TMDB ID of the movie or series from `search_watchlist_titles`. Omit for a manual plan without metadata.","format":"int64","type":["integer","null"]}
+            },
+            "$defs":{
+                "MediaKind":{"enum":["movie","series"],"type":"string"}
+            }
+        }"##
+    }
+    Tool {
+        name: "search_watchlist_titles"
+        path: "watchlist/search"
+        description: r#"Search TMDB for movies or whole series by title and return {items: [...]} of candidates with tmdb_id, kind, title, overview, poster_path and release_date (at most 20). Pick the candidate that matches the user's request, asking when several fit; never choose by title alone when ambiguous. Pass its tmdb_id to add_watchlist_entry. A TMDB outage returns tmdb_unavailable; manual plans still work."#
+        hints: r#"{"readOnlyHint":true,"openWorldHint":true}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["kind","query"],
+            "properties":{
+                "kind":{"$ref":"#/$defs/MediaKind","description":"Movie or whole series; searched separately on TMDB."},
+                "query":{"description":"Title to search for, 1-200 characters without control characters.","type":"string"}
+            },
+            "$defs":{
+                "MediaKind":{"enum":["movie","series"],"type":"string"}
+            }
+        }"##
+    }
+    Tool {
+        name: "watchlist_entry"
+        path: "household-users/{owner_id}/watchlist/entries/{entry_id}"
+        description: r#"Read one household-visible Watchlist Entry by explicit stable owner_id and entry_id. A mismatched or removed destination is a tool error. Read after an uncertain removal before deciding to retry."#
+        hints: r#"{"readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["owner_id","entry_id"],
+            "properties":{
+                "entry_id":{"description":"Stable Watchlist Entry ID from `watchlist_entries` or `add_watchlist_entry`.","type":"string"},
+                "owner_id":{"description":"Explicit stable Household User ID; must own `entry_id`.","type":"string"}
+            }
+        }"#
+    }
+    Tool {
+        name: "update_watchlist_entry"
+        method: .Patch
+        path: "household-users/{owner_id}/watchlist/entries/{entry_id}"
+        description: r#"Correct a Watchlist Entry's personal status/dates by explicit owner_id and entry_id. Omitted fields are preserved. Completing records today in Europe/Copenhagen unless completion_date is supplied; leaving completed clears it. Dates must be real YYYY-MM-DD and completion cannot precede addition. Use record_watchlist_episode for individual watches. A completed series never creates episode watches. Movie completions can sync to Trakt. After an uncertain response, read the entry before retrying."#
+        hints: r#"{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":true}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["owner_id","entry_id"],
+            "properties":{
+                "completion_date":{"$ref":"#/$defs/Patch2","description":"Explicit YYYY-MM-DD correction for completed entries, no earlier than `date_added`. Omit to preserve; null only valid outside completed."},
+                "date_added":{"$ref":"#/$defs/Patch2","description":"Explicit YYYY-MM-DD correction; omission preserves the original added date. Cannot be null."},
+                "entry_id":{"description":"Stable entry ID from `watchlist_entries` or `add_watchlist_entry`.","type":"string","writeOnly":true},
+                "owner_id":{"description":"Explicit Household User ID; must own `entry_id`.","type":"string","writeOnly":true},
+                "status":{"$ref":"#/$defs/Patch","description":"Omit to preserve. Completing records today unless a date is supplied; leaving completed clears it. Cannot be null."}
+            },
+            "$defs":{
+                "Patch":{"anyOf":[{"type":"null"},{"anyOf":[{"$ref":"#/$defs/WatchStatus"},{"type":"null"}]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "Patch2":{"anyOf":[{"type":"null"},{"type":["string","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "WatchStatus":{"enum":["planned","watching","completed"],"type":"string"}
+            }
+        }"##
+    }
+    Tool {
+        name: "delete_watchlist_entry"
+        method: .Delete
+        path: "household-users/{owner_id}/watchlist/entries/{entry_id}"
+        description: r#"Permanently remove one Watchlist Entry by explicit owner_id and entry_id. This removes local episode records and may remove a linked Trakt plan. It never erases Trakt watch history. Returns deleted=true only after Axum confirms removal; missing or mismatched destinations are tool errors. Read after an uncertain response. Old addition retries cannot recreate the removed entry."#
+        hints: r#"{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":true}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["owner_id","entry_id"],
+            "properties":{
+                "entry_id":{"description":"Stable Watchlist Entry ID from `watchlist_entries` or `add_watchlist_entry`.","type":"string"},
+                "owner_id":{"description":"Explicit stable Household User ID; must own `entry_id`.","type":"string"}
+            }
+        }"#
+    }
+    Tool {
+        name: "link_watchlist_title"
+        method: .Post
+        path: "household-users/{owner_id}/watchlist/entries/{entry_id}/metadata"
+        description: r#"Attach a selected TMDB result to an existing manual Watchlist Entry. Use the same kind and tmdb_id from search_watchlist_titles. Check watchlist_entries first to avoid duplicates. This replaces the title and metadata while preserving progress. It may make that progress eligible for Trakt sync."#
+        hints: r#"{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":true}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["owner_id","entry_id","tmdb_id"],
+            "properties":{
+                "entry_id":{"type":"string","writeOnly":true},
+                "owner_id":{"type":"string","writeOnly":true},
+                "tmdb_id":{"format":"int64","type":"integer"}
+            }
+        }"#
+    }
+    Tool {
+        name: "record_watchlist_episode"
+        method: .Post
+        path: "household-users/{owner_id}/watchlist/entries/{entry_id}/episodes"
+        description: r#"Record one explicitly watched episode on a series by owner_id and entry_id. Season 0 specials stay local. Repeating the same season and episode is safe. Never infer earlier episodes or completion. Connected titles may sync to Trakt."#
+        hints: r#"{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["owner_id","entry_id","season","episode"],
+            "properties":{
+                "entry_id":{"type":"string","writeOnly":true},
+                "episode":{"format":"uint16","maximum":65535,"minimum":1,"type":"integer"},
+                "owner_id":{"type":"string","writeOnly":true},
+                "season":{"format":"uint16","maximum":65535,"minimum":0,"type":"integer"}
+            }
+        }"#
+    }
+    Tool {
+        name: "watchlist_tracking"
+        path: "household-users/{owner_id}/watchlist/tracking"
+        description: r#"Read explicit episode watches and Trakt conflicts for one owner. Match each items[].entry_id to watchlist_entries. Treat a conflict as unresolved until the owner reviews it in Dashboard Settings → Integrations."#
+        hints: r#"{"readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["owner_id"],
+            "properties":{
+                "owner_id":{"type":"string"}
+            }
+        }"#
+    }
+    Tool {
+        name: "watchlist_sync"
+        path: "household-users/{owner_id}/watchlist/sync"
+        description: r#"Read the owner's Trakt sync state and last_success. A saved change alone does not confirm delivery. For account setup and conflict resolution use Dashboard Settings → Integrations. Never ask for credentials."#
+        hints: r#"{"readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["owner_id"],
+            "properties":{
+                "owner_id":{"type":"string"}
+            }
+        }"#
+    }
+    Tool {
+        name: "import_imdb_watchlist"
+        method: .Post
+        path: "household-users/{owner_id}/watchlist/imdb"
+        timeout_ms: 90_000
+        description: r#"Preview an owner's IMDb Watchlist CSV export with apply=false. Supply UTF-8 CSV text including Const, Title and Title Type headers, up to 500 rows and 1 MiB. Review matches, duplicates and skips. On confirmation resend the identical CSV within 15 minutes with apply=true to add matched plans. Plans can sync to Trakt. IMDb has no live sync here."#
+        hints: r#"{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["owner_id","csv","apply"],
+            "properties":{
+                "apply":{"type":"boolean"},
+                "csv":{"type":"string"},
+                "owner_id":{"type":"string","writeOnly":true}
+            }
+        }"#
+    }
+]

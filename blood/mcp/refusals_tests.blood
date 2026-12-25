@@ -1,0 +1,8 @@
+namespace mcp
+
+test "a host is allowed by name and by port when the entry names one" {
+    let api = Api { url: "http://api", key: ApiKey.new("key")? }
+    let config = Config { api, key: ApiKey.new("key")?, allowed_hosts: ["localhost", "::1", "openhome.example:8001"] }
+    for host in ["localhost", "LOCALHOST:9", "[::1]:8001", "openhome.example:8001"] { assert "$host ${config.allows(host)}" == "$host true" }
+    for host in ["", "localhost.example", "openhome.example", "openhome.example:8002", "a b"] { assert "$host ${config.allows(host)}" == "$host false" }
+}

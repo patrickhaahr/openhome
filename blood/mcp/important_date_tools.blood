@@ -1,0 +1,102 @@
+namespace mcp
+
+pub const IMPORTANT_DATE_TOOLS: [Tool; 5] = [
+    Tool {
+        name: "important_dates"
+        path: "important-dates"
+        description: r#"List household-shared Important Dates with figures for one Europe/Copenhagen day (today unless `on` YYYY-MM-DD is given). Each date has a stable id, title, date, kind (since/yearly), tagged person_ids (0..n Household User IDs), show_when_idle, `elapsed` (years, months, days and total_days since the date; null while it is ahead) and `next` (the next anniversary's date, days_until, 0 on the day, and which anniversary in years). Since dates come first, then yearly dates by next occurrence. Each date also carries milestone: anniversary with years, day_count with days, yearly with years, or null. Since milestones celebrate anniversaries (preferred on collisions), 100, 500 and every 1,000 days; yearly milestones occur on their day. Use show_when_idle=true for idle-safe milestones. Optional show_when_idle filter."#
+        hints: r#"{"readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "properties":{
+                "on":{"description":"Europe/Copenhagen day YYYY-MM-DD to compute figures for; omit for today.","type":["string","null"]},
+                "show_when_idle":{"description":"Omit for all dates; true for only those shown on the idle screen, false for the rest.","type":["boolean","null"]}
+            }
+        }"#
+    }
+    Tool {
+        name: "add_important_date"
+        method: .Post
+        path: "important-dates"
+        description: r#"Add a household-shared Important Date: a generic title, a YYYY-MM-DD date, kind since (count up) or yearly (count down to the next anniversary), and person_ids: the explicit Household User IDs from household_users it concerns, [] for none. Never infer tags. show_when_idle defaults to false. Generate a unique request_id per intention; reuse identical arguments and ID after an uncertain response. Accepted retries return replayed=true; changed arguments conflict."#
+        hints: r#"{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["title","date","kind","person_ids","request_id"],
+            "properties":{
+                "date":{"description":"The date itself, a real YYYY-MM-DD calendar date.","type":"string"},
+                "kind":{"$ref":"#/$defs/DateKind","description":"`since` counts up from the date; `yearly` counts down to its next anniversary."},
+                "person_ids":{"description":"Stable Household User IDs from `household_users` that the date concerns; [] for none. Required: never infer tags.","items":{"type":"string"},"type":"array"},
+                "request_id":{"description":"Unique intended addition ID, 1-128 characters. Reuse identical arguments and ID after an uncertain response.","type":"string"},
+                "show_when_idle":{"description":"Whether the shared idle screen may show it. Defaults to false; anyone in the room can see the idle screen.","type":["boolean","null"]},
+                "title":{"description":"Generic title, 1-200 characters, e.g. \"Together\" or \"Alex's birthday\".","type":"string"}
+            },
+            "$defs":{
+                "DateKind":{"oneOf":[{"const":"since","description":"Counts up from the date: years, months and days elapsed.","type":"string"},{"const":"yearly","description":"Counts down to the date's next anniversary.","type":"string"}]}
+            }
+        }"##
+    }
+    Tool {
+        name: "important_date"
+        path: "important-dates/{date_id}"
+        description: r#"Read one Important Date by its stable date_id, with today's figures and milestone (anniversary with years, day_count with days, yearly with years, or null). A removed date is a tool error. Read after an uncertain update or deletion before deciding to retry."#
+        hints: r#"{"readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["date_id"],
+            "properties":{
+                "date_id":{"description":"Stable Important Date ID from `important_dates` or `add_important_date`.","type":"string"}
+            }
+        }"#
+    }
+    Tool {
+        name: "update_important_date"
+        method: .Patch
+        path: "important-dates/{date_id}"
+        description: r#"Update supplied fields of one Important Date by date_id. Omitted fields are preserved; none can be null. person_ids replaces every tag with explicit Household User IDs ([] clears them); never infer tags. After an uncertain response, read the date before retrying."#
+        hints: r#"{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["date_id"],
+            "properties":{
+                "date":{"$ref":"#/$defs/Patch","description":"Corrected YYYY-MM-DD date. Omit to preserve; cannot be null."},
+                "date_id":{"description":"Stable Important Date ID from `important_dates` or `add_important_date`.","type":"string","writeOnly":true},
+                "kind":{"$ref":"#/$defs/Patch2","description":"since or yearly. Omit to preserve; cannot be null."},
+                "person_ids":{"$ref":"#/$defs/Patch3","description":"The complete replacement set of tagged Household User IDs; [] clears every tag. Omit to preserve; cannot be null."},
+                "show_when_idle":{"$ref":"#/$defs/Patch4","description":"Omit to preserve; cannot be null."},
+                "title":{"$ref":"#/$defs/Patch","description":"New title, 1-200 characters. Omit to preserve; cannot be null."}
+            },
+            "$defs":{
+                "DateKind":{"oneOf":[{"const":"since","description":"Counts up from the date: years, months and days elapsed.","type":"string"},{"const":"yearly","description":"Counts down to the date's next anniversary.","type":"string"}]},
+                "Patch":{"anyOf":[{"type":"null"},{"type":["string","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "Patch2":{"anyOf":[{"type":"null"},{"anyOf":[{"$ref":"#/$defs/DateKind"},{"type":"null"}]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "Patch3":{"anyOf":[{"type":"null"},{"items":{"type":"string"},"type":["array","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "Patch4":{"anyOf":[{"type":"null"},{"type":["boolean","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."}
+            }
+        }"##
+    }
+    Tool {
+        name: "delete_important_date"
+        method: .Delete
+        path: "important-dates/{date_id}"
+        description: r#"Permanently delete one Important Date by date_id. Returns deleted=true only after Axum confirms removal; a missing date is a tool error. Read after an uncertain response. Old addition retries cannot recreate it."#
+        hints: r#"{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["date_id"],
+            "properties":{
+                "date_id":{"description":"Stable Important Date ID from `important_dates` or `add_important_date`.","type":"string"}
+            }
+        }"#
+    }
+]

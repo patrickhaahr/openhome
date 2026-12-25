@@ -1,0 +1,124 @@
+namespace mcp
+
+@derive(Eq, Show)
+priv struct Mismatch { reason: str }
+
+priv struct Integer { name: str, least: i64, most: i64 }
+
+priv const DEFINITIONS: str = r"#/$defs/"
+
+priv fn integer(format: str) -> Integer {
+    match format {
+        "int32" => Integer { name: "i32", least: -2_147_483_648, most: 2_147_483_647 }
+        "uint8" => Integer { name: "u8", least: 0, most: 255 }
+        "uint16" => Integer { name: "u16", least: 0, most: 65_535 }
+        "uint32" => Integer { name: "u32", least: 0, most: 4_294_967_295 }
+        _ => Integer { name: "i64", least: std.i64.MIN, most: std.i64.MAX }
+    }
+}
+
+priv fn text_at(schema: std.json.Value, key: str) -> str { (schema.get_view(key) ?? return "").as_str() ?? "" }
+
+priv fn texts_at(schema: std.json.Value, key: str) -> Vec<str> {
+    let found = schema.get_view(key) ?? return []
+    if found.as_str() is .Some(text) { return [text] }
+    Vec.from_fn(found.len(), { index => (found.at_view(index) ?? return "").as_str() ?? "" })
+}
+
+priv fn property_names(schema: std.json.Value) -> Vec<str> {
+    if (schema.get_view("properties") ?? return []) is .Object { keys, .. } { Vec.from_fn(keys.len(), { index => keys.get(index).clone() }) } else { [] }
+}
+
+priv fn is_whole(number: str) -> bool { std.text.find_byte_from(number, 0, { byte => byte == '.' || byte == 'e' || byte == 'E' }).is_none() }
+
+priv fn shown(value: std.json.Value) -> str {
+    match value.kind() {
+        .Null => "null"
+        .Bool => "boolean `${value.encode()}`"
+        .Number => "${if is_whole(value.encode()) { "integer" } else { "floating point" }} `${value.encode()}`"
+        .Str => "string ${value.encode()}"
+        .Array => "sequence"
+        .Object => "map"
+    }
+}
+
+priv fn mistyped(value: std.json.Value, expected: str) -> Mismatch {
+    Mismatch { reason: "invalid type: ${shown(value)}, expected $expected" }
+}
+
+priv fn one_of(names: [str]) -> str {
+    let quoted: Vec<str> = []
+    for name in names { quoted.push("`$name`") }
+    match quoted.len() {
+        0 => "there are no fields"
+        1 => "expected ${quoted[0]}"
+        2 => "expected ${quoted[0]} or ${quoted[1]}"
+        _ => "expected one of ${std.text.join(quoted, ", ")}"
+    }
+}
+
+priv fn check_variant(names: [str], value: std.json.Value) fails { Mismatch } {
+    let word = value.as_str() ?? fail mistyped(value, "string or map")
+    if !names.any({ name => name == word }) { fail Mismatch { reason: "unknown variant `$word`, ${one_of(names)}" } }
+}
+
+priv fn check_integer(format: str, value: std.json.Value) fails { Mismatch } {
+    let Integer { name, least, most } = integer(format)
+    if !value.is_number() || !is_whole(value.encode()) { fail mistyped(value, name) }
+    let fits = value.as_i64() is .Some(number) && number >= least && number <= most
+    if !fits { fail Mismatch { reason: "invalid value: ${shown(value)}, expected $name" } }
+}
+
+priv fn check_object(schema: std.json.Value, root: std.json.Value, value: std.json.Value, expected: str) fails { Mismatch } {
+    let .Object { keys, .. } = value else { fail mistyped(value, expected) }
+    let names = Vec.from_fn(keys.len(), { index => keys.get(index).clone() })
+    names.sort()
+    let known = property_names(schema)
+    for name in names {
+        let member = value.get_view(name) ?? continue
+        let properties = schema.get_view("properties")
+        if known.contains(name) { check((properties ?? continue).get_view(name) ?? continue, root, member)? }
+        else if schema.get_view("additionalProperties") is .Some(others) {
+            if others.is_bool() { fail Mismatch { reason: "unknown field `$name`, ${one_of(known)}" } }
+            check(others, root, member)?
+        }
+    }
+    for name in texts_at(schema, "required") {
+        if value.get_view(name).is_none() { fail Mismatch { reason: "missing field `$name`" } }
+    }
+}
+
+priv fn check_items(schema: std.json.Value, root: std.json.Value, value: std.json.Value) fails { Mismatch } {
+    if !value.is_array() { fail mistyped(value, "a sequence") }
+    let item = schema.get_view("items") ?? return
+    for index in 0..value.len() { check(item, root, value.at_view(index) ?? return)? }
+}
+
+priv fn check(schema: std.json.Value, root: std.json.Value, value: std.json.Value, expected: str = "a map") fails { Mismatch } {
+    let reference = text_at(schema, r"$ref")
+    if reference != "" {
+        let name = reference[DEFINITIONS.len()..reference.len()]
+        return check((root.get_view(r"$defs") ?? return).get_view(name) ?? return, root, value, "struct $name")?
+    }
+    let kinds = texts_at(schema, "type")
+    if value.is_null() && (kinds.contains("null") || schema.get_view("anyOf").is_some()) { return }
+    if schema.get_view("anyOf") is .Some(choices) {
+        for index in 0..choices.len() {
+            let choice = choices.at_view(index) ?? return
+            if text_at(choice, "type") != "null" { check(choice, root, value, expected)? }
+        }
+        return
+    }
+    if schema.get_view("oneOf") is .Some(choices) {
+        return check_variant(Vec.from_fn(choices.len(), { index => text_at(choices.at_view(index) ?? return "", "const") }), value)?
+    }
+    if schema.get_view("enum").is_some() { return check_variant(texts_at(schema, "enum"), value)? }
+    match if kinds.is_empty() { "" } else { kinds[0] } {
+        "string" => if !value.is_str() { fail mistyped(value, "a string") }
+        "boolean" => if !value.is_bool() { fail mistyped(value, "a boolean") }
+        "number" => if !value.is_number() { fail mistyped(value, "f64") }
+        "integer" => check_integer(text_at(schema, "format"), value)?
+        "array" => check_items(schema, root, value)?
+        _ => check_object(schema, root, value, expected)?
+    }
+}

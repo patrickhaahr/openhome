@@ -1,0 +1,21 @@
+namespace mcp
+
+test "allowed hosts must name at least one host" {
+    assert allowed_hosts(" openhome , openhome.example.ts.net:8001,")? == ["openhome", "openhome.example.ts.net:8001"]
+    assert (try allowed_hosts("")).is_err()
+    assert (try allowed_hosts(" , ")).is_err()
+}
+
+test "api key rejects blank or padded values" {
+    assert ApiKey.new("key")?.matches("key")
+    assert !ApiKey.new("key")?.matches("key ")
+    assert (try ApiKey.new("")).is_err()
+    assert (try ApiKey.new("key\n")).is_err()
+}
+
+test "api url must be an http base" {
+    assert (try api_url("http://openhome-api:8000")).is_ok()
+    assert (try api_url("https://openhome.example/base/")).is_ok()
+    assert (try api_url("openhome-api:8000")).is_err()
+    assert (try api_url("mailto:someone@example.com")).is_err()
+}

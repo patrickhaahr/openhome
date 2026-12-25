@@ -1,0 +1,50 @@
+namespace adapter
+
+test "supplement tools forward labels doses meals and the day split unchanged" {
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Diary, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY), Adapter } {
+            open_foods(true)?
+            let client = connect()?
+            client.instructed(["Protein powder", "are Products, not Supplements", "supplement_doses"])
+            let label = r#"{"name":"Vitamin D3","dose_unit":"capsule","amounts":[{"key":"vitamin_d","value":25,"unit":"µg"}],"request_id":"mcp-vitamin-d"}"#
+            let vitamin_d = client.call("add_supplement", label)?
+            assert client.call("add_supplement", label)?.json("") == app.json("{\"supplement\":${vitamin_d.json("supplement")},\"replayed\":true}")
+            let creatine = client.call("add_supplement", r#"{"name":"Creatine","dose_unit":"scoop","compounds":[{"name":"Creatine monohydrate","value":3,"unit":"g"}],"request_id":"mcp-creatine"}"#)?
+            let listed = client.call("supplements", NO_ARGUMENTS)?
+            assert listed.json("") == app.json("{\"supplements\":[${creatine.json("supplement")},${vitamin_d.json("supplement")}]}")
+            assert listed.json("") == app.get("/api/nutrition/supplements").json("")
+            let formless = r#"{"name":"Folate","dose_unit":"tablet","amounts":[{"key":"folate","value":400,"unit":"µg"}],"request_id":"mcp-folate"}"#
+            assert client.refused("add_supplement", formless)?.json("") == app.post("/api/nutrition/supplements", formless).json("")
+
+            let vitamin_id = vitamin_d.text("supplement/id")
+            let creatine_id = creatine.text("supplement/id")
+            let doses = meal_logs.fixture.list([supplements.fixture.dose(vitamin_id, 1), supplements.fixture.dose(creatine_id, 1)])
+            let stack = client.call("save_meal", "{\"name\":\"Morning stack\",\"supplement_doses\":$doses,\"request_id\":\"mcp-stack\"}")?
+            assert stack.text("meal/supplement_doses/1/name") == "Creatine"
+            let breakfast = meal_logs.fixture.meal(SKYR, "mcp-breakfast", "2026-10-29T07:30:00+01:00")
+            let _ = client.call("log_meal", with(breakfast, "supplement_doses", "[${supplements.fixture.dose(vitamin_id, 2)}]"))?
+            let evening = meals.fixture.by_name("morning stack", "mcp-evening", "2026-10-29T21:00:00+01:00")
+            let by_name = client.call("log_meal", with(evening, "overrides", "[${supplements.fixture.dose(creatine_id, 2)}]"))?
+            let taken = app.json(r#"[{"name":"Creatine monohydrate","value":6.0,"unit":"g"}]"#)
+            assert by_name.json("meal_log/supplement_doses/1/compounds") == taken
+
+            let day = client.call("nutrition_day", r#"{"day":"2026-10-29"}"#)?
+            assert day.json("") == app.get("/api/nutrition/days/2026-10-29").json("")
+            let vitamin_d_total = meal_logs.fixture.nutrient(day, "vitamin_d")
+            assert vitamin_d_total.json("supplements") == "75.0"
+            assert vitamin_d_total.json("food") == "null"
+            assert day.json("compounds") == taken
+
+            let target = "{\"supplement_id\":\"$creatine_id\"}"
+            let _ = client.refused_with("delete_supplement", target, 409)?
+            let _ = client.call("update_meal", "{\"meal_id\":${stack.json("meal/id")},\"supplement_doses\":[${supplements.fixture.dose(vitamin_id, 1)}]}")?
+            let renamed = client.call("update_supplement", with(with(target, "name", r#""Creatine 5 g""#), "compounds", r#"[{"name":"Creatine monohydrate","value":5,"unit":"g"}]"#))?
+            assert renamed.text("name") == "Creatine 5 g"
+            let _ = client.refused("update_supplement", with(target, "name", "null"))?
+            assert client.call("delete_supplement", target)?.json("") == r#"{"deleted":true}"#
+            let _ = client.refused("delete_supplement", target)?
+            assert client.call("nutrition_day", r#"{"day":"2026-10-29"}"#)?.json("") == day.json("")
+            client.close()?
+        }
+    }
+}

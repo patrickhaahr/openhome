@@ -1,0 +1,149 @@
+namespace mcp
+
+pub const MAX_BODY: u64 = 16 * 1024 * 1024
+priv const SESSION: str = "Mcp-Session-Id"
+priv const VERSION: str = "MCP-Protocol-Version"
+priv const BEAT_NS: u64 = 15_000_000_000
+priv const BEAT: str = ":\n\n"
+priv const RETRY: str = "retry: 3000\n\n"
+
+priv struct Listener { session: str, line: str, due_ns: u64 }
+
+priv fn events(move text: str) -> http.Response {
+    http.Response.text(200, move text).with_content_type(EVENTS).with_header("Cache-Control", "no-cache").with_header("X-Accel-Buffering", "no")
+}
+
+priv fn stream_head() -> http.ResponseHead fails { http.InvalidHeader } {
+    http.ResponseHead.sse().with_content_type(EVENTS)?.with_header("X-Accel-Buffering", "no")?
+}
+
+priv fn check_version(req: http.Request) fails { Refusal } {
+    if req.header(VERSION) is .Some(asked) && !is_known_version(asked) { fail .Version { asked } }
+}
+
+priv fn check_handshake(req: http.Request, request: jsonrpc.Request) fails { Refusal } {
+    let header = req.header(VERSION) ?? return
+    let params = text_at(std.json.Value.parse(request.params ?? "{}") ?? .Null, "protocolVersion")
+    if opens_session(request) && header != params { fail .Handshake { id: request.id.clone(), header, params } }
+}
+
+priv fn read_message(body: [u8]) -> jsonrpc.Message fails { Refusal } {
+    jsonrpc.parse_message_bytes(body) catch { error =>
+        fail .Unreadable { reason: if error.kind is .ParseError { error.message } else { "data did not match any variant of untagged enum JsonRpcMessage" } }
+    }
+}
+
+priv fn encoded(api: Api, request: jsonrpc.Request) -> str needs { http.Call, std.Log } fails { jsonrpc.Error } {
+    let response = match try respond(api, request) {
+        .Ok(result) => jsonrpc.Response.ok_raw(request.id.clone(), result)?
+        .Err(error) => jsonrpc.Response.err(request.id.clone(), error)
+    }
+    jsonrpc.encode_response(response)?
+}
+
+priv fn answer(config: Config, req: http.Request) -> http.Response needs { http.Call, Sessions, std.Log } fails { Refusal, jsonrpc.Error, std.os.Errno } {
+    let message = read_message(req.body_bytes())?
+    check_version(req)?
+    let .Request { request } = message else {
+        if Sessions.on(req.header(SESSION) ?? fail .NoHandshake, .Notice) == .Ended { fail .UnknownSession }
+        return http.Response.empty(202)
+    }
+    check_handshake(req, request)?
+    if req.header(SESSION) is .Some(id) {
+        let .Live { answers, .. } = Sessions.on(id, .Request) else { fail .UnknownSession }
+        let stream = answers - 1
+        return events("data: \nid: 0/$stream\n${RETRY}data: ${encoded(config.api, request)?}\nid: 1/$stream\n\n")
+    }
+    if !opens_session(request) { fail .NoHandshake }
+    let id = Sessions.open()?
+    events("data: \nid: 0\n${RETRY}data: ${encoded(config.api, request)?}\n\n").with_header(SESSION, id)
+}
+
+priv fn answered(config: Config, req: http.Request) -> http.Response needs { http.Call, Sessions, std.Log } {
+    answer(config, req) catch {
+        jsonrpc.Error { message, .. } => Refusal.Internal { reason: message }.response()
+        std.os.Errno { code } => Refusal.Internal { reason: "no random bytes: $code" }.response()
+        refusal => refusal.response()
+    }
+}
+
+priv fn session_of(req: http.Request) -> str fails { Refusal } { req.header(SESSION) ?? fail .SessionRequired }
+
+priv fn end_session(req: http.Request) -> http.Response needs { Sessions } fails { Refusal } {
+    let session = session_of(req)?
+    check_version(req)?
+    let _ = Sessions.on(session, .Delete)
+    http.Response.empty(202)
+}
+
+pub fn Listener.primed(move session: str) -> Listener { Listener { session, line: "data: \nid: 0\n$RETRY", due_ns: 0 } }
+
+priv fn listener(req: http.Request) -> Option<Listener> needs { Sessions, std.sys.Clock } fails { Refusal } {
+    let session = session_of(req)?
+    if Sessions.on(session, .Notice) == .Ended { fail .UnknownSession }
+    check_version(req)?
+    let seen = req.header("Last-Event-ID") ?? return .Some(Listener.primed(move session))
+    let _ = std.text.parse_u64(seen) ?? return .None
+    .Some(Listener { session, line: BEAT, due_ns: std.sys.Clock.now() + BEAT_NS })
+}
+
+pub fn Listener.step(mut listener: Listener, mut out: std.bytes.Bytes) -> http.PullStep needs { Sessions, std.sys.Clock } {
+    if Sessions.on(listener.session, .Look) == .Ended { return .Done }
+    let now = std.sys.Clock.now()
+    if now >= listener.due_ns {
+        out.push_str(listener.line)
+        listener.line = BEAT
+        listener.due_ns = now + BEAT_NS
+    }
+    .Wait
+}
+
+pub layer Adapter(config: Config): http.Exchange needs { http.Call, Sessions, std.sys.Clock, std.Log } {
+    let listeners: std.sync.Mutex<Map<u64, Listener>> = std.sync.Mutex.new(Map.new())
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for path in ["/mcp", "/mcp/", "/mcp/*rest"] {
+            b.add_with_plan(.Post, path, b.len().to_u32(), .Worker {})?
+            b.add_with_plan(.Get, path, b.len().to_u32(), .Discard)?
+            b.add_with_plan(.Delete, path, b.len().to_u32(), .Discard)?
+        }
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        config.admit(req) catch { refusal => return .Reply(refusal.response()) }
+        .Proceed
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200 { config.admit(req) catch { refusal => return .Reply(refusal.response()) } }
+        match req.method() {
+            .Get => {
+                let opened = listener(req) catch { refusal => return .Reply(refusal.response()) }
+                let started = opened ?? return .Reply(events(""))
+                listeners.with({ mut held => held.insert(meta.request_id, started) })
+                .Pull { head: stream_head() ?? http.ResponseHead.sse() }
+            }
+            .Delete => .Reply(end_session(req) catch { refusal => refusal.response() })
+            _ => .Reply(answered(config, req))
+        }
+    }
+
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        listeners.with({ mut held =>
+            let index = held.index_of_opt(meta.request_id) ?? return .Done
+            let step = http.PullStep.Done
+            held.with_value_mut(index, { mut listener => step = listener.step(mut out) })
+            step
+        })
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        listeners.with({ mut held => let _ = held.remove(meta.request_id) })
+    }
+}
+
+pub layer Answers(config: Config): http.WorkerHandler needs { http.Client, Sessions, std.Log } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        provide { http.Call.FromClient } { .Reply(answered(config, req)) }
+    }
+}

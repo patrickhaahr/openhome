@@ -1,0 +1,185 @@
+namespace adapter
+
+priv const REQUIRED: [(str, str); 73] = [
+    ("add_binder_entry", "card_id request_id")
+    ("add_important_date", "title date kind person_ids request_id")
+    ("add_reading_entry", "owner_id title format unit request_id")
+    ("add_supplement", "name dose_unit request_id")
+    ("add_watchlist_entry", "kind title request_id")
+    ("add_wishlist_item", "title request_id")
+    ("apply_reading_result", "owner_id provider external_id request_id")
+    ("binder_entries", "")
+    ("card_prices", "card_id")
+    ("classify_food", "food_id nova_class")
+    ("create_reading_list", "owner_id name request_id")
+    ("create_wishlist", "owner_id name")
+    ("delete_binder_entry", "owner_id entry_id")
+    ("delete_important_date", "date_id")
+    ("delete_meal", "meal_id")
+    ("delete_meal_log", "meal_log_id")
+    ("delete_supplement", "supplement_id")
+    ("delete_watchlist_entry", "owner_id entry_id")
+    ("delete_wishlist_item", "owner_id list_id item_id")
+    ("exercise_history", "exercise_name from_day to_day")
+    ("food", "food_id")
+    ("household_users", "")
+    ("import_goodreads", "owner_id csv")
+    ("import_imdb_watchlist", "owner_id csv apply")
+    ("important_date", "date_id")
+    ("important_dates", "")
+    ("link_product", "barcode food_id request_id")
+    ("link_watchlist_title", "owner_id entry_id tmdb_id")
+    ("log_meal", "eaten_at request_id")
+    ("lookup_product", "barcode")
+    ("meal_logs", "")
+    ("meals", "")
+    ("metric_trend", "metric from_day to_day")
+    ("noop_workout_detail", "source start")
+    ("nutrition_day", "day")
+    ("nutrition_goal", "")
+    ("nutrition_summary", "from to aggregation")
+    ("reading_catalog_details", "owner_id provider external_id")
+    ("reading_chapters", "owner_id entry_id")
+    ("reading_connections", "owner_id")
+    ("reading_library", "owner_id")
+    ("record_watchlist_episode", "owner_id entry_id season episode")
+    ("recovery_on_day", "day")
+    ("save_meal", "name request_id")
+    ("search_cards", "card_code")
+    ("search_foods", "query")
+    ("search_metron", "owner_id query")
+    ("search_reading_catalog", "owner_id provider query")
+    ("search_watchlist_titles", "kind query")
+    ("set_nutrition_goal", "direction")
+    ("set_reading_chapter", "owner_id entry_id revision chapter completed")
+    ("set_reading_metadata", "owner_id entry_id revision overrides")
+    ("set_reading_order", "owner_id list_id expected_entry_ids entry_ids")
+    ("sleep_recent", "n")
+    ("supplements", "")
+    ("training_context", "from_day to_day")
+    ("update_binder_entry", "owner_id entry_id")
+    ("update_important_date", "date_id")
+    ("update_meal", "meal_id")
+    ("update_meal_log", "meal_log_id")
+    ("update_reading_progress", "owner_id entry_id revision status progress")
+    ("update_supplement", "supplement_id")
+    ("update_watchlist_entry", "owner_id entry_id")
+    ("update_wishlist_item", "owner_id list_id item_id")
+    ("watchlist_entries", "")
+    ("watchlist_entry", "owner_id entry_id")
+    ("watchlist_sync", "owner_id")
+    ("watchlist_tracking", "owner_id")
+    ("wishlist_item", "owner_id list_id item_id")
+    ("wishlist_items", "list_id")
+    ("wishlist_url_metadata", "owner_id list_id url")
+    ("wishlists", "")
+    ("workouts_on_day", "day")
+]
+
+priv const WRITES: [str; 36] = [
+    "create_wishlist", "create_reading_list", "add_reading_entry", "apply_reading_result", "set_reading_metadata", "set_reading_chapter",
+    "update_reading_progress", "set_reading_order", "import_goodreads", "add_binder_entry", "update_binder_entry", "delete_binder_entry",
+    "add_wishlist_item", "update_wishlist_item", "delete_wishlist_item", "add_watchlist_entry", "record_watchlist_episode", "import_imdb_watchlist",
+    "delete_watchlist_entry", "link_watchlist_title", "update_watchlist_entry", "add_important_date", "update_important_date",
+    "delete_important_date", "log_meal", "update_meal_log", "delete_meal_log", "save_meal", "update_meal", "delete_meal", "add_supplement",
+    "update_supplement", "delete_supplement", "link_product", "classify_food", "set_nutrition_goal"
+]
+
+priv const ADDITIVE: [str; 16] = [
+    "create_wishlist", "create_reading_list", "add_reading_entry", "import_goodreads", "add_binder_entry", "add_wishlist_item", "add_watchlist_entry",
+    "record_watchlist_episode", "import_imdb_watchlist", "add_important_date", "log_meal", "save_meal", "add_supplement", "link_product",
+    "classify_food", "set_nutrition_goal"
+]
+
+priv const DESTRUCTIVE: [str; 18] = [
+    "update_wishlist_item", "set_reading_chapter", "update_reading_progress", "set_reading_order", "delete_wishlist_item", "update_binder_entry",
+    "delete_binder_entry", "delete_watchlist_entry", "link_watchlist_title", "update_watchlist_entry", "update_important_date",
+    "delete_important_date", "update_meal_log", "delete_meal_log", "update_meal", "delete_meal", "update_supplement", "delete_supplement"
+]
+
+priv const OPEN_WORLD: [str; 16] = [
+    "lookup_product", "link_product", "search_cards", "search_metron", "search_reading_catalog", "reading_catalog_details", "apply_reading_result",
+    "update_reading_progress", "add_binder_entry", "add_watchlist_entry", "record_watchlist_episode", "import_imdb_watchlist",
+    "search_watchlist_titles", "delete_watchlist_entry", "link_watchlist_title", "update_watchlist_entry"
+]
+
+priv const TOPICS: [str; 11] = ["wishlist", "watchlist", "reading", "important_date", "food", "card", "binder", "product", "meal", "supplement", "nutrition_goal"]
+
+priv fn listed(names: [str], name: str) -> bool { names.any({ known => known == name }) }
+
+priv fn shown(required: str) -> str {
+    if required == "" { return "null" }
+    std.json.encode(std.text.split(required, " "))
+}
+
+priv fn described(name: str, description: str) -> bool {
+    let known = description.contains("Europe/Copenhagen") || name == "import_goodreads" || name == "search_metron" || TOPICS.any({ topic => name.contains(topic) })
+    known && !description.contains("\n")
+}
+
+test "discovers read only training and additive wishlist tools" {
+    provide { Forwarding } {
+        let client = connect()?
+        assert client.greeting.text("result/serverInfo/name") == "openhome-mcp"
+        assert client.greeting.text("result/serverInfo/version") == "0.3.11"
+        let tools = client.tools()?
+        assert tools.len("") == REQUIRED.len()
+        for index in 0..REQUIRED.len() {
+            let (name, required) = REQUIRED[index]
+            assert tools.text("$index/name") == name
+            assert "$name ${tools.flag("$index/annotations/readOnlyHint")}" == "$name ${!listed(WRITES, name)}"
+            if listed(ADDITIVE, name) {
+                assert !tools.flag("$index/annotations/destructiveHint")
+                assert tools.flag("$index/annotations/idempotentHint") == (name != "create_wishlist")
+            }
+            if listed(DESTRUCTIVE, name) {
+                assert tools.flag("$index/annotations/destructiveHint")
+                assert tools.flag("$index/annotations/idempotentHint") == !(name == "set_reading_order" || name == "update_reading_progress")
+            }
+            if listed(OPEN_WORLD, name) { assert "$name ${tools.flag("$index/annotations/openWorldHint")}" == "$name true" }
+            if name == "wishlist_url_metadata" {
+                assert tools.flag("$index/annotations/openWorldHint")
+                assert !tools.flag("$index/annotations/destructiveHint")
+            }
+            assert "$name ${tools.json("$index/inputSchema/required")}" == "$name ${shown(required)}"
+            if name == "metric_trend" {
+                let schema = tools.at("$index/inputSchema")
+                assert app.contains_json(schema.encode(), r##"{"properties":{"metric":{"$ref":"#/$defs/TrendMetric"}}}"##)
+                assert tools.json("$index/inputSchema/$$defs/TrendMetric/enum") == app.json(r#"["body_weight","sleep_duration","resting_heart_rate","hrv"]"#)
+            }
+            if required != "" { assert "$name ${described(name, tools.text("$index/description"))}" == "$name true" }
+        }
+        client.close()?
+    }
+}
+
+test "does not follow api redirects" {
+    provide { Forwarding } {
+        let error = r#"{"error":"Recovery endpoint moved","status":302}"#
+        app.Upstream.mount(app.Mock { path: .Some("/api/training/days/2026-09-14/recovery"), status: 302, body: error.clone(), reply_headers: [("Location", "/other")], times: .Some(1) })
+        app.Upstream.mount(app.Mock { path: .Some("/other"), body: r#"{"unexpected":true}"#, times: .Some(0) })
+        let client = connect()?
+        assert client.refused("recovery_on_day", r#"{"day":"2026-09-14"}"#)?.json("") == app.json(error)
+        client.close()?
+    }
+}
+
+test "rejects dot path arguments" {
+    provide { Forwarding } {
+        let client = connect()?
+        for day in [".", ".."] { let _ = client.refused_with("recovery_on_day", "{\"day\":\"$day\"}", 400)? }
+        assert app.Upstream.received().is_empty()
+        client.close()?
+    }
+}
+
+test "rejects clients without the api key" {
+    provide { Forwarding } {
+        for request in [initialize(), initialize().bearer("wrong-key"), initialize().header("authorization", app.KEY)] {
+            let reply = send(request.clone())?
+            assert reply.status == 401
+            assert reply.header("www-authenticate") == .Some("Bearer")
+            assert app.json(reply.body_text()?) == app.json(r#"{"error":"Missing or invalid API key","status":401}"#)
+        }
+    }
+}

@@ -1,0 +1,92 @@
+namespace adapter
+
+test "wishlist mutations and clarification pass through the authenticated api" {
+    provide { app.Machine, wishlist.Shops.Current, wishlist.fixtures.Names } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY), Adapter } {
+            let owner = member("Member A")
+            let client = connect()?
+            let owners = client.call("household_users", NO_ARGUMENTS)?
+            assert owners.json("") == "{\"items\":[$owner]}"
+            let owner_id = owners.json("items/0/id")
+            let list = client.call("create_wishlist", "{\"owner_id\":$owner_id,\"name\":\"Ideas\"}")?
+            assert list.json("owner_id") == owner_id
+            assert client.call("wishlists", NO_ARGUMENTS)?.json("") == "{\"items\":[${list.json("")}]}"
+
+            let payload = r#"{"title":"A warm jacket","request_id":"mcp-wish-1"}"#
+            let ambiguous = client.refused("add_wishlist_item", payload)?
+            assert ambiguous.json("") == app.post("/api/wishlist/items", payload).json("")
+            assert ambiguous.text("code") == "wishlist_destination_required"
+            payload = with(payload, "list_id", list.json("id"))
+            let addition = client.call("add_wishlist_item", payload)?
+            assert addition.text("item/title") == "A warm jacket"
+            assert client.call("add_wishlist_item", payload)?.json("") == app.json("{\"item\":${addition.json("item")},\"replayed\":true}")
+            let direct = app.get("/api/wishlists/${list.text("id")}/items")
+            assert client.call("wishlist_items", "{\"list_id\":${list.json("id")}}")?.json("") == "{\"items\":${direct.json("")}}"
+            assert direct.json("") == "[${addition.json("item")}]"
+            payload = with(payload, "title", r#""Another wish""#)
+            assert client.refused("add_wishlist_item", payload)?.json("") == app.post("/api/wishlist/items", payload).json("")
+            client.close()?
+        }
+    }
+}
+
+test "wishlist write auth and transport failures remain tool errors" {
+    let wish = r#"{"title":"A warm jacket","request_id":"failed-1"}"#
+    provide { app.Machine, wishlist.Shops.Current, wishlist.fixtures.Names } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY), Adapter } {
+            let client = connect("wrong-key")?
+            let _ = client.refused_with("add_wishlist_item", wish, 401)?
+            client.close()?
+        }
+    }
+    provide { Forwarding } {
+        app.Upstream.mount(app.Mock { refuses: .Some(.Connect("connection refused")) })
+        let client = connect()?
+        assert client.refused("add_wishlist_item", wish)?.body.get_view("status").is_some()
+        assert client.refused("add_wishlist_item", wish)?.json("status") == "null"
+        client.close()?
+    }
+}
+
+test "rich item management uses real transport with partial updates and deletion" {
+    provide { app.Machine, wishlist.Shops.Current, wishlist.fixtures.Names } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY), Adapter } {
+            let owner = app.owner("Member A")
+            let client = connect()?
+            let list = client.call("create_wishlist", "{\"owner_id\":\"$owner\",\"name\":\"Outdoors\"}")?.text("id")
+            let place = "{\"owner_id\":\"$owner\",\"list_id\":\"$list\"}"
+            let _ = client.refused_with("wishlist_url_metadata", with(place, "url", r#""http://127.0.0.1/product""#), 400)?
+            assert client.call("wishlist_items", "{\"list_id\":\"$list\"}")?.json("") == r#"{"items":[]}"#
+            let _ = client.refused_with("wishlist_url_metadata", "{\"owner_id\":\"wrong-owner\",\"list_id\":\"$list\",\"url\":\"https://example.com/jacket\"}", 409)?
+
+            let payload = """
+                {"owner_id":"$owner","list_id":"$list","title":"A jacket","request_id":"rich-mcp-1","url":"https://example.com/jacket",
+                 "image_url":"https://example.com/jacket.png","notes":"For winter","price":"DKK 199.95","quantity":2,"priority":"high"}
+                """
+            let added = client.call("add_wishlist_item", payload)?
+            assert added.int("item/quantity") == 2
+            assert added.text("item/priority") == "high"
+            let target = with(place, "item_id", added.json("item/id"))
+            assert client.call("wishlist_item", target)?.json("") == added.json("item")
+
+            let edit = with(with(target, "notes", "null"), "quantity", "3")
+            let edited = client.call("update_wishlist_item", edit)?
+            assert edited.json("notes") == "null"
+            assert edited.int("quantity") == 3
+            for field in ["title", "url", "price"] { assert edited.json(field) == added.json("item/$field") }
+            assert edited.json("") == app.get("/api/household-users/$owner/wishlists/$list/items/${added.text("item/id")}").json("")
+            assert client.call("update_wishlist_item", edit)?.json("") == edited.json("")
+            let _ = client.refused_with("update_wishlist_item", with(edit, "quantity", "0"), 400)?
+            assert client.call("wishlist_item", target)?.json("") == edited.json("")
+            assert client.call("add_wishlist_item", payload)?.json("") == app.json("{\"item\":${edited.json("")},\"replayed\":true}")
+            for tool in ["wishlist_item", "update_wishlist_item", "delete_wishlist_item"] {
+                let _ = client.refused_with(tool, with(target, "owner_id", r#""other-owner""#), 404)?
+            }
+            assert client.call("delete_wishlist_item", target)?.json("") == r#"{"deleted":true}"#
+            let _ = client.refused("delete_wishlist_item", target)?
+            let _ = client.refused("add_wishlist_item", payload)?
+            assert client.call("wishlist_items", "{\"list_id\":\"$list\"}")?.json("") == r#"{"items":[]}"#
+            client.close()?
+        }
+    }
+}

@@ -1,0 +1,40 @@
+namespace adapter
+
+test "a found tmdb id adds an enriched entry that reads back the same" {
+    provide { Providers, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(catalogue()), web.RequireKey(app.KEY), Adapter } {
+        mount_tmdb()
+        let owner = app.owner("Member A")
+        let client = connect()?
+        let found = client.call("search_watchlist_titles", r#"{"kind":"movie","query":"Orbit"}"#)?
+        assert found.int("items/0/tmdb_id") == TMDB_MOVIE
+        assert found.text("items/0/title") == "A Quiet Orbit"
+        let added = client.call("add_watchlist_entry", "{\"owner_id\":\"$owner\",\"kind\":\"movie\",\"title\":\"orbit\",\"tmdb_id\":${found.json("items/0/tmdb_id")},\"request_id\":\"mcp-tmdb-1\"}")?
+        assert added.int("entry/tmdb_id") == TMDB_MOVIE
+        assert added.text("entry/title") == "A Quiet Orbit"
+        assert added.text("entry/overview") == "An entirely fictional journey among the stars."
+        assert added.text("entry/poster_path") == "/synthetic.jpg"
+        assert added.text("entry/release_date") == "2020-02-29"
+        assert client.call("watchlist_entry", "{\"owner_id\":\"$owner\",\"entry_id\":${added.json("entry/id")}}")?.json("") == added.json("entry")
+        client.close()?
+    }
+}
+
+test "tmdb failures and unknown ids are tool errors and manual adds stay available" {
+    provide { Providers, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(catalogue()), web.RequireKey(app.KEY), Adapter } {
+        mount_tmdb()
+        let owner = app.owner("Member A")
+        let client = connect()?
+        let unknown = client.refused("add_watchlist_entry", "{\"owner_id\":\"$owner\",\"kind\":\"movie\",\"title\":\"Unknown\",\"tmdb_id\":999,\"request_id\":\"mcp-tmdb-unknown\"}")?
+        assert unknown.text("code") == "tmdb_unavailable"
+        client.close()?
+    }
+    provide { Providers, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY), Adapter } {
+        let owner = app.owner("Member A")
+        let client = connect()?
+        assert client.refused("search_watchlist_titles", r#"{"kind":"series","query":"Lighthouse"}"#)?.text("code") == "tmdb_unavailable"
+        let manual = client.call("add_watchlist_entry", "{\"owner_id\":\"$owner\",\"kind\":\"series\",\"title\":\"Offline story\",\"request_id\":\"mcp-manual-1\"}")?
+        assert manual.text("entry/title") == "Offline story"
+        assert manual.json("entry/tmdb_id") == "null"
+        client.close()?
+    }
+}

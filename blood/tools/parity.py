@@ -8,6 +8,7 @@ RUST_TEST = re.compile(r"#\[(?:tokio::)?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:p
 PYTHON_TEST = re.compile(r"^    def test_(\w+)\(", re.MULTILINE)
 BLOOD_TEST = re.compile(r'^test "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 RUST_PACKAGES = ("api", "cli", "mcp")
+ADAPTER_TESTS = ("api", "adapter")
 
 
 def named_tests(paths: list[Path], pattern: re.Pattern) -> dict[str, list[str]]:
@@ -27,10 +28,16 @@ def script_tests() -> dict[str, list[str]]:
     return named_tests(sorted((ROOT / "scripts").glob("test_*.py")), PYTHON_TEST)
 
 
+def tested_package(test: Path) -> str:
+    folders = test.relative_to(ROOT / "blood").parts
+    return "mcp" if folders[:2] == ADAPTER_TESTS else folders[0]
+
+
 def blood_tests(package: str) -> Counter:
     titles = Counter()
-    for path in (ROOT / "blood" / package).rglob("*_tests.blood"):
-        titles.update(BLOOD_TEST.findall(path.read_text()))
+    for path in (ROOT / "blood").rglob("*_tests.blood"):
+        if tested_package(path) == package:
+            titles.update(BLOOD_TEST.findall(path.read_text()))
     return titles
 
 

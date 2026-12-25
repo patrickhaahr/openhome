@@ -1,0 +1,103 @@
+namespace adapter
+
+test "classify food forwards classes and api errors unchanged" {
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY), Adapter } {
+            open_foods(true)?
+            let client = connect()?
+            client.instructed(["nova_class null", "call classify_food once"])
+            let classified = client.call("classify_food", r#"{"food_id":1693,"nova_class":1}"#)?
+            assert classified.int("food_id") == 1693
+            assert classified.int("nova_class") == 1
+            assert app.put("/api/nutrition/foods/1693/nova-class", r#"{"nova_class":1}"#).json("") == classified.json("")
+            assert app.get("/api/nutrition/foods/1693").int("nova_class") == 1
+            for (food_id, nova_class) in [(1693i64, 5i64), (424_242, 2)] {
+                let refused = client.refused("classify_food", "{\"food_id\":$food_id,\"nova_class\":$nova_class}")?
+                assert refused.json("") == app.put("/api/nutrition/foods/$food_id/nova-class", "{\"nova_class\":$nova_class}").json("")
+            }
+            client.close()?
+        }
+    }
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY), Adapter } {
+            open_foods(false)?
+            let client = connect()?
+            let error = client.refused_with("classify_food", r#"{"food_id":1693,"nova_class":1}"#, 503)?
+            assert error.text("code") == "food_database_unavailable"
+            client.close()?
+        }
+    }
+}
+
+test "food tools forward searches reads and api errors unchanged" {
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY), Adapter } {
+            open_foods(true)?
+            let client = connect()?
+            client.instructed(["density (g/ml) are grams", "(1 - waste/100) is the edible weight"])
+            let search = client.call("search_foods", r#"{"query":"skyr","limit":5}"#)?
+            assert search.int("foods/0/food_id") == 1693
+            assert search.json("") == app.get("/api/nutrition/foods?query=skyr&limit=5").json("")
+            let food = client.call("food", r#"{"food_id":1693}"#)?
+            assert food.num("density/value") == 1.03
+            assert food.json("") == app.get("/api/nutrition/foods/1693").json("")
+            assert client.refused("food", r#"{"food_id":424242}"#)?.json("") == app.get("/api/nutrition/foods/424242").json("")
+            assert client.refused("search_foods", r#"{"query":" "}"#)?.json("") == app.get("/api/nutrition/foods?query=%20").json("")
+            client.close()?
+        }
+    }
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), foods.Foods.Routes, web.RequireKey(app.KEY), Adapter } {
+            open_foods(false)?
+            let client = connect()?
+            assert_importing(client.refused("search_foods", r#"{"query":"skyr"}"#)?)
+            assert_importing(client.refused("food", r#"{"food_id":1693}"#)?)
+            client.close()?
+        }
+    }
+}
+
+test "product tools forward lookups links and product portions unchanged" {
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), products.Products.Routes(app.UPSTREAM)
+            meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY), Adapter
+        } {
+            open_foods(true)?
+            mount_label()
+            let path = "/api/nutrition/products/$BARCODE"
+            let barcode = "{\"barcode\":\"$BARCODE\"}"
+            let client = connect()?
+            client.instructed(["call lookup_product", "call link_product once", "product_not_found"])
+            let preview = client.call("lookup_product", barcode)?
+            assert !preview.flag("linked")
+            assert preview.text("product/brand") == "Synthetic Dairy"
+            assert preview.int("suggested_foods/0/food_id") == 1693
+            assert preview.json("") == app.get(path).json("")
+
+            let link = with(with(barcode, "food_id", "1693"), "request_id", r#""mcp-link-1""#)
+            let linked = client.call("link_product", link)?
+            assert !linked.flag("replayed")
+            assert linked.int("product/food/food_id") == 1693
+            assert client.call("link_product", link)?.flag("replayed")
+            let lookup = client.call("lookup_product", barcode)?
+            assert lookup.flag("linked")
+            assert lookup.json("product") == linked.json("product")
+            assert lookup.json("") == app.get(path).json("")
+
+            let logged = client.call("log_meal", """
+                {"eaten_at":"2026-10-29T08:15:00+01:00","portions":[{"barcode":"$BARCODE","grams":200,"estimates":{"dietary_fibre":1}}],"request_id":"mcp-product-meal-1"}
+                """)?
+            assert logged.text("meal_log/portions/0/product/name") == "Vanilla Skyr"
+            assert logged.json("meal_log/portions/0/nutrients/energy_kcal") == app.json(r#"{"value":152.0,"unit":"kcal","source":"label"}"#)
+            assert logged.json("meal_log/portions/0/nutrients/dietary_fibre") == app.json(r#"{"value":2.0,"unit":"g","source":"estimate"}"#)
+            assert app.get("/api/nutrition/meal-logs?day=2026-10-29").json("meal_logs/0/portions/0") == logged.json("meal_log/portions/0")
+
+            for unknown in ["2005550001116", "123"] {
+                assert client.refused("lookup_product", "{\"barcode\":\"$unknown\"}")?.json("") == app.get("/api/nutrition/products/$unknown").json("")
+            }
+            let _ = client.refused_with("link_product", with(with(barcode, "food_id", "424242"), "request_id", r#""mcp-link-2""#), 404)?
+            client.close()?
+        }
+    }
+}

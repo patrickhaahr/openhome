@@ -1,0 +1,83 @@
+namespace adapter
+
+pub const API: str = "http://openhome.test"
+pub const NO_ARGUMENTS: str = "{}"
+
+pub bundle Wire = { http.Call, mcp.Sessions, std.sys.Clock, std.sys.Random, std.Log }
+
+pub struct Client { api_key: str, session: str, pub greeting: app.Reply }
+
+pub fn initialize() -> http.TestReq {
+    http.TestReq.post("/mcp").host("127.0.0.1").header("accept", "application/json, text/event-stream").body_json(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"contract-test","version":"1.0"}}}"#)
+}
+
+pub fn send(req: http.TestReq, api_key: str = app.KEY) -> http.TestRes needs { Wire } fails { mcp.Unusable } {
+    let api = mcp.Api { url: mcp.api_url(API)?, key: mcp.ApiKey.new(api_key)? }
+    provide { mcp.Adapter(mcp.Config { api, key: mcp.ApiKey.new(app.KEY)? }) } { http.call_exchange(req, http.Config { max_body: mcp.MAX_BODY }) }
+}
+
+priv fn event(move raw: http.TestRes) -> app.Reply {
+    let body = std.json.Value.Null
+    for line in std.text.split(raw.body_text() ?? "", "\n") {
+        if line.starts_with("data: {") { body = std.json.Value.parse(line[6..line.len()]) ?? .Null }
+    }
+    app.Reply { status: raw.status, body, raw }
+}
+
+pub fn connect(api_key: str = app.KEY) -> Client needs { Wire } fails { mcp.Unusable, NotFound } {
+    let greeting = event(send(initialize().bearer(app.KEY), api_key)?)
+    assert greeting.status == 200
+    let session = (greeting.raw.header("mcp-session-id") ?? "").to_owned()
+    assert session != ""
+    let client = Client { api_key: api_key.clone(), session, greeting }
+    assert client.post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?.status == 202
+    client
+}
+
+priv fn Client.post(client: Client, message: str) -> app.Reply needs { Wire } fails { mcp.Unusable } {
+    let request = http.TestReq.post("/mcp").host("127.0.0.1").bearer(app.KEY).header("mcp-session-id", client.session).header("mcp-protocol-version", "2025-03-26")
+    event(send(request.header("accept", "application/json, text/event-stream").body_json(message), client.api_key)?)
+}
+
+pub fn Client.close(client: Client) needs { Wire } fails { mcp.Unusable } {
+    assert send(http.TestReq.delete("/mcp").host("127.0.0.1").bearer(app.KEY).header("mcp-session-id", client.session), client.api_key)?.status == 202
+}
+
+pub fn Client.instructions(client: Client) -> str { client.greeting.text("result/instructions") }
+
+pub fn Client.instructed(client: Client, phrases: [str]) {
+    let instructions = client.instructions()
+    for phrase in phrases { assert "$phrase ${instructions.contains(phrase)}" == "$phrase true" }
+}
+
+pub fn Client.tools(client: Client) -> app.Reply needs { Wire } fails { mcp.Unusable } {
+    let reply = client.post(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)?
+    app.Reply { status: reply.status, body: reply.at("result/tools"), raw: reply.raw }
+}
+
+priv fn Client.called(client: Client, tool: str, arguments: str, refused: bool) -> app.Reply needs { Wire } fails { mcp.Unusable } {
+    let reply = client.post("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$arguments}}")?
+    let text = reply.text("result/content/0/text")
+    assert "$tool ${reply.flag("result/isError")} $text" == "$tool $refused $text"
+    let result = reply.at("result/structuredContent")
+    if !result.is_null() { assert app.json(text) == app.json_of(result) }
+    app.Reply { status: reply.status, body: result, raw: reply.raw }
+}
+
+pub fn Client.call(client: Client, tool: str, arguments: str) -> app.Reply needs { Wire } fails { mcp.Unusable } {
+    let result = client.called(tool, arguments, false)?
+    assert !result.body.is_null()
+    result
+}
+
+pub fn Client.refused(client: Client, tool: str, arguments: str) -> app.Reply needs { Wire } fails { mcp.Unusable } {
+    client.called(tool, arguments, true)?
+}
+
+pub fn Client.refused_with(client: Client, tool: str, arguments: str, status: i64) -> app.Reply needs { Wire } fails { mcp.Unusable } {
+    let result = client.refused(tool, arguments)?
+    assert "$tool ${result.int("status")} ${result.json("error")}" == "$tool $status ${result.json("error")}"
+    result
+}
+
+pub fn with(body: str, field: str, value: str) -> str { meal_logs.fixture.with(body, field, value) }

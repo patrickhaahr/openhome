@@ -21,6 +21,7 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `html` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send |
 | `openhome` | the server: `Settings`, `DotEnv`, the reactor and its 32 workers, `Jobs` |
 | `cli` (its own package) | the `openhome` command: `Command` parses, `request` maps it to one API call, `main` prints |
+| `mcp` (its own package) | the MCP adapter: one `Tool` table per area, `Tool.call` turns a tool into one API request, `check` refuses arguments in the Rust adapter's words, `Session` and `Refusal` hold the protocol; `Adapter` keeps connections and streams on the reactor, `Answers` calls the API on workers. Ported tests need the API, so they live in `api/adapter` |
 | `gates` (its own package) | the repository checks `comments`, `doc-links` and `file-size`; `host` holds the checkout's files and `git` |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
 
@@ -74,10 +75,10 @@ test "removed dates are gone" {
 - A layer operation cannot return a view of layer state; clone it. A `bundle` cannot pass arguments to its members.
 - `all { .. }` can fail to compile (`UseUninit`) with three or more arms or large arguments; use `scope` with one `fork` per task. A recursive function that forks itself fails to link (`bad_callback`).
 - `all { .. }` does not guarantee which arm starts first. Linear values (tasks, watchers) are consumed on every path; a `for` loop cannot consume them.
-- One `provide` cannot hold two independent layers of the same service (`ambiguous_provider`); nest a second `provide`.
+- One `provide` cannot hold two independent layers of the same service (`ambiguous_provider`); nest a second `provide`. The inner layer wins without a warning: `http.Client.Live` inside `http.ClientFetch(HOME_NETWORK)` refuses `http://` again.
 - A package that provides a layer over an `extern service` needs `ffi` itself, except in `main` and tests; that is why `photo` and `sockets` own their layers.
 - `blood build` makes a release build; `--dev` makes the fast one.
-- A route conflict answers every test request with 500 and no log line. Two causes: a `Routes` layer stacked on an app that already has those routes (start inner stacks from `web.Unrouted`), and two names for one position (`{id}` beside `{list_id}/items/{id}`).
+- A route conflict answers every test request with 500 and no log line. Three causes: a `Routes` layer stacked on an app that already has those routes (start inner stacks from `web.Unrouted`), two names for one position (`{id}` beside `{list_id}/items/{id}`), and two routes with one id in `add_with_plan` (use `b.len().to_u32()`).
 - `blood check` can say `ok` while the test build refuses code: only a test run with `refused=0` proves an area.
 - A slice `text[a..b]` passed to a function whose result is kept fails with `view_escapes`; pass a `.clone()`.
 - `priv fn Type.method` and methods of a `priv struct` resolve only in their file; a free `priv fn` is visible in its namespace.

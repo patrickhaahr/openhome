@@ -1,0 +1,76 @@
+namespace mcp
+
+pub const MEAL_TOOLS: [Tool; 4] = [
+    Tool {
+        name: "meals"
+        path: "nutrition/meals"
+        description: r#"List every saved Meal by name: id, name, portions in order, each with food_id (null for a Product), barcode (null for a Food), grams, the Food's Danish and English name (for a Product, the Food it is linked to) and product (barcode, name, brand) or null, and supplement_doses in order (supplement_id, name, dose_unit, doses). A Meal holds references, not nutrient values: values are copied when it is logged with log_meal and meal. Works while the Food database is unavailable."#
+        hints: r#"{"title":"Meals","readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{"properties":{},"type":"object"}"#
+    }
+    Tool {
+        name: "save_meal"
+        method: .Post
+        path: "nutrition/meals"
+        description: r#"Save a named Meal only when the user names it: up to 50 portions in order, each a food_id from search_foods or the barcode of a Product linked with link_product, listed once with edible grams, and up to 50 supplement_doses (supplement_id and doses, each Supplement once); at least one of either. The name (1-100 characters) is unique in any case. Returns meal (id, name, portions as meals lists them) and replayed. Generate a unique request_id per intended Meal and reuse identical arguments and ID after an uncertain response: an accepted retry returns replayed=true, changed arguments are a 409 error and a deleted Meal is not recreated. A name another Meal has is a 409 error; an unknown food_id, unlinked barcode or unknown supplement_id is a 404 error; while the Food database is unavailable, a Meal with portions is a 503 error with code food_database_unavailable."#
+        hints: r#"{"title":"Save a Meal","readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["name","request_id"],
+            "properties":{
+                "name":{"description":"The name the user gave the Meal, 1-100 characters, unique in any case, e.g. \"protein\noats\".","type":"string"},
+                "portions":{"description":"Up to 50 Food or Product items in the user's order, each once. A Meal holds at least one\nitem or Supplement Dose.","items":{"$ref":"#/$defs/MealItemRequest"},"type":["array","null"]},
+                "request_id":{"description":"Unique ID for this Meal, 1-128 characters. Reuse the identical arguments and ID after an\nuncertain response.","type":"string"},
+                "supplement_doses":{"description":"Up to 50 Supplement Doses in the user's order, each Supplement once, e.g. a morning\nsupplement stack.","items":{"$ref":"#/$defs/DoseRequest"},"type":["array","null"]}
+            },
+            "$defs":{
+                "DoseRequest":{"additionalProperties":false,"description":"One Supplement Dose: how many doses (its tablet, capsule, scoop or ml) of one Supplement.","properties":{"doses":{"description":"Doses taken, above 0 and at most 100; halves are fine, and for a Supplement dosed in ml\nit is the millilitres.","format":"double","type":"number"},"supplement_id":{"description":"The Supplement's `id` from `supplements` or `add_supplement`.","type":"string"}},"required":["supplement_id","doses"],"type":"object"},
+                "MealItemRequest":{"additionalProperties":false,"description":"One Meal item: edible grams of one Food (`food_id`) or one linked Product (`barcode`).","properties":{"barcode":{"description":"The barcode of a Product linked with `link_product`. Give either this or `food_id`.","type":["string","null"]},"food_id":{"description":"The Food's `food_id` from `search_foods`. Give either this or `barcode`.","format":"uint32","minimum":0,"type":["integer","null"]},"grams":{"description":"Edible grams, above 0 and at most 5000.","format":"double","type":"number"}},"required":["grams"],"type":"object"}
+            }
+        }"##
+    }
+    Tool {
+        name: "update_meal"
+        method: .Patch
+        path: "nutrition/meals/{meal_id}"
+        description: r#"Rename a Meal or replace its items by meal_id. Supplied fields change together; omitted fields are preserved. name must stay unique in any case (another Meal's name is a 409 error); portions replaces every item (food_id or a linked Product's barcode with edible grams, each once) and supplement_doses every dose (supplement_id and doses); at least one item or dose must remain. Returns the updated Meal. Past Meal Logs made from the Meal keep their Portions and meal_name. A missing Meal, food_id, unlinked barcode or supplement_id is a 404 error; replacing items while the Food database is unavailable is a 503 error. After an uncertain response, list meals before retrying."#
+        hints: r#"{"title":"Update a Meal","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["meal_id"],
+            "properties":{
+                "meal_id":{"description":"The Meal's `id` from `meals` or `save_meal`.","type":"string","writeOnly":true},
+                "name":{"$ref":"#/$defs/Patch","description":"A new name, unique in any case. Omit to preserve; cannot be null."},
+                "portions":{"$ref":"#/$defs/Patch2","description":"The complete replacement list of up to 50 Food or Product items. Omit to preserve;\ncannot be null."},
+                "supplement_doses":{"$ref":"#/$defs/Patch3","description":"The complete replacement list of up to 50 Supplement Doses. Omit to preserve; cannot be\nnull."}
+            },
+            "$defs":{
+                "DoseRequest":{"additionalProperties":false,"description":"One Supplement Dose: how many doses (its tablet, capsule, scoop or ml) of one Supplement.","properties":{"doses":{"description":"Doses taken, above 0 and at most 100; halves are fine, and for a Supplement dosed in ml\nit is the millilitres.","format":"double","type":"number"},"supplement_id":{"description":"The Supplement's `id` from `supplements` or `add_supplement`.","type":"string"}},"required":["supplement_id","doses"],"type":"object"},
+                "MealItemRequest":{"additionalProperties":false,"description":"One Meal item: edible grams of one Food (`food_id`) or one linked Product (`barcode`).","properties":{"barcode":{"description":"The barcode of a Product linked with `link_product`. Give either this or `food_id`.","type":["string","null"]},"food_id":{"description":"The Food's `food_id` from `search_foods`. Give either this or `barcode`.","format":"uint32","minimum":0,"type":["integer","null"]},"grams":{"description":"Edible grams, above 0 and at most 5000.","format":"double","type":"number"}},"required":["grams"],"type":"object"},
+                "Patch":{"anyOf":[{"type":"null"},{"type":["string","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "Patch2":{"anyOf":[{"type":"null"},{"items":{"$ref":"#/$defs/MealItemRequest"},"type":["array","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "Patch3":{"anyOf":[{"type":"null"},{"items":{"$ref":"#/$defs/DoseRequest"},"type":["array","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."}
+            }
+        }"##
+    }
+    Tool {
+        name: "delete_meal"
+        method: .Delete
+        path: "nutrition/meals/{meal_id}"
+        description: r#"Permanently delete one Meal by meal_id. Meal Logs made from it are unchanged. Returns deleted=true only after the API confirms removal; a missing Meal is a 404 error. An old save_meal retry with its request_id cannot recreate it. After an uncertain response, list meals before retrying."#
+        hints: r#"{"title":"Delete a Meal","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["meal_id"],
+            "properties":{
+                "meal_id":{"description":"The Meal's `id` from `meals` or `save_meal`.","type":"string"}
+            }
+        }"#
+    }
+]

@@ -1,0 +1,90 @@
+namespace adapter
+
+priv const LOGS: str = "/api/nutrition/meal-logs"
+priv const PIXEL_PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+priv const MAX_PHOTO_BYTES: u64 = 10 * 1024 * 1024
+
+test "meal log tools forward logs receipts days and errors unchanged" {
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.Nutrition.Routes, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY), Adapter } {
+            open_foods(true)?
+            let client = connect()?
+            client.instructed(["explicit eaten_at", "Split a mixed dish", "reuse the identical arguments and request_id"])
+            let payload = with(meal_logs.fixture.meal(SKYR, "mcp-meal-1"), "note", r#""after the run""#)
+            let logged = client.call("log_meal", payload)?
+            assert !logged.flag("replayed")
+            let meal_log = logged.json("meal_log")
+            assert logged.text("meal_log/day") == "2026-10-29"
+            assert logged.json("meal_log/portions/0/nutrients/energy_kcal") == app.json(r#"{"value":93.0,"unit":"kcal","source":"food"}"#)
+            assert client.call("log_meal", payload)?.json("") == app.json("{\"meal_log\":$meal_log,\"replayed\":true}")
+            let _ = client.refused_with("log_meal", with(payload, "portions", r#"[{"food_id":1693,"grams":200}]"#), 409)?
+
+            let day = client.call("meal_logs", r#"{"day":"2026-10-29"}"#)?
+            assert day.json("meal_logs") == app.json("[$meal_log]")
+            assert day.json("") == app.get("$LOGS?day=2026-10-29").json("")
+            let range = client.call("meal_logs", r#"{"from":"2026-10-28","to":"2026-10-29"}"#)?
+            assert range.json("") == app.get("$LOGS?from=2026-10-28&to=2026-10-29").json("")
+            let nutrition_day = client.call("nutrition_day", r#"{"day":"2026-10-29"}"#)?
+            assert nutrition_day.json("totals/protein") == app.json(r#"{"value":16.5,"unit":"g","unknown_portions":0,"food":16.5,"supplements":null}"#)
+            assert nutrition_day.json("") == app.get("/api/nutrition/days/2026-10-29").json("")
+
+            let target = "{\"meal_log_id\":${logged.json("meal_log/id")}}"
+            let updated = client.call("update_meal_log", with(with(target, "eaten_at", r#""2026-10-28T21:00:00+01:00""#), "note", "null"))?
+            assert updated.text("day") == "2026-10-28"
+            assert updated.json("note") == "null"
+            assert updated.json("portions") == logged.json("meal_log/portions")
+            let _ = client.refused("update_meal_log", with(target, "portions", "null"))?
+
+            assert client.call("delete_meal_log", target)?.json("") == r#"{"deleted":true}"#
+            for (tool, arguments) in [("delete_meal_log", target.clone()), ("update_meal_log", with(target, "note", r#""late""#)), ("log_meal", payload)] {
+                let _ = client.refused(tool, arguments)?
+            }
+            assert client.refused("meal_logs", r#"{"day":"2026-02-30"}"#)?.json("") == app.get("$LOGS?day=2026-02-30").json("")
+            assert client.refused("nutrition_day", r#"{"day":"yesterday"}"#)?.json("") == app.get("/api/nutrition/days/yesterday").json("")
+            client.close()?
+        }
+    }
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), nutrition.Nutrition.Routes, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY), Adapter } {
+            open_foods(false)?
+            let client = connect()?
+            assert_importing(client.refused("log_meal", meal_logs.fixture.meal(SKYR, "mcp-meal-2"))?)
+            assert_importing(client.refused("nutrition_day", r#"{"day":"2026-10-29"}"#)?)
+            client.close()?
+        }
+    }
+}
+
+priv fn photographed(request_id: str, photo: str) -> str { with(meal_logs.fixture.meal(SKYR, request_id), "photo", "\"$photo\"") }
+
+test "meal log photos forward unchanged including a full size payload" {
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY), Adapter } {
+            open_foods(true)?
+            let client = connect()?
+            client.instructed(["pass the image file as base64 in photo"])
+            let logged = client.call("log_meal", photographed("mcp-photo-1", PIXEL_PNG))?
+            assert logged.int("meal_log/photo/width") == 1
+            assert logged.int("meal_log/photo/height") == 1
+            assert logged.int("meal_log/photo/thumbnail/width") == 1
+            assert app.get("$LOGS?day=2026-10-29").json("meal_logs") == "[${logged.json("meal_log")}]"
+
+            let target = "{\"meal_log_id\":${logged.json("meal_log/id")}}"
+            let replaced = client.call("update_meal_log", with(target, "photo", "\"$PIXEL_PNG\""))?
+            assert replaced.text("photo/id") != logged.text("meal_log/photo/id")
+            let removed = client.call("update_meal_log", with(target, "photo", "null"))?
+            assert removed.json("photo") == "null"
+            assert app.get("$LOGS?day=2026-10-29").json("meal_logs") == "[${removed.json("")}]"
+
+            for (byte_count, status) in [(MAX_PHOTO_BYTES, 400i64), (MAX_PHOTO_BYTES + 1, 413)] {
+                let bytes: Vec<u8> = Vec.filled(byte_count, 0u8)
+                bytes[0] = 0xFF
+                bytes[1] = 0xD8
+                bytes[2] = 0xFF
+                let _ = client.refused_with("log_meal", photographed("mcp-photo-2", std.enc.base64_str(bytes, .Standard)), status)?
+            }
+            assert app.get("$LOGS?day=2026-10-29").json("meal_logs") == "[${removed.json("")}]"
+            client.close()?
+        }
+    }
+}

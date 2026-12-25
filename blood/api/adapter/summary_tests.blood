@@ -1,0 +1,48 @@
+namespace adapter
+
+test "nutrition goal tools read and set the goal and pass errors and targets through" {
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Diary, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY), Adapter } {
+            open_foods(true)?
+            let client = connect()?
+            client.instructed(["set_nutrition_goal", "remaining_kcal", "micronutrients", "cut_down"])
+            assert client.call("nutrition_goal", NO_ARGUMENTS)?.json("") == app.json(r#"{"goal":{"direction":"lose","rate_kg_per_week":0.5,"effective_from":null},"history":[]}"#)
+
+            let set = client.call("set_nutrition_goal", r#"{"direction":"lean_bulk","rate_kg_per_week":0.25}"#)?
+            assert set.text("goal/direction") == "lean_bulk"
+            assert set.num("goal/rate_kg_per_week") == 0.25
+            assert app.get("/api/nutrition/goal").json("") == set.json("")
+            assert client.call("set_nutrition_goal", r#"{"direction":"maintain"}"#)?.text("goal/direction") == "maintain"
+
+            let invalid = r#"{"direction":"lean_bulk","rate_kg_per_week":0.5}"#
+            assert client.refused_with("set_nutrition_goal", invalid, 400)?.json("") == app.put("/api/nutrition/goal", invalid).json("")
+
+            let day = client.call("nutrition_day", r#"{"day":"2026-10-29"}"#)?
+            assert day.text("targets/state") == "unavailable"
+            assert day.json("targets/missing") == r#"["height","sex","birth_date","body_weight"]"#
+            assert day.text("micronutrients/state") == "unavailable"
+            assert day.json("micronutrients/missing") == r#"["sex","birth_date"]"#
+            client.close()?
+        }
+    }
+}
+
+test "nutrition summary forwards each aggregation and range errors unchanged" {
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), Diary, meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY), Adapter } {
+            open_foods(true)?
+            let client = connect()?
+            client.instructed(["nutrition_summary", "missing_days", "lasting_shortfall", "seven_day_average_above_upper_limit"])
+            let _ = client.call("log_meal", meal_logs.fixture.meal(SKYR, "mcp-summary-meal", "2026-10-28T08:15:00+01:00"))?
+            for aggregation in ["day", "week", "month"] {
+                let summary = client.call("nutrition_summary", "{\"from\":\"2026-10-01\",\"to\":\"2026-10-29\",\"aggregation\":\"$aggregation\"}")?
+                assert summary.int("logged_days") == 1
+                assert summary.text("micronutrients/state") == "unavailable"
+                assert summary.json("") == app.get("/api/nutrition/summary?from=2026-10-01&to=2026-10-29&aggregation=$aggregation").json("")
+            }
+            let too_long = client.refused_with("nutrition_summary", r#"{"from":"2025-10-01","to":"2026-10-29","aggregation":"month"}"#, 400)?
+            assert too_long.json("") == app.get("/api/nutrition/summary?from=2025-10-01&to=2026-10-29&aggregation=month").json("")
+            client.close()?
+        }
+    }
+}

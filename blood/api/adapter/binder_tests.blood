@@ -1,0 +1,171 @@
+namespace adapter
+
+test "search cards forwards the catalogue search unchanged" {
+    provide { Cards, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY), Adapter } {
+        stock_cards()?
+        let yesterday = binder.fixtures.day(1)
+        let client = connect()?
+        client.instructed(["call search_cards", "card_data_unavailable"])
+        let found = client.call("search_cards", r#"{"card_code":"OP99-001"}"#)?
+        assert found.text("card_code") == "OP99-001"
+        assert found.text("cards/0/id") == "OP99-001"
+        assert found.text("cards/1/id") == "OP99-001_p1"
+        assert found.json("cards/0/card_value") == app.json("{\"usd\":2.25,\"eur\":2.03,\"dkk\":15.18,\"observed_on\":\"$yesterday\",\"rate_date\":\"$yesterday\",\"stale\":false}")
+        assert found.json("") == app.get("/api/binder/cards?card_code=OP99-001").json("")
+        assert client.call("search_cards", r#"{"card_code":"OP99-002"}"#)?.json("") == app.json(r#"{"card_code":"OP99-002","cards":[]}"#)
+        let malformed = client.refused_with("search_cards", r#"{"card_code":"OP99"}"#, 400)?
+        assert malformed.json("") == app.get("/api/binder/cards?card_code=OP99").json("")
+        client.close()?
+    }
+}
+
+test "binder entry tools forward additions and lists unchanged" {
+    provide { Cards } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, cards.Cards.Routes(app.UPSTREAM)
+            binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY), Adapter
+        } {
+            stock_cards()?
+            let owner = member("Member A")
+            let owner_id = app.get("/api/household-users").text("0/id")
+            let client = connect()?
+            let _ = client.call("search_cards", r#"{"card_code":"OP99-001"}"#)?
+            let request = r#"{"card_id":"OP99-001_p1","quantity":2,"language":"ja","request_id":"mcp-binder-1"}"#
+            let clarification = client.refused("add_binder_entry", request)?
+            assert clarification.text("code") == "binder_destination_required"
+            assert clarification.json("choices") == app.json("[$owner]")
+
+            request = with(request, "owner_id", "\"$owner_id\"")
+            let added = client.call("add_binder_entry", request)?
+            assert !added.flag("replayed")
+            assert added.text("entry/card/id") == "OP99-001_p1"
+            assert added.text("entry/language") == "ja"
+            assert added.int("entry/quantity") == 2
+            let replayed = client.call("add_binder_entry", request)?
+            assert replayed.flag("replayed")
+            assert replayed.json("entry") == added.json("entry")
+            let unlisted = client.refused_with("add_binder_entry", "{\"owner_id\":\"$owner_id\",\"card_id\":\"OP99-002\",\"request_id\":\"mcp-binder-2\"}", 404)?
+            assert unlisted.text("code") == "card_not_listed"
+
+            for (arguments, query) in [
+                ("{}", "")
+                ("{\"owner_id\":\"$owner_id\"}", "?owner_id=$owner_id")
+                (r#"{"owner_id":"nobody"}"#, "?owner_id=nobody")
+            ] { assert client.call("binder_entries", arguments)?.json("") == app.get("/api/binder/entries$query").json("") }
+            client.close()?
+        }
+    }
+}
+
+test "binder entries carry card values and the binder value" {
+    provide { Cards } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, cards.Cards.Routes(app.UPSTREAM)
+            binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY), Adapter
+        } {
+            stock_cards()?
+            let owner = app.owner("Member A")
+            let client = connect()?
+            let _ = client.call("search_cards", r#"{"card_code":"OP99-001"}"#)?
+            let _ = client.call("add_binder_entry", "{\"owner_id\":\"$owner\",\"card_id\":\"OP99-001_p1\",\"language\":\"ja\",\"request_id\":\"mcp-binder-1\"}")?
+            let _ = client.call("add_binder_entry", "{\"owner_id\":\"$owner\",\"card_id\":\"OP99-001\",\"quantity\":3,\"request_id\":\"mcp-binder-3\"}")?
+            let listed = client.call("binder_entries", "{\"owner_id\":\"$owner\"}")?
+            assert listed.json("binder_values") == app.json("[{\"owner_id\":\"$owner\",\"usd\":6.75,\"eur\":6.09,\"dkk\":45.54,\"unpriced_entries\":1,\"oldest_observed_on\":\"${binder.fixtures.day(1)}\"}]")
+            assert listed.text("entries/1/language") == "ja"
+            assert listed.json("entries/1/card/card_value") == "null"
+            assert listed.text("entries/1/card/value_unavailable") == "japanese_printing"
+            assert listed.json("") == app.get("/api/binder/entries?owner_id=$owner").json("")
+            client.close()?
+        }
+    }
+}
+
+priv struct Shelf { client: Client, owner: str, entries: Vec<str> }
+
+priv fn two_entries() -> Shelf needs { http.App, Wire } fails { mcp.Unusable, NotFound } {
+    let owner = app.owner("Member A")
+    let client = connect()?
+    let entries: Vec<str> = []
+    for (language, request_id) in [("en", "mcp-edit-1"), ("ja", "mcp-edit-2")] {
+        let added = client.call("add_binder_entry", """
+            {"owner_id":"$owner","card_id":"OP99-001","language":"$language","quantity":2,"note":"sleeved","request_id":"$request_id"}
+            """)?
+        entries.push(added.text("entry/id"))
+    }
+    Shelf { client, owner, entries }
+}
+
+test "update binder entry forwards the request unchanged" {
+    provide { Cards } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, cards.Cards.Routes(app.UPSTREAM)
+            binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY), Adapter
+        } {
+            stock_cards()?
+            let Shelf { client, owner, entries } = two_entries()?
+            let target = "{\"owner_id\":\"$owner\",\"entry_id\":\"${entries[0]}\"}"
+            let path = "/api/household-users/$owner/binder/entries/${entries[0]}"
+            for (arguments, patch) in [
+                (with(target, "quantity", "5"), r#"{"quantity":5}"#)
+                (with(target, "note", "null"), r#"{"note":null}"#)
+                (with(with(target, "note", r#""binder 2""#), "quantity", "1"), r#"{"note":"binder 2","quantity":1}"#)
+            ] { assert client.call("update_binder_entry", arguments)?.json("") == app.patch(path, patch).json("") }
+            let read_back = client.call("binder_entries", "{\"owner_id\":\"$owner\"}")?
+            assert read_back.int("entries/0/quantity") == 1
+            assert read_back.text("entries/0/note") == "binder 2"
+
+            let conflict = client.refused_with("update_binder_entry", with(target, "language", r#""ja""#), 409)?
+            assert conflict.json("") == app.patch(path, r#"{"language":"ja"}"#).json("")
+            let _ = client.refused_with("update_binder_entry", with(target, "quantity", "0"), 400)?
+            let _ = client.refused_with("update_binder_entry", with(with(target, "owner_id", r#""nobody""#), "quantity", "2"), 404)?
+            client.close()?
+        }
+    }
+}
+
+test "delete binder entry forwards the request unchanged" {
+    provide { Cards } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, cards.Cards.Routes(app.UPSTREAM)
+            binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY), Adapter
+        } {
+            stock_cards()?
+            let Shelf { client, owner, entries } = two_entries()?
+            let target = "{\"owner_id\":\"$owner\",\"entry_id\":\"${entries[0]}\"}"
+            let _ = client.refused("delete_binder_entry", with(target, "owner_id", r#""nobody""#))?
+            assert client.call("delete_binder_entry", target)?.json("") == r#"{"deleted":true}"#
+            let _ = client.refused_with("delete_binder_entry", target, 404)?
+            let left = client.call("binder_entries", "{\"owner_id\":\"$owner\"}")?
+            assert left.len("entries") == 1
+            assert left.text("entries/0/id") == entries[1]
+            client.close()?
+        }
+    }
+}
+
+test "global instructions describe the binder photo workflow" {
+    provide { Forwarding } {
+        let client = connect()?
+        client.instructed(["add_binder_entry", "binder_destination_required", "Never store the user's photo", "in DKK unless the user asks for EUR or USD"])
+        client.close()?
+    }
+}
+
+test "card prices forwards the price history unchanged" {
+    provide { Cards, sql.sqlite.Open(app.MAIN, trusted: true), cards.Cards.Routes(app.UPSTREAM), web.RequireKey(app.KEY), Adapter } {
+        stock_cards()?
+        let yesterday = binder.fixtures.day(1)
+        let path = "/api/binder/cards/OP99-001_p1/prices"
+        let client = connect()?
+        let _ = client.call("search_cards", r#"{"card_code":"OP99-001"}"#)?
+        let history = client.call("card_prices", r#"{"card_id":"OP99-001_p1"}"#)?
+        assert history.json("") == app.json("{\"card_id\":\"OP99-001_p1\",\"prices\":[{\"observed_on\":\"$yesterday\",\"usd\":2.25,\"eur\":2.03,\"dkk\":15.18,\"rate_date\":\"$yesterday\"}]}")
+        assert history.json("") == app.get(path).json("")
+        let empty = client.call("card_prices", "{\"card_id\":\"OP99-001_p1\",\"from\":\"${binder.fixtures.day(0)}\"}")?
+        assert empty.json("") == app.json(r#"{"card_id":"OP99-001_p1","prices":[]}"#)
+        let malformed = client.refused_with("card_prices", r#"{"card_id":"OP99-001_p1","to":"soon"}"#, 400)?
+        assert malformed.json("") == app.get("$path?to=soon").json("")
+        let _ = client.refused_with("card_prices", r#"{"card_id":"OP99-404"}"#, 404)?
+        client.close()?
+    }
+}

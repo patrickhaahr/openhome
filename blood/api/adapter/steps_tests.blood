@@ -1,0 +1,73 @@
+namespace adapter
+
+priv const PUSH_TOKEN: str = "synthetic-steps-push"
+priv const SOURCE: str = "5d0c3a5e-9b1f-4e7a-8c2d-000000000189"
+
+priv fn daily(day: str, steps: str, sleep_min: f64) -> str {
+    let columns = ["efficiency", "deepMin", "remMin", "lightMin", "disturbances", "restingHr", "avgHrv", "recovery", "strain", "exerciseCount", "spo2Pct", "skinTempDevC", "respRateBpm", "activeKcalEst", "spo2Red", "spo2Ir"]
+    let data = "\"totalSleepMin\":$sleep_min,\"steps\":$steps"
+    for column in columns { data.push(",\"$column\":null") }
+    "{\"type\":\"record\",\"key\":{\"day\":\"$day\"},\"data\":{$data}}"
+}
+
+priv fn push(device: str, number: u64, records: [str]) -> app.Reply needs { http.App } {
+    let id = "8b8e4f0e-1890-4189-8189-00000000000"
+    let window = "{\"replacementId\":\"$id${number + 1}\",\"selector\":\"day\",\"startInclusive\":\"2026-03-02\",\"endExclusive\":\"2026-03-06\",\"part\":1,\"parts\":1}"
+    let entity = "{\"type\":\"batch\",\"protocolVersion\":\"1.0\",\"batchId\":\"$id$number\",\"sourceId\":\"$SOURCE\",\"deviceId\":\"$device\",\"stream\":\"dailyMetric\",\"recordCount\":${records.len()},\"delivery\":\"replace_window\",\"startCursor\":null,\"endCursor\":null,\"window\":$window}\n"
+    for record in records { entity.push("$record\n") }
+    let reply = app.send(http.TestReq.post(noop_push.PUSH_PATH).bearer(PUSH_TOKEN).body_text(entity).header("content-type", "application/x-ndjson"))
+    assert "${reply.status} ${reply.json("code")}" == "200 null"
+    reply
+}
+
+test "daily tools preserve and explain motion estimates" {
+    provide { Forwarding } {
+        let steps = app.json(r#"{"value":2684,"unit":"count","source":"openhome-motion-estimate"}"#)
+        let day = "{\"day\":\"2026-03-05\",\"steps\":$steps}"
+        app.Upstream.mount(app.Mock { path: .Some("/api/training/days/2026-03-05/recovery"), body: day.clone() })
+        app.Upstream.mount(app.Mock { path: .Some("/api/training/context/2026-03-05/2026-03-05"), body: "{\"days\":[$day]}" })
+        let client = connect()?
+        let tools = client.tools()?
+        for (name, arguments, path) in [
+            ("recovery_on_day", r#"{"day":"2026-03-05"}"#, "steps")
+            ("training_context", r#"{"from_day":"2026-03-05","to_day":"2026-03-05"}"#, "days/0/steps")
+        ] {
+            assert client.call(name, arguments)?.json(path) == steps
+            let at = Vec.from_fn(tools.len(""), { index => tools.text("$index/name") }).find_index({ known => known == name })
+            assert at.is_some()
+            let description = tools.text("${at ?? 0}/description")
+            assert description.contains("openhome-motion-estimate")
+            assert description.contains("estimated steps")
+        }
+        client.close()?
+    }
+}
+
+test "pushed daily steps reach training context with unit and source" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        noop_push.initialize()?
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), Mirror, web.RequireKey(app.KEY)
+            noop_push.Receiver.Routes(noop_push.Token.new(PUSH_TOKEN)?), Adapter
+        } {
+            let imported = push("my-whoop", 1, [daily("2026-03-02", "8421", 401.5), daily("2026-03-03", "0", 388.0), daily("2026-03-05", "null", 395.0)])
+            let computed = push("my-whoop-noop", 3, [])
+            assert imported.int("acceptedRows") == 3
+            assert computed.int("acceptedRows") == 0
+
+            let client = connect()?
+            let direct = app.get("/api/training/context/2026-03-02/2026-03-05")
+            assert client.call("training_context", r#"{"from_day":"2026-03-02","to_day":"2026-03-05"}"#)?.json("") == direct.json("")
+            client.close()?
+
+            let expected = [("2026-03-02", "8421", "\"my-whoop\""), ("2026-03-03", "0", "\"my-whoop\""), ("2026-03-04", "null", "null"), ("2026-03-05", "null", "null")]
+            assert direct.len("days") == expected.len()
+            for index in 0..expected.len() {
+                let (day, value, source) = expected[index]
+                assert direct.text("days/$index/day") == day
+                assert direct.json("days/$index/steps") == app.json("{\"value\":$value,\"unit\":\"count\",\"source\":$source}")
+                assert direct.text("days/$index/noop/recovery/coverage/daily_metrics") == "covered"
+            }
+        }
+    }
+}

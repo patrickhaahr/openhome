@@ -1,0 +1,143 @@
+namespace mcp
+
+pub const NUTRITION_TOOLS: [Tool; 8] = [
+    Tool {
+        name: "supplements"
+        path: "nutrition/supplements"
+        description: r#"List every Supplement by name: id, name, dose_unit (tablet, capsule, scoop or ml), amounts per dose (key, form or null, value, unit in the Food database parameter's unit) and compounds per dose (name, value, unit). Works while the Food database is unavailable."#
+        hints: r#"{"title":"Supplements","readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{"properties":{},"type":"object"}"#
+    }
+    Tool {
+        name: "add_supplement"
+        method: .Post
+        path: "nutrition/supplements"
+        description: r#"Register a Supplement from its label once, before logging its first dose: a name unique in any case, dose_unit (tablet, capsule, scoop or ml) and at least one per-dose amount or compound. amounts take Food database parameter keys (vitamin_d, vitamin_b12, zinc, magnesium, iodine, epa, dha, energy_kcal, protein, ...) with the label's unit (the parameter's unit, or g, mg or µg for masses; convert IU first); vitamin_a, folate, niacin_equivalent and niacin need form. Other compounds (creatine) go in compounds with g, mg or µg; a parameter named as a compound is refused. Energy in kcal or kJ is completed from the other. Never register protein powder: it is a Product logged in grams. Returns supplement (id, name, dose_unit, amounts, compounds) and replayed. Generate a unique request_id per intended Supplement and reuse identical arguments and ID after an uncertain response: an accepted retry returns replayed=true, changed arguments are a 409 error and a deleted Supplement is not recreated. A name another Supplement has is a 409 error; an unknown key, wrong unit or missing form is a 400 error."#
+        hints: r#"{"title":"Add a Supplement","readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["name","dose_unit","request_id"],
+            "properties":{
+                "amounts":{"description":"The label's amounts per dose of Food database parameters, each key (and form) once.","items":{"$ref":"#/$defs/AmountRequest"},"type":["array","null"]},
+                "compounds":{"description":"The label's amounts per dose of other compounds, each once.","items":{"$ref":"#/$defs/CompoundRequest"},"type":["array","null"]},
+                "dose_unit":{"$ref":"#/$defs/DoseUnit","description":"What one dose is: tablet, capsule, scoop or ml."},
+                "name":{"description":"The Supplement's name, 1-100 characters, unique in any case, e.g. \"Vitamin D3 25 µg\".","type":"string"},
+                "request_id":{"description":"Unique ID for this Supplement, 1-128 characters. Reuse the identical arguments and ID\nafter an uncertain response.","type":"string"}
+            },
+            "$defs":{
+                "AmountRequest":{"additionalProperties":false,"description":"One dose's amount of a Food database parameter, as the label states it.","properties":{"form":{"description":"Required for `vitamin_a` (`retinol` for retinol or retinyl esters, `beta_carotene`),\n`folate` (`folic_acid`, `methylfolate`), and `niacin_equivalent` or `niacin`\n(`nicotinic_acid`, `nicotinamide`); refused for other keys.","type":["string","null"]},"key":{"description":"A Food database parameter key, e.g. `vitamin_d`, `vitamin_b12`, `zinc`, `magnesium`,\n`iodine`, `epa`, `dha`, `energy_kcal` or `protein`.","type":"string"},"unit":{"description":"The parameter's unit, or for a mass-based parameter g, mg or µg as on the label (EPA\n`180` `mg` is stored as 0.18 g). Convert IU first: vitamin D IU / 40 = µg.","type":"string"},"value":{"description":"The amount per dose, at least 0.","format":"double","type":"number"}},"required":["key","value","unit"],"type":"object"},
+                "CompoundRequest":{"additionalProperties":false,"description":"One dose's amount of a compound the Food database has no parameter for.","properties":{"name":{"description":"The compound's name, e.g. `Creatine monohydrate`; never a parameter such as vitamin D.","type":"string"},"unit":{"description":"g, mg or µg.","type":"string"},"value":{"description":"The amount per dose, at least 0.","format":"double","type":"number"}},"required":["name","value","unit"],"type":"object"},
+                "DoseUnit":{"description":"What one dose of a Supplement is.","enum":["tablet","capsule","scoop","ml"],"type":"string"}
+            }
+        }"##
+    }
+    Tool {
+        name: "update_supplement"
+        method: .Patch
+        path: "nutrition/supplements/{supplement_id}"
+        description: r#"Correct a Supplement by supplement_id: name, dose_unit, or a full replacement of its amounts or compounds. Supplied fields change together; omitted fields are preserved; none may be null, and at least one amount or compound must remain. Returns the updated Supplement. Past Meal Logs keep the doses they copied; Meals that take it log its new label from now on. A missing Supplement is a 404 error and another Supplement's name a 409 error. After an uncertain response, list supplements before retrying."#
+        hints: r#"{"title":"Update a Supplement","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["supplement_id"],
+            "properties":{
+                "amounts":{"$ref":"#/$defs/Patch3","description":"The complete replacement list of per-dose parameter amounts. Omit to preserve; cannot be\nnull."},
+                "compounds":{"$ref":"#/$defs/Patch4","description":"The complete replacement list of per-dose compounds. Omit to preserve; cannot be null."},
+                "dose_unit":{"$ref":"#/$defs/Patch2","description":"A new dose unit. Omit to preserve; cannot be null."},
+                "name":{"$ref":"#/$defs/Patch","description":"A new name, unique in any case. Omit to preserve; cannot be null."},
+                "supplement_id":{"description":"The Supplement's `id` from `supplements` or `add_supplement`.","type":"string","writeOnly":true}
+            },
+            "$defs":{
+                "AmountRequest":{"additionalProperties":false,"description":"One dose's amount of a Food database parameter, as the label states it.","properties":{"form":{"description":"Required for `vitamin_a` (`retinol` for retinol or retinyl esters, `beta_carotene`),\n`folate` (`folic_acid`, `methylfolate`), and `niacin_equivalent` or `niacin`\n(`nicotinic_acid`, `nicotinamide`); refused for other keys.","type":["string","null"]},"key":{"description":"A Food database parameter key, e.g. `vitamin_d`, `vitamin_b12`, `zinc`, `magnesium`,\n`iodine`, `epa`, `dha`, `energy_kcal` or `protein`.","type":"string"},"unit":{"description":"The parameter's unit, or for a mass-based parameter g, mg or µg as on the label (EPA\n`180` `mg` is stored as 0.18 g). Convert IU first: vitamin D IU / 40 = µg.","type":"string"},"value":{"description":"The amount per dose, at least 0.","format":"double","type":"number"}},"required":["key","value","unit"],"type":"object"},
+                "CompoundRequest":{"additionalProperties":false,"description":"One dose's amount of a compound the Food database has no parameter for.","properties":{"name":{"description":"The compound's name, e.g. `Creatine monohydrate`; never a parameter such as vitamin D.","type":"string"},"unit":{"description":"g, mg or µg.","type":"string"},"value":{"description":"The amount per dose, at least 0.","format":"double","type":"number"}},"required":["name","value","unit"],"type":"object"},
+                "DoseUnit":{"description":"What one dose of a Supplement is.","enum":["tablet","capsule","scoop","ml"],"type":"string"},
+                "Patch":{"anyOf":[{"type":"null"},{"type":["string","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "Patch2":{"anyOf":[{"type":"null"},{"anyOf":[{"$ref":"#/$defs/DoseUnit"},{"type":"null"}]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "Patch3":{"anyOf":[{"type":"null"},{"items":{"$ref":"#/$defs/AmountRequest"},"type":["array","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."},
+                "Patch4":{"anyOf":[{"type":"null"},{"items":{"$ref":"#/$defs/CompoundRequest"},"type":["array","null"]}],"description":"Distinguishes omitted fields from explicit null without interpreting their values."}
+            }
+        }"##
+    }
+    Tool {
+        name: "delete_supplement"
+        method: .Delete
+        path: "nutrition/supplements/{supplement_id}"
+        description: r#"Permanently delete one Supplement by supplement_id. Past Meal Logs keep the doses they copied. Returns deleted=true only after the API confirms removal; a missing Supplement is a 404 error, and a Supplement a Meal takes is a 409 error naming the Meals (update_meal them first). An old add_supplement retry with its request_id cannot recreate it. After an uncertain response, list supplements before retrying."#
+        hints: r#"{"title":"Delete a Supplement","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["supplement_id"],
+            "properties":{
+                "supplement_id":{"description":"The Supplement's `id` from `supplements` or `add_supplement`.","type":"string"}
+            }
+        }"#
+    }
+    Tool {
+        name: "nutrition_day"
+        path: "nutrition/days/{day}"
+        description: r#"One Europe/Copenhagen calendar day of nutrition: day_start and day_end (a day can last 23 or 25 hours), `totals` for energy_kcal, protein, available_carbohydrate, fat, dietary_fibre and alcohol, `targets` (state available: trend_weight_kg, bmr_kcal, estimated_expenditure_kcal with its expenditure_basis, the goal in effect, calorie_target_kcal (the week's expenditure plus the goal's rate, never below BMR), eaten_kcal, remaining_kcal and macros: protein target_g with status met or below, fat floor_g with status (below means under the floor) and carbs target_g, never graded; state unavailable: missing [height, sex, birth_date, body_weight] and a reason), `micronutrients` (state available: sex, age and NNR 2023 age_band, trailing_window, and per vitamin and mineral plus epa_dha: amount with its food and supplements shares, recommended_intake, adequate_intake (true for an NNR adequate intake, less certain), percent_of_recommended, and upper_limits, each with applies_to (total, supplements, preformed_vitamin_a, supplemental_folate, nicotinic_acid or nicotinamide), limit, the day's amount, seven_day_average over logged days and status none, caution (the day is above it) or cut_down (the 7-day average over at least 3 logged days with a known amount is above it); upper_limit_status is null for a nutrient without an Upper Limit; state unavailable: missing [sex, birth_date] and a reason, also below 18 years), `nutrients` with the total of every per-100 g database parameter in database order (key, Danish and English name, group, unit), `compounds` (named compounds without a parameter, such as creatine, with the amounts taken), `supplement_doses` (each Supplement's doses that day added together: supplement_id, name, dose_unit, doses), `nova` with nova_1_share (kcal from NOVA Class 1 Portions divided by kcal from classified Portions, 0-1; null when nothing classified has energy; Supplements are left out), nova_1_kcal, classified_kcal and unclassified_portions (left out of the share), and the day's meal_logs in time order. Each total is {value, unit, unknown_portions, food, supplements}: food adds the Portions that have a value, unknown_portions counts those that do not, supplements adds the Supplement Doses whose label lists it, value adds both (so energy and protein a label states count toward eaten), and each is null when nothing has one, including a day without Meal Logs. Nutrients a Supplement names by form also give supplement_forms [{form, value}], the supplement share of folic_acid, retinol, nicotinamide and so on. While the Food database is unavailable the result is a 503 error with code food_database_unavailable. Credit `source.credit` wherever values are shown."#
+        hints: r#"{"title":"Nutrition Day","readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["day"],
+            "properties":{
+                "day":{"description":"The Europe/Copenhagen calendar day, written YYYY-MM-DD.","type":"string"}
+            }
+        }"#
+    }
+    Tool {
+        name: "nutrition_summary"
+        path: "nutrition/summary"
+        description: r#"Every nutrition trend over Europe/Copenhagen days from `from` through `to` (1 to 365 days, ending today at the latest), grouped by aggregation: day, week (ISO, Monday to Sunday) or month (calendar). The first and last week or month cover only their days inside the range and say partial=true. Returns logged_days and missing_days for the range and `periods` in date order, each with start, end, days, partial, logged_days (days with Meal Logs, Supplement Doses alone included), missing_days (no Meal Logs; never counted as zero) and intake_days (logged days whose energy is known; a day of Supplement Doses without energy is never 0 kcal); energy {eaten_kcal (mean per intake day), calorie_target_kcal, estimated_expenditure_kcal (means of each day's value)}; protein {eaten_g, target_g}; protein and macro_energy {protein_kcal, carbohydrate_kcal, fat_kcal, alcohol_kcal} each average over the logged days that know that metric, independently of energy, at 4/4/9/7 kcal per gram. known_days gives energy, protein, carbohydrate, fat and alcohol's separate averaged-day counts; nova {nova_1_share, nova_1_kcal, classified_kcal, unclassified_portions} summed over the period; weight {trend_weight_kg on the last day, scale_weight_kg (mean of the period's weigh-ins), weigh_ins}; and weight_change {kg_per_week, the Trend Weight's change over the period (or the 7 days ending on its last day when shorter) per week; goal_kg_per_week, the Nutrition Goal's change, negative to lose}; and micronutrients {logged_days, nutrients [{key, percent_of_recommended, averaged_days, days_above_upper_limit, seven_day_average_above_upper_limit}]} (null when the range has none). The range's `micronutrients` (state available: logged_days, shortfall {below_percent, min_logged_days}, nutrients with name, group, unit, adequate_intake and lasting_shortfall, and sources; state unavailable: missing [sex, birth_date] and a reason, also below 18 years) covers every vitamin and mineral of nutrition_day's panel plus epa_dha: percent_of_recommended is the mean of each logged day's percentage of the NNR 2023 Recommended Intake, leaving out days without Meal Logs and unknown amounts; days_above_upper_limit counts days above an EFSA Upper Limit, judged on the same share as nutrition_day (supplements only for magnesium, folic acid and the niacin forms); seven_day_average_above_upper_limit is true when a trailing 7-day average ending on a day with Meal Logs was above one (cut down); both are null for a nutrient without an Upper Limit. lasting_shortfall is true when the range's mean is below shortfall.below_percent over at least shortfall.min_logged_days logged days. Null means unknown: no logged day, no target (Profile or Body Weight missing; see nutrition_day for the reason) or no Trend Weight. sources lists the Danish Food Composition Database versions the range's values come from and label_source is Open Food Facts when a Product was eaten (else null): credit each wherever values are shown. Works while the Food database is unavailable."#
+        hints: r#"{"title":"Nutrition Summary","readOnlyHint":true,"openWorldHint":false}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["from","to","aggregation"],
+            "properties":{
+                "aggregation":{"$ref":"#/$defs/SummaryAggregation","description":"`day`, `week` (ISO weeks, Monday to Sunday) or `month` (calendar months)."},
+                "from":{"description":"First Europe/Copenhagen day of the range, YYYY-MM-DD, included.","type":"string"},
+                "to":{"description":"Last Europe/Copenhagen day of the range, YYYY-MM-DD, included: today at the latest, and at\nmost 365 days in total.","type":"string"}
+            },
+            "$defs":{
+                "SummaryAggregation":{"description":"How `nutrition_summary` groups days.","enum":["day","week","month"],"type":"string"}
+            }
+        }"##
+    }
+    Tool {
+        name: "nutrition_goal"
+        path: "nutrition/goal"
+        description: r#"The user's Nutrition Goal in effect today (direction lose, maintain or lean_bulk with rate_kg_per_week, and effective_from, the Europe/Copenhagen day it was set, null for the default of losing 0.5 kg per week) and its history of changes, oldest first."#
+        hints: r#"{"title":"Nutrition Goal","readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{"properties":{},"type":"object"}"#
+    }
+    Tool {
+        name: "set_nutrition_goal"
+        method: .Put
+        path: "nutrition/goal"
+        description: r#"Set the user's Nutrition Goal from today (Europe/Copenhagen), only when the user asks: direction lose with rate_kg_per_week 0.25, 0.5 or 0.75; maintain (no rate); or lean_bulk with 0.1 or 0.25. Earlier days keep the goal they had, and a second change today replaces the first. Calorie Targets from today use the week's fixed Estimated Expenditure plus the rate x 7,700 kcal / 7, never below BMR. Returns the goal and its history like nutrition_goal; any other rate is a 400 error."#
+        hints: r#"{"title":"Set the Nutrition Goal","readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r##"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["direction"],
+            "properties":{
+                "direction":{"$ref":"#/$defs/GoalDirection","description":"`lose`, `maintain` or `lean_bulk`."},
+                "rate_kg_per_week":{"description":"Kilograms per week: 0.25, 0.5 or 0.75 to lose, 0.1 or 0.25 to lean bulk; omit or 0 to\nmaintain.","format":"double","type":["number","null"]}
+            },
+            "$defs":{
+                "GoalDirection":{"description":"Losing, keeping or gaining weight.","enum":["lose","maintain","lean_bulk"],"type":"string"}
+            }
+        }"##
+    }
+]

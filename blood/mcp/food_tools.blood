@@ -1,0 +1,83 @@
+namespace mcp
+
+pub const FOOD_TOOLS: [Tool; 5] = [
+    Tool {
+        name: "search_foods"
+        path: "nutrition/foods"
+        description: r#"Search Foods in the Danish Food Composition Database by words of their Danish or English name (skyr, kyllingebryst, chicken breast); Danish compounds also match the database's comma-separated names. Returns up to `limit` Foods (1-50, default 20), best match first, each with food_id, name_da, name_en, food_group, `per_100g` key values per 100 g edible part (energy_kcal, energy_kj, protein, fat, available_carbohydrate, sugars, dietary_fibre, alcohol), `density` in g/ml and `waste` as the inedible percentage of the Food as bought, each as {value, unit}, and the user's `nova_class` (1-4, null while unclassified); a null value is unknown, never zero. An empty `foods` list means no match: try other words, the other language, or the dish's separate Foods. While the database is being imported, or after an import failed, the result is a 503 error with code food_database_unavailable and state importing or failed. Credit `source.credit` wherever values are shown."#
+        hints: r#"{"title":"Search Foods","readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "required":["query"],
+            "properties":{
+                "limit":{"description":"Foods to return, 1-50; 20 when omitted.","format":"uint8","maximum":255,"minimum":0,"type":["integer","null"]},
+                "query":{"description":"Words of a Food's Danish or English name, e.g. `skyr`, `kyllingebryst` or `chicken breast`.","type":"string"}
+            }
+        }"#
+    }
+    Tool {
+        name: "food"
+        path: "nutrition/foods/{food_id}"
+        description: r#"One Food by the food_id search_foods returned, with every database parameter in `parameters`, in database order: key, parameter_id, Danish and English name, group, unit, per_100g and value. A per_100g value is an amount per 100 g edible part; waste (%), density (g/ml), conversion factors and pH describe the Food itself. A null value is unknown, never zero. `density`, `waste` and the user's `nova_class` (1-4, null while unclassified) are at the top level. An unknown food_id is a 404 error; while the database is unavailable the result is a 503 error with code food_database_unavailable. Credit `source.credit` wherever values are shown."#
+        hints: r#"{"title":"Food","readOnlyHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "required":["food_id"],
+            "properties":{
+                "food_id":{"description":"The Food's `food_id`, as `search_foods` lists it.","format":"uint32","minimum":0,"type":"integer"}
+            }
+        }"#
+    }
+    Tool {
+        name: "classify_food"
+        method: .Put
+        path: "nutrition/foods/{food_id}/nova-class"
+        description: r#"Set or change a Food's NOVA Class by food_id: 1 unprocessed or minimally processed, 2 processed culinary ingredient, 3 processed, 4 ultra-processed. Classify a Food once, the first time it is logged while search_foods shows nova_class null; OpenHome keeps the class with the user's data, so a Food database update never loses it. The Food's past Portions that were still unclassified take the class; a changed class applies to Portions logged afterwards. Products use Open Food Facts' class instead. Returns food_id, name_da, name_en, nova_class and classified_portions (past Portions that took the class). Setting the same class again changes nothing. A class outside 1-4 is a 400 error, an unknown food_id a 404 error, and while the Food database is unavailable the result is a 503 error with code food_database_unavailable."#
+        hints: r#"{"title":"Classify a Food","readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["food_id","nova_class"],
+            "properties":{
+                "food_id":{"description":"The Food's `food_id`, as `search_foods` lists it.","format":"uint32","minimum":0,"type":"integer","writeOnly":true},
+                "nova_class":{"description":"The Food's NOVA Class: 1 unprocessed or minimally processed, 2 processed culinary\ningredient, 3 processed, 4 ultra-processed.","format":"uint8","maximum":255,"minimum":0,"type":"integer"}
+            }
+        }"#
+    }
+    Tool {
+        name: "lookup_product"
+        path: "nutrition/products/{barcode}"
+        description: r#"Look up a packaged food by the 8, 12, 13 or 14 digits under its bars. A barcode already linked returns linked=true and the stored Product (barcode, name, brand, nova_class, label_per_100g as {key, value, unit} in Food database units, and its linked food) without calling Open Food Facts. Otherwise it returns linked=false: a preview read from Open Food Facts with food null and up to 5 suggested_foods (as search_foods lists them) to link it to; nothing is stored until link_product. A malformed barcode or wrong check digit is a 400 error; a barcode Open Food Facts does not know is a 404 error with code product_not_found (log the closest Food instead); Open Food Facts not answering is a 503 error with code open_food_facts_unavailable; a preview while the Food database is unavailable is a 503 error with code food_database_unavailable. Credit `source.credit` (Open Food Facts, ODbL) wherever label values are shown."#
+        hints: r#"{"title":"Look up a Product","readOnlyHint":true,"openWorldHint":true}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["barcode"],
+            "properties":{
+                "barcode":{"description":"The 8, 12, 13 or 14 digits printed under the package's bars.","type":"string"}
+            }
+        }"#
+    }
+    Tool {
+        name: "link_product"
+        method: .Post
+        path: "nutrition/products"
+        description: r#"Link a barcode to its closest Food once, storing the Product with its label values per 100 g, NOVA Class and food_id; later lookups and Portions use it without calling Open Food Facts. Linking a stored Product again re-links it to another Food for future Portions only; past Meal Logs keep their values. Returns product (as lookup_product shows it) and replayed. Generate a unique request_id per intended link and reuse identical arguments and ID after an uncertain response: an accepted retry returns replayed=true and the same request_id with another barcode or food_id is a 409 error. An unknown food_id is a 404 error; a barcode Open Food Facts does not know is a 404 error with code product_not_found; Open Food Facts not answering is a 503 error with code open_food_facts_unavailable."#
+        hints: r#"{"title":"Link a Product","readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}"#
+        schema: r#"{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["barcode","food_id","request_id"],
+            "properties":{
+                "barcode":{"description":"The package's barcode digits, as given to `lookup_product`.","type":"string"},
+                "food_id":{"description":"The `food_id` of the closest Food, from `suggested_foods` or `search_foods`.","format":"uint32","minimum":0,"type":"integer"},
+                "request_id":{"description":"Unique ID for this link, 1-128 characters. Reuse the identical arguments and ID after an\nuncertain response.","type":"string"}
+            }
+        }"#
+    }
+]

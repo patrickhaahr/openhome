@@ -17,4 +17,5 @@ Package {
         Dep { name: "xml", source: .Blood }
         Dep { name: "zip", source: .Blood }
     ]
+    test_deps: [Dep { name: "openhome-mcp", source: .Workspace, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }]
 }

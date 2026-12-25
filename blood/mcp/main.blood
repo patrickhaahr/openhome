@@ -1,0 +1,68 @@
+namespace mcp
+
+priv const DRAIN_MS: u64 = 10_000
+priv const TICK_MS: u64 = 250
+priv const LANES: http.WorkerConfig = http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 512 }, workers: 16, max_response_bytes: 2 * MAX_ANSWER }
+priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+@derive(Eq, Show)
+pub enum StartFailure {
+    Settings(str)
+    Socket(std.sys.IoKind)
+    Workers
+    Routes
+}
+
+priv layer StopOnSignal(signals: std.sys.SignalWatcher): http.Ticker needs { Sessions, std.Log, std.sys.Signals } {
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        let signal = (std.sys.Signals.wait(signals, .Some(0)) ?? .None) ?? return .Continue
+        let name = "$signal"
+        std.Log.info("Shutting down", [.Str("signal", name)])
+        Sessions.end_all()
+        .Stop
+    }
+}
+
+priv fn announce(settings: Settings) needs { std.Log } {
+    let address = "${settings.address}"
+    let hosts = std.text.join(settings.config.allowed_hosts, ",")
+    std.Log.info("OpenHome MCP adapter listening", [.Str("address", address), .Str("path", "/mcp"), .Str("api", settings.config.api.url), .Str("allowed_hosts", hosts)])
+}
+
+priv fn accept(listener: std.os.Fd) needs { http.Exchange, http.Ticker, http.WorkerLane, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { StartFailure } {
+    let options = http.ServeOptions { config: http.Config { max_body: MAX_BODY }, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
+    provide { http.SseHub.None, http.PipeLane.None } {
+        http.serve_exchange_on(listener, options) catch {
+            std.sys.IoError { kind, .. } => fail .Socket(kind)
+            _ => fail .Routes
+        }
+    }
+}
+
+priv fn serve(config: Config, listener: std.os.Fd, signals: std.sys.SignalWatcher, pool: http.WorkerPool) needs { http.Client, Sessions, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { StartFailure } {
+    provide { http.Call.FromClient, http.SseHub.None, http.WorkerLane.FromPool(pool), Adapter(config), Answers(config), StopOnSignal(signals) } {
+        scope {
+            let answering = fork { pool.run() }
+            let served = try accept(listener)
+            pool.close()
+            answering.join_ok()
+            if served is .Err(failure) { fail failure }
+        }
+    }
+}
+
+pub fn main() fails { StartFailure } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.Log.Null, log.Stderr(log.Stderr.Config { min_level: .Trace }), log.Filter.By(log.Filter.Spec.from_env("RUST_LOG")), http.DnsLookup } {
+            let settings = Settings.read() catch { Unusable { message } => fail .Settings(message) }
+            let signals = std.sys.Signals.open([.Int, .Term]) catch { error => fail .Socket(error.kind) }
+            defer { std.sys.Signals.close(move signals) ?? () }
+            let listener = std.sys.Net.listen(settings.address, std.sys.ListenOptions { reuse_addr: true }) catch { error => fail .Socket(error.kind) }
+            defer { std.sys.Net.close(move listener) ?? () }
+            let pool = http.WorkerPool.new(LANES) catch { _ => fail .Workers }
+            defer pool.release()
+            announce(settings)
+            provide { http.ClientFetch(HOME_NETWORK), Sessions.Live } { serve(settings.config, listener, signals, pool)? }
+        }
+    }
+}

@@ -1,0 +1,55 @@
+namespace mcp
+
+@derive(Eq, Show)
+pub struct Unusable { pub message: str }
+
+pub struct ApiKey { secret: str }
+
+pub struct Api { pub url: str, pub key: ApiKey }
+
+pub struct Config {
+    pub api: Api
+    pub key: ApiKey
+    pub allowed_hosts: Vec<str> = ["localhost", "127.0.0.1", "::1"]
+}
+
+pub struct Settings { pub config: Config, pub address: std.sys.SocketAddr }
+
+pub fn ApiKey.new(secret: str) -> ApiKey fails { Unusable } {
+    let trimmed = std.text.trim(secret)
+    if trimmed == "" { fail Unusable { message: "API_KEY must not be blank" } }
+    if trimmed != secret { fail Unusable { message: "API_KEY must not have leading or trailing whitespace (check quoting in .env)" } }
+    ApiKey { secret: secret.clone() }
+}
+
+pub fn ApiKey.matches(key: ApiKey, presented: str) -> bool { std.crypto.ct_eq(presented, key.secret) }
+
+pub fn api_url(text: str) -> str fails { Unusable } {
+    let url = std.url.parse(text) catch { _ => fail Unusable { message: "OPENHOME_API_URL is invalid: it is not an absolute URL" } }
+    if (url.scheme != "http" && url.scheme != "https") || url.host == "" { fail Unusable { message: "OPENHOME_API_URL must be an http(s) base URL" } }
+    let port = if url.port is .Some(port) { ":$port" } else { "" }
+    let path = if url.path.ends_with("/") { url.path[0..url.path.len() - 1].clone() } else { url.path.clone() }
+    "${url.scheme}://${url.host}$port$path"
+}
+
+pub fn allowed_hosts(text: str) -> Vec<str> fails { Unusable } {
+    let hosts = std.text.split(text, ",").map({ host => std.text.trim(host) }).filter({ host => host != "" })
+    if hosts.is_empty() { fail Unusable { message: "MCP_ALLOWED_HOSTS must list at least one host; unset it to allow loopback only" } }
+    hosts
+}
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { Unusable } {
+    std.sys.Env.var(name) ?? fail Unusable { message: "$name environment variable must be set" }
+}
+
+pub fn Settings.read() -> Settings needs { std.sys.Env } fails { Unusable } {
+    let url = api_url(required("OPENHOME_API_URL")?)?
+    let key = ApiKey.new(required("API_KEY")?)?
+    let config = Config { api: Api { url, key: ApiKey { secret: key.secret.clone() } }, key }
+    let address = std.sys.Env.var("MCP_BIND_ADDR") ?? "0.0.0.0:8001"
+    if std.sys.Env.var("MCP_ALLOWED_HOSTS") is .Some(hosts) { config.allowed_hosts = allowed_hosts(hosts)? }
+    Settings {
+        config
+        address: std.sys.SocketAddr.parse(address) ?? fail Unusable { message: "MCP_BIND_ADDR is not a socket address: $address" }
+    }
+}

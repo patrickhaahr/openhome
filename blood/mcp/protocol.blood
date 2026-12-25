@@ -1,0 +1,46 @@
+namespace mcp
+
+pub const SERVER_VERSION: str = "0.3.11"
+priv const LATEST: str = "2025-11-25"
+priv const VERSIONS: [str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", LATEST]
+
+pub fn is_known_version(version: str) -> bool { VERSIONS.any({ known => known == version }) }
+
+priv fn greeting(params: std.json.Value) -> str {
+    let asked = text_at(params, "protocolVersion")
+    let version = if is_known_version(asked) { asked } else { LATEST }
+    "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"openhome-mcp\",\"version\":\"$SERVER_VERSION\"},\"instructions\":${std.json.encode(instructions())}}"
+}
+
+pub fn opens_session(request: jsonrpc.Request) -> bool {
+    let params = std.json.Value.parse(request.params ?? "{}") ?? .Null
+    let client = params.get_view("clientInfo") ?? return false
+    let named = ["name", "version"].all({ key => (client.get_view(key) ?? return false).is_str() })
+    request.method == "initialize" && named && (params.get_view("protocolVersion") ?? return false).is_str() && (params.get_view("capabilities") ?? return false).is_object()
+}
+
+priv fn call_tool(api: Api, params: std.json.Value) -> str needs { http.Call, std.Log } fails { jsonrpc.RpcError } {
+    let name = (params.get_view("name") ?? fail unknown("tools/call")).as_str() ?? fail unknown("tools/call")
+    let tool = find_tool(name) ?? fail jsonrpc.RpcError.new(jsonrpc.ERR_INVALID_PARAMS, "tool not found")
+    let given = params.get_view("arguments") ?? return tool.call(api, std.json.object().finish()).encode()
+    if given.is_null() { return tool.call(api, std.json.object().finish()).encode() }
+    if !given.is_object() { fail unknown("tools/call") }
+    tool.call(api, given).encode()
+}
+
+priv fn unknown(method: str) -> jsonrpc.RpcError { jsonrpc.RpcError.new(jsonrpc.ERR_METHOD_NOT_FOUND, method.clone()) }
+
+pub fn respond(api: Api, request: jsonrpc.Request) -> str needs { http.Call, std.Log } fails { jsonrpc.RpcError } {
+    let params = std.json.Value.parse(request.params ?? "{}") ?? .Null
+    match request.method {
+        "initialize" => greeting(params)
+        "ping" => "{}"
+        "tools/list" => listing()
+        "tools/call" => call_tool(api, params)?
+        "resources/list" => r#"{"resources":[]}"#
+        "resources/templates/list" => r#"{"resourceTemplates":[]}"#
+        "prompts/list" => r#"{"prompts":[]}"#
+        "completion/complete" => r#"{"completion":{"values":[]}}"#
+        _ => fail unknown(request.method)
+    }
+}

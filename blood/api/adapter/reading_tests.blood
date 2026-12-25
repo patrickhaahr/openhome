@@ -1,0 +1,192 @@
+namespace adapter
+
+test "reading order survives reopen and progress is owner scoped" {
+    provide { Providers, integrations.Secrets.Files(no_secrets()) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY), Adapter } {
+            let owner = app.owner("Member A")
+            let other = app.owner("Member B")
+            let reader = "{\"owner_id\":\"$owner\"}"
+            let client = connect()?
+            let list = client.call("create_reading_list", with(with(reader, "name", r#""Road to Secret Wars""#), "request_id", r#""reading-list""#))?.json("list/id")
+            let comic = """
+                {"owner_id":"$owner","title":"Avengers","year":2012,"issue":"40","total":1,"format":"comic","unit":"issue","list_id":$list,"request_id":"reading-avengers"}
+                """
+            let first = client.call("add_reading_entry", comic)?
+            assert client.call("add_reading_entry", comic)?.flag("replayed")
+            let next = client.call("add_reading_entry", """
+                {"owner_id":"$owner","title":"New Avengers","year":2013,"issue":"29","format":"comic","unit":"issue","request_id":"reading-new-avengers"}
+                """)?
+            let first_id = first.json("entry/id")
+            let next_id = next.json("entry/id")
+            let order = client.call("set_reading_order", "{\"owner_id\":\"$owner\",\"list_id\":$list,\"expected_entry_ids\":[$first_id],\"entry_ids\":[$first_id,$next_id]}")?
+            assert order.json("next_id") == first_id
+            let complete = "{\"owner_id\":\"$owner\",\"entry_id\":$first_id,\"revision\":${first.json("entry/revision")},\"status\":\"complete\",\"progress\":1}"
+            let _ = client.refused("update_reading_progress", with(complete, "owner_id", "\"$other\""))?
+            let updated = client.call("update_reading_progress", complete)?
+            assert updated.text("status") == "complete"
+            assert updated.int("total") == 1
+            let _ = client.refused_with("update_reading_progress", complete, 409)?
+            client.close()?
+
+            let reopened = connect()?
+            let next_up = reopened.call("reading_library", with(reader, "next_up", "true"))?
+            assert next_up.json("entries") == "[${next.json("entry")}]"
+            assert next_up.json("lists/0/entry_ids") == "[$first_id,$next_id]"
+            let library = reopened.call("reading_library", reader)?
+            assert library.json("lists/0/next_id") == next_id
+            assert library.json("") == app.get("/api/household-users/$owner/reading").json("")
+            assert reopened.call("reading_library", "{\"owner_id\":\"$other\"}")?.json("") == r#"{"entries":[],"lists":[]}"#
+            reopened.close()?
+        }
+    }
+}
+
+test "goodreads reimport preserves updated progress and unknown total" {
+    provide { Providers, integrations.Secrets.Files(no_secrets()) } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, reading.Library.Routes(no_providers())
+            integrations.Providers.Routes(no_providers()), reading_sync.Connections.Routes(no_providers()), web.RequireKey(app.KEY), Adapter
+        } {
+            let owner = app.owner("Member A")
+            let reader = "{\"owner_id\":\"$owner\"}"
+            let import = with(reader, "csv", std.json.encode("Book Id,Title,Author,Number of Pages,Exclusive Shelf\n42,Quiet Orbit,A. Writer,200,to-read\n"))
+            let client = connect()?
+            assert client.call("import_goodreads", import)?.int("added") == 1
+            let book = client.call("reading_library", reader)?
+            let updated = client.call("update_reading_progress", "{\"owner_id\":\"$owner\",\"entry_id\":${book.json("entries/0/id")},\"revision\":${book.json("entries/0/revision")},\"status\":\"reading\",\"progress\":16,\"total\":null}")?
+            assert updated.int("progress") == 16
+            assert updated.json("total") == "null"
+            assert client.call("import_goodreads", import)?.int("skipped") == 1
+            assert client.call("reading_library", reader)?.json("entries") == "[${updated.json("")}]"
+            assert client.call("reading_connections", reader)?.json("items") == app.get("/api/household-users/$owner/reading/connections").json("")
+            client.close()?
+        }
+    }
+}
+
+test "metron queries keep series names in one parameter" {
+    provide { Forwarding } {
+        app.Upstream.mount(app.Mock { path: .Some("/api/household-users/member/reading/metron"), query: [("q", "Fire & Ice #1")], body: r#"{"q":"Fire & Ice #1"}"# })
+        let client = connect()?
+        let found = client.call("search_metron", r#"{"owner_id":"member","query":"Fire & Ice #1"}"#)?
+        assert found.json("") == app.json(r#"{"q":"Fire & Ice #1"}"#)
+        let received = app.Upstream.received()
+        assert received.len() == 1
+        assert app.sent_query(received[0]) == [("q", "Fire & Ice #1")]
+        client.close()?
+    }
+}
+
+priv fn mount_hardcover() needs { app.Upstream } {
+    app.Upstream.mount(app.Mock {
+        method: .Some(.Post), path: .Some("/hardcover"), json_part: .Some(r#"{"variables":{"q":"Stars & Water"}}"#)
+        body: r#"{"data":{"search":{"ids":[55]}}}"#
+    })
+    app.Upstream.mount(app.Mock { method: .Some(.Post), path: .Some("/hardcover"), body: r#"{"data":{"books":[{
+        "id":55,"title":"Stars & Water","contributions":[{"author":{"name":"Mira Holt"}}],
+        "editions":[{"id":551,"pages":320,"edition_format":"Hardcover"},{"id":552,"pages":352,"edition_format":"Paperback","isbn_13":"9780000000569"}]
+    }]}}"# })
+}
+
+test "choose an edition apply once correct and finish through mcp" {
+    provide { Providers, integrations.Secrets.Files(no_secrets()) } {
+        let providers = integrations.Providers.fixture("http://127.0.0.1:1234")
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, reading.Library.Routes(providers.clone())
+            reading_catalog.Catalog.Routes(providers), web.RequireKey(app.KEY), Adapter
+        } {
+            mount_hardcover()
+            let owner = app.owner("Alex")
+            let reader = "{\"owner_id\":\"$owner\"}"
+            let client = connect()?
+            client.instructed(["apply_reading_result"])
+            let search = client.call("search_reading_catalog", with(with(reader, "provider", r#""hardcover""#), "query", r#""Stars & Water""#))?
+            assert search.len("results") == 2
+            assert search.json("results/0/external_id") == search.json("results/1/external_id")
+            assert search.json("results/0/edition_id") != search.json("results/1/edition_id")
+            let choice = "{\"owner_id\":\"$owner\",\"provider\":${search.json("results/1/provider")},\"external_id\":${search.json("results/1/external_id")},\"edition_id\":${search.json("results/1/edition_id")}}"
+            let details = client.call("reading_catalog_details", choice)?
+            assert details.text("isbn") == "9780000000569"
+            assert details.int("pages") == 352
+
+            let application = with(with(with(choice, "request_id", r#""edition-add""#), "status", r#""reading""#), "progress", "7")
+            let first = client.call("apply_reading_result", application)?
+            assert first.text("entry/metadata/edition_id") == "552"
+            assert first.int("entry/progress") == 7
+            assert client.call("apply_reading_result", application)?.flag("replayed")
+            let current = client.call("reading_library", with(with(reader, "query", r#""holt""#), "status", r#""reading""#))?
+            assert current.json("entries") == "[${first.json("entry")}]"
+
+            let entry = current.json("entries/0/id")
+            let correction = with(with(application, "request_id", r#""edition-correct""#), "entry_id", entry)
+            let corrected = client.call("apply_reading_result", with(with(correction, "revision", current.json("entries/0/revision")), "progress", "6"))?
+            assert corrected.json("entry/id") == entry
+            assert corrected.int("entry/progress") == 6
+            let updated = client.call("set_reading_metadata", "{\"owner_id\":\"$owner\",\"entry_id\":$entry,\"revision\":${corrected.json("entry/revision")},\"overrides\":{\"title\":\"Starfall\"}}")?
+            assert updated.text("metadata/title") == "Starfall"
+            let finished = client.call("update_reading_progress", "{\"owner_id\":\"$owner\",\"entry_id\":$entry,\"revision\":${updated.json("revision")},\"status\":\"complete\",\"progress\":352}")?
+            assert finished.text("status") == "complete"
+            let saved = client.call("reading_library", reader)?
+            assert saved.json("entries") == "[${finished.json("")}]"
+            assert saved.json("") == app.get("/api/household-users/$owner/reading").json("")
+            assert client.call("reading_library", with(with(reader, "status", r#""reading""#), "entry_id", entry))?.json("entries") == "[]"
+            client.close()?
+        }
+    }
+}
+
+test "unavailable catalog explains the gate and leaves library empty" {
+    provide { Providers, integrations.Secrets.Files(no_secrets()) } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, reading.Library.Routes(no_providers())
+            reading_catalog.Catalog.Routes(no_providers()), web.RequireKey(app.KEY), Adapter
+        } {
+            let owner = app.owner("Alex")
+            let client = connect()?
+            for (provider, reason) in [("anilist", "approval"), ("hardcover", "token")] {
+                let refused = client.refused_with("search_reading_catalog", "{\"owner_id\":\"$owner\",\"provider\":\"$provider\",\"query\":\"Orbit\"}", 503)?
+                assert refused.text("error").contains(reason)
+            }
+            assert client.call("reading_library", "{\"owner_id\":\"$owner\"}")?.json("entries") == "[]"
+            client.close()?
+        }
+    }
+}
+
+test "chapter marks preserve gaps and pages across retries undo and reopen" {
+    provide { Providers, integrations.Secrets.Files(no_secrets()) } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, reading.Library.Routes(no_providers()), web.RequireKey(app.KEY), Adapter } {
+            let owner = app.owner("Reader")
+            let other = app.owner("Other")
+            let client = connect()?
+            let added = client.call("add_reading_entry", """
+                {"owner_id":"$owner","title":"Finite Groups","format":"book","unit":"page","progress":82,"total":300,"status":"reading","request_id":"chapter-test"}
+                """)?
+            let reader = "{\"owner_id\":\"$owner\",\"entry_id\":${added.json("entry/id")}}"
+            let start = client.call("reading_chapters", reader)?
+            assert start.json("total") == "null"
+            let mark = with(with(reader, "chapter", "1"), "completed", "true")
+            let first = client.call("set_reading_chapter", with(mark, "revision", start.json("revision")))?
+            let third = with(with(mark, "chapter", "3"), "revision", first.json("revision"))
+            let sparse = client.call("set_reading_chapter", third)?
+            assert client.call("set_reading_chapter", third)?.json("") == sparse.json("")
+            assert sparse.json("completed") == "[1,3]"
+            assert sparse.int("completed_count") == 2
+            assert sparse.int("next_chapter") == 2
+            let _ = client.refused_with("reading_chapters", with(reader, "owner_id", "\"$other\""), 404)?
+            let second = with(with(mark, "chapter", "2"), "revision", sparse.json("revision"))
+            let _ = client.refused_with("set_reading_chapter", with(second, "owner_id", "\"$other\""), 404)?
+            let undo = with(with(third, "completed", "false"), "revision", sparse.json("revision"))
+            let one = client.call("set_reading_chapter", undo)?
+            assert one.json("completed") == "[1]"
+            assert client.call("set_reading_chapter", undo)?.json("") == one.json("")
+            let _ = client.refused_with("set_reading_chapter", third, 409)?
+            client.close()?
+
+            let reopened = connect()?
+            assert reopened.call("reading_chapters", reader)?.json("") == one.json("")
+            assert reopened.call("reading_library", reader)?.json("entries/0") == added.json("entry")
+            reopened.close()?
+        }
+    }
+}

@@ -1,0 +1,56 @@
+namespace adapter
+
+test "returns api errors as tool errors" {
+    provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current } {
+        provide { recovery.Recovery.Routes, web.RequireKey(app.KEY), Adapter } {
+            let client = connect()?
+            let invalid = client.refused("recovery_on_day", r#"{"day":"2026-02-30"}"#)?
+            assert invalid.json("") == app.json(r#"{"error":"Invalid day '2026-02-30': must be a Europe/Copenhagen calendar date written YYYY-MM-DD","status":400}"#)
+            assert invalid.json("") == app.get("/api/training/days/2026-02-30/recovery").json("")
+            let _ = client.refused_with("recovery_on_day", r#"{"day":"../../health"}"#, 400)?
+            client.close()?
+
+            let misconfigured = connect("wrong-key")?
+            assert misconfigured.refused("recovery_on_day", r#"{"day":"2026-09-14"}"#)?.json("") == app.json(r#"{"error":"Missing or invalid API key","status":401}"#)
+            misconfigured.close()?
+
+            provide { http.Call.FromClient } {
+                app.Upstream.mount(app.Mock { refuses: .Some(.Connect("connection refused")) })
+                let unreachable = connect()?
+                assert unreachable.refused("recovery_on_day", r#"{"day":"2026-09-14"}"#)?.json("") == app.json(r#"{"error":"The OpenHome API could not be reached","status":null}"#)
+                unreachable.close()?
+            }
+        }
+    }
+}
+
+test "unexpected no content never confirms a read or item write" {
+    provide { Forwarding } {
+        app.Upstream.mount(app.Mock { status: 204 })
+        let client = connect()?
+        for (tool, arguments) in [
+            ("training_context", r#"{"from_day":"2026-09-14","to_day":"2026-09-14"}"#)
+            ("add_wishlist_item", r#"{"title":"A jacket","request_id":"missing-receipt"}"#)
+            ("update_watchlist_entry", r#"{"owner_id":"owner","entry_id":"entry","status":"watching"}"#)
+            ("update_wishlist_item", r#"{"owner_id":"owner","list_id":"list","item_id":"item","quantity":2}"#)
+        ] { let _ = client.refused_with(tool, arguments, 204)? }
+        client.close()?
+    }
+}
+
+test "list tools wrap array results in an items object" {
+    provide { Providers, wishlist.Shops.Current, wishlist.fixtures.Names } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None)
+            wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY), Adapter
+        } {
+            let owner = member("Member A")
+            let client = connect()?
+            for (tool, items) in [("household_users", "[$owner]"), ("watchlist_entries", "[]"), ("wishlists", "[]")] {
+                let result = client.call(tool, NO_ARGUMENTS)?
+                assert "$tool ${result.json("")}" == "$tool ${app.json("{\"items\":$items}")}"
+            }
+            client.close()?
+        }
+    }
+}

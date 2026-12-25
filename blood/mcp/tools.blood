@@ -1,0 +1,40 @@
+namespace mcp
+
+pub struct Tool {
+    pub name: str
+    pub method: http.Method = .Get
+    pub path: str
+    pub description: str
+    pub hints: str
+    pub schema: str
+    pub timeout_ms: u64 = 15_000
+}
+
+priv fn catalogue() -> Vec<Tool> {
+    let tools: Vec<Tool> = []
+    let tables: [[Tool]; 11] = [
+        BINDER_TOOLS
+        FOOD_TOOLS
+        IMPORTANT_DATE_TOOLS
+        MEAL_LOG_TOOLS
+        MEAL_TOOLS
+        NUTRITION_TOOLS
+        READING_CATALOG_TOOLS
+        READING_TOOLS
+        TRAINING_TOOLS
+        WATCHLIST_TOOLS
+        WISHLIST_TOOLS
+    ]
+    for table in tables { for tool in table { tools.push(tool.clone()) } }
+    tools.sort_by({ left, right => std.text.cmp(left.name, right.name) })
+    tools
+}
+
+priv fn Tool.listing(tool: Tool) -> str {
+    let schema = (std.json.Value.parse(tool.schema) ?? .Null).encode()
+    "{\"name\":\"${tool.name}\",\"description\":${std.json.encode(tool.description)},\"inputSchema\":$schema,\"annotations\":${tool.hints}}"
+}
+
+pub fn listing() -> str { "{\"tools\":[${std.text.join(catalogue().map({ tool => tool.listing() }), ",")}]}" }
+
+pub fn find_tool(name: str) -> Option<Tool> { catalogue().find({ tool => tool.name == name }) }

@@ -1,0 +1,141 @@
+namespace adapter
+
+test "manual watchlist tools forward owner targeted plans and api receipts unchanged" {
+    provide { Providers, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY), Adapter } {
+        let first = member("Member A")
+        let second = member("Member B")
+        assert send(initialize().bearer("wrong-key"))?.status == 401
+        let client = connect()?
+        let owners = client.call("household_users", NO_ARGUMENTS)?
+        assert owners.json("") == "{\"items\":[$first,$second]}"
+        let payload = r#"{"kind":"series","title":"A Quiet Orbit","request_id":"mcp-watch-1"}"#
+        let clarification = client.refused("add_watchlist_entry", payload)?
+        assert clarification.json("") == app.post("/api/watchlist/entries", payload).json("")
+        assert clarification.text("code") == "watchlist_destination_required"
+        payload = with(payload, "owner_id", owners.json("items/0/id"))
+        let addition = client.call("add_watchlist_entry", payload)?
+        assert addition.text("entry/status") == "planned"
+        assert addition.text("entry/kind") == "series"
+        assert client.call("add_watchlist_entry", payload)?.json("") == app.json("{\"entry\":${addition.json("entry")},\"replayed\":true}")
+        let _ = client.refused("add_watchlist_entry", with(payload, "owner_id", owners.json("items/1/id")))?
+        assert client.call("watchlist_entries", NO_ARGUMENTS)?.json("") == "{\"items\":${app.get("/api/watchlist/entries").json("")}}"
+
+        let target = "{\"owner_id\":${owners.json("items/0/id")},\"entry_id\":${addition.json("entry/id")}}"
+        assert client.call("watchlist_entry", target)?.json("") == addition.json("entry")
+        let _ = client.refused("delete_watchlist_entry", with(target, "owner_id", owners.json("items/1/id")))?
+        assert client.call("delete_watchlist_entry", target)?.json("") == r#"{"deleted":true}"#
+        for (tool, arguments) in [("watchlist_entry", target.clone()), ("delete_watchlist_entry", target), ("add_watchlist_entry", payload)] {
+            let _ = client.refused(tool, arguments)?
+        }
+        assert client.call("watchlist_entries", NO_ARGUMENTS)?.json("") == r#"{"items":[]}"#
+        client.close()?
+    }
+}
+
+priv fn merged(target: str, patch: str) -> str { "${target[0..target.len() - 1]},${patch[1..patch.len()]}" }
+
+test "watchlist corrections and filters forward to real axum with omission and null preserved" {
+    provide { Providers, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY), Adapter } {
+        let owner = app.owner("Member A")
+        let client = connect()?
+        let added = client.call("add_watchlist_entry", "{\"owner_id\":\"$owner\",\"kind\":\"series\",\"title\":\"A Quiet Orbit\",\"request_id\":\"correct-watch\"}")?
+        let target = "{\"owner_id\":\"$owner\",\"entry_id\":${added.json("entry/id")}}"
+        let path = "/api/household-users/$owner/watchlist/entries/${added.text("entry/id")}"
+        for (patch, completed) in [
+            (r#"{"status":"watching"}"#, false)
+            (r#"{"status":"completed","date_added":"2024-02-28","completion_date":"2024-02-29"}"#, false)
+            (r#"{"date_added":"2024-02-27"}"#, true)
+            (r#"{"status":"completed"}"#, true)
+            (r#"{"status":"planned","completion_date":null}"#, false)
+        ] {
+            let stored = client.call("update_watchlist_entry", merged(target, patch))?
+            assert stored.json("") == app.get(path).json("")
+            assert stored.text("kind") == "series"
+            if completed { assert stored.text("completion_date") == "2024-02-29" }
+        }
+        let filtered = client.call("watchlist_entries", "{\"owner_id\":\"$owner\",\"status\":\"planned\"}")?
+        assert filtered.json("") == "{\"items\":${app.get("/api/watchlist/entries?owner_id=$owner&status=planned").json("")}}"
+        assert client.call("watchlist_entries", r#"{"status":"completed"}"#)?.json("") == r#"{"items":[]}"#
+        assert client.call("watchlist_entries", r#"{"owner_id":"missing&status=planned"}"#)?.json("") == r#"{"items":[]}"#
+        for patch in [
+            r#"{"completion_date":"2024-02-29"}"#
+            r#"{"date_added":null}"#
+            r#"{"status":"completed","completion_date":null}"#
+            r#"{"date_added":"2024-02-30"}"#
+        ] { assert client.refused("update_watchlist_entry", merged(target, patch))?.json("") == app.patch(path, patch).json("") }
+        client.close()?
+    }
+}
+
+priv const FAILING_WRITES: [(str, str); 2] = [
+    ("add_watchlist_entry", r#"{"owner_id":"synthetic-owner","kind":"movie","title":"A Quiet Orbit","request_id":"failed-watch"}"#)
+    ("update_watchlist_entry", r#"{"owner_id":"synthetic-owner","entry_id":"synthetic-entry","status":"completed"}"#)
+]
+
+test "watchlist write auth and transport failures remain tool errors" {
+    provide { Providers, sql.sqlite.Open(app.MAIN, trusted: true), watchlist.Watchlist.Routes(.None), web.RequireKey(app.KEY), Adapter } {
+        let client = connect("wrong-key")?
+        for (tool, arguments) in FAILING_WRITES { let _ = client.refused_with(tool, arguments, 401)? }
+        client.close()?
+    }
+    provide { Forwarding } {
+        app.Upstream.mount(app.Mock { refuses: .Some(.Connect("connection refused")) })
+        let client = connect()?
+        for (tool, arguments) in FAILING_WRITES {
+            let refused = client.refused(tool, arguments)?
+            assert refused.body.get_view("status").is_some()
+            assert refused.json("status") == "null"
+        }
+        client.close()?
+    }
+}
+
+test "individual episode watches are owner scoped and do not imply previous episodes" {
+    provide { Providers, integrations.Secrets.Files(no_secrets()) } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(.None)
+            trakt.Tracking.Routes(.None), web.RequireKey(app.KEY), Adapter
+        } {
+            let owner = app.owner("Viewer")
+            let other = app.owner("Other")
+            let viewer = "{\"owner_id\":\"$owner\"}"
+            let client = connect()?
+            assert client.call("watchlist_sync", viewer)?.json("") == app.json(r#"{"state":"disconnected","last_success":null}"#)
+            let added = client.call("add_watchlist_entry", "{\"owner_id\":\"$owner\",\"kind\":\"series\",\"title\":\"Orbit\",\"request_id\":\"explicit-episode\"}")?
+            let target = with(viewer, "entry_id", added.json("entry/id"))
+            let watch = with(with(target, "season", "2"), "episode", "5")
+            let _ = client.refused("record_watchlist_episode", with(watch, "owner_id", "\"$other\""))?
+            let recorded = client.call("record_watchlist_episode", watch)?
+            assert client.call("record_watchlist_episode", watch)?.json("") == recorded.json("")
+            assert recorded.json("episodes") == app.json(r#"[{"season":2,"episode":5}]"#)
+            assert client.call("watchlist_tracking", viewer)?.json("items") == "[${recorded.json("")}]"
+            assert client.call("watchlist_entry", target)?.text("status") == "watching"
+            let _ = client.call("update_watchlist_entry", with(target, "status", r#""completed""#))?
+            assert client.call("watchlist_tracking", viewer)?.json("items") == "[${recorded.json("")}]"
+            client.close()?
+        }
+    }
+}
+
+test "imdb preview applies once and manual plans can receive a selected match" {
+    provide { Providers, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, watchlist.Watchlist.Routes(catalogue()), web.RequireKey(app.KEY), Adapter } {
+        mount_tmdb()
+        let owner = app.owner("Viewer")
+        let other = app.owner("Other")
+        let client = connect()?
+        let request = "{\"owner_id\":\"$owner\",\"csv\":\"Const,Title,Title Type\\ntt1234567,Orbit,Movie\\n\",\"apply\":false}"
+        let preview = client.call("import_imdb_watchlist", request)?
+        assert preview.text("rows/0/state") == "ready"
+        assert preview.int("added") == 0
+        assert client.call("import_imdb_watchlist", with(request, "apply", "true"))?.int("added") == 1
+        assert client.call("import_imdb_watchlist", with(request, "apply", "true"))?.int("added") == 0
+        let planned = client.call("add_watchlist_entry", "{\"owner_id\":\"$other\",\"title\":\"Orbit\",\"kind\":\"movie\",\"request_id\":\"manual-link\"}")?
+        let found = client.call("search_watchlist_titles", r#"{"query":"Orbit","kind":"movie"}"#)?
+        let linked = client.call("link_watchlist_title", "{\"owner_id\":\"$other\",\"entry_id\":${planned.json("entry/id")},\"tmdb_id\":${found.json("items/0/tmdb_id")}}")?
+        assert linked.json("id") == planned.json("entry/id")
+        assert linked.json("tmdb_id") == preview.json("rows/0/tmdb_id")
+        assert linked.text("title") == "A Quiet Orbit"
+        assert linked.text("status") == "planned"
+        client.close()?
+    }
+}

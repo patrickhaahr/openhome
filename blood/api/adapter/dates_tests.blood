@@ -1,0 +1,40 @@
+namespace adapter
+
+test "important date tools forward explicit tags receipts and figures unchanged" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes, dates.Dates.Routes, web.RequireKey(app.KEY), Adapter } {
+        let first = app.owner("Member A")
+        let second = app.owner("Member B")
+        let client = connect()?
+        let untagged = r#"{"title":"Together","date":"2024-02-14","kind":"since","request_id":"mcp-date-1"}"#
+        let _ = client.refused("add_important_date", untagged)?
+        let payload = with(untagged, "person_ids", "[\"$first\",\"$second\"]")
+        let addition = client.call("add_important_date", payload)?
+        assert !addition.flag("replayed")
+        assert !addition.flag("important_date/show_when_idle")
+        assert client.call("add_important_date", payload)?.json("") == app.json("{\"important_date\":${addition.json("important_date")},\"replayed\":true}")
+        let _ = client.refused("add_important_date", with(payload, "person_ids", "[]"))?
+        let friend = client.call("add_important_date", r#"{"title":"A friend's birthday","date":"2000-02-29","kind":"yearly","person_ids":[],"show_when_idle":true,"request_id":"mcp-date-2"}"#)?
+        assert friend.json("important_date/person_ids") == "[]"
+
+        let direct = app.get("/api/important-dates?on=2026-05-26")
+        assert client.call("important_dates", r#"{"on":"2026-05-26"}"#)?.json("") == direct.json("")
+        assert direct.json("dates/0/elapsed") == app.json(r#"{"years":2,"months":3,"days":12,"total_days":832}"#)
+        assert direct.text("dates/1/next/date") == "2027-02-28"
+        let anniversary = client.call("important_dates", r#"{"on":"2026-02-14"}"#)?
+        assert anniversary.json("dates/0/milestone") == app.json(r#"{"kind":"anniversary","years":2}"#)
+        assert client.call("important_dates", r#"{"show_when_idle":true}"#)?.len("dates") == 1
+        let _ = client.refused("important_dates", r#"{"on":"2026-02-30"}"#)?
+
+        let target = "{\"date_id\":${addition.json("important_date/id")}}"
+        let updated = client.call("update_important_date", with(with(target, "person_ids", "[\"$second\"]"), "show_when_idle", "true"))?
+        assert updated.json("person_ids") == "[\"$second\"]"
+        assert updated.text("title") == "Together"
+        assert updated.flag("show_when_idle")
+        let _ = client.refused("update_important_date", with(target, "title", "null"))?
+        assert client.call("important_date", target)?.json("") == updated.json("")
+        assert client.call("delete_important_date", target)?.json("") == r#"{"deleted":true}"#
+        for tool in ["important_date", "delete_important_date"] { let _ = client.refused(tool, target)? }
+        let _ = client.refused("add_important_date", payload)?
+        client.close()?
+    }
+}

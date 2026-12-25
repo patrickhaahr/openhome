@@ -1,0 +1,29 @@
+namespace mcp
+
+priv fn refusal(tool: str, arguments: str) -> str {
+    let schema = std.json.Value.parse((find_tool(tool) ?? return "no such tool").schema) ?? .Null
+    let given = std.json.Value.parse(arguments) ?? .Null
+    check(schema, schema, given) catch { Mismatch { reason } => return reason }
+    "accepted"
+}
+
+test "arguments outside the schema are refused in the words of the Rust adapter" {
+    for (tool, arguments, reason) in [
+        ("wishlist_items", r#"{"list_id":"a"}"#, "accepted")
+        ("wishlist_items", "{}", "missing field `list_id`")
+        ("wishlist_items", r#"{"list_id":1}"#, "invalid type: integer `1`, expected a string")
+        ("wishlist_items", r#"{"list_id":null}"#, "invalid type: null, expected a string")
+        ("household_users", r#"{"x":1}"#, "accepted")
+        ("important_dates", r#"{"show_when_idle":"yes"}"#, "invalid type: string \"yes\", expected a boolean")
+        ("important_dates", r#"{"show_when_idle":null}"#, "accepted")
+        ("sleep_recent", r#"{"n":-1}"#, "invalid value: integer `-1`, expected u8")
+        ("sleep_recent", r#"{"n":7.0}"#, "invalid type: floating point `7.0`, expected u8")
+        ("classify_food", r#"{"food_id":1,"nova_class":300}"#, "invalid value: integer `300`, expected u8")
+        ("search_watchlist_titles", r#"{"kind":"film","query":"a"}"#, "unknown variant `film`, expected `movie` or `series`")
+        ("add_important_date", r#"{"title":"a","date":"b","kind":"since","person_ids":"c","request_id":"d"}"#, "invalid type: string \"c\", expected a sequence")
+        ("add_supplement", r#"{"name":"a","dose_unit":"ml","request_id":"b","amounts":[{"key":"zinc","unit":"mg"}]}"#, "missing field `value`")
+        ("log_meal", r#"{"eaten_at":"a","request_id":"b","portions":[{"grams":1,"estimates":{"alcohol":"x"}}]}"#, "invalid type: string \"x\", expected f64")
+        ("update_meal", r#"{"meal_id":"a","name":null}"#, "accepted")
+        ("nutrition_day", r#"{"day":"a","x":1}"#, "unknown field `x`, expected `day`")
+    ] { assert "$tool ${refusal(tool, arguments)}" == "$tool $reason" }
+}

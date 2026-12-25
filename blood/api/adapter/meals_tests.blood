@@ -1,0 +1,65 @@
+namespace adapter
+
+test "meal tools save list log by name rename and delete through the api unchanged" {
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide {
+            sql.sqlite.Open(app.MAIN, trusted: true), products.Products.Routes(app.UPSTREAM), meals.Meals.Routes, nutrition.Nutrition.Routes
+            meal_logs.MealLogs.Routes(meal_logs.fixture.PHOTOS), web.RequireKey(app.KEY), Adapter
+        } {
+            open_foods(true)?
+            mount_label()
+            let client = connect()?
+            client.instructed(["Call save_meal only when the user names a meal", "offer once to save it", "meal set to its name", "without analysing any photo"])
+            let _ = client.call("link_product", "{\"barcode\":\"$BARCODE\",\"food_id\":1693,\"request_id\":\"mcp-meal-link\"}")?
+
+            let payload = """
+                {"name":"Protein oats","portions":[{"food_id":1693,"grams":150},{"barcode":"$BARCODE","grams":100}],"request_id":"mcp-save-1"}
+                """
+            let saved = client.call("save_meal", payload)?
+            assert !saved.flag("replayed")
+            let meal = saved.json("meal")
+            assert saved.json("meal/portions/1") == app.json("""
+                {"food_id":null,"barcode":"$BARCODE","grams":100.0,"name_da":"Skyr, 0.2 % fedt","name_en":"Skyr, 0.2 % fat",
+                 "product":{"barcode":"$BARCODE","name":"Vanilla Skyr","brand":"Synthetic Dairy"}}
+                """)
+            assert client.call("save_meal", payload)?.json("") == app.json("{\"meal\":$meal,\"replayed\":true}")
+            let listed = client.call("meals", NO_ARGUMENTS)?
+            assert listed.json("") == app.json("{\"meals\":[$meal]}")
+            assert listed.json("") == app.get("/api/nutrition/meals").json("")
+            let _ = client.refused_with("save_meal", with(with(payload, "name", r#""PROTEIN OATS""#), "request_id", r#""mcp-save-2""#), 409)?
+
+            let by_name = r#"{"eaten_at":"2026-10-29T08:15:00+01:00","meal":"protein OATS","overrides":[{"food_id":1693,"grams":200}],"request_id":"mcp-meal-by-name"}"#
+            let logged = client.call("log_meal", by_name)?
+            assert logged.text("meal_log/meal_name") == "Protein oats"
+            assert logged.json("meal_log/portions/0/grams") == "200.0"
+            assert logged.json("meal_log/portions/0/nutrients/energy_kcal") == app.json(r#"{"value":124.0,"unit":"kcal","source":"food"}"#)
+            assert logged.text("meal_log/portions/1/product/barcode") == BARCODE
+            assert logged.json("meal_log/portions/1/nutrients/energy_kcal") == app.json(r#"{"value":76.0,"unit":"kcal","source":"label"}"#)
+
+            let target = "{\"meal_id\":${saved.json("meal/id")}}"
+            let updated = client.call("update_meal", with(with(target, "name", r#""Skyr bowl""#), "portions", r#"[{"food_id":1693,"grams":100}]"#))?
+            assert updated.text("name") == "Skyr bowl"
+            assert updated.len("portions") == 1
+            let _ = client.refused("update_meal", with(target, "portions", "null"))?
+            assert client.call("nutrition_day", r#"{"day":"2026-10-29"}"#)?.json("meal_logs") == "[${logged.json("meal_log")}]"
+
+            assert client.call("delete_meal", target)?.json("") == r#"{"deleted":true}"#
+            for (tool, arguments) in [("delete_meal", target.clone()), ("update_meal", with(target, "name", r#""Late""#)), ("save_meal", payload)] {
+                let _ = client.refused(tool, arguments)?
+            }
+            let unknown = with(with(by_name, "meal", r#""Lasagne""#), "request_id", r#""mcp-meal-unknown""#)
+            assert client.refused("log_meal", unknown)?.json("") == app.post("/api/nutrition/meal-logs", unknown).json("")
+            client.close()?
+        }
+    }
+    provide { Kitchen, sql.sqlite.Open(app.FOOD, trusted: true), db.Food.Current } {
+        provide { sql.sqlite.Open(app.MAIN, trusted: true), meals.Meals.Routes, web.RequireKey(app.KEY), Adapter } {
+            open_foods(false)?
+            let client = connect()?
+            let error = client.refused_with("save_meal", with(with("{\"name\":\"Skyr\"}", "portions", SKYR), "request_id", r#""mcp-save-3""#), 503)?
+            assert error.text("code") == "food_database_unavailable"
+            assert client.call("meals", NO_ARGUMENTS)?.json("") == r#"{"meals":[]}"#
+            client.close()?
+        }
+    }
+}
