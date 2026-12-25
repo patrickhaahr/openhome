@@ -23,6 +23,7 @@ pub enum Msg {
     Binder(panel.cabinet.Msg)
     Kitchen(panel.kitchen.Msg)
     Recovery(panel.bedroom.Msg)
+    Gym(panel.gym.Msg)
 }
 
 pub struct Home {
@@ -45,6 +46,7 @@ pub struct Home {
     pub cabinet: panel.cabinet.Cabinet = panel.cabinet.Cabinet {}
     pub kitchen: panel.kitchen.Kitchen = panel.kitchen.Kitchen {}
     pub bedroom: panel.bedroom.Bedroom = panel.bedroom.Bedroom {}
+    pub gym: panel.gym.Gym = panel.gym.Gym {}
 }
 
 @derive(std.Json)
@@ -67,6 +69,7 @@ priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
     needs.append_move(home.cabinet.needs(home.is_in(.Binder)))
     needs.append_move(home.kitchen.needs(home.is_in(.Kitchen), home.now().day()))
     needs.append_move(home.bedroom.needs(home.is_in(.Recovery), home.now().day()))
+    needs.append_move(home.gym.needs(home.is_in(.Gym), home.now().day()))
     needs.push(panel.mail.Need { ask: .People, every_s: 3600 })
     needs
 }
@@ -99,6 +102,7 @@ priv fn Home.hear(mut home: Home, request: u32, answer: panel.mail.Answer) {
         .Binder(ask) => home.cabinet.hear(ask, answer, now_ms, mut home.mail)
         .Kitchen(ask) => home.kitchen.hear(ask, answer, now_ms, mut home.mail)
         .Recovery(ask) => home.bedroom.hear(ask, answer, now_ms)
+        .Gym(ask) => home.gym.hear(ask, answer, now_ms, mut home.mail)
     }
 }
 
@@ -147,6 +151,7 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Binder(msg) => home.cabinet.on(msg, home.people.one(), home.stamp(), mut home.mail)
         .Kitchen(msg) => home.kitchen.on(msg, home.now().day(), mut home.mail)
         .Recovery(msg) => home.bedroom.on(msg, home.now().day(), mut home.mail)
+        .Gym(msg) => home.gym.on(msg, home.now().day(), home.stamp(), mut home.mail)
     }
     home.follow()
     cmds

@@ -12,8 +12,9 @@ priv fn Home.facts(home: Home, air: panel.heaven.Air, seconds: f32) -> Facts {
         shelf: home.study.dates.shelf()
         meals: home.kitchen.meals(home.now().day())
         sleep: home.bedroom.sleep(home.now().day())
+        training: home.gym.training(home.now().day())
         screen: panel.house.Screen { glow: home.den.glow(seconds), is_december: home.now().day().month() == 12 }
-        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign()), (.Living, home.den.sign()), (.Lists, home.study.dates.sign()), (.Photos, home.loft.sign()), (.Binder, home.cabinet.sign()), (.Kitchen, home.kitchen.sign(home.now().day())), (.Recovery, home.bedroom.sign(home.now().day()))]
+        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign()), (.Living, home.den.sign()), (.Lists, home.study.dates.sign()), (.Photos, home.loft.sign()), (.Binder, home.cabinet.sign()), (.Kitchen, home.kitchen.sign(home.now().day())), (.Recovery, home.bedroom.sign(home.now().day())), (.Gym, home.gym.sign(home.now().day()))]
     }
 }
 
@@ -47,6 +48,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
         .Photos => panel.loft.draw(mut v, home.loft, home.frames, now.day(), theme, ui.Size { w: content.w, h: content.h })
         .Kitchen => panel.kitchen.draw(mut v, home.kitchen, home.frames, now.day(), theme, width)
         .Recovery => panel.bedroom.draw(mut v, home.bedroom, now.day(), theme, width)
+        .Gym => panel.gym.draw(mut v, home.gym, now.day(), theme, width)
         .Binder => panel.cabinet.draw(mut v, home.cabinet, home.people, home.frames, theme, ui.Size { w: content.w, h: content.h })
         _ => panel.kit.say(mut v, "soon", "This room is still empty.", panel.kit.BODY, theme.soft)
     }

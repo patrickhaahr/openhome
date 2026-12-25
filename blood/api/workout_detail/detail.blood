@@ -4,39 +4,39 @@ priv const MAX_DURATION_S: i64 = 24 * 60 * 60
 priv const SAMPLES_AFTER_END_S: i64 = 315
 
 @derive(std.Json)
-priv struct NoopWorkoutDetail {
-    start: str
-    end: str
-    sport: str
-    origin: training.WorkoutOrigin
-    source: str
-    duration_min: Option<f64>
-    distance_m: Option<f64>
-    energy_kcal: Option<f64>
-    steps: Option<i64>
-    strain_score: Option<f64>
-    has_route: bool
-    @std.Json(omit_empty: true) route: Option<Vec<Vec<f64>>>
-    avg_pace_s_per_km: Option<f64>
-    hr: HeartRate
-    hr_series: Option<HeartRateSeries>
-    hr_zones: Option<HeartRateZones>
-    hr_recovery: Option<HeartRateRecovery>
-    unavailable: Unavailable
-    noop: training.NoopSync<training.WorkoutCoverage>
+pub struct NoopWorkoutDetail {
+    pub start: str
+    pub end: str
+    pub sport: str
+    pub origin: training.WorkoutOrigin
+    pub source: str
+    pub duration_min: Option<f64>
+    pub distance_m: Option<f64>
+    pub energy_kcal: Option<f64>
+    pub steps: Option<i64>
+    pub strain_score: Option<f64>
+    pub has_route: bool
+    @std.Json(omit_empty: true) pub route: Option<Vec<Vec<f64>>>
+    pub avg_pace_s_per_km: Option<f64>
+    pub hr: HeartRate
+    pub hr_series: Option<HeartRateSeries>
+    pub hr_zones: Option<HeartRateZones>
+    pub hr_recovery: Option<HeartRateRecovery>
+    pub unavailable: Unavailable
+    pub noop: training.NoopSync<training.WorkoutCoverage>
 }
 
 @derive(Copy, std.Json)
-priv struct Unavailable {
-    @std.Json(omit_empty: true) hr_series: Option<UnavailableReason>
-    @std.Json(omit_empty: true) hr_zones: Option<UnavailableReason>
-    @std.Json(omit_empty: true) hr_recovery: Option<UnavailableReason>
+pub struct Unavailable {
+    @std.Json(omit_empty: true) pub hr_series: Option<UnavailableReason>
+    @std.Json(omit_empty: true) pub hr_zones: Option<UnavailableReason>
+    @std.Json(omit_empty: true) pub hr_recovery: Option<UnavailableReason>
 }
 
 @derive(std.Json)
-priv struct NoopLogEntry {
-    @std.Json(flatten: true) summary: training.NoopWorkoutSummary
-    detail: Option<NoopWorkoutDetail>
+pub struct NoopLogEntry {
+    @std.Json(flatten: true) pub summary: training.NoopWorkoutSummary
+    pub detail: Option<NoopWorkoutDetail>
 }
 
 priv struct Request { source: str, start: calendar.Moment, sport: Option<str>, include_route: bool }

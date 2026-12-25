@@ -1,0 +1,115 @@
+namespace panel.gym
+
+pub const FIRST_LINES: u64 = 6
+pub const INKS: u64 = 12
+priv const LONG_BREAK: i64 = 14
+
+pub struct Climb {
+    pub exercise: fitness.ExerciseRef
+    pub metric: fitness.Metric
+    pub samples: Vec<fitness.IndexedSample>
+    pub omitted: Vec<str>
+}
+
+pub struct Skipped { pub reason: str, pub names: Vec<str> }
+
+pub struct Wall {
+    pub lines: panel.mail.Pages<Span, fitness.CombinedProgress> = panel.mail.Pages.new<Span, fitness.CombinedProgress>()
+    pub days: i64 = 28
+    pub turned: Vec<(i64, bool)> = []
+    pub traced: Option<i64> = .None
+}
+
+pub fn Wall.span(wall: Wall, today: calendar.Day) -> Span { Span { from: today.plus(1 - wall.days), to: today } }
+
+pub fn Climb.last(climb: Climb) -> view fitness.IndexedSample { climb.samples[climb.samples.len() - 1] }
+
+pub fn climbs(progress: fitness.CombinedProgress) -> Vec<Climb> {
+    let climbs: Vec<Climb> = []
+    for line in progress.exercises {
+        if line is .Charted { exercise, metric, samples, omitted_dates, .. } && !samples.is_empty() {
+            climbs.push(Climb { exercise: exercise.clone(), metric, samples: samples.clone(), omitted: omitted_dates.clone() })
+        }
+    }
+    climbs.sort_by({ a, b => b.last().date.cmp(a.last().date).then(a.exercise.name.cmp(b.exercise.name)) })
+    climbs
+}
+
+pub fn skipped(progress: fitness.CombinedProgress) -> Vec<Skipped> {
+    let missing: Vec<Skipped> = []
+    for line in progress.exercises {
+        let (name, reason) = match line {
+            .Charted { .. } => continue
+            .Unsupported { exercise, reason } => (exercise.name.clone(), unsupported_words(reason))
+            .NotLoggedInRange { exercise } => (exercise.name.clone(), "Not logged in this period")
+            .NeverLogged { exercise } => (exercise.name.clone(), "Never logged")
+        }
+        if missing.find_index({ group => group.reason == reason }) is .Some(index) { missing[index].names.push(name) } else { missing.push(Skipped { reason, names: [name] }) }
+    }
+    missing
+}
+
+priv fn unsupported_words(reason: fitness.Unsupported) -> str {
+    match reason {
+        .WeightedHolds => "Weighted holds have no supported estimate"
+        .NoValidEstimate => "Needs an added load at 1 to 10 reps for an estimate"
+        .MixedSetKinds => "Mixes reps and holds, so no single measure fits"
+        .NoPositiveValue => "Every logged value is zero, so there is no starting point"
+    }
+}
+
+pub fn metric_name(metric: fitness.Metric) -> str {
+    match metric { .Repetitions => "Best set reps", .HoldSeconds => "Longest hold", .EstimatedOneRepMax => "Estimated 1RM" }
+}
+
+pub fn metric_words(metric: fitness.Metric) -> str {
+    match metric {
+        .Repetitions => "The best set without added weight on each logged day."
+        .HoldSeconds => "The longest hold without added weight on each logged day."
+        .EstimatedOneRepMax => "The best estimate of each day for one repetition (Epley), from sets of 1 to 10 reps with added load. Body weight is not counted, and it is an estimate, not a tested maximum."
+    }
+}
+
+pub fn short_day(date: str) -> str { if calendar.Day.parse(date) is .Some(day) { panel.kit.short_date(day) } else { date.clone() } }
+
+pub fn Climb.change_words(climb: Climb) -> str {
+    let (first, last) = (climb.samples[0].clone(), climb.last().clone())
+    let latest = "${raw_words(climb.metric, last.value)} on ${short_day(last.date)}"
+    if climb.samples.len() == 1 { latest } else { "${raw_words(climb.metric, first.value)} on ${short_day(first.date)}, $latest" }
+}
+
+pub fn raw_words(metric: fitness.Metric, value: std.json.Value) -> str {
+    let number = value.as_f64() ?? return "–"
+    match metric {
+        .EstimatedOneRepMax => "${panel.kit.decimal(number, 1)} kg"
+        .Repetitions => "${panel.kit.decimal(number, 0)} ${if number == 1.0 { "rep" } else { "reps" }}"
+        .HoldSeconds => hold_words(number.to_i64())
+    }
+}
+
+pub fn Climb.is_broken(climb: Climb, before: str, after: str) -> bool {
+    let from = calendar.Day.parse(before) ?? return true
+    let to = calendar.Day.parse(after) ?? return true
+    from.until(to) > LONG_BREAK || climb.omitted.any({ date => date.cmp(before) == .Greater && date.cmp(after) == .Less })
+}
+
+pub fn Wall.is_lit(wall: Wall, climbs: [Climb], index: u64) -> bool {
+    let id = climbs[index].exercise.id
+    if wall.turned.find({ turn => turn.0 == id }) is .Some(turn) { turn.1 } else { index < FIRST_LINES }
+}
+
+pub fn Wall.trace(wall: Wall, climbs: [Climb]) -> Option<u64> {
+    if wall.traced is .Some(id) && climbs.find_index({ climb => climb.exercise.id == id }) is .Some(index) && wall.is_lit(climbs, index) { return .Some(index) }
+    for index in 0..climbs.len() { if wall.is_lit(climbs, index) { return .Some(index) } }
+    .None
+}
+
+pub fn Wall.touch(mut wall: Wall, id: i64, today: calendar.Day) {
+    let progress = wall.lines.at(wall.span(today)) ?? return
+    let climbs = climbs(progress)
+    let index = climbs.find_index({ climb => climb.exercise.id == id }) ?? return
+    let is_shown = wall.is_lit(climbs, index) && wall.trace(climbs) == .Some(index)
+    wall.turned.retain({ turn => turn.0 != id })
+    wall.turned.push((id, !is_shown))
+    wall.traced = if is_shown { .None } else { .Some(id) }
+}

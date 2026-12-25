@@ -1,0 +1,171 @@
+namespace panel.gym
+
+const PULSE: f32 = 132.0
+const SCALE_ROOM: f32 = 34.0
+const ZONES: f32 = 62.0
+const COOLING: f32 = 92.0
+const ROUTE: f32 = 230.0
+priv const LAP_S: f32 = 22.0
+
+pub fn zone_of(zones: Option<workout_detail.HeartRateZones>, bpm: f64) -> u64 {
+    let zones = zones ?? return 5
+    let reached = 0u64
+    for zone in zones.zones { if bpm >= zone.lower_bpm.to_f64() { reached = zone.zone } }
+    reached
+}
+
+pub fn point_at(series: workout_detail.HeartRateSeries, second: f64) -> Option<workout_detail.HeartRatePoint> {
+    let nearest = series.points[0]
+    for point in series.points { if std.f64.abs(point.t_s.to_f64() - second) < std.f64.abs(nearest.t_s.to_f64() - second) { nearest = point } }
+    if std.f64.abs(nearest.t_s.to_f64() - second) > series.bucket_s.to_f64() * 1.5 { .None } else { .Some(nearest) }
+}
+
+fn draw_skyline(mut pen: panel.pen.Pen, w: f32, detail: workout_detail.NoopWorkoutDetail, series: workout_detail.HeartRateSeries, seconds: f32, held: Option<f32>, theme: panel.kit.Theme) {
+    let room = w - SCALE_ROOM
+    let (low, high) = (series.points[0].bpm, series.points[0].bpm)
+    for point in series.points {
+        low = std.num.min(low, point.bpm)
+        high = std.num.max(high, point.bpm)
+    }
+    let plot = panel.kit.Plot { x: 0.0, y: 8.0, w: room, h: PULSE - 10.0, low: std.num.max(((low - 14.0) / 10.0).floor() * 10.0, 0.0).to_f32(), high: ((high + 8.0) / 10.0).ceil().to_f32() * 10.0 }
+    for level in panel.kit.levels(plot.low, plot.high) {
+        pen.box(0.0, plot.level(level) - 0.5, room, 1.0, theme.line)
+        pen.write("${level.to_i64()}", w, plot.level(level), 12.5, panel.type.BODY, theme.soft, .Right)
+    }
+    let each = room * series.bucket_s.to_f32() / std.num.max(seconds, 1.0)
+    let wide = if each > 3.0 { each - 0.6 } else { each + 0.25 }
+    let hand = held.map({ move share => share * seconds })
+    for point in series.points {
+        let x = room * point.t_s.to_f32() / std.num.max(seconds, 1.0)
+        let near = if hand is .Some(second) { std.num.clamp(1.0 - std.f32.abs(point.t_s.to_f32() - second) / (seconds * 0.07), 0.0, 1.0) } else { 1.0 }
+        let hue = zone_ink(zone_of(detail.hr_zones, point.bpm), theme)
+        let top = plot.level(point.bpm.to_f32())
+        pen.box(x, top, wide, plot.y + plot.h - top, hue.with_alpha(0.34 + 0.66 * near), panel.pen.Look { radius: if each > 3.0 { 1.0 } else { 0.0 } })
+    }
+    if held is .Some(share) { pen.box(share * room - 1.0, 0.0, 2.0, PULSE, theme.ink) }
+}
+
+fn draw_zones(mut pen: panel.pen.Pen, w: f32, zones: workout_detail.HeartRateZones, theme: panel.kit.Theme) {
+    let total: f64 = 0.0
+    let filled = 0u64
+    for zone in zones.zones {
+        total += zone.minutes
+        if zone.minutes > 0.0 { filled += 1 }
+    }
+    if filled == 0 { pen.box(0.0, 0.0, w, 14.0, theme.pressed, panel.pen.Look { radius: 7.0 }) }
+    let x: f32 = 0.0
+    let room = w - 3.0 * filled.to_f32() - 8.0 * filled.to_f32()
+    for index in 0..zones.zones.len() {
+        let zone = zones.zones[index]
+        if zone.minutes > 0.0 {
+            let wide = 8.0 + room * (zone.minutes / total).to_f32()
+            pen.box(x, 0.0, wide, 14.0, zone_ink(zone.zone, theme), panel.pen.Look { radius: 5.0 })
+            x += wide + 3.0
+        }
+        let left = w * index.to_f32() / zones.zones.len().to_f32()
+        pen.disc(left + 5.0, 32.0, 5.0, 5.0, zone_ink(zone.zone, theme))
+        pen.write("Zone ${zone.zone}", left + 15.0, 32.0, 13.0, panel.type.STRONG_FACE, theme.soft)
+        pen.write(dashboard.recovery.short_duration(zone.minutes), left + 15.0, 51.0, 17.0, panel.type.STRONG_FACE, theme.ink)
+    }
+}
+
+fn zone_words(zones: workout_detail.HeartRateZones) -> str {
+    let parts: Vec<str> = ["Zone ${zone.zone}, ${zone.lower_bpm} to ${zone.upper_bpm} beats a minute: ${dashboard.recovery.short_duration(zone.minutes)}" for zone in zones.zones]
+    std.text.join(parts, ". ")
+}
+
+priv fn marks_of(recovery: workout_detail.HeartRateRecovery) -> [(f32, str, Option<workout_detail.RecoveryMark>); 3] {
+    [(1.0f32, "1 min", recovery.at_1_min), (2.0, "2 min", recovery.at_2_min), (5.0, "5 min", recovery.at_5_min)]
+}
+
+pub fn recovery_words(recovery: workout_detail.HeartRateRecovery) -> str {
+    let parts: Vec<str> = []
+    for (_, name, mark) in marks_of(recovery) { parts.push(if mark is .Some(mark) { "${mark.drop_bpm} lower after $name" } else { "too few readings after $name" }) }
+    "Heart rate ${recovery.end_hr_bpm} at the end, ${std.text.join(parts, ", ")}"
+}
+
+fn draw_cooling(mut pen: panel.pen.Pen, w: f32, recovery: workout_detail.HeartRateRecovery, theme: panel.kit.Theme) {
+    let deepest: f32 = 1.0
+    let marks = marks_of(recovery)
+    for (_, _, mark) in marks { if mark is .Some(mark) { deepest = std.num.max(deepest, mark.drop_bpm.to_f32()) } }
+    let (hot, cold) = (zone_ink(5, theme), zone_ink(1, theme))
+    let (last_x, last_y, last_ink) = (26.0f32, 12.0f32, hot)
+    for (minute, name, mark) in marks {
+        let x = 26.0 + (w - 78.0) * minute / 5.0
+        if mark is .Some(mark) {
+            let share = std.num.clamp(mark.drop_bpm.to_f32() / deepest, 0.0, 1.0)
+            let (y, hue) = (12.0 + 36.0 * share, panel.pen.mixed(hot, cold, share))
+            for step in 0..12u32 {
+                let (from, to) = (step.to_f32() / 12.0, (step + 1).to_f32() / 12.0)
+                pen.line(last_x + (x - last_x) * from, last_y + (y - last_y) * from, last_x + (x - last_x) * to, last_y + (y - last_y) * to, 5.0, panel.pen.mixed(last_ink, hue, from))
+            }
+            pen.disc(x, y, 6.5, 6.5, hue)
+            pen.write("−${mark.drop_bpm}", x, 67.0, 17.0, panel.type.STRONG_FACE, theme.ink, .Center)
+            last_x = x
+            last_y = y
+            last_ink = hue
+        } else {
+            pen.arc(x, last_y, 5.5, 0.0, std.f32.TAU, 2.0, theme.soft)
+            pen.write("–", x, 67.0, 17.0, panel.type.STRONG_FACE, theme.soft, .Center)
+        }
+        pen.write(name.clone(), x, 84.0, 13.0, panel.type.BODY, theme.soft, .Center)
+    }
+    pen.disc(26.0, 12.0, 6.5, 6.5, hot)
+    pen.write("${recovery.end_hr_bpm}", 26.0, 67.0, 17.0, panel.type.STRONG_FACE, theme.ink, .Center)
+    pen.write("end", 26.0, 84.0, 13.0, panel.type.BODY, theme.soft, .Center)
+}
+
+pub fn drawn_route(route: [Vec<f64>], w: f32, h: f32, pad: f32) -> Vec<ui.canvas.Pt> {
+    if route.is_empty() { return [] }
+    let narrow = std.f64.cos(route[0][0] * std.f64.PI / 180.0)
+    let (left, right, top, bottom) = (std.f64.INFINITY, -std.f64.INFINITY, std.f64.INFINITY, -std.f64.INFINITY)
+    for fix in route {
+        left = std.num.min(left, fix[1] * narrow)
+        right = std.num.max(right, fix[1] * narrow)
+        top = std.num.min(top, -fix[0])
+        bottom = std.num.max(bottom, -fix[0])
+    }
+    let zoom = std.num.min((w - 2.0 * pad).to_f64() / std.num.max(right - left, 0.00001), (h - 2.0 * pad).to_f64() / std.num.max(bottom - top, 0.00001))
+    let (middle_x, middle_y) = ((left + right) * 0.5, (top + bottom) * 0.5)
+    [ui.canvas.Pt { x: w * 0.5 + ((fix[1] * narrow - middle_x) * zoom).to_f32(), y: h * 0.5 + ((-fix[0] - middle_y) * zoom).to_f32() } for fix in route]
+}
+
+pub fn along(points: [ui.canvas.Pt], share: f32) -> ui.canvas.Pt {
+    let total: f32 = 0.0
+    for index in 1..points.len() { total += points[index - 1].dist(points[index]) }
+    let left = total * std.num.clamp(share, 0.0, 1.0)
+    for index in 1..points.len() {
+        let (from, to) = (points[index - 1], points[index])
+        let step = from.dist(to)
+        if left <= step && step > 0.0 { return ui.canvas.Pt { x: from.x + (to.x - from.x) * left / step, y: from.y + (to.y - from.y) * left / step } }
+        left -= step
+    }
+    points[points.len() - 1]
+}
+
+fn draw_route(mut pen: panel.pen.Pen, w: f32, route: [Vec<f64>], held: Option<f32>, theme: panel.kit.Theme) {
+    let points = drawn_route(route, w, ROUTE, 26.0)
+    let trail: Vec<f32> = []
+    for point in points {
+        trail.push(point.x)
+        trail.push(point.y)
+    }
+    pen.box(0.0, 0.0, w, ROUTE, ink(if theme.is_dark { 0x1c2a33 } else { 0xdfe9dc }))
+    for ring in 0..7u32 {
+        let reach = 40.0 + 52.0 * ring.to_f32()
+        pen.arc(w * 0.18, ROUTE * 1.05, reach, 0.0, std.f32.TAU, 1.2, ink(if theme.is_dark { 0xffffff } else { 0x1d4030 }, 0.07))
+        pen.arc(w * 0.9, ROUTE * -0.1, reach * 0.8, 0.0, std.f32.TAU, 1.2, ink(if theme.is_dark { 0xffffff } else { 0x1d4030 }, 0.07))
+    }
+    let hue = ink(if theme.is_dark { 0xffb45c } else { 0xc7461c })
+    pen.zigzag(trail, 8.0, ink(if theme.is_dark { 0x0d161c } else { 0xffffff }))
+    pen.zigzag(trail, 4.0, hue)
+    let (first, last) = (points[0], points[points.len() - 1])
+    pen.disc(last.x, last.y, 7.0, 7.0, ink(0xffffff))
+    pen.disc(last.x, last.y, 4.4, 4.4, ink(0x1d2433))
+    pen.disc(first.x, first.y, 7.0, 7.0, ink(0xffffff))
+    pen.disc(first.x, first.y, 4.4, 4.4, ink(0x2f9468))
+    let runner = along(points, held ?? std.f32.rem_euclid(theme.seconds / LAP_S, 1.0))
+    pen.glow(runner.x, runner.y, 26.0, hue.with_alpha(0.5))
+    pen.disc(runner.x, runner.y, 8.0, 8.0, ink(0xffffff))
+    pen.disc(runner.x, runner.y, 5.4, 5.4, hue)
+}

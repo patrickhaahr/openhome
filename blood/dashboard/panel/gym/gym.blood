@@ -1,0 +1,206 @@
+namespace panel.gym
+
+priv const BOARD_DAYS: i64 = 28
+
+@derive(Copy, Eq)
+pub struct Span { pub from: calendar.Day, pub to: calendar.Day }
+
+@derive(Eq)
+pub struct Track { pub source: str, pub start: str, pub sport: str }
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Log, Progress, Body }
+
+@derive(Eq)
+pub enum Ask { Logged(Span), Recorded(Span), Track(Track), Progress(Span), Weights(Option<calendar.Day>), Profile, Weigh(str), Configure(str) }
+
+@derive(Copy, Eq)
+pub struct Scan { pub place: u64, pub share: f32 }
+
+@derive(Eq)
+pub enum Msg {
+    Check
+    Show(Tab)
+    Turn(i64)
+    Go(calendar.Day)
+    Sweep(panel.kit.Stroke)
+    Scan { at: Scan, hold: panel.kit.Hold }
+    Period(i64)
+    Trace(i64)
+    Reach(Reach)
+    Point { index: u64, hold: panel.kit.Hold }
+    Reading(u64)
+    Weigh(WeighMsg)
+    Configure(ProfileMsg)
+}
+
+pub struct Gym {
+    pub tab: Tab = .Log
+    pub logged: panel.mail.Pages<Span, Vec<fitness.Workout>> = panel.mail.Pages.new<Span, Vec<fitness.Workout>>()
+    pub recorded: panel.mail.Pages<Span, Vec<workout_detail.NoopLogEntry>> = panel.mail.Pages.new<Span, Vec<workout_detail.NoopLogEntry>>()
+    pub tracks: panel.mail.Pages<Track, workout_detail.NoopWorkoutDetail> = panel.mail.Pages.new<Track, workout_detail.NoopWorkoutDetail>()
+    pub back: i64 = 0
+    pub day: Option<calendar.Day> = .None
+    pub swipe: panel.kit.Swipe = panel.kit.Swipe {}
+    pub scan: Option<Scan> = .None
+    pub wall: Wall = Wall {}
+    pub body: Body = Body {}
+}
+
+priv fn segment(text: str) -> str {
+    let escaped = ""
+    std.url.encode_component(mut escaped, text)
+    escaped
+}
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    match ask {
+        .Logged(span) => panel.mail.Letter { path: "/api/workouts?from=${span.from.text()}&to=${span.to.text()}&limit=500" }
+        .Recorded(span) => panel.mail.Letter { path: "/api/training/noop-workouts?from=${span.from.text()}&to=${span.to.text()}" }
+        .Track(track) => panel.mail.Letter { path: "/api/training/noop-workouts/${segment(track.source)}/${segment(track.start)}/${segment(track.sport)}?route=true" }
+        .Progress(span) => panel.mail.Letter { path: "/api/exercises/progress?from=${span.from.text()}&to=${span.to.text()}" }
+        .Weights(from) => panel.mail.Letter { path: "/api/body_weight?limit=$MOST_WEIGHTS${if from is .Some(day) { "&from=${day.text()}" } else { "" }}" }
+        .Profile => panel.mail.Letter { path: "/api/profile" }
+        .Weigh(body) => panel.mail.Letter { path: "/api/body_weight", method: "POST", body: .Some(body.clone()) }
+        .Configure(body) => panel.mail.Letter { path: "/api/profile", method: "PATCH", body: .Some(body.clone()) }
+    }
+}
+
+pub fn Gym.week(gym: Gym, today: calendar.Day) -> Span { Span { from: today.monday(), to: today } }
+
+pub fn Gym.board(gym: Gym, today: calendar.Day) -> Span {
+    let from = today.monday().plus(7 - BOARD_DAYS * (gym.back + 1))
+    Span { from, to: std.num.min(from.plus(BOARD_DAYS - 1), today) }
+}
+
+pub fn Gym.sessions(gym: Gym, span: Span) -> Vec<Session> {
+    let none: ([fitness.Workout; 0], [workout_detail.NoopLogEntry; 0]) = ([], [])
+    let workouts: [fitness.Workout] = if gym.logged.at(span) is .Some(workouts) { workouts.view_of() } else { none.0 }
+    let straps: [workout_detail.NoopLogEntry] = if gym.recorded.at(span) is .Some(straps) { straps.view_of() } else { none.1 }
+    sessions(workouts, straps)
+}
+
+pub fn Gym.shown(gym: Gym, sessions: [Session], today: calendar.Day) -> calendar.Day {
+    gym.day ?? if sessions.is_empty() { gym.board(today).to } else { sessions[0].day }
+}
+
+priv fn Gym.wanted_tracks(gym: Gym, today: calendar.Day) -> Vec<Track> {
+    let wanted: Vec<Track> = []
+    let span = gym.board(today)
+    let straps = gym.recorded.at(span) ?? return wanted
+    let sessions = gym.sessions(span)
+    let day = gym.shown(sessions, today)
+    for session in sessions {
+        let index = session.strap ?? continue
+        let has_route = if straps[index].detail is .Some(detail) { detail.has_route } else { false }
+        if session.day == day && session.workout.is_none() && has_route { wanted.push(Track.of(straps[index].summary)) }
+    }
+    wanted
+}
+
+pub fn Track.of(summary: training.NoopWorkoutSummary) -> Track { Track { source: summary.source.clone(), start: summary.start.clone(), sport: summary.sport.clone() } }
+
+pub fn Gym.needs(gym: Gym, is_near: bool, today: calendar.Day) -> Vec<panel.mail.Need> {
+    let week = gym.week(today)
+    let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Gym(.Logged(week)), every_s: 600 }, panel.mail.Need { ask: .Gym(.Recorded(week)), every_s: 600 }]
+    if !is_near { return needs }
+    match gym.tab {
+        .Log => {
+            let board = gym.board(today)
+            needs.push(panel.mail.Need { ask: .Gym(.Logged(board)), every_s: 300 })
+            needs.push(panel.mail.Need { ask: .Gym(.Recorded(board)), every_s: 300 })
+            for track in gym.wanted_tracks(today) { needs.push(panel.mail.Need { ask: .Gym(.Track(track.clone())), every_s: 3600 }) }
+        }
+        .Progress => needs.push(panel.mail.Need { ask: .Gym(.Progress(gym.wall.span(today))), every_s: 900 })
+        .Body => {
+            needs.push(panel.mail.Need { ask: .Gym(.Weights(gym.body.reach.from(today))), every_s: 600 })
+            needs.push(panel.mail.Need { ask: .Gym(.Profile), every_s: 600 })
+        }
+    }
+    needs
+}
+
+pub fn Gym.hear(mut gym: Gym, ask: Ask, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    match ask {
+        .Logged(span) => gym.logged.hear(span, answer, now_ms)
+        .Recorded(span) => gym.recorded.hear(span, answer, now_ms)
+        .Track(track) => gym.tracks.hear(track, answer, now_ms)
+        .Progress(span) => gym.wall.lines.hear(span, answer, now_ms)
+        .Weights(from) => gym.body.weights.hear(from, answer, now_ms)
+        .Profile => gym.body.profile.hear(answer, now_ms)
+        .Weigh(_) => {
+            gym.body.weighing.settle(answer)
+            mail.renew_all()
+        }
+        .Configure(_) => {
+            gym.body.person.settle(answer)
+            mail.renew_all()
+        }
+    }
+}
+
+priv fn Gym.renew(gym: Gym, today: calendar.Day, mut mail: panel.mail.Mail) {
+    for need in gym.needs(true, today) { mail.renew(need.ask) }
+}
+
+priv fn Gym.tidy(mut gym: Gym, today: calendar.Day, mut mail: panel.mail.Mail) {
+    let (week, board, climbed) = (gym.week(today), gym.board(today), gym.wall.span(today))
+    for old in gym.logged.let_go({ span => span == week || span == board }) { mail.renew(.Gym(.Logged(old))) }
+    for old in gym.recorded.let_go({ span => span == week || span == board }) { mail.renew(.Gym(.Recorded(old))) }
+    for old in gym.wall.lines.let_go({ span => span == climbed }) { mail.renew(.Gym(.Progress(old))) }
+    let from = gym.body.reach.from(today)
+    for old in gym.body.weights.let_go({ kept => kept == from }) { mail.renew(.Gym(.Weights(old))) }
+}
+
+priv fn Gym.turn(mut gym: Gym, by: i64) {
+    gym.back = std.num.max(gym.back - by, 0)
+    gym.day = .None
+    gym.scan = .None
+}
+
+pub fn Gym.on(mut gym: Gym, msg: Msg, today: calendar.Day, stamp: str, mut mail: panel.mail.Mail) {
+    match msg {
+        .Check => gym.renew(today, mut mail)
+        .Show(tab) => gym.tab = tab
+        .Turn(by) => gym.turn(by)
+        .Go(day) => {
+            gym.day = .Some(day)
+            gym.scan = .None
+        }
+        .Sweep(stroke) => {
+            let step = gym.swipe.follow(stroke)
+            if step != 0 { gym.turn(step) }
+        }
+        .Scan { at, hold } => gym.scan = if hold == .End { .None } else { .Some(at) }
+        .Period(days) => gym.wall.days = days
+        .Trace(id) => gym.wall.touch(id, today)
+        .Reach(reach) => {
+            gym.body.reach = reach
+            gym.body.earlier = 0
+        }
+        .Point { index, hold } => gym.body.pointed = if hold == .End { .None } else { .Some(index) }
+        .Reading(earlier) => gym.body.earlier = earlier
+        .Weigh(msg) => gym.body.weigh(msg, today, stamp, mut mail)
+        .Configure(msg) => gym.body.configure(msg, today, mut mail)
+    }
+    gym.tidy(today, mut mail)
+}
+
+pub fn Gym.training(gym: Gym, today: calendar.Day) -> panel.house.Training {
+    let week = gym.week(today)
+    let days: [f32; 7] = [0.0; 7]
+    let straps = gym.recorded.at(week)
+    for session in gym.sessions(week) {
+        let place = week.from.until(session.day).to_u64() % 7
+        let strain: Option<f64> = if session.strap is .Some(index) && straps is .Some(straps) { straps[index].summary.strain_score } else { .None }
+        days[place] = std.num.max(days[place], if strain is .Some(strain) { std.num.clamp((strain / 100.0).to_f32(), 0.04, 1.0) } else { 0.1 })
+    }
+    panel.house.Training { days, today: week.from.until(today).to_u32() }
+}
+
+pub fn Gym.sign(gym: Gym, today: calendar.Day) -> str {
+    let week = gym.week(today)
+    if gym.logged.at(week).is_none() && gym.recorded.at(week).is_none() { return "" }
+    let count = gym.sessions(week).len()
+    if count == 0 { "No workouts this week" } else { "${counted(count, "workout", "workouts")} this week" }
+}

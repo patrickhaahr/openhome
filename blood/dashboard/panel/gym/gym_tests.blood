@@ -1,0 +1,171 @@
+namespace panel.gym
+
+priv const BOARD_LOG: str = "/api/workouts?from=2026-05-11&to=2026-06-01&limit=500"
+priv const BOARD_STRAPS: str = "/api/training/noop-workouts?from=2026-05-11&to=2026-06-01"
+priv const MONTH: str = "/api/exercises/progress?from=2026-05-05&to=2026-06-01"
+priv const QUARTER: str = "/api/exercises/progress?from=2026-03-03&to=2026-06-01"
+priv const UNREACHABLE: str = r#"{"connection":"Unreachable"}"#
+
+priv fn set(number: i64, reps: Option<i64>, kg: Option<f64>, seconds: Option<i64>, rpe: Option<i64>) -> fitness.LoggedSet {
+    fitness.LoggedSet { id: number, set_number: number, reps, weight_kg: kg, duration_seconds: seconds, rpe, notes: .None }
+}
+
+priv fn exercise(id: i64, name: str) -> fitness.ExerciseRef { fitness.ExerciseRef { id, name: name.clone(), category: "calisthenics" } }
+
+priv fn workout(id: i64, date: str, name: str, move exercises: Vec<fitness.Entry>) -> fitness.Workout {
+    fitness.Workout { header: fitness.WorkoutHeader { id, date: date.clone(), name: .Some(name.clone()), notes: .None, client_revision: .None }, exercises: move exercises }
+}
+
+priv fn pull_day() -> fitness.Workout {
+    workout(1, "2026-05-30", "Pull day", [
+        fitness.Entry { id: 1, order_index: 0, notes: .None, exercise: exercise(1, "Pull-up"), sets: [set(1, .Some(8), .Some(20.0), .None, .Some(8)), set(2, .Some(6), .Some(20.0), .None, .None), set(3, .Some(7), .Some(12.345), .Some(40), .None)] }
+        fitness.Entry { id: 2, order_index: 1, notes: .None, exercise: exercise(2, "Planche Hold"), sets: [set(1, .None, .None, .Some(65), .Some(6))] }
+    ])
+}
+
+priv fn synced() -> training.NoopSync<training.WorkoutCoverage> {
+    training.NoopSync.new(Option<training.Installation>.None, .None, training.DaySync { freshness: .Confirmed, coverage: training.WorkoutCoverage { workouts: .Covered } })
+}
+
+priv fn strap(sport: str, hour: str, has_route: bool) -> workout_detail.NoopLogEntry {
+    let (start, end) = ("2026-05-30T$hour:00:00+02:00", "2026-05-30T$hour:30:00+02:00")
+    workout_detail.NoopLogEntry {
+        summary: training.NoopWorkoutSummary { start: start.clone(), end: end.clone(), sport: sport.clone(), origin: .Whoop, duration_min: .Some(30.0), avg_hr_bpm: .Some(150.0), strain_score: .Some(47.2), steps: .Some(5480), source: "my-whoop" }
+        detail: .Some(workout_detail.NoopWorkoutDetail {
+            start, end, sport: sport.clone(), origin: .Whoop, source: "my-whoop", duration_min: .Some(30.0), distance_m: .Some(6000.0), energy_kcal: .Some(401.0), steps: .Some(5480), strain_score: .Some(47.2), has_route, route: .None, avg_pace_s_per_km: .Some(300.0)
+            hr: workout_detail.HeartRate { basis: .Some(.StrapSamples), avg_bpm: .Some(150.0), min_bpm: .Some(90.0), max_bpm: .Some(181.0) }
+            hr_series: .Some(workout_detail.HeartRateSeries { bucket_s: 15, points: [workout_detail.HeartRatePoint { t_s: 75, bpm: 150.0 }, workout_detail.HeartRatePoint { t_s: 150, bpm: 165.0 }] })
+            hr_zones: .None
+            hr_recovery: .Some(workout_detail.HeartRateRecovery { end_hr_bpm: 165, at_1_min: .Some(workout_detail.RecoveryMark { hr_bpm: 120, drop_bpm: 45 }), at_2_min: .None, at_5_min: .None })
+            unavailable: workout_detail.Unavailable { hr_series: .None, hr_zones: .Some(.HrMaxNotConfigured), hr_recovery: .None }
+            noop: synced()
+        })
+    }
+}
+
+priv fn gym_log(workouts: Vec<fitness.Workout>, straps: Vec<workout_detail.NoopLogEntry>) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Gym)?
+    screen.answer("GET", BOARD_LOG, 200, std.json.encode(workouts))?
+    screen.answer("GET", BOARD_STRAPS, 200, std.json.encode(straps))?
+    screen
+}
+
+test "reviews reps, added weight, RPE and a bodyweight hold from history" {
+    let screen = gym_log([pull_day()], [])?
+    for words in ["Pull day", "2 exercises, 4 sets", "8 reps · +20 kg · RPE 8", "6 reps · +20 kg", "7 reps in 40 s · +12.35 kg", "Hold 1:05 · bodyweight · RPE 6"] { assert screen.shows(words) }
+    assert load_words(set(1, .Some(10), .Some(40.0), .None, .None), "gym") == "40 kg"
+}
+
+test "a logged workout and the strap's session on its day share one plate; the strap's other sessions stand alone" {
+    let shared = sessions([pull_day()], [strap("Running", "08", false), strap("Calisthenics", "18", false)])
+    assert shared.len() == 2
+    assert [(session.workout, session.strap) for session in shared] == [(.Some(0), .Some(1)), (.None, .Some(0))]
+    let screen = gym_log([pull_day()], [strap("Running", "08", false), strap("Calisthenics", "18", false)])?
+    assert !screen.button("Saturday 30 May, Pull day and Running")?.is_disabled
+}
+
+test "a strap session shows its heart rate, its cooling and the exact route of its sport" {
+    let screen = gym_log([], [strap("Running", "08", true), strap("Cycling", "08", false)])?
+    for words in ["08:00 to 08:30", "5:00 /km", "150 beats a minute on average", "Set your maximum heart rate under Body to see the heart rate zones.", "Heart rate 165 at the end, 45 lower after 1 min, too few readings after 2 min"] { assert screen.shows(words) }
+    let exact = "/api/training/noop-workouts/my-whoop/2026-05-30T08%3A00%3A00%2B02%3A00/Running?route=true"
+    let track = strap("Running", "08", true).detail.get()?
+    track.route = .Some([[55.68, 12.56], [55.69, 12.57], [55.68, 12.58]])
+    screen.answer("GET", exact, 200, std.json.encode(track))?
+    assert screen.shows("The shape of the route, 3 points from start to finish")
+}
+
+test "a heart rate is read only where the strap recorded one" {
+    let series = strap("Running", "08", false).detail.get()?.hr_series.get()?
+    assert point_at(series, 80.0).get()?.bpm == 150.0 && point_at(series, 110.0).is_none() && point_at(series, 160.0).get()?.bpm == 165.0
+}
+
+test "an unreachable read is unavailable rather than an empty history" {
+    let screen = panel.tests.Screen.open(.Gym)?
+    screen.answer("GET", BOARD_LOG, 502, UNREACHABLE)?
+    screen.answer("GET", BOARD_STRAPS, 502, UNREACHABLE)?
+    assert screen.shows("Try again") && !screen.shows("Nothing recorded")
+    screen.press("Try again")?
+    screen.answer("GET", BOARD_LOG, 200, "[]")?
+    screen.answer("GET", BOARD_STRAPS, 200, "[]")?
+    assert screen.shows("Nothing recorded on this day.")
+}
+
+test "the house shows this week's effort and counts its workouts" {
+    let screen = panel.tests.Screen.open(.Gym)?
+    let today = strap("Running", "08", false)
+    today.summary.start = "2026-06-01T08:00:00+02:00"
+    screen.answer("GET", "/api/workouts?from=2026-06-01&to=2026-06-01&limit=500", 200, "[]")?
+    screen.answer("GET", "/api/training/noop-workouts?from=2026-06-01&to=2026-06-01", 200, "[${std.json.encode(today)}]")?
+    let day = panel.tests.moment(panel.tests.NOON)?.day()
+    assert screen.home.gym.sign(day) == "1 workout this week"
+    let training = screen.home.gym.training(day)
+    assert training.today == 0 && training.days[0] > 0.47 && training.days[0] < 0.48 && training.days[1] == 0.0
+}
+
+priv fn raw(value: f64) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse("$value")? }
+
+priv fn line(id: i64, name: str, metric: fitness.Metric, samples: Vec<(str, f64, f64)>, omitted: Vec<str>) -> fitness.ProgressLine fails { std.json.Bad } {
+    let shown: Vec<fitness.IndexedSample> = []
+    for (date, value, index) in samples { shown.push(fitness.IndexedSample { date: date.clone(), value: raw(value)?, index }) }
+    .Charted { exercise: exercise(id, name), metric, unit: "", baseline: fitness.Sample { date: samples[0].0.clone(), value: raw(samples[0].1)? }, samples: shown, omitted_dates: omitted.clone() }
+}
+
+priv fn progress(from: str, move exercises: Vec<fitness.ProgressLine>) -> fitness.CombinedProgress fails { NotFound } {
+    fitness.CombinedProgress { from: calendar.Day.parse(from).get()?, to: calendar.Day.parse("2026-06-01").get()?, logged_exercise_count: exercises.len(), exercises: move exercises }
+}
+
+priv fn progress_screen(answer: fitness.CombinedProgress) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Gym)?
+    screen.press("Progress")?
+    screen.answer("GET", MONTH, 200, std.json.encode(answer))?
+    screen
+}
+
+test "lists exercises from the latest trained to the oldest, ties alphabetically" {
+    let climbs = climbs(progress("2026-05-05", [
+        line(1, "Pull-up", .Repetitions, [("2026-05-23", 8.0, 100.0)], [])?
+        line(2, "Converging Chest Press", .EstimatedOneRepMax, [("2026-05-27", 53.3, 100.0)], [])?
+        line(3, "Planche Hold", .HoldSeconds, [("2026-05-30", 30.0, 100.0)], [])?
+        line(4, "Dip", .Repetitions, [("2026-05-30", 12.0, 100.0)], [])?
+    ])?)
+    assert [climb.exercise.name.clone() for climb in climbs] == ["Dip", "Planche Hold", "Converging Chest Press", "Pull-up"]
+}
+
+test "indexes bodyweight reps and holds to their baselines, keeps declines, and toggles each line" {
+    let screen = progress_screen(progress("2026-05-05", [
+        line(1, "Pull-up", .Repetitions, [("2026-05-10", 8.0, 100.0), ("2026-05-30", 6.0, 75.0)], [])?
+        line(2, "Planche Hold", .HoldSeconds, [("2026-05-10", 20.0, 100.0), ("2026-05-29", 75.0, 375.0)], [])?
+    ])?)?
+    for words in ["Best set reps: 8 reps on 10 May, 6 reps on 30 May", "Sunday 10 May, the start"] { assert screen.shows(words) }
+    assert screen.button("Planche Hold, 1:15 · 375")?.progress == "shown"
+    screen.press("Planche Hold, 1:15 · 375")?
+    assert screen.shows("Longest hold: 20 s on 10 May, 1:15 on 29 May")
+    screen.press("Planche Hold, 1:15 · 375")?
+    assert screen.button("Planche Hold, 1:15 · 375")?.progress == "hidden" && screen.button("Pull-up, 6 reps · 75")?.progress == "shown"
+}
+
+test "weighted lines expose decimal estimates and omitted days while retaining toggles" {
+    let press = line(3, "Converging Chest Press", .EstimatedOneRepMax, [("2026-05-10", 81.66666666666667, 100.0), ("2026-05-30", 60.0, 73.46938775510205)], ["2026-05-20"])?
+    let hold = fitness.ProgressLine.Unsupported { exercise: exercise(4, "Planche Hold"), reason: .WeightedHolds }
+    let screen = progress_screen(progress("2026-05-05", [press.clone(), hold.clone()])?)?
+    for words in ["Estimated 1RM: 81.7 kg on 10 May, 60 kg on 30 May", "Epley", "Without a valid value: 20 May", "Weighted holds have no supported estimate"] { assert screen.shows(words) }
+    screen.press("Converging Chest Press, 60 kg · 73")?
+    screen.press("3 months")?
+    screen.answer("GET", QUARTER, 200, std.json.encode(progress("2026-03-03", [press.clone(), hold.clone()])?))?
+    assert screen.button("Converging Chest Press, 60 kg · 73")?.progress == "hidden"
+}
+
+test "a line is broken over an omitted day and over a long pause" {
+    let climb = climbs(progress("2026-05-05", [line(3, "Dip", .Repetitions, [("2026-05-10", 8.0, 100.0), ("2026-05-14", 9.0, 112.5)], ["2026-05-12"])?])?)[0].clone()
+    assert climb.is_broken("2026-05-10", "2026-05-14") && !climb.is_broken("2026-05-14", "2026-05-28") && climb.is_broken("2026-05-14", "2026-05-29")
+}
+
+test "an unreachable read is unavailable rather than an empty chart" {
+    let screen = panel.tests.Screen.open(.Gym)?
+    screen.press("Progress")?
+    screen.answer("GET", MONTH, 502, UNREACHABLE)?
+    assert screen.shows("Try again") && !screen.shows("Nothing logged")
+    screen.press("Try again")?
+    screen.answer("GET", MONTH, 200, std.json.encode(progress("2026-05-05", [])?))?
+    assert screen.shows("Nothing logged in this period.")
+}

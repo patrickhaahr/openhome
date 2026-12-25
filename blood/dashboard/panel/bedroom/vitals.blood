@@ -77,20 +77,6 @@ pub fn Vital.apart_words(vital: Vital, value: f64, usual: f64) -> str {
 
 priv fn tinted(hex: u32, is_known: bool, theme: panel.kit.Theme) -> ui.Color { if is_known { ink(hex) } else { theme.line } }
 
-priv fn beat(phase: f32) -> f32 {
-    let first = std.f32.exp(-phase * phase * 160.0)
-    let second = std.f32.exp(-(phase - 0.26) * (phase - 0.26) * 220.0)
-    first + 0.55 * second
-}
-
-priv fn draw_heart(mut pen: panel.pen.Pen, x: f32, y: f32, size: f32, hue: ui.Color) {
-    pen.within(pen.frame.moved(x, y).scaled(size)) { mut pen =>
-        for side in [-1.0f32, 1.0] { pen.within(pen.frame.stretched(side, 1.0)) { mut pen => pen.blob([0.0, -5.0, 3.0, -12.0, 9.0, -11.6, 15.6, -10.8, 15.0, -3.0, 13.6, 4.6, 0.0, 14.0, 0.0, 4.0, 0.0, -5.0], hue) } }
-        pen.box(-1.0, -6.0, 2.0, 17.0, hue)
-        pen.disc(-7.0, -5.4, 2.6, 1.8, ink(0xffffff, 0.5))
-    }
-}
-
 priv fn draw_pulse(mut pen: panel.pen.Pen, seconds: f32, bpm: f32, hue: ui.Color) {
     let trace: Vec<f32> = []
     for point in 0..45u32 {
@@ -126,7 +112,7 @@ pub fn draw_vital(mut pen: panel.pen.Pen, vital: Vital, value: Option<f64>, hear
     let seconds = if is_known { theme.seconds } else { 0.0 }
     match vital {
         .Hrv => draw_pulse(mut pen, seconds, if is_known { heart_bpm } else { 0.0 }, tinted(0x3fb27f, is_known, theme))
-        .RestingHr => draw_heart(mut pen, 22.0, 22.0, 1.12 + 0.17 * beat(std.f32.rem_euclid(seconds * heart_bpm / 60.0, 1.0)), tinted(0xe5575a, is_known, theme))
+        .RestingHr => panel.kit.draw_heart(mut pen, 22.0, 22.0, 1.12, seconds * heart_bpm / 60.0, tinted(0xe5575a, is_known, theme))
         .Breathing => {
             let rate = (value ?? 0.0).to_f32()
             let air = 0.5 - 0.5 * std.f32.cos(seconds * rate / 60.0 * std.f32.TAU)

@@ -1,0 +1,86 @@
+namespace panel.gym
+
+priv const RUNS: [str; 4] = ["run", "running", "jog", "jogging"]
+priv const WALKS: [str; 5] = ["walk", "walking", "hike", "hiking", "trek"]
+priv const RIDES: [str; 6] = ["cycle", "cycling", "bike", "biking", "ride", "riding"]
+priv const LIFTS: [str; 9] = ["calisthenics", "strength", "weight", "weights", "weightlifting", "lifting", "gym", "functional", "crossfit"]
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Strength, Run, Walk, Ride, Other }
+
+@derive(Copy)
+pub struct Session { pub day: calendar.Day, pub workout: Option<u64>, pub strap: Option<u64> }
+
+pub fn Kind.of(sport: str) -> Kind {
+    if dashboard.workouts.has_word(sport, RUNS) { return .Run }
+    if dashboard.workouts.has_word(sport, WALKS) { return .Walk }
+    if dashboard.workouts.has_word(sport, RIDES) { return .Ride }
+    if dashboard.workouts.has_word(sport, LIFTS) { .Strength } else { .Other }
+}
+
+pub fn Kind.name(kind: Kind) -> str { match kind { .Strength => "Strength", .Run => "Run", .Walk => "Walk", .Ride => "Ride", .Other => "Other" } }
+
+pub fn Kind.hue(kind: Kind) -> u32 { match kind { .Strength => 0xc2412d, .Run => 0x2b6cb0, .Walk => 0x2f7a5b, .Ride => 0x9c5f00, .Other => 0x7a4fb8 } }
+
+pub fn sessions(workouts: [fitness.Workout], straps: [workout_detail.NoopLogEntry]) -> Vec<Session> {
+    let logged: Vec<dashboard.workouts.Workout> = []
+    for workout in workouts { if calendar.Day.parse(workout.header.date) is .Some(date) { logged.push(dashboard.workouts.Workout { id: workout.header.id, date }) } }
+    let recorded: Vec<dashboard.workouts.Strap> = []
+    let places: Vec<u64> = []
+    for index in 0..straps.len() {
+        let summary = straps[index].summary
+        let start = calendar.Moment.parse(summary.start) ?? continue
+        recorded.push(dashboard.workouts.Strap { start, sport: summary.sport.clone(), duration_min: summary.duration_min })
+        places.push(index)
+    }
+    let paired: Vec<Session> = []
+    for session in dashboard.workouts.pair_sessions(logged, recorded) {
+        paired.push(match session {
+            .Logged { workout } => Session { day: workout.date, workout: workouts.find_index({ other => other.header.id == workout.id }), strap: .None }
+            .Recorded { strap, workout } => Session {
+                day: strap.start.day()
+                workout: if workout is .Some(logged) { workouts.find_index({ other => other.header.id == logged.id }) } else { .None }
+                strap: recorded.find_index({ other => other.start == strap.start && other.sport == strap.sport }).map({ move at => places[at] })
+            }
+        })
+    }
+    paired
+}
+
+pub fn minute_clock(seconds: i64) -> str { "${seconds / 60}:${if seconds % 60 < 10 { "0" } else { "" }}${seconds % 60}" }
+
+pub fn hold_words(seconds: i64) -> str { if seconds < 60 { "$seconds s" } else { minute_clock(seconds) } }
+
+pub fn effort_words(set: fitness.LoggedSet) -> str {
+    if set.reps is .Some(reps) { return "$reps" }
+    if set.duration_seconds is .Some(seconds) { hold_words(seconds) } else { "–" }
+}
+
+pub fn load_words(set: fitness.LoggedSet, category: str) -> str {
+    let kg = set.weight_kg ?? return "bodyweight"
+    "${if category == "gym" { "" } else { "+" }}${panel.kit.decimal(kg, 2)} kg"
+}
+
+pub fn set_words(set: fitness.LoggedSet, category: str) -> str {
+    let effort = if set.reps is .Some(reps) { "$reps ${if reps == 1 { "rep" } else { "reps" }}" } else { "Hold ${effort_words(set)}" }
+    let timed = if set.reps.is_some() && set.duration_seconds is .Some(seconds) { " in ${hold_words(seconds)}" } else { "" }
+    let hard = if set.rpe is .Some(rpe) { " · RPE $rpe" } else { "" }
+    "$effort$timed · ${load_words(set, category)}$hard"
+}
+
+pub fn counted(count: u64, one: str, many: str) -> str { "$count ${if count == 1 { one } else { many }}" }
+
+pub fn workout_words(workout: fitness.Workout) -> str {
+    let sets = 0u64
+    for entry in workout.exercises { sets += entry.sets.len() }
+    "${counted(workout.exercises.len(), "exercise", "exercises")}, ${counted(sets, "set", "sets")}"
+}
+
+pub fn reason_words(reason: workout_detail.UnavailableReason) -> str {
+    match reason {
+        .HrMaxNotConfigured => "Set your maximum heart rate under Body to see the heart rate zones."
+        .NoStrapSamples => "The strap recorded no heart rate for this workout."
+        .NotSustained => "Heart Rate Recovery needs a sustained effort at the end."
+        .NoEndSamples => "Too few readings after the end to measure Heart Rate Recovery."
+    }
+}

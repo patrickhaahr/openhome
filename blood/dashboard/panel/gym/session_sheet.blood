@@ -1,0 +1,180 @@
+namespace panel.gym
+
+priv const PILL: f32 = 48.0
+priv const PILL_GAP: f32 = 6.0
+priv const PILLS: u64 = 4
+
+priv struct Fact { name: str, figure: str }
+
+priv fn fact(name: str, move figure: str) -> Fact { Fact { name: name.clone(), figure: move figure } }
+
+priv fn facts(entry: workout_detail.NoopLogEntry) -> Vec<Fact> {
+    let facts: Vec<Fact> = []
+    let summary = entry.summary
+    if summary.duration_min is .Some(minutes) { facts.push(fact("Duration", dashboard.recovery.short_duration(minutes))) }
+    let average = if entry.detail is .Some(detail) { detail.hr.avg_bpm } else { summary.avg_hr_bpm }
+    if average is .Some(bpm) { facts.push(fact("Average heart rate", panel.kit.decimal(bpm, 0))) }
+    if entry.detail is .Some(detail) {
+        if detail.hr.max_bpm is .Some(bpm) { facts.push(fact("Highest heart rate", panel.kit.decimal(bpm, 0))) }
+        if detail.distance_m is .Some(metres) { facts.push(fact("Distance", "${panel.kit.decimal(metres / 1000.0, 2)} km")) }
+        if detail.avg_pace_s_per_km is .Some(seconds) { facts.push(fact("Average pace", "${minute_clock(seconds.round().to_i64())} /km")) }
+        if detail.energy_kcal is .Some(kcal) { facts.push(fact("Energy", "${panel.kit.decimal(kcal, 0)} kcal")) }
+    }
+    if summary.steps is .Some(steps) { facts.push(fact("Steps", panel.kit.grouped(steps))) }
+    facts
+}
+
+priv fn draw_facts(mut v: ui.View<panel.Msg>, facts: [Fact], theme: panel.kit.Theme, width: f32) {
+    let each = width / 3.0
+    v.col("facts", ui.Box { gap: 10.0 }) { mut v =>
+        for row in 0..(facts.len() + 2) / 3 {
+            v.row_ix(row, ui.Box {}) { mut v =>
+                for index in row * 3..std.num.min(row * 3 + 3, facts.len()) {
+                    v.col_ix(index, ui.Box { w: .Fixed { pt: each }, gap: 1.0 }) { mut v =>
+                        panel.kit.say(mut v, "name", facts[index].name, panel.kit.LABEL.sized(13.5), theme.soft, each - 8.0)
+                        panel.kit.say(mut v, "figure", facts[index].figure, panel.kit.HEADING.sized(22.0), theme.ink, each - 8.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn length_s(summary: training.NoopWorkoutSummary) -> f32 {
+    let from = calendar.Moment.parse(summary.start) ?? return 1.0
+    let to = calendar.Moment.parse(summary.end) ?? return 1.0
+    std.num.max(from.until(to), 1).to_f32()
+}
+
+priv fn draw_pulse(mut v: ui.View<panel.Msg>, place: u64, scan: Option<f32>, summary: training.NoopWorkoutSummary, detail: workout_detail.NoopWorkoutDetail, series: workout_detail.HeartRateSeries, theme: panel.kit.Theme, width: f32) {
+    let seconds = length_s(summary)
+    let room = width - SCALE_ROOM
+    let held: Option<workout_detail.HeartRatePoint> = if scan is .Some(share) { point_at(series, (share * seconds).to_f64()) } else { .None }
+    let bpm = if held is .Some(point) { point.bpm } else { detail.hr.avg_bpm ?? 0.0 }
+    let zone = zone_of(detail.hr_zones, bpm)
+    let words = match scan {
+        .Some(share) => {
+            let at = if calendar.Moment.parse(summary.start) is .Some(start) { "at ${panel.kit.clock(start.plus((share * seconds).to_i64()))}" } else { "" }
+            if held.is_none() { "$at, no reading" } else { if detail.hr_zones.is_none() || zone == 0 { at } else { "$at, Zone $zone" } }
+        }
+        .None => "on average"
+    }
+    v.row("beat", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        panel.kit.sketch(mut v, "heart", 34.0, 34.0, { mut pen => panel.kit.draw_heart(mut pen, 17.0, 17.0, 0.86, theme.seconds * (bpm / 10.0).round().to_f32() / 6.0, zone_ink(if detail.hr_zones.is_none() { 5 } else { zone }, theme)) })
+        panel.kit.say(mut v, "bpm", if scan.is_some() && held.is_none() { "–" } else { panel.kit.decimal(bpm, 0) }, panel.kit.HEADING.sized(28.0), theme.ink)
+        panel.kit.say(mut v, "words", "beats a minute $words", panel.kit.NOTE, theme.soft, width - 110.0)
+    }
+    v.stack("pulse", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: PULSE } }) { mut v => panel.kit.sketch(mut v, "skyline", width, PULSE, { mut pen => draw_skyline(mut pen, width, detail, series, seconds, scan, theme) }) }
+    v.describe(0, "Heart rate over the workout, highest ${panel.kit.decimal(detail.hr.max_bpm ?? bpm, 0)}")
+    v.on_drag({ event => .Some(.Gym(.Scan { at: Scan { place, share: std.num.clamp((event.x - event.rect.x) / room, 0.0, 1.0) }, hold: panel.kit.hold_of(event.kind) })) })
+}
+
+priv fn draw_strap(mut v: ui.View<panel.Msg>, gym: Gym, place: u64, entry: workout_detail.NoopLogEntry, is_alone: bool, theme: panel.kit.Theme, width: f32) {
+    let scan: Option<f32> = if gym.scan is .Some(scan) && scan.place == place { .Some(scan.share) } else { .None }
+    draw_facts(mut v, facts(entry), theme, width)
+    let detail = entry.detail ?? return
+    if detail.hr_series is .Some(series) && !series.points.is_empty() { draw_pulse(mut v, place, scan, entry.summary, detail, series, theme, width) }
+    if detail.hr_zones is .Some(zones) {
+        v.stack("zones", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: ZONES } }) { mut v => panel.kit.sketch(mut v, "bar", width, ZONES, { mut pen => draw_zones(mut pen, width, zones, theme) }) }
+        v.describe(0, zone_words(zones))
+    }
+    if detail.hr_recovery is .Some(recovery) {
+        panel.kit.say(mut v, "after", "After the end", panel.kit.LABEL, theme.soft, width)
+        v.stack("cooling", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: COOLING } }) { mut v => panel.kit.sketch(mut v, "curve", width, COOLING, { mut pen => draw_cooling(mut pen, width, recovery, theme) }) }
+        v.describe(0, recovery_words(recovery))
+    }
+    if is_alone && detail.has_route && gym.tracks.at(Track.of(entry.summary)) is .Some(track) && track.route is .Some(route) && route.len() > 1 {
+        v.stack("route", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: ROUTE }, style: v.style(ui.Style { radius: 18.0, clip_children: true }) }) { mut v => panel.kit.sketch(mut v, "track", width, ROUTE, { mut pen => draw_route(mut pen, width, route, scan, theme) }) }
+        v.describe(0, "The shape of the route, ${route.len()} points from start to finish")
+        panel.kit.say(mut v, "pace-note", "The dot moves at an even pace.", panel.kit.NOTE, theme.soft, width)
+    }
+    let missing = [detail.unavailable.hr_series, detail.unavailable.hr_zones, detail.unavailable.hr_recovery]
+    let told: Vec<str> = []
+    for reason in missing { if reason is .Some(reason) && !told.contains(reason_words(reason)) { told.push(reason_words(reason)) } }
+    if detail.hr.basis is .Some(.WorkoutRow) { told.push("These heart rates come from the stored workout, not from strap readings.") }
+    for index in 0..told.len() { v.stack_at("missing", index, ui.Box { w: .Fixed { pt: width } }) { mut v => panel.kit.paragraph(mut v, "line", told[index], panel.kit.NOTE, theme.soft, width) } }
+}
+
+priv fn draw_sets(mut pen: panel.pen.Pen, entry: fitness.Entry, each: f32, theme: panel.kit.Theme) {
+    for index in 0..entry.sets.len() {
+        let set = entry.sets[index]
+        let (x, y) = ((each + PILL_GAP) * (index % PILLS).to_f32(), (PILL + PILL_GAP) * (index / PILLS).to_f32())
+        pen.box(x, y, each, PILL, theme.pressed, panel.pen.Look { radius: 12.0 })
+        pen.write(effort_words(set), x + each * 0.5, y + 16.0, 19.0, panel.type.STRONG_FACE, theme.ink, .Center)
+        pen.write(if set.weight_kg.is_some() { load_words(set, entry.exercise.category) } else { "body" }, x + each * 0.5, y + 32.0, 12.0, panel.type.BODY, theme.soft, .Center)
+        if set.rpe is .Some(rpe) {
+            pen.box(x + 9.0, y + PILL - 6.0, each - 18.0, 3.0, theme.line, panel.pen.Look { radius: 1.5 })
+            pen.box(x + 9.0, y + PILL - 6.0, (each - 18.0) * std.num.clamp(rpe.to_f32() / 10.0, 0.0, 1.0), 3.0, zone_ink(std.num.clamp((rpe - 4), 1, 5).to_u64(), theme), panel.pen.Look { radius: 1.5 })
+        }
+    }
+}
+
+priv fn draw_exercise(mut v: ui.View<panel.Msg>, index: u64, entry: fitness.Entry, theme: panel.kit.Theme, width: f32) {
+    let names = width * 0.31
+    let room = width - names - 12.0
+    let each = (room - PILL_GAP * (PILLS - 1).to_f32()) / PILLS.to_f32()
+    let rows = (entry.sets.len() + PILLS - 1) / PILLS
+    v.col_ix(index, ui.Box { gap: 4.0 }) { mut v =>
+        v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.row("name", ui.Box { w: .Fixed { pt: names }, gap: 8.0, align: .Center }) { mut v =>
+                panel.kit.sketch(mut v, "colour", 10.0, 24.0, { mut pen => pen.box(1.0, 1.0, 8.0, 22.0, line_ink(index, theme), panel.pen.Look { radius: 3.0 }) })
+                panel.kit.paragraph(mut v, "words", entry.exercise.name, panel.kit.STRONG.sized(15.5), theme.ink, names - 18.0, 3)
+            }
+            if entry.sets.is_empty() { panel.kit.say(mut v, "none", "No sets logged.", panel.kit.NOTE, theme.soft, room) } else {
+                let high = rows.to_f32() * (PILL + PILL_GAP) - PILL_GAP
+                v.stack("sets", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: high } }) { mut v => panel.kit.sketch(mut v, "pills", room, high, { mut pen => draw_sets(mut pen, entry, each, theme) }) }
+                v.describe(0, std.text.join([set_words(set, entry.exercise.category) for set in entry.sets], ". "))
+            }
+        }
+        for set in entry.sets { if set.notes is .Some(notes) && notes != "" { v.stack_at("set-note", set.set_number.to_u64(), ui.Box { w: .Fixed { pt: width } }) { mut v => panel.kit.paragraph(mut v, "words", "Set ${set.set_number}: $notes", panel.kit.NOTE, theme.soft, width) } } }
+        if entry.notes is .Some(notes) && notes != "" { panel.kit.paragraph(mut v, "notes", notes, panel.kit.NOTE, theme.soft, width) }
+    }
+}
+
+priv fn draw_logged(mut v: ui.View<panel.Msg>, workout: fitness.Workout, theme: panel.kit.Theme, width: f32) {
+    if workout.header.notes is .Some(notes) && notes != "" { panel.kit.paragraph(mut v, "notes", notes, panel.kit.BODY, theme.ink, width) }
+    if workout.exercises.is_empty() {
+        panel.kit.say(mut v, "empty", "No exercises were logged.", panel.kit.NOTE, theme.soft, width)
+        return
+    }
+    v.stack("barbell", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 92.0 } }) { mut v => panel.kit.sketch(mut v, "bar", width, 92.0, { mut pen => draw_barbell(mut pen, width, 92.0, workout, theme) }) }
+    v.describe(0, workout_words(workout))
+    v.col("exercises", ui.Box { gap: 12.0 }) { mut v => for index in 0..workout.exercises.len() { draw_exercise(mut v, index, workout.exercises[index], theme, width) } }
+    if workout.exercises.any({ entry => entry.sets.any({ set => set.rpe.is_some() }) }) { panel.kit.say(mut v, "rpe", "The line under a set shows how hard it was (RPE of 10).", panel.kit.NOTE, theme.soft, width) }
+}
+
+fn draw_session(mut v: ui.View<panel.Msg>, gym: Gym, place: u64, session: Session, workouts: [fitness.Workout], straps: [workout_detail.NoopLogEntry], theme: panel.kit.Theme, width: f32) {
+    let kind = kind_of(straps, session)
+    let effort = strain(straps, session)
+    let share = v.spring("effort", dashboard.recovery.ring_share(effort, 100.0).to_f32(), ui.motion.DRIFT)
+    let hue = if theme.is_dark { ink(kind.hue()).mix_srgb(ink(0xffffff), 0.42) } else { ink(kind.hue()) }
+    panel.kit.card(mut v, "card", theme, width, { mut v, room =>
+        v.row("head", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            panel.kit.sketch(mut v, "kind", 52.0, 52.0, { mut pen =>
+                pen.disc(26.0, 26.0, 26.0, 26.0, theme.pressed)
+                pen.within(pen.frame.moved(8.4, 8.0).scaled(0.8)) { mut pen => draw_kind(mut pen, kind, theme.seconds, hue) }
+            })
+            let words = room - 66.0 - if session.strap.is_some() { 72.0 } else { 0.0 }
+            v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 2.0 }) { mut v =>
+                panel.kit.say(mut v, "title", title_of(workouts, straps, session), panel.kit.HEADING.sized(23.0), theme.ink, words)
+                v.describe_heading()
+                let lines: Vec<str> = []
+                if session.strap is .Some(index) {
+                    let summary = straps[index].summary
+                    lines.push("${clock_of(summary.start)} to ${clock_of(summary.end)}")
+                    if session.workout.is_some() { lines.push(summary.sport.clone()) }
+                }
+                if session.workout is .Some(index) { lines.push(workout_words(workouts[index])) }
+                panel.kit.paragraph(mut v, "when", std.text.join(lines, " · "), panel.kit.NOTE, theme.soft, words, 2)
+            }
+            if session.strap.is_some() {
+                v.stack("effort", ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 58.0 } }) { mut v => panel.kit.sketch(mut v, "ring", 58.0, 58.0, { mut pen => draw_effort(mut pen, effort, share, hue, theme) }) }
+                v.describe(0, if effort is .Some(effort) { "Effort ${panel.kit.decimal(effort, 0)} of 100" } else { "Effort not available" })
+            }
+        }
+        if session.strap is .Some(index) { draw_strap(mut v, gym, place, straps[index], session.workout.is_none(), theme, room) }
+        if session.workout is .Some(index) { draw_logged(mut v, workouts[index], theme, room) }
+    })
+}
+
+priv fn clock_of(text: str) -> str { if calendar.Moment.parse(text) is .Some(at) { panel.kit.clock(at) } else { "–" } }

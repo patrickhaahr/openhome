@@ -1,0 +1,207 @@
+namespace panel.gym
+
+priv const KG_PER_POINT: f64 = 1.0 / 46.0
+priv const NEAR_DAYS: u64 = 3
+pub const MOST_WEIGHTS: u64 = 500
+
+@derive(Copy, Eq, Show)
+pub enum Reach { Month, Quarter, Year, All }
+
+@derive(Eq, Show)
+pub enum WeighMsg { Open, Drop, Go(calendar.Day), Text(str), Nudge(f64), Turn(panel.kit.Stroke), Save }
+
+@derive(Eq, Show)
+pub enum ProfileMsg { Open, Drop, Height(str), Sex(str), Heart(str), Born(str), Save }
+
+@derive(std.Json)
+pub struct Weighing {
+    pub id: i64
+    pub date: calendar.Day
+    pub weight_kg: f64
+    @std.Json(omit_empty: true) pub composition: Option<scale.Composition>
+}
+
+pub struct WeightDraft { pub day: calendar.Day, pub kg: str, pub held: Option<f64> = .None, pub stamp: str }
+
+@derive(Eq, Show)
+pub struct ProfileDraft { pub height: str, pub sex: str, pub heart: str, pub born: str }
+
+pub struct ProfileEdit { pub original: ProfileDraft, pub draft: ProfileDraft }
+
+@derive(std.Json)
+priv struct WeightBody { date: calendar.Day, weight_kg: f64, @std.Json(omit_empty: true) request_id: Option<str> }
+
+@derive(std.Json)
+priv struct ProfileBody {
+    @std.Json(omit_empty: true) height_cm: Option<Option<f64>> = .None
+    @std.Json(omit_empty: true) sex: Option<Option<str>> = .None
+    @std.Json(omit_empty: true) hr_max_bpm: Option<Option<i64>> = .None
+    @std.Json(omit_empty: true) birth_date: Option<Option<str>> = .None
+}
+
+pub struct Body {
+    pub weights: panel.mail.Pages<Option<calendar.Day>, Vec<Weighing>> = panel.mail.Pages.new<Option<calendar.Day>, Vec<Weighing>>()
+    pub profile: panel.mail.Feed<fitness.Profile> = .Nothing
+    pub reach: Reach = .Quarter
+    pub pointed: Option<u64> = .None
+    pub earlier: u64 = 0
+    pub weighing: panel.mail.Form<WeightDraft> = .Closed
+    pub person: panel.mail.Form<ProfileEdit> = .Closed
+}
+
+@derive(Copy, Eq, Show)
+pub enum Typed { Blank, Number(f64), Wrong }
+
+pub fn typed(text: str) -> Typed {
+    let plain = std.text.replace(std.text.trim(text), ",", ".")
+    if plain == "" { return .Blank }
+    if plain.starts_with(".") || plain.ends_with(".") || std.text.count(plain, ".") > 1 { return .Wrong }
+    if std.text.find_byte_from(plain, 0, { byte => byte != '.' && !std.text.is_ascii_digit(byte) }).is_some() { return .Wrong }
+    if (try std.num.parse_f64(plain)) is .Ok(number) { .Number(number) } else { .Wrong }
+}
+
+pub fn Reach.from(reach: Reach, today: calendar.Day) -> Option<calendar.Day> {
+    match reach { .Month => .Some(today.plus(-30)), .Quarter => .Some(today.plus(-91)), .Year => .Some(today.plus(-365)), .All => .None }
+}
+
+pub fn Body.history(body: Body, today: calendar.Day) -> Vec<Weighing> {
+    let weights = body.weights.at(body.reach.from(today)) ?? return []
+    [weighing.clone() for weighing in weights.view_of()]
+}
+
+pub fn by_day(history: [Weighing], from: calendar.Day, to: calendar.Day) -> Vec<Option<f64>> {
+    let values: Vec<Option<f64>> = [.None for _ in 0..(std.num.max(from.until(to), 0) + 1).to_u64()]
+    for weighing in history {
+        let place = from.until(weighing.date)
+        if place >= 0 && place.to_u64() < values.len() { values[place.to_u64()] = .Some(weighing.weight_kg) }
+    }
+    values
+}
+
+pub fn smoothed(values: [Option<f64>]) -> Vec<Option<f64>> {
+    let trend: Vec<Option<f64>> = []
+    for index in 0..values.len() {
+        let (sum, count): (f64, u64) = (0.0, 0)
+        for near in index.saturating_sub(NEAR_DAYS)..std.num.min(index + NEAR_DAYS + 1, values.len()) {
+            sum += values[near] ?? continue
+            count += 1
+        }
+        trend.push(if count == 0 { .None } else { .Some(sum / count.to_f64()) })
+    }
+    trend
+}
+
+pub fn readings(history: [Weighing]) -> Vec<Weighing> {
+    let measured = [weighing.clone() for weighing in history if weighing.composition.is_some()]
+    measured.reverse()
+    measured
+}
+
+priv fn known_sex(sex: str) -> str {
+    let plain = std.text.trim(sex).lower()
+    if plain is "male" | "female" { plain } else { sex.clone() }
+}
+
+pub fn ProfileDraft.of(profile: fitness.Profile) -> ProfileDraft {
+    ProfileDraft {
+        height: if profile.height_cm is .Some(cm) { panel.kit.decimal(cm, 2) } else { "" }
+        sex: if profile.sex is .Some(sex) { known_sex(sex) } else { "" }
+        heart: if profile.hr_max_bpm is .Some(bpm) { "$bpm" } else { "" }
+        born: profile.birth_date.clone() ?? ""
+    }
+}
+
+pub fn ProfileEdit.problem(edit: ProfileEdit, today: calendar.Day) -> Option<str> {
+    let draft = edit.draft
+    match typed(draft.height) {
+        .Number(cm) if cm > 0.0 => ()
+        .Blank => ()
+        _ => return .Some("Write the height in cm, or leave it empty to clear it.")
+    }
+    let is_rate = match typed(draft.heart) {
+        .Number(bpm) => bpm >= 100.0 && bpm <= 240.0 && bpm == bpm.floor()
+        .Blank => true
+        .Wrong => false
+    }
+    if !is_rate { return .Some("Write a whole maximum heart rate from 100 to 240, or leave it empty to clear it.") }
+    if draft.born == "" { return .None }
+    let is_past = if calendar.Day.parse(draft.born) is .Some(day) { day.until(today) >= 0 } else { false }
+    if is_past { .None } else { .Some("Write a birth date as 1992-03-14 that is not in the future, or leave it empty to clear it.") }
+}
+
+priv fn some(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+
+priv fn number(text: str) -> Option<f64> { if typed(text) is .Number(number) { .Some(number) } else { .None } }
+
+pub fn ProfileEdit.body(edit: ProfileEdit) -> str {
+    let (before, after) = (edit.original.clone(), edit.draft.clone())
+    let body = ProfileBody {}
+    if after.height != before.height { body.height_cm = .Some(number(after.height)) }
+    if after.sex != before.sex { body.sex = .Some(some(after.sex)) }
+    if after.heart != before.heart { body.hr_max_bpm = .Some(number(after.heart).map({ move bpm => bpm.to_i64() })) }
+    if after.born != before.born { body.birth_date = .Some(some(after.born)) }
+    std.json.encode(body)
+}
+
+pub fn WeightDraft.weight(draft: WeightDraft) -> Option<f64> { number(draft.kg).filter({ kg => kg > 0.0 }) }
+
+priv fn WeightDraft.set(mut draft: WeightDraft, kg: f64) { draft.kg = panel.kit.decimal(std.num.clamp(kg, 1.0, 400.0), 1) }
+
+priv fn WeightDraft.follow(mut draft: WeightDraft, stroke: panel.kit.Stroke, start: f64) {
+    let held = draft.held ?? draft.weight() ?? start
+    draft.set(held - stroke.dx.to_f64() * KG_PER_POINT)
+    draft.held = if stroke.hold == .End { .None } else { .Some(held) }
+}
+
+priv fn WeightDraft.letter(draft: WeightDraft, kg: f64) -> str {
+    let body = WeightBody { date: draft.day, weight_kg: kg, request_id: .None }
+    body.request_id = .Some(panel.mail.identity(draft.stamp, std.json.encode(body)))
+    std.json.encode(body)
+}
+
+pub fn Body.latest(body: Body, today: calendar.Day) -> Option<f64> {
+    let history = body.history(today)
+    if history.is_empty() { .None } else { .Some(history[history.len() - 1].weight_kg) }
+}
+
+pub fn Body.weigh(mut body: Body, msg: WeighMsg, today: calendar.Day, stamp: str, mut mail: panel.mail.Mail) {
+    let start = body.latest(today) ?? 75.0
+    match msg {
+        .Open => {
+            let draft = WeightDraft { day: today, kg: "", stamp: stamp.clone() }
+            draft.set(start)
+            body.weighing = panel.mail.Form.open(move draft)
+        }
+        .Drop => if !body.weighing.is_saving() { body.weighing = .Closed }
+        .Go(day) => if day.until(today) >= 0 { body.weighing.edit({ mut draft => draft.day = day }) }
+        .Text(text) => body.weighing.edit({ mut draft => draft.kg = text.clone() })
+        .Nudge(kg) => body.weighing.edit({ mut draft => draft.set((draft.weight() ?? start) + kg) })
+        .Turn(stroke) => body.weighing.edit({ mut draft => draft.follow(stroke, start) })
+        .Save => if body.weighing is .Open { draft, .. } && draft.weight() is .Some(kg) {
+            let _ = mail.send(.Gym(.Weigh(draft.letter(kg))))
+            body.weighing.save()
+        }
+    }
+}
+
+pub fn Body.configure(mut body: Body, msg: ProfileMsg, today: calendar.Day, mut mail: panel.mail.Mail) {
+    match msg {
+        .Open => if body.profile.value() is .Some(profile) {
+            let draft = ProfileDraft.of(profile)
+            body.person = panel.mail.Form.open(ProfileEdit { original: draft.clone(), draft })
+        }
+        .Drop => if !body.person.is_saving() { body.person = .Closed }
+        .Height(text) => body.person.edit({ mut edit => edit.draft.height = text.clone() })
+        .Sex(text) => body.person.edit({ mut edit => edit.draft.sex = text.clone() })
+        .Heart(text) => body.person.edit({ mut edit => edit.draft.heart = text.clone() })
+        .Born(text) => body.person.edit({ mut edit => edit.draft.born = text.clone() })
+        .Save => if body.person is .Open { draft, .. } && draft.problem(today).is_none() {
+            if draft.draft == draft.original {
+                body.person = .Closed
+                return
+            }
+            let _ = mail.send(.Gym(.Configure(draft.body())))
+            body.person.save()
+        }
+    }
+}

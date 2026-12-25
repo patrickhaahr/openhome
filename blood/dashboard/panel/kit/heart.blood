@@ -1,0 +1,15 @@
+namespace panel.kit
+
+priv fn beat(phase: f32) -> f32 {
+    let first = std.f32.exp(-phase * phase * 160.0)
+    let second = std.f32.exp(-(phase - 0.26) * (phase - 0.26) * 220.0)
+    first + 0.55 * second
+}
+
+pub fn draw_heart(mut pen: panel.pen.Pen, x: f32, y: f32, size: f32, beats: f32, ink: ui.Color) {
+    pen.within(pen.frame.moved(x, y).scaled(size * (1.0 + 0.15 * beat(std.f32.rem_euclid(beats, 1.0))))) { mut pen =>
+        for side in [-1.0f32, 1.0] { pen.within(pen.frame.stretched(side, 1.0)) { mut pen => pen.blob([0.0, -5.0, 3.0, -12.0, 9.0, -11.6, 15.6, -10.8, 15.0, -3.0, 13.6, 4.6, 0.0, 14.0, 0.0, 4.0, 0.0, -5.0], ink) } }
+        pen.box(-1.0, -6.0, 2.0, 17.0, ink)
+        pen.disc(-7.0, -5.4, 2.6, 1.8, panel.pen.rgb(0xffffff, 0.5))
+    }
+}

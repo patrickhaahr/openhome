@@ -1,0 +1,131 @@
+namespace panel.gym
+
+priv const PEG: f32 = 63.0
+priv const BOARD_HEAD: f32 = 30.0
+priv const HOLE: f32 = 16.0
+priv const BOARD: f32 = BOARD_HEAD + 4.0 * PEG + 8.0
+priv const LETTERS: [str; 7] = ["M", "T", "W", "T", "F", "S", "S"]
+
+fn strain(straps: [workout_detail.NoopLogEntry], session: Session) -> Option<f64> { straps[session.strap?].summary.strain_score }
+
+fn kind_of(straps: [workout_detail.NoopLogEntry], session: Session) -> Kind {
+    if session.workout.is_some() { return .Strength }
+    if session.strap is .Some(index) { Kind.of(straps[index].summary.sport) } else { .Other }
+}
+
+fn title_of(workouts: [fitness.Workout], straps: [workout_detail.NoopLogEntry], session: Session) -> str {
+    if session.workout is .Some(index) && workouts[index].header.name is .Some(name) && name != "" { return name.clone() }
+    if session.strap is .Some(index) { straps[index].summary.sport.clone() } else { "Workout" }
+}
+
+priv fn draw_pegs(mut pen: panel.pen.Pen, w: f32, theme: panel.kit.Theme) {
+    pen.box(0.0, 0.0, w, BOARD, ink(if theme.is_dark { 0x2f4056 } else { 0x4c6883 }), panel.pen.Look { end: .Some(ink(if theme.is_dark { 0x202c3d } else { 0x3a536c })) })
+    let columns = (w / HOLE).to_u32()
+    for row in 0..((BOARD - BOARD_HEAD) / HOLE).to_u32() {
+        for column in 0..columns { pen.disc((column.to_f32() + 0.5) * w / columns.to_f32(), BOARD_HEAD + (row.to_f32() + 0.5) * HOLE, 1.7, 1.7, ink(0x0b1020, 0.3)) }
+    }
+    pen.haze(w * 0.5, 0.0, w * 0.7, 120.0, ink(0xffffff, 0.09))
+}
+
+priv fn draw_board(mut v: ui.View<panel.Msg>, gym: Gym, sessions: [Session], workouts: [fitness.Workout], straps: [workout_detail.NoopLogEntry], today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let board = gym.board(today)
+    let shown = gym.shown(sessions, today)
+    let each = width / 7.0
+    let place = std.num.max(board.from.until(shown), 0)
+    let (thumb_x, thumb_y) = (v.spring("peg-x", (place % 7).to_f32() * each, ui.motion.MORPH), v.spring("peg-y", (place / 7).to_f32() * PEG, ui.motion.MORPH))
+    let pull = v.spring("pull", gym.swipe.dx, gym.swipe.hand())
+    let roll = v.spring("roll", gym.back.to_f32() * -std.f32.TAU, ui.motion.DRIFT) + pull * 0.03
+    v.stack("board", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: BOARD }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
+        panel.kit.sketch(mut v, "wall", width, BOARD, { mut pen =>
+            draw_pegs(mut pen, width, theme)
+            for column in 0..7u64 { pen.write(LETTERS[column].clone(), each * (column.to_f32() + 0.5), 17.0, 13.0, panel.type.STRONG_FACE, ink(0xffffff, 0.86), .Center) }
+            pen.box(thumb_x + 3.0, BOARD_HEAD + thumb_y + 1.0, each - 6.0, PEG - 2.0, ink(0xffffff, 0.18), panel.pen.Look { radius: 14.0 })
+            for index in 0..28i64 {
+                let day = board.from.plus(index)
+                let is_ahead = today.until(day) > 0
+                let (x, y) = (each * (index % 7).to_f32(), BOARD_HEAD + PEG * (index / 7).to_f32())
+                let name = if index == 0 || day.day_of_month() == 1 { panel.kit.short_date(day) } else { "${day.day_of_month()}" }
+                pen.write(name, x + 7.0, y + 11.0, 11.5, panel.type.STRONG_FACE, if day == today { ink(0xffd98c) } else { ink(0xffffff, if is_ahead { 0.4 } else { 0.8 }) })
+                if !is_ahead {
+                    pen.disc(x + each * 0.5, y + PEG * 0.55, 3.4, 3.4, ink(0x0b1020, 0.4))
+                    pen.disc(x + each * 0.5, y + PEG * 0.55 - 0.6, 2.4, 2.4, ink(0xc3cad6))
+                }
+            }
+            for index in 0..sessions.len() {
+                let session = sessions[sessions.len() - 1 - index]
+                let place = board.from.until(session.day)
+                if place < 0 || place > 27 { continue }
+                let nth: f32 = 0.0
+                for other in sessions { if other.day == session.day && (other.strap ?? 0) > (session.strap ?? 0) { nth += 1.0 } }
+                draw_plate(mut pen, each * ((place % 7).to_f32() + 0.5) + pull * 0.12 + 11.0 * nth, BOARD_HEAD + PEG * ((place / 7).to_f32() + 0.55) + 1.5 - 5.0 * nth, kind_of(straps, session), strain(straps, session), roll, nth == 0.0)
+            }
+        })
+        v.stack("press", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for index in 0..28i64 {
+                let day = board.from.plus(index)
+                if today.until(day) > 0 { break }
+                let names: Vec<str> = [title_of(workouts, straps, session) for session in sessions if session.day == day]
+                v.stack_ix(index.to_u64(), ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: each * (index % 7).to_f32(), top: BOARD_HEAD + PEG * (index / 7).to_f32(), right: 0.0, bottom: 0.0 } }) { mut v =>
+                    panel.kit.glass(mut v, "day", "${panel.kit.long_date(day)}, ${if names.is_empty() { "nothing recorded" } else { std.text.join(names, " and ") }}", each, PEG, 14.0, ink(0xffffff), .Gym(.Go(day)))
+                    v.describe(if day == shown { ui.SELECTED } else { 0 }, "")
+                }
+            }
+        }
+    }
+    v.on_drag({ event => .Some(.Gym(.Sweep(panel.kit.stroke_of(event)))) })
+}
+
+priv fn draw_board_bar(mut v: ui.View<panel.Msg>, gym: Gym, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let board = gym.board(today)
+    v.row("board-bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: panel.kit.TOUCH }, gap: 12.0, align: .Center }) { mut v =>
+        panel.kit.icon_button(mut v, "older", "Four weeks earlier", .Back, theme, .Gym(.Turn(-1)))
+        let words = width - 2.0 * panel.kit.TOUCH - 24.0 - if gym.back == 0 { 0.0 } else { 98.0 }
+        panel.kit.say(mut v, "span", if gym.back == 0 { "The last four weeks" } else { "${panel.kit.short_date(board.from)} to ${panel.kit.short_date(board.to)}" }, panel.kit.HEADING.sized(23.0), theme.ink, words, .Center)
+        v.describe_heading()
+        if gym.back > 0 { panel.kit.button(mut v, "today", "Today", .Soft, theme, .Gym(.Turn(gym.back)), .Ready, 86.0) }
+        panel.kit.icon_button(mut v, "newer", "Four weeks later", .Forward, theme, .Gym(.Turn(1)), if gym.back > 0 { .Ready } else { .Off })
+    }
+}
+
+priv fn draw_legend(mut v: ui.View<panel.Msg>, straps: [workout_detail.NoopLogEntry], sessions: [Session], theme: panel.kit.Theme, width: f32) {
+    let kinds: Vec<Kind> = []
+    for session in sessions { if !kinds.contains(kind_of(straps, session)) { kinds.push(kind_of(straps, session)) } }
+    if kinds.is_empty() { return }
+    panel.kit.sketch(mut v, "legend", width, 20.0, { mut pen =>
+        let x: f32 = 4.0
+        for kind in kinds {
+            pen.disc(x + 6.0, 10.0, 6.0, 6.0, ink(kind.hue()))
+            pen.write(kind.name(), x + 18.0, 10.0, 14.0, panel.type.STRONG_FACE, theme.ink)
+            x += 34.0 + panel.type.width(kind.name(), panel.type.STRONG_FACE, 14.0)
+        }
+        pen.write("The number is the Effort of 100", width - 4.0, 10.0, 14.0, panel.type.BODY, theme.soft, .Right)
+    })
+}
+
+fn draw_log(mut v: ui.View<panel.Msg>, gym: Gym, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let board = gym.board(today)
+    draw_board_bar(mut v, gym, today, theme, width)
+    let none: ([fitness.Workout; 0], [workout_detail.NoopLogEntry; 0]) = ([], [])
+    let workouts: [fitness.Workout] = if gym.logged.at(board) is .Some(workouts) { workouts.view_of() } else { none.0 }
+    let straps: [workout_detail.NoopLogEntry] = if gym.recorded.at(board) is .Some(straps) { straps.view_of() } else { none.1 }
+    let sessions = sessions(workouts, straps)
+    draw_board(mut v, gym, sessions, workouts, straps, today, theme, width)
+    draw_legend(mut v, straps, sessions, theme, width)
+    let (logged, recorded) = (gym.logged.feed(board), gym.recorded.feed(board))
+    if logged is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "Reading the workouts…", theme, width, .Gym(.Check)) }
+    if recorded is .Some(feed) && feed.failure().is_some() && gym.logged.at(board).is_some() { panel.kit.notice(mut v, "no-strap", .Warning, "The strap's recordings cannot be read now, so only logged workouts show.", theme, width) }
+    if gym.logged.at(board).is_none() && gym.recorded.at(board).is_none() { return }
+    let day = gym.shown(sessions, today)
+    panel.kit.heading(mut v, "day", panel.kit.day_name(day, today), theme, width)
+    let on_day = sessions.filter({ session => session.day == day })
+    if on_day.is_empty() {
+        panel.kit.say(mut v, "rest", "Nothing recorded on this day.", panel.kit.BODY, theme.soft, width)
+        return
+    }
+    for index in 0..on_day.len() {
+        let session = on_day[index]
+        v.stack_at("session", index, ui.Box { w: .Fixed { pt: width } }) { mut v =>
+            draw_session(mut v, gym, index, session, workouts, straps, theme, width)
+        }
+    }
+}

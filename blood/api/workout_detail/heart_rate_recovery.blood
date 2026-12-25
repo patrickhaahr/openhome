@@ -11,15 +11,15 @@ priv const MARK_TOLERANCE_S: i64 = 15
 priv const MIN_READING_SAMPLES: u64 = 3
 
 @derive(std.Json)
-priv struct HeartRateRecovery {
-    end_hr_bpm: i64
-    at_1_min: Option<RecoveryMark>
-    at_2_min: Option<RecoveryMark>
-    at_5_min: Option<RecoveryMark>
+pub struct HeartRateRecovery {
+    pub end_hr_bpm: i64
+    pub at_1_min: Option<RecoveryMark>
+    pub at_2_min: Option<RecoveryMark>
+    pub at_5_min: Option<RecoveryMark>
 }
 
 @derive(Copy, std.Json)
-priv struct RecoveryMark { hr_bpm: i64, drop_bpm: i64 }
+pub struct RecoveryMark { pub hr_bpm: i64, pub drop_bpm: i64 }
 
 priv fn heart_rate_recovery(workout: training.WorkoutRow, samples: [HrSample], hr_max: Option<i64>) -> HeartRateRecovery fails { UnavailableReason } {
     let hr_max_bpm = hr_max ?? fail .HrMaxNotConfigured

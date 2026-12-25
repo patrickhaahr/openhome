@@ -1,0 +1,153 @@
+namespace panel.gym
+
+priv const CHART: f32 = 288.0
+priv const SIDE: f32 = 40.0
+priv const LEGEND: f32 = 62.0
+priv const MOST_ROWS: u64 = 24
+
+priv fn place_of(date: str, span: Span) -> f32 {
+    let day = calendar.Day.parse(date) ?? return 0.0
+    std.num.clamp(span.from.until(day).to_f32() / std.num.max(span.from.until(span.to), 1).to_f32(), 0.0, 1.0)
+}
+
+priv fn draw_rope(mut pen: panel.pen.Pen, plot: panel.kit.Plot, climb: Climb, span: Span, hue: ui.Color, is_traced: bool, is_square: bool, theme: panel.kit.Theme) {
+    let points: Vec<ui.canvas.Pt> = [ui.canvas.Pt { x: plot.across(place_of(sample.date, span)), y: plot.level(sample.index.to_f32()) } for sample in climb.samples]
+    for index in 1..points.len() {
+        let (from, to) = (points[index - 1], points[index])
+        if !climb.is_broken(climb.samples[index - 1].date, climb.samples[index].date) {
+            pen.line(from.x, from.y, to.x, to.y, if is_traced { 4.5 } else { 2.4 }, hue)
+            continue
+        }
+        let count = std.num.max((from.dist(to) / 9.0).to_u32(), 1)
+        for step in 0..count {
+            let share = (step.to_f32() + 0.5) / count.to_f32()
+            pen.disc(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share, 1.5, 1.5, hue)
+        }
+    }
+    for point in points {
+        let reach: f32 = if is_traced { 5.4 } else { 3.6 }
+        if is_square { pen.box(point.x - reach, point.y - reach, reach * 2.0, reach * 2.0, hue) } else { pen.disc(point.x, point.y, reach, reach, hue) }
+        if is_traced { pen.disc(point.x, point.y, 2.4, 2.4, theme.raised) }
+    }
+    if is_traced {
+        let last = points[points.len() - 1]
+        let wave = std.f32.rem_euclid(theme.seconds * 0.7, 1.0)
+        pen.arc(last.x, last.y, 6.0 + 9.0 * wave, 0.0, std.f32.TAU, 2.0, hue.with_alpha(0.7 * (1.0 - wave)))
+    }
+}
+
+priv fn draw_wall(mut pen: panel.pen.Pen, w: f32, wall: Wall, climbs: [Climb], span: Span, traced: Option<u64>, focus: f32, theme: panel.kit.Theme) {
+    let values: Vec<f32> = [100.0]
+    for index in 0..climbs.len() { if wall.is_lit(climbs, index) { for sample in climbs[index].samples { values.push(sample.index.to_f32()) } } }
+    let plot = panel.kit.Plot.around(4.0, 14.0, w - SIDE - 8.0, CHART - 42.0, values)
+    for level in panel.kit.levels(plot.low, plot.high) {
+        if std.f32.abs(level - 100.0) < 0.5 { continue }
+        pen.box(0.0, plot.level(level) - 0.5, w - SIDE, 1.0, theme.line)
+        pen.write(panel.kit.decimal(level.to_f64(), 0), w, plot.level(level), 12.5, panel.type.BODY, theme.soft, .Right)
+    }
+    pen.box(0.0, plot.level(100.0) - 1.0, w - SIDE, 2.0, theme.ink.with_alpha(0.55), panel.pen.Look { radius: 1.0 })
+    pen.write("100", w, plot.level(100.0), 13.0, panel.type.STRONG_FACE, theme.ink, .Right)
+    for index in 0..climbs.len() {
+        if !wall.is_lit(climbs, index) || traced == .Some(index) { continue }
+        draw_rope(mut pen, plot, climbs[index], span, line_ink(index, theme).with_alpha(1.0 - 0.5 * focus), false, index >= INKS, theme)
+    }
+    if traced is .Some(index) { draw_rope(mut pen, plot, climbs[index], span, line_ink(index, theme), true, index >= INKS, theme) }
+    pen.write(panel.kit.short_date(span.from), 0.0, CHART - 9.0, 12.5, panel.type.BODY, theme.soft)
+    pen.write(panel.kit.short_date(span.to), w - SIDE, CHART - 9.0, 12.5, panel.type.BODY, theme.soft, .Right)
+}
+
+priv fn draw_climber(mut v: ui.View<panel.Msg>, index: u64, climb: Climb, is_lit: bool, is_traced: bool, theme: panel.kit.Theme, w: f32) {
+    let last = climb.last()
+    let words = "${raw_words(climb.metric, last.value)} · ${panel.kit.decimal(last.index, 0)}"
+    let style = v.style(ui.Style { bg: .Some(if is_traced { theme.pressed } else { theme.raised }), border_w: if is_traced { 2.0 } else { 1.0 }, border: .Some(if is_traced { theme.accent } else { theme.line }), radius: 16.0 })
+    v.stack_ix(index, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LEGEND }, style }) { mut v =>
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+            panel.kit.sketch(mut v, "mark", 16.0, 16.0, { mut pen =>
+                let hue = line_ink(index, theme)
+                if index >= INKS { pen.box(1.0, 1.0, 14.0, 14.0, hue, panel.pen.Look { radius: 3.0 }) } else { pen.disc(8.0, 8.0, 8.0, 8.0, hue) }
+                if !is_lit { if index >= INKS { pen.box(3.4, 3.4, 9.2, 9.2, theme.raised, panel.pen.Look { radius: 1.4 }) } else { pen.disc(8.0, 8.0, 5.4, 5.4, theme.raised) } }
+            })
+            v.col("words", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                panel.kit.say(mut v, "name", climb.exercise.name, panel.kit.STRONG.sized(15.5), if is_lit { theme.ink } else { theme.soft }, w - 54.0)
+                panel.kit.say(mut v, "last", words, panel.kit.NOTE.sized(14.0), theme.soft, w - 54.0)
+            }
+        }
+        panel.kit.glass(mut v, "press", "${climb.exercise.name}, $words", w, LEGEND, 16.0, theme.ink, .Gym(.Trace(climb.exercise.id)))
+        v.describe(if is_lit { ui.SELECTED } else { 0 }, if is_lit { "shown" } else { "hidden" })
+    }
+}
+
+priv fn draw_values(mut v: ui.View<panel.Msg>, climb: Climb, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    panel.kit.card(mut v, "values", theme, width, { mut v, room =>
+        panel.kit.heading(mut v, "name", "${climb.exercise.name}, day by day", theme, room)
+        panel.kit.paragraph(mut v, "policy", metric_words(climb.metric), panel.kit.NOTE, theme.soft, room)
+        let count = std.num.min(climb.samples.len(), MOST_ROWS)
+        v.col("rows", ui.Box { gap: 0.0 }) { mut v =>
+            for back in 0..count {
+                let index = climb.samples.len() - 1 - back
+                let sample = climb.samples[index]
+                let day = if calendar.Day.parse(sample.date) is .Some(day) { panel.kit.day_name(day, today) } else { sample.date.clone() }
+                v.row_ix(back, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+                    panel.kit.say(mut v, "day", if index == 0 { "$day, the start" } else { day }, panel.kit.BODY.sized(16.0), theme.ink, room - 190.0)
+                    v.space()
+                    panel.kit.say(mut v, "value", raw_words(climb.metric, sample.value), panel.kit.STRONG.sized(16.0), theme.ink, 100.0, .Right)
+                    panel.kit.say(mut v, "index", panel.kit.decimal(sample.index, 0), panel.kit.BODY.sized(16.0), theme.soft, 74.0, .Right)
+                }
+            }
+        }
+        if climb.samples.len() > count { panel.kit.say(mut v, "more", "and ${climb.samples.len() - count} earlier days", panel.kit.NOTE, theme.soft, room) }
+        if !climb.omitted.is_empty() {
+            let days: Vec<str> = [short_day(date) for date in climb.omitted]
+            panel.kit.paragraph(mut v, "omitted", "Without a valid value: ${std.text.join(days, ", ")}", panel.kit.NOTE, theme.soft, room)
+        }
+    }, 10.0)
+}
+
+fn draw_progress(mut v: ui.View<panel.Msg>, wall: Wall, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let periods: [(str, i64); 3] = [("4 weeks", 28), ("3 months", 91), ("12 months", 365)]
+    panel.kit.segments(mut v, "period", [panel.kit.choice(label, wall.days == days, panel.Msg.Gym(.Period(days))) for (label, days) in periods], theme, width)
+    let span = wall.span(today)
+    if wall.lines.feed(span) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "", theme, width, .Gym(.Check)) } else { panel.kit.say(mut v, "asking", "Reading the progress…", panel.kit.BODY, theme.soft, width) }
+    let progress = wall.lines.at(span) ?? return
+    let climbs = climbs(progress)
+    if progress.exercises.is_empty() {
+        panel.kit.say(mut v, "nothing", "Nothing logged in this period.", panel.kit.BODY, theme.soft, width)
+        return
+    }
+    let traced = wall.trace(climbs)
+    let focus = v.spring("focus", if wall.traced.is_some() && traced.is_some() { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+    if !climbs.is_empty() {
+        panel.kit.card(mut v, "wall", theme, width, { mut v, room =>
+            if traced is .Some(index) {
+                panel.kit.heading(mut v, "traced", climbs[index].exercise.name, theme, room)
+                panel.kit.paragraph(mut v, "change", "${metric_name(climbs[index].metric)}: ${climbs[index].change_words()}", panel.kit.NOTE, theme.soft, room)
+            } else { panel.kit.paragraph(mut v, "none", "Tap an exercise to draw its line.", panel.kit.NOTE, theme.soft, room) }
+            v.stack("chart", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: CHART } }) { mut v => panel.kit.sketch(mut v, "ropes", room, CHART, { mut pen => draw_wall(mut pen, room, wall, climbs, span, traced, focus, theme) }) }
+            v.describe(0, "Progress of ${climbs.len()} exercises from ${panel.kit.short_date(span.from)} to ${panel.kit.short_date(span.to)}")
+            panel.kit.paragraph(mut v, "how", "100 is the first day of each exercise in this period.", panel.kit.NOTE, theme.soft, room)
+        }, 8.0)
+        let each = (width - 10.0) / 2.0
+        v.col("legend", ui.Box { gap: 10.0 }) { mut v =>
+            for row in 0..(climbs.len() + 1) / 2 {
+                v.row_ix(row, ui.Box { gap: 10.0 }) { mut v =>
+                    for index in row * 2..std.num.min(row * 2 + 2, climbs.len()) { draw_climber(mut v, index, climbs[index], wall.is_lit(climbs, index), traced == .Some(index), theme, each) }
+                }
+            }
+        }
+    }
+    if traced is .Some(index) { draw_values(mut v, climbs[index], today, theme, width) }
+    let missing = skipped(progress)
+    if !missing.is_empty() {
+        panel.kit.heading(mut v, "missing", "Without a line", theme, width)
+        v.col("skipped", ui.Box { gap: 10.0 }) { mut v =>
+            for index in 0..missing.len() {
+                v.col_ix(index, ui.Box { gap: 2.0 }) { mut v =>
+                    panel.kit.paragraph(mut v, "names", std.text.join(missing[index].names, ", "), panel.kit.STRONG, theme.ink, width)
+                    panel.kit.paragraph(mut v, "reason", missing[index].reason, panel.kit.NOTE, theme.soft, width)
+                }
+            }
+        }
+    }
+    let more = progress.logged_exercise_count.saturating_sub(progress.exercises.len())
+    if more > 0 { panel.kit.paragraph(mut v, "limit", "These are the ${progress.exercises.len()} exercises logged most recently; $more more were logged in this period.", panel.kit.NOTE, theme.soft, width) }
+}

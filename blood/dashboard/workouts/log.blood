@@ -17,15 +17,17 @@ pub enum Session {
 
 priv fn is_word_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
 
-pub fn can_pair(sport: str) -> bool {
+pub fn has_word(text: str, words: [str]) -> bool {
     let from: u64 = 0
     loop {
-        let start = std.text.find_byte_from(sport, from, { byte => is_word_byte(byte) }) ?? return true
-        let end = std.text.find_byte_from(sport, start, { byte => !is_word_byte(byte) }) ?? sport.len()
-        if MOVEMENT.any({ word => std.text.eq_ignore_ascii_case(word, sport[start..end]) }) { return false }
+        let start = std.text.find_byte_from(text, from, { byte => is_word_byte(byte) }) ?? return false
+        let end = std.text.find_byte_from(text, start, { byte => !is_word_byte(byte) }) ?? text.len()
+        if words.any({ word => std.text.eq_ignore_ascii_case(word, text[start..end]) }) { return true }
         from = end
     }
 }
+
+pub fn can_pair(sport: str) -> bool { !has_word(sport, MOVEMENT) }
 
 priv fn paired_straps(straps: Vec<Strap>, logged: u64) -> Vec<u64> {
     let indexes = [index for index in 0..straps.len() if can_pair(straps[index].sport)]

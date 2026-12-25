@@ -1,0 +1,126 @@
+namespace panel.gym
+
+priv const WEIGHTS: str = "/api/body_weight?limit=500&from=2026-03-02"
+priv const POST_WEIGHT: str = "/api/body_weight"
+priv const PROFILE: str = "/api/profile"
+priv const KNOWN: str = r#"{"height_cm":180.5,"sex":"male","hr_max_bpm":185,"birth_date":"1994-05-17"}"#
+priv const THREE: str = r#"[{"id":1,"date":"2026-03-10","weight_kg":74.5},{"id":2,"date":"2026-04-02","weight_kg":75.125},{"id":3,"date":"2026-05-27","weight_kg":74.2}]"#
+
+priv fn body(weights: str, profile: str) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Gym)?
+    screen.press("Body")?
+    screen.answer("GET", WEIGHTS, 200, weights)?
+    screen.answer("GET", PROFILE, 200, profile)?
+    screen
+}
+
+priv fn sent(screen: panel.tests.Screen, method: str, path: str) -> str fails { NotFound } { screen.open_errand(method, path).get()?.body.get()? }
+
+test "logs decimal-comma Body Weight, rejects duplicates without replacing stored values, and charts ranges ending today" {
+    let screen = body(THREE, KNOWN)?
+    assert screen.shows("74.2 kg") && screen.shows("0.3 kg less than on 10 Mar")
+    screen.press("Log a weight")?
+    screen.tell(.Gym(.Weigh(.Text("73,25"))))
+    screen.press("Save this weight")?
+    let body = sent(screen, "POST", POST_WEIGHT)?
+    assert body.contains(r#""date":"2026-06-01","weight_kg":73.25"#) && body.contains("request_id")
+    screen.answer("POST", POST_WEIGHT, 409, r#"{"error":"Body weight for date '2026-06-01' already recorded"}"#)?
+    assert screen.shows("Body weight for date '2026-06-01' already recorded")
+    assert screen.home.gym.body.weighing.draft().get()?.kg == "73,25"
+    screen.press("Previous day")?
+    screen.press("Save this weight")?
+    assert sent(screen, "POST", POST_WEIGHT)?.contains(r#""date":"2026-05-31""#)
+    screen.answer("POST", POST_WEIGHT, 201, r#"{"id":4,"date":"2026-05-31","weight_kg":73.25}"#)?
+    assert screen.shows("Log a weight") && screen.open_errand("GET", WEIGHTS).is_some()
+    screen.press("1 month")?
+    screen.answer("GET", "/api/body_weight?limit=500&from=2026-05-02", 200, "[]")?
+    assert screen.shows("No weight in this period")
+}
+
+test "the dial turns by the distance dragged and starts from the last weight" {
+    let screen = body(THREE, KNOWN)?
+    screen.press("Log a weight")?
+    screen.tell(.Gym(.Weigh(.Turn(panel.kit.Stroke { dx: -46.0, dy: 0.0, hold: .Start }))))
+    screen.tell(.Gym(.Weigh(.Turn(panel.kit.Stroke { dx: -92.0, dy: 0.0, hold: .End }))))
+    assert screen.home.gym.body.weighing.draft().get()?.kg == "76.2"
+    screen.tell(.Gym(.Weigh(.Turn(panel.kit.Stroke { dx: 46.0, dy: 0.0, hold: .End }))))
+    assert screen.home.gym.body.weighing.draft().get()?.kg == "75.2"
+}
+
+test "configures the shared Profile, preserves concurrent untouched fields, and explicitly clears each value" {
+    let screen = body("[]", KNOWN)?
+    for words in ["180.5 cm", "Male", "185 a minute", "17 May 1994"] { assert screen.shows(words) }
+    screen.press("Change the profile")?
+    screen.tell(.Gym(.Configure(.Height("181,12345"))))
+    screen.press("Not set")?
+    screen.press("Save")?
+    assert sent(screen, "PATCH", PROFILE)? == r#"{"height_cm":181.12345,"sex":null}"#
+    screen.answer("PATCH", PROFILE, 200, r#"{"height_cm":181.12345,"sex":null,"hr_max_bpm":195,"birth_date":"1994-05-17"}"#)?
+    screen.answer("GET", PROFILE, 200, r#"{"height_cm":181.12345,"sex":null,"hr_max_bpm":195,"birth_date":"1994-05-17"}"#)?
+    assert screen.shows("195 a minute") && screen.shows("Not set")
+    screen.press("Change the profile")?
+    for msg in [ProfileMsg.Height(""), .Heart(""), .Born("")] { screen.tell(.Gym(.Configure(msg.clone()))) }
+    screen.press("Save")?
+    assert sent(screen, "PATCH", PROFILE)? == r#"{"height_cm":null,"hr_max_bpm":null,"birth_date":null}"#
+}
+
+test "invalid fields keep drafts and stored values" {
+    let screen = body("[]", KNOWN)?
+    screen.press("Change the profile")?
+    screen.tell(.Gym(.Configure(.Height("0"))))
+    assert screen.shows("Write the height in cm") && screen.button("Save")?.is_disabled
+    screen.tell(.Gym(.Configure(.Height("181"))))
+    screen.tell(.Gym(.Configure(.Heart("241"))))
+    assert screen.shows("from 100 to 240")
+    screen.tell(.Gym(.Configure(.Heart("185"))))
+    screen.tell(.Gym(.Configure(.Born("2026-06-02"))))
+    assert screen.shows("not in the future") && screen.button("Save")?.is_disabled
+    screen.tell(.Gym(.Configure(.Save)))
+    assert screen.count("PATCH", PROFILE) == 0 && screen.home.gym.body.person.draft().get()?.draft.height == "181"
+}
+
+test "a profile that was not changed is not sent" {
+    let screen = body("[]", KNOWN)?
+    screen.press("Change the profile")?
+    screen.press("Save")?
+    assert screen.count("PATCH", PROFILE) == 0 && screen.shows("Change the profile")
+}
+
+test "unavailable and unauthorized reads never masquerade as unconfigured data and recover on a new read" {
+    let screen = panel.tests.Screen.open(.Gym)?
+    screen.press("Body")?
+    screen.answer("GET", WEIGHTS, 401, "")?
+    screen.answer("GET", PROFILE, 401, "")?
+    assert screen.shows("OpenHome rejected the API key") && !screen.shows("Not set") && !screen.shows("No weight in this period")
+    screen.press("Try again")?
+    screen.answer("GET", WEIGHTS, 200, "[]")?
+    assert screen.shows("No weight in this period")
+}
+
+test "shows a sex the targets cannot use instead of replacing it, and keeps it until changed" {
+    let screen = body("[]", r#"{"height_cm":180,"sex":"unspecified","hr_max_bpm":null,"birth_date":null}"#)?
+    screen.press("Change the profile")?
+    assert !screen.button("“unspecified”, not used for targets")?.is_disabled
+    screen.tell(.Gym(.Configure(.Height("181"))))
+    screen.press("Save")?
+    assert sent(screen, "PATCH", PROFILE)? == r#"{"height_cm":181.0}"#
+}
+
+test "uses one dated BF700 reading at a time and leaves manual weights separate" {
+    let measured = r#"[{"id":1,"date":"2026-03-10","weight_kg":74.5,"composition":{"measured_at":"2026-03-10T06:40:00Z","impedance_ohm":498,"body_fat_pct":18.4,"body_water_pct":null,"muscle_pct":41.8,"bone_mass_kg":3.4,"bmr_kcal_per_day":1786,"amr_kcal_per_day":null,"bmi":22.9,"body_fat_kg":13.71,"body_water_kg":null,"muscle_kg":31.14}},{"id":2,"date":"2026-04-02","weight_kg":75.1,"composition":{"measured_at":"2026-04-02T05:40:00Z","impedance_ohm":490,"body_fat_pct":19.1,"body_water_pct":56.8,"muscle_pct":41.2,"bone_mass_kg":3.4,"bmr_kcal_per_day":1790,"amr_kcal_per_day":2742,"bmi":23.1,"body_fat_kg":14.34,"body_water_kg":42.66,"muscle_kg":30.94}},{"id":3,"date":"2026-05-27","weight_kg":74.2}]"#
+    let screen = body(measured, KNOWN)?
+    for words in ["2 Apr 2026, 07:40 · 75.1 kg", "19.1 %", "about 42.7 kg", "2,742 kcal"] { assert screen.shows(words) }
+    screen.press("Earlier reading")?
+    for words in ["10 Mar 2026, 07:40 · 74.5 kg", "18.4 %", "not measured"] { assert screen.shows(words) }
+    assert !screen.shows("Active, per day") && screen.button("Earlier reading")?.is_disabled
+}
+
+test "only a plain number is a weight" {
+    assert [typed("75,5"), typed(" 75.5 "), typed(""), typed("75,"), typed("1,2,3"), typed("-4"), typed("1e3")] == [.Number(75.5), .Number(75.5), .Blank, .Wrong, .Wrong, .Wrong, .Wrong]
+}
+
+test "the trend averages the days around each day and leaves long gaps open" {
+    let values: Vec<Option<f64>> = [.Some(74.0), .None, .Some(76.0), .None, .None, .None, .None, .None, .None]
+    let trend = smoothed(values)
+    assert [trend[0], trend[5], trend[6]] == [.Some(75.0), .Some(76.0), .None]
+}

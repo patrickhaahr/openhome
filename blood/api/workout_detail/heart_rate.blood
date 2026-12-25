@@ -10,26 +10,26 @@ priv struct HrSample { ts: i64, bpm: i64 }
 
 @derive(Copy, std.Json)
 @std.Json(rename_all: "snake_case")
-priv enum UnavailableReason { HrMaxNotConfigured, NoStrapSamples, NotSustained, NoEndSamples }
+pub enum UnavailableReason { HrMaxNotConfigured, NoStrapSamples, NotSustained, NoEndSamples }
 
 @derive(Copy, std.Json)
 @std.Json(rename_all: "snake_case")
-priv enum HrBasis { StrapSamples, WorkoutRow }
+pub enum HrBasis { StrapSamples, WorkoutRow }
 
 @derive(Copy, std.Json)
-priv struct HeartRate { basis: Option<HrBasis>, avg_bpm: Option<f64>, min_bpm: Option<f64>, max_bpm: Option<f64> }
+pub struct HeartRate { pub basis: Option<HrBasis>, pub avg_bpm: Option<f64>, pub min_bpm: Option<f64>, pub max_bpm: Option<f64> }
 
 @derive(std.Json)
-priv struct HeartRateSeries { bucket_s: i64, points: Vec<HeartRatePoint> }
+pub struct HeartRateSeries { pub bucket_s: i64, pub points: Vec<HeartRatePoint> }
 
 @derive(Copy, std.Json)
-priv struct HeartRatePoint { t_s: i64, bpm: f64 }
+pub struct HeartRatePoint { pub t_s: i64, pub bpm: f64 }
 
 @derive(std.Json)
-priv struct HeartRateZones { hrmax_used: i64, below_zone_min: f64, zones: Vec<HeartRateZone> }
+pub struct HeartRateZones { pub hrmax_used: i64, pub below_zone_min: f64, pub zones: Vec<HeartRateZone> }
 
 @derive(Copy, std.Json)
-priv struct HeartRateZone { zone: u64, lower_bpm: i64, upper_bpm: i64, minutes: f64, percent: f64 }
+pub struct HeartRateZone { pub zone: u64, pub lower_bpm: i64, pub upper_bpm: i64, pub minutes: f64, pub percent: f64 }
 
 priv fn mean_bpm(samples: [HrSample]) -> f64 {
     let sum = 0i64
