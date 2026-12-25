@@ -1,0 +1,54 @@
+namespace panel.loft
+
+pub const LINE_TOP: f32 = 44.0
+pub const LINE_HEIGHT: f32 = 214.0
+priv const PRINT_W: f32 = 126.0
+priv const PRINT_H: f32 = 152.0
+priv const GAP: f32 = 8.0
+priv const BAR: f32 = 62.0
+
+@derive(Copy)
+pub struct Grid { pub across: u64, pub cell_w: f32, pub cell_h: f32 }
+
+pub fn Grid.fitting(room: ui.Size) -> Grid {
+    let height = std.num.max(room.h - 2.0 * BAR, 240.0)
+    Grid { across: 4, cell_w: (room.w - 3.0 * GAP) / 4.0, cell_h: (height - 3.0 * GAP) / 4.0 }
+}
+
+pub fn Grid.height(grid: Grid) -> f32 { 4.0 * grid.cell_h + 3.0 * GAP }
+
+pub fn Grid.spot(grid: Grid, index: u64) -> ui.Rect {
+    let place = index % TILES
+    let big_column = (index / TILES) % 3
+    let big_row: u64 = if index / TILES % 2 == 0 { 0 } else { 2 }
+    if place == 0 { return ui.Rect.new(big_column.to_f32() * (grid.cell_w + GAP), big_row.to_f32() * (grid.cell_h + GAP), 2.0 * grid.cell_w + GAP, 2.0 * grid.cell_h + GAP) }
+    let left = place
+    for row in 0..4u64 {
+        for column in 0..4u64 {
+            if (row == big_row || row == big_row + 1) && (column == big_column || column == big_column + 1) { continue }
+            left -= 1
+            if left == 0 { return ui.Rect.new(column.to_f32() * (grid.cell_w + GAP), row.to_f32() * (grid.cell_h + GAP), grid.cell_w, grid.cell_h) }
+        }
+    }
+    ui.Rect.new(0.0, 0.0, grid.cell_w, grid.cell_h)
+}
+
+pub fn print_spot(index: u64, width: f32) -> ui.Rect {
+    let each = width / PRINTS.to_f32()
+    let w = std.num.min(PRINT_W, each - 10.0)
+    let along = (index.to_f32() + 0.5) / PRINTS.to_f32()
+    ui.Rect.new(each * index.to_f32() + (each - w) * 0.5, rope(along) + 6.0, w, w * PRINT_H / PRINT_W)
+}
+
+pub fn rope(along: f32) -> f32 { 8.0 + 4.0 * 26.0 * along * (1.0 - along) }
+
+pub fn Loft.spot(loft: Loft, index: u64, content: ui.Rect) -> Option<ui.Rect> {
+    if loft.is_on_wall {
+        if index / TILES != loft.first / TILES { return .None }
+        let tile = Grid.fitting(ui.Size { w: content.w, h: content.h }).spot(index)
+        return .Some(ui.Rect.new(content.x + tile.x, content.y + BAR + tile.y, tile.w, tile.h))
+    }
+    if index >= PRINTS { return .None }
+    let print = print_spot(index, content.w)
+    .Some(ui.Rect.new(content.x + print.x + 8.0, content.y + LINE_TOP + print.y + 8.0, print.w - 16.0, print.h - 40.0))
+}

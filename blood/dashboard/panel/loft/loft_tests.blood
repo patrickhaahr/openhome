@@ -1,0 +1,102 @@
+namespace panel.loft
+
+priv const ALBUM: str = "5eed0000-0000-4000-8001-000000000001"
+priv const TODAY: str = "/api/photos/on-this-day?page=0&slideshow=true"
+priv const FIRST: str = "/api/photos/albums/5eed0000-0000-4000-8001-000000000001?page=0&slideshow=true"
+priv const SECOND: str = "/api/photos/albums/5eed0000-0000-4000-8001-000000000001?page=1&slideshow=true"
+
+priv fn id(text: str) -> photos.Id fails { NotFound } {
+    let id: Option<photos.Id> = try photos.Id.parse(text)
+    id.get()?
+}
+
+priv fn asset(number: u64) -> photos.Id fails { NotFound } { id("5eed0000-0000-4000-8000-${number + 100000000000}")? }
+
+priv fn summary(name: str, photo_count: u64) -> photos.AlbumSummary fails { NotFound } {
+    photos.AlbumSummary { id: id(ALBUM)?, name: name.clone(), photo_count, cover_id: .Some(asset(0)?), first_month: .Some("2024-12"), last_month: .Some("2025-02"), missing: false }
+}
+
+priv fn page(number: u64, count: u64, total: u64) -> str fails { NotFound } {
+    let assets = [asset(number * PAGE + index)? for index in 0..count]
+    std.json.encode(photos.Ready<photos.AlbumPage> { state: "ready", photos: photos.AlbumPage { album: summary("Coast", total)?, assets, metadata: Map.new(), page: number, next_page: .None } })
+}
+
+priv fn open(albums: [photos.AlbumSummary]) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Photos)?
+    screen.answer("GET", TODAY, 200, r#"{"state":"ready","photos":{"date":"06-01","photo_count":0,"items":[],"page":0,"next_page":null}}"#)?
+    screen.answer("GET", "/api/photos/albums", 200, std.json.encode(Shelf { albums: [album.clone() for album in albums] }))?
+    screen
+}
+
+test "the albums are cover plates with counts and months, led by all photos" {
+    let screen = open([summary("Coast", 49)?, summary("Garden", 67)?])?
+    assert screen.shows("Every photo") && screen.shows("From 2 albums")
+    assert screen.shows("49 · Dec 2024 – Feb 2025")
+    assert screen.home.loft.wants(true) == ["/photo-media/$ALBUM/${asset(0)?.text()}/thumbnail", "/photo-media/$ALBUM/${asset(0)?.text()}/thumbnail"]
+}
+
+test "the wall loads more on request and the viewer steps across pages with one preview" {
+    let screen = open([summary("Coast", 62)?])?
+    screen.answer("GET", FIRST, 200, page(0, 60, 62)?)?
+    assert screen.shows("1 of 5") && screen.count("GET", SECOND) == 0
+    for _ in 0..3u32 { screen.press("More photos")? }
+    assert screen.count("GET", SECOND) == 1
+    screen.tell(.Photos(.Look(59)))
+    screen.tell(.Photos(.Step(1)))
+    assert screen.home.loft.viewer.index == 59
+    screen.answer("GET", SECOND, 200, page(1, 2, 62)?)?
+    screen.press("Next photo")?
+    assert screen.home.loft.viewer.index == 60 && screen.home.loft.first == 4 * TILES
+    assert screen.home.loft.wants(true).contains("/photo-media/$ALBUM/${asset(60)?.text()}/preview")
+}
+
+test "a failed page keeps what loaded and offers to try again" {
+    let screen = open([summary("Coast", 62)?])?
+    screen.answer("GET", FIRST, 200, page(0, 60, 62)?)?
+    screen.press("More photos")?
+    screen.press("More photos")?
+    screen.press("More photos")?
+    screen.answer("GET", SECOND, 503, r#"{"state":"unavailable","reason":"provider_unavailable"}"#)?
+    assert screen.shows("OpenHome answered with error 503.") && screen.shows("4 of 5")
+    screen.press("Try again")?
+    assert screen.count("GET", SECOND) == 1
+}
+
+test "a pull across turns the photo over and a pull down puts it back on the wall" {
+    let screen = open([summary("Coast", 5)?])?
+    screen.answer("GET", FIRST, 200, page(0, 5, 5)?)?
+    screen.press("Photo 2 ")?
+    for hold in [panel.kit.Hold.Start, .Move, .End] { screen.tell(.Photos(.Pull(panel.kit.Stroke { dx: -40.0, dy: 4.0, hold }))) }
+    assert screen.home.loft.viewer.index == 1
+    screen.tell(.Photos(.Pull(panel.kit.Stroke { dx: -140.0, dy: 4.0, hold: .End })))
+    assert screen.home.loft.viewer.index == 2
+    screen.tell(.Photos(.Pull(panel.kit.Stroke { dx: 10.0, dy: 200.0, hold: .End })))
+    assert !screen.home.loft.viewer.is_open
+}
+
+test "playing turns a photo every six seconds and stops at the last one" {
+    let screen = open([summary("Coast", 3)?])?
+    screen.answer("GET", FIRST, 200, page(0, 3, 3)?)?
+    screen.tell(.Photos(.Look(0)))
+    screen.press("Play the photos")?
+    screen.pass(6)
+    assert screen.home.loft.viewer.index == 1
+    screen.pass(14)
+    assert screen.home.loft.viewer.index == 2 && screen.home.loft.viewer.playing_since.is_none()
+}
+
+test "every tile of a screen has its own place on the wall" {
+    let grid = Grid.fitting(ui.Size { w: 583.0, h: 616.0 })
+    for screen in 0..6u64 {
+        let spots = [grid.spot(screen * TILES + place) for place in 0..TILES]
+        let area: f32 = 0.0
+        for spot in spots { area += spot.w * spot.h }
+        assert area > 583.0 * grid.height() * 0.9
+        for one in 0..TILES {
+            for other in one + 1..TILES {
+                let (a, b) = (spots[one], spots[other])
+                assert a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5
+            }
+        }
+    }
+}

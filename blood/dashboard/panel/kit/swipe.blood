@@ -1,0 +1,22 @@
+namespace panel.kit
+
+@derive(Copy, Eq, Show)
+pub struct Stroke { pub dx: f32, pub dy: f32, pub hold: Hold }
+
+@derive(Copy, Eq, Show)
+pub struct Swipe { pub dx: f32 = 0.0, pub is_held: bool = false }
+
+pub fn stroke_of(event: ui.DragEvent) -> Stroke { Stroke { dx: event.dx, dy: event.dy, hold: hold_of(event.kind) } }
+
+pub fn Stroke.is_across(stroke: Stroke) -> bool { std.f32.abs(stroke.dx) > std.f32.abs(stroke.dy) }
+
+pub fn Swipe.follow(mut swipe: Swipe, stroke: Stroke) -> i64 {
+    if stroke.hold == .End {
+        swipe = Swipe {}
+        return dashboard.binder.swipe_step(stroke.dx.to_f64(), stroke.dy.to_f64())
+    }
+    swipe = Swipe { dx: if stroke.is_across() { stroke.dx } else { 0.0 }, is_held: true }
+    0
+}
+
+pub fn Swipe.hand(swipe: Swipe) -> ui.motion.Token { if swipe.is_held { ui.motion.INSTANT } else { ui.motion.GLIDE } }

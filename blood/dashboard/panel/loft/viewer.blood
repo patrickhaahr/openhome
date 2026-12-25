@@ -1,0 +1,86 @@
+namespace panel.loft
+
+priv const REEL_GAP: f32 = 36.0
+
+priv fn between(from: ui.Rect, to: ui.Rect, share: f32) -> ui.Rect {
+    ui.Rect.new(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share, from.w + (to.w - from.w) * share, from.h + (to.h - from.h) * share)
+}
+
+priv fn fitted(aspect: f32, stage: panel.Stage) -> ui.Rect {
+    let scale = std.num.min(stage.w / aspect, stage.h)
+    ui.Rect.new((stage.w - scale * aspect) * 0.5, (stage.h - scale) * 0.5, scale * aspect, scale)
+}
+
+priv fn draw_shown(mut pen: panel.pen.Pen, item: dashboard.photos.WallItem, frames: panel.mail.Frames, stage: panel.Stage, from: Option<ui.Rect>, openness: f32, dx: f32, dy: f32) {
+    let small = frames.at(picture_url(item, "thumbnail"))
+    let large = frames.at(picture_url(item, "preview"))
+    let hung = large ?? small ?? return
+    let whole = fitted(hung.aspect, stage)
+    let start = from ?? ui.Rect.new(whole.x + whole.w * 0.35, whole.y + whole.h * 0.35, whole.w * 0.3, whole.h * 0.3)
+    let shrink = 1.0 - std.num.clamp(dy / stage.h, 0.0, 0.5) * 0.7
+    let pulled = ui.Rect.new(whole.x + whole.w * (1.0 - shrink) * 0.5, whole.y + whole.h * (1.0 - shrink) * 0.5 + dy, whole.w * shrink, whole.h * shrink)
+    let place = between(start, pulled, openness)
+    let look = panel.pen.Look { radius: 12.0 * (1.0 - openness) + 0.2 * std.num.min(dy, 60.0) }
+    if small is .Some(small) { pen.picture(small.slot, place.x + dx, place.y, place.w, place.h, panel.pen.rgb(0xffffff), look) }
+    if large is .Some(large) { pen.picture(large.slot, place.x + dx, place.y, place.w, place.h, panel.pen.rgb(0xffffff), look) }
+}
+
+priv fn draw_caption(mut v: ui.View<panel.Msg>, item: dashboard.photos.WallItem, today: calendar.Day, stage: panel.Stage, alpha: f32) {
+    let place = item.location ?? ""
+    let when = date_words(item)
+    let age = age_words(item, today)
+    let tail = std.text.join([text.clone() for text in [if place == "" { "" } else { when.clone() }, age] if text != ""], " · ")
+    let head = if place == "" { when } else { place }
+    if head == "" && tail == "" { return }
+    v.stack("caption-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 28.0, top: stage.h - 92.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: alpha }) }) { mut v =>
+        v.col("caption", ui.Box { gap: 2.0 }) { mut v =>
+            panel.kit.say(mut v, "head", head, panel.kit.HEADING.sized(26.0), panel.pen.rgb(0xffffff), stage.w - 260.0)
+            panel.kit.say(mut v, "tail", tail, panel.kit.BODY, panel.pen.rgb(0xffffff, 0.86), stage.w - 260.0)
+        }
+    }
+}
+
+priv fn at_place(mut v: ui.View<panel.Msg>, key: str, x: f32, y: f32, body: |mut ui.View<panel.Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+priv fn draw_controls(mut v: ui.View<panel.Msg>, loft: Loft, stage: panel.Stage) {
+    let theme = panel.kit.Theme.of(.Photos, 1.0)
+    let viewer = loft.viewer
+    let middle = (stage.h - panel.kit.TOUCH) * 0.5
+    at_place(mut v, "shut-place", stage.w - 70.0, 24.0, { mut v => panel.kit.icon_button(mut v, "shut", "Close the photo", .Close, theme, .Photos(.Shut)) })
+    let is_playing = viewer.playing_since.is_some()
+    at_place(mut v, "play-place", stage.w - 130.0, 24.0, { mut v => panel.kit.icon_button(mut v, "play", if is_playing { "Pause" } else { "Play the photos" }, if is_playing { .Pause } else { .Play }, theme, .Photos(.Play(!is_playing))) })
+    if viewer.index > 0 { at_place(mut v, "back-place", 24.0, middle, { mut v => panel.kit.icon_button(mut v, "back", "Previous photo", .Back, theme, .Photos(.Step(-1))) }) }
+    if loft.shown().item(viewer.index + 1).is_some() { at_place(mut v, "next-place", stage.w - 70.0, middle, { mut v => panel.kit.icon_button(mut v, "next", "Next photo", .Forward, theme, .Photos(.Step(1))) }) }
+}
+
+pub fn draw_viewer(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, today: calendar.Day, stage: panel.Stage, content: ui.Rect) {
+    let viewer = loft.viewer
+    let openness = std.num.clamp(v.spring("look", if viewer.is_open { 1.0 } else { 0.0 }, ui.motion.GLIDE), 0.0, 1.0)
+    let hand = viewer.swipe.hand()
+    let step = stage.w + REEL_GAP
+    let reel = v.spring("reel", viewer.index.to_f32() - viewer.swipe.dx / step, if openness < 0.02 { ui.motion.INSTANT } else { hand })
+    let drop = v.spring("drop", viewer.drop, hand)
+    if openness < 0.004 { return }
+    let roll = loft.shown()
+    v.stack("viewer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: viewer.is_open }) }) { mut v =>
+        panel.kit.sketch(mut v, "reel", stage.w, stage.h, { mut pen =>
+            pen.box(0.0, 0.0, stage.w, stage.h, panel.pen.rgb(0x07080c, openness * std.num.clamp(1.0 - drop / stage.h, 0.3, 1.0)))
+            for index in viewer.index.saturating_sub(1)..viewer.index + 2 {
+                let away = index.to_f32() - reel
+                if std.f32.abs(away) >= 1.0 { continue }
+                let item = roll.item(index) ?? continue
+                let is_middle = index == viewer.index
+                if !is_middle && openness < 0.98 { continue }
+                draw_shown(mut pen, item, frames, stage, if is_middle { loft.spot(index, content) } else { .None }, if is_middle { openness } else { 1.0 }, away * step * openness, if is_middle { drop } else { 0.0 })
+            }
+            pen.box(0.0, stage.h - 190.0, stage.w, 190.0, panel.pen.rgb(0x07080c, 0.0), panel.pen.Look { end: .Some(panel.pen.rgb(0x07080c, 0.72 * openness)) })
+        })
+        if !viewer.is_open { return }
+        v.on_drag({ event => .Some(.Photos(.Pull(panel.kit.stroke_of(event)))) })
+        if roll.item(viewer.index) is .Some(item) { draw_caption(mut v, item, today, stage, openness) }
+        draw_controls(mut v, loft, stage)
+        v.describe_dialog()
+    }
+}

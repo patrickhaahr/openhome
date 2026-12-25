@@ -1,0 +1,44 @@
+namespace panel.loft
+
+pub const PAGE: u64 = photos.PAGE_SIZE
+
+pub struct Roll {
+    pub view: dashboard.photos.View
+    pub total: u64 = 0
+    pub failure: Option<panel.mail.Failure> = .None
+    priv pages: Vec<dashboard.photos.Wall> = []
+}
+
+pub fn Roll.is_read(roll: Roll) -> bool { !roll.pages.is_empty() }
+
+pub fn Roll.item(roll: Roll, index: u64) -> Option<dashboard.photos.WallItem> {
+    let page = roll.pages.find({ page => page.page == index / PAGE })?
+    if index % PAGE < page.items.len() { .Some(page.items[index % PAGE].clone()) } else { .None }
+}
+
+pub fn Roll.needs(roll: Roll, until: u64) -> Vec<panel.mail.Need> {
+    let last = if roll.is_read() { std.num.min(until, std.num.max(roll.total, 1)) } else { 1 }
+    [panel.mail.Need { ask: .Photos(.Page { view: roll.view, page }), every_s: 3600 } for page in 0..(last + PAGE - 1) / PAGE]
+}
+
+priv fn read_page(view: dashboard.photos.View, answer: panel.mail.Answer) -> dashboard.photos.Wall fails { panel.mail.Failure } {
+    match view {
+        .AllPhotos => dashboard.photos.Wall.of_all(answer.read<photos.Ready<photos.Page<photos.MergedPhoto>>>()?.photos)
+        .OnThisDay => dashboard.photos.Wall.of_day(answer.read<photos.Ready<photos.OnThisDayPage>>()?.photos)
+        .Album(id) => dashboard.photos.Wall.of_album(id, answer.read<photos.Ready<photos.AlbumPage>>()?.photos)
+    }
+}
+
+pub fn Roll.hear(mut roll: Roll, answer: panel.mail.Answer) {
+    match try read_page(roll.view, answer) {
+        .Ok(wall) => {
+            roll.failure = .None
+            roll.total = wall.total
+            roll.pages.retain({ page => page.page != wall.page })
+            roll.pages.push(dashboard.photos.Wall { items: wall.items.clone(), page: wall.page, next: wall.next, total: wall.total })
+        }
+        .Err(failure) => roll.failure = .Some(failure.clone())
+    }
+}
+
+pub fn picture_url(item: dashboard.photos.WallItem, size: str) -> str { "/photo-media/${item.album.text()}/${item.asset.text()}/$size" }

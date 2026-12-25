@@ -7,9 +7,10 @@ priv fn Home.facts(home: Home, air: panel.heaven.Air, seconds: f32) -> Facts {
         air
         traffic: panel.garden.Traffic { minutes: home.board.minutes(home.now()) }
         rack: home.rack.lamps()
+        photos: home.loft.prints(home.frames)
         shelf: home.study.dates.shelf()
         screen: panel.house.Screen { glow: home.den.glow(seconds), is_december: home.now().day().month() == 12 }
-        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign()), (.Living, home.den.sign()), (.Lists, home.study.dates.sign())]
+        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign()), (.Living, home.den.sign()), (.Lists, home.study.dates.sign()), (.Photos, home.loft.sign())]
     }
 }
 
@@ -31,7 +32,8 @@ priv fn draw_way_back(mut v: ui.View<Msg>, view: ui.Rect) {
     panel.kit.glass(mut v, "way-back", "Back to the house", view.w, view.h, 0.0, ui.Color.clear(), .Leave)
 }
 
-priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel.kit.Theme, width: f32) {
+priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel.kit.Theme, content: ui.Rect) {
+    let width = content.w
     let now = home.now()
     match room {
         .Weather => panel.weather.draw(mut v, home.outlook, now.day(), theme, width)
@@ -39,6 +41,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
         .Server => panel.server.draw(mut v, home.rack, home.now_ms(), theme, width)
         .Living => panel.living.draw(mut v, home.den, now, theme, width)
         .Lists => panel.study.draw(mut v, home.study, home.people, home.frames, theme, width)
+        .Photos => panel.loft.draw(mut v, home.loft, home.frames, now.day(), theme, ui.Size { w: content.w, h: content.h })
         _ => panel.kit.say(mut v, "soon", "This room is still empty.", panel.kit.BODY, theme.soft)
     }
 }
@@ -71,6 +74,16 @@ priv fn Camera.gliding(mut v: ui.View<Msg>, to: Camera) -> Camera {
     Camera { x: v.spring("camera-x", to.x, ui.motion.CAMERA), ground: v.spring("camera-ground", to.ground, ui.motion.CAMERA), scale: v.spring("camera-scale", to.scale, ui.motion.CAMERA) }
 }
 
+priv fn Home.draw_keys(home: Home, mut v: ui.View<Msg>) {
+    if !(home.is_in(.Photos) && home.loft.viewer.is_open) {
+        v.key(.Escape, ui.Mods {}, .Leave)
+        return
+    }
+    v.key(.Escape, ui.Mods {}, .Photos(.Shut))
+    v.key(.Left, ui.Mods {}, .Photos(.Step(-1)))
+    v.key(.Right, ui.Mods {}, .Photos(.Step(1)))
+}
+
 pub fn draw(home: Home, mut v: ui.View<Msg>) {
     let stage = Stage.fitting(v.width(), v.height())
     let is_inside = home.place != .Outside
@@ -93,9 +106,11 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
         if is_inside { draw_way_back(mut v, stand.view) }
         if focus > 0.01 {
             let theme = panel.kit.Theme.of(room, dusk)
+            let content = panel.kit.content_of(stand.sheet)
             let slide = if stage.is_tall { ui.canvas.Pt { x: 0.0, y: stage.h - stand.sheet.y } } else { ui.canvas.Pt { x: stage.w - stand.sheet.x, y: 0.0 } }
-            panel.kit.sheet(mut v, room.title(), home.note(room), theme, stand.sheet, focus, slide, Msg.Leave, { mut v, width => home.draw_room(mut v, room, theme, width) })
+            panel.kit.sheet(mut v, room.title(), home.note(room), theme, stand.sheet, focus, slide, Msg.Leave, { mut v, _ => home.draw_room(mut v, room, theme, content) })
+            if room == .Photos { panel.loft.draw_viewer(mut v, home.loft, home.frames, home.now().day(), stage, content) }
         }
     }
-    if is_inside { v.key(.Escape, ui.Mods {}, .Leave) }
+    if is_inside { home.draw_keys(mut v) }
 }

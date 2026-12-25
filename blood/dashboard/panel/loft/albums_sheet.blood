@@ -1,0 +1,105 @@
+namespace panel.loft
+
+priv const COLUMNS: u64 = 3
+
+priv fn draw_print(mut pen: panel.pen.Pen, item: dashboard.photos.WallItem, frames: panel.mail.Frames, w: f32, h: f32) {
+    pen.box(-w * 0.5 + 2.0, 5.0, w, h, panel.pen.rgb(0x3b2410, 0.28), panel.pen.Look { blur: 10.0, radius: 3.0 })
+    pen.box(-w * 0.5, 0.0, w, h, panel.pen.rgb(0xfffdf6), panel.pen.Look { end: .Some(panel.pen.rgb(0xf3ecdd)), radius: 3.0 })
+    let (photo_w, photo_h) = (w - 16.0, h - 40.0)
+    if frames.at(picture_url(item, "thumbnail")) is .Some(hung) { pen.picture(hung.slot, -photo_w * 0.5, 8.0, photo_w, photo_h, panel.pen.rgb(0xffffff)) } else { pen.box(-photo_w * 0.5, 8.0, photo_w, photo_h, panel.pen.rgb(0xe5dccb)) }
+    if item.year is .Some(year) { pen.write("$year", 0.0, h - 16.0, 18.0, panel.type.HEADING, panel.pen.rgb(0x3b2f2a), .Center) }
+    pen.box(-5.0, -9.0, 10.0, 20.0, panel.pen.rgb(0xd98c4a), panel.pen.Look { end: .Some(panel.pen.rgb(0xb86f33)), radius: 2.5 })
+}
+
+priv fn draw_memories(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let seconds = (v.now_ns / 1_000_000).to_f32() / 1000.0
+    let is_away = loft.viewer.is_open
+    v.row("memories-head", ui.Box { h: .Fixed { pt: LINE_TOP - 16.0 }, align: .Center }) { mut v =>
+        panel.kit.heading(mut v, "title", "${today.day_of_month()} ${panel.kit.month(today)} in other years", theme, width)
+    }
+    v.stack("line", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: LINE_HEIGHT } }) { mut v =>
+        panel.kit.sketch(mut v, "prints", width, LINE_HEIGHT, { mut pen =>
+            pen.curve([-30.0, rope(0.0), width * 0.5, 2.0 * rope(0.5) - rope(0.0), width + 30.0, rope(0.0)], 2.4, panel.pen.rgb(0x9b7350))
+            for index in 0..PRINTS {
+                let item = loft.memories.item(index) ?? continue
+                if is_away && loft.viewer.index == index { continue }
+                let spot = print_spot(index, width)
+                let swing = 0.028 * std.f32.sin(seconds * 0.9 + index.to_f32() * 1.7) + [-0.03f32, 0.02, -0.015, 0.035][index]
+                pen.within(pen.frame.moved(spot.x + spot.w * 0.5, spot.y).turned(swing)) { mut pen => draw_print(mut pen, item, frames, spot.w, spot.h) }
+            }
+        })
+        for index in 0..PRINTS {
+            let item = loft.memories.item(index) ?? continue
+            let spot = print_spot(index, width)
+            v.stack_ix(index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                panel.kit.glass(mut v, "look", "Photo ${index + 1} from ${age_words(item, today)}", spot.w, spot.h, 6.0, theme.ink, .Photos(.Look(index)))
+            }
+        }
+    }
+    if loft.memories.total > PRINTS { panel.kit.button(mut v, "all-memories", "All ${loft.memories.total} from this day", .Soft, theme, .Photos(.Open(.OnThisDay))) }
+}
+
+priv fn draw_pile(mut pen: panel.pen.Pen, covers: [Option<panel.mail.Hung>], w: f32, h: f32, theme: panel.kit.Theme) {
+    let card = panel.pen.rgb(if theme.is_dark { 0xd9cfbb } else { 0xfffdf6 })
+    for (turn, shade) in [(-0.045f32, 0.24f32), (0.035, 0.12)] {
+        pen.within(pen.frame.moved(w * 0.5, h * 0.5).turned(turn)) { mut pen =>
+            pen.box(-w * 0.5 + 6.0, -h * 0.5 + 6.0, w - 12.0, h - 12.0, panel.pen.rgb(0x3b2410, 0.2), panel.pen.Look { blur: 6.0, radius: 6.0 })
+            pen.box(-w * 0.5 + 6.0, -h * 0.5 + 6.0, w - 12.0, h - 12.0, panel.pen.mixed(card, panel.pen.rgb(0x8a6a48), shade), panel.pen.Look { radius: 6.0 })
+        }
+    }
+    pen.box(4.0, 4.0, w - 8.0, h - 8.0, card, panel.pen.Look { radius: 6.0 })
+    let (left, top, room_w, room_h) = (9.0f32, 9.0f32, w - 18.0, h - 18.0)
+    let across: u64 = if covers.len() > 1 { 2 } else { 1 }
+    let (each_w, each_h) = (room_w / across.to_f32(), room_h / across.to_f32())
+    for index in 0..std.num.min(covers.len(), across * across) {
+        let (x, y) = (left + (index % across).to_f32() * each_w, top + (index / across).to_f32() * each_h)
+        if covers[index] is .Some(hung) { pen.picture(hung.slot, x, y, each_w, each_h, panel.pen.rgb(0xffffff)) } else { pen.box(x, y, each_w, each_h, panel.pen.rgb(0xe2d6c0)) }
+    }
+}
+
+priv fn draw_plate(mut v: ui.View<panel.Msg>, index: u64, title: str, note: str, covers: [Option<panel.mail.Hung>], opens: Option<dashboard.photos.View>, theme: panel.kit.Theme, w: f32) {
+    let h = w * 0.72
+    v.stack_ix(index, ui.Box { w: .Fixed { pt: w } }) { mut v =>
+        v.col("plate", ui.Box { gap: 5.0 }) { mut v =>
+            panel.kit.sketch(mut v, "pile", w, h, { mut pen => draw_pile(mut pen, covers, w, h, theme) })
+            panel.kit.say(mut v, "title", title, panel.kit.STRONG.sized(16.0), theme.ink, w)
+            panel.kit.say(mut v, "note", note, panel.kit.NOTE.sized(13.5), theme.soft, w)
+        }
+        v.decorative()
+        if opens is .Some(view) { panel.kit.glass(mut v, "open", title, w, h + 48.0, 10.0, theme.ink, .Photos(.Open(view))) }
+    }
+}
+
+priv fn draw_albums(mut v: ui.View<panel.Msg>, loft: Loft, albums: [photos.AlbumSummary], frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let each = (width - 16.0 * (COLUMNS - 1).to_f32()) / COLUMNS.to_f32()
+    let covers = [if cover_url(album) is .Some(url) { frames.at(url) } else { Option<panel.mail.Hung>.None } for album in albums]
+    let total: u64 = 0
+    for album in albums { total += album.photo_count }
+    panel.kit.heading(mut v, "albums-head", "Albums", theme, width)
+    v.col("albums", ui.Box { gap: 20.0 }) { mut v =>
+        for row in 0..(albums.len() + 1 + COLUMNS - 1) / COLUMNS {
+            v.row_ix(row, ui.Box { gap: 16.0 }) { mut v =>
+                for index in row * COLUMNS..std.num.min((row + 1) * COLUMNS, albums.len() + 1) {
+                    if index == 0 {
+                        draw_plate(mut v, 0, "Every photo", "From ${albums.len()} albums", covers.view_of(), .Some(.AllPhotos), theme, each)
+                        continue
+                    }
+                    let album = albums[index - 1]
+                    let span = dashboard.photos.month_span(album.first_month, album.last_month)
+                    let note = if album.missing { "Not found in Immich" } else { if span is .Some(months) { "${album.photo_count} · $months" } else { "${album.photo_count} photos" } }
+                    draw_plate(mut v, index, album.name, note, covers.view_of()[index - 1..index], if album.missing { .None } else { .Some(.Album(album.id)) }, theme, each)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, today: calendar.Day, theme: panel.kit.Theme, room: ui.Size) {
+    if loft.is_on_wall {
+        draw_wall(mut v, loft, frames, theme, room)
+        return
+    }
+    if loft.memories.total > 0 { draw_memories(mut v, loft, frames, today, theme, room.w) }
+    panel.kit.draw_waiting(mut v, loft.albums, "Opening the albums…", theme, room.w, .Photos(.Check))
+    if loft.albums.value() is .Some(shelf) { draw_albums(mut v, loft, shelf.albums, frames, theme, room.w) }
+}
