@@ -1,0 +1,64 @@
+namespace dashboard.adguard
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Protection { On, Off, Paused { until: calendar.Moment }, Stopped }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AdguardFailure { Connection(dashboard.ConnectionFailure), NotConfigured, RejectedLogin, UpstreamFailed, Unconfirmed, Invalid }
+
+@derive(Eq, Show, std.Json)
+pub struct Snapshot { pub protection: Protection, pub version: str, pub checked_at: calendar.Moment }
+
+@derive(Eq, Show, std.Json)
+pub enum AdguardRead {
+    Available(Snapshot)
+    Unavailable { reason: AdguardFailure, checked_at: calendar.Moment }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Pause { TenMinutes, OneHour, EightHours }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AdguardAction { Enable, Disable, Pause(Pause) }
+
+pub fn Pause.minutes(pause: Pause) -> u64 { match pause { .TenMinutes => 10, .OneHour => 60, .EightHours => 480 } }
+
+priv fn protection_of(status: adguard.Protection, checked_at: calendar.Moment) -> Protection {
+    if !status.running { return .Stopped }
+    if status.protection_enabled { return .On }
+    if status.protection_disabled_duration <= 0 { return .Off }
+    .Paused { until: calendar.Moment.from_unix_ms(checked_at.unix_ms() + status.protection_disabled_duration) ?? checked_at }
+}
+
+priv fn failure_of(response: http.ClientResponse) -> AdguardFailure {
+    match (response.status, dashboard.error_message(response)) {
+        (503, "AdGuard rejected the configured credentials") => .RejectedLogin
+        (503, "AdGuard is not configured") => .NotConfigured
+        (400 | 422, _) => .Invalid
+        (500 | 502 | 504, _) => .UpstreamFailed
+        _ => .Connection(.Unavailable)
+    }
+}
+
+priv fn answered(call: dashboard.Call) -> adguard.Protection needs { dashboard.OpenHome } fails { AdguardFailure } {
+    let response = dashboard.OpenHome.send(call) catch { failure => fail .Connection(failure) }
+    if !response.is_ok() { fail failure_of(response) }
+    response.json() ?? fail .Connection(.Unavailable)
+}
+
+priv fn settled(call: dashboard.Call) -> AdguardRead needs { dashboard.OpenHome, std.sys.Clock } {
+    let status = answered(call) catch { reason => return .Unavailable { reason, checked_at: calendar.Moment.now() } }
+    let checked_at = calendar.Moment.now()
+    .Available(Snapshot { protection: protection_of(status, checked_at), version: status.version, checked_at })
+}
+
+pub fn read() -> AdguardRead needs { dashboard.OpenHome, std.sys.Clock } { settled(dashboard.Call { path: "/api/adguard/status", timeout_ms: 8_000 }) }
+
+pub fn change(action: AdguardAction) -> AdguardRead needs { dashboard.OpenHome, std.sys.Clock } {
+    let (path, body): (str, Option<str>) = match action {
+        .Enable => ("/api/adguard/enable", .None)
+        .Disable => ("/api/adguard/disable", .None)
+        .Pause(pause) => ("/api/adguard/pause", .Some(std.json.encode(adguard.Pause { minutes: pause.minutes() })))
+    }
+    settled(dashboard.Call { path, method: .Post, body, timeout_ms: 35_000 })
+}

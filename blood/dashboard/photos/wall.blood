@@ -1,0 +1,49 @@
+namespace dashboard.photos
+
+@derive(Copy, Eq, Show)
+pub enum View { AllPhotos, OnThisDay, Album(photos.Id) }
+
+@derive(Eq, Show)
+pub struct WallItem {
+    pub album: photos.Id
+    pub asset: photos.Id
+    pub year: Option<i32> = .None
+    pub taken_at: Option<str> = .None
+    pub location: Option<str> = .None
+}
+
+pub struct Wall { pub items: Vec<WallItem>, pub page: u64, pub next: Option<u64>, pub total: u64 }
+
+priv fn read<T: std.Json>(path: str, page: u64, slideshow: bool, timeout_ms: u64) -> T needs { dashboard.OpenHome } fails { photos.Failure } {
+    let query: Vec<(str, str)> = [("page", "$page")]
+    if slideshow { query.push(("slideshow", "true")) }
+    let response = dashboard.OpenHome.send(dashboard.Call { path: path.clone(), query, timeout_ms }) ?? fail .ProviderUnavailable
+    let ready: photos.Ready<T> = response.json() catch {
+        _ => fail (response.json<photos.Unavailable>() ?? fail .ProviderUnavailable).reason
+    }
+    ready.photos
+}
+
+priv fn item(album: photos.Id, asset: photos.Id, year: Option<i32>, details: photos.Details) -> WallItem {
+    WallItem { album, asset, year, taken_at: details.taken_at.clone() ?? .None, location: details.location.clone() ?? .None }
+}
+
+pub fn read_wall(view: View, page: u64, slideshow: bool) -> Wall needs { dashboard.OpenHome } fails { photos.Failure } {
+    match view {
+        .AllPhotos => {
+            let all: photos.Page<photos.MergedPhoto> = read("/api/photos/all", page, slideshow, 45_000)?
+            let items = [item(photo.album, photo.asset, .None, photo.details) for photo in all.items]
+            Wall { items, page: all.page, next: all.next_page, total: all.photo_count }
+        }
+        .OnThisDay => {
+            let found: photos.OnThisDayPage = read("/api/photos/on-this-day", page, slideshow, 45_000)?
+            let items = [item(photo.album, photo.asset, .Some(photo.year), photo.details) for photo in found.photos.items]
+            Wall { items, page: found.photos.page, next: found.photos.next_page, total: found.photos.photo_count }
+        }
+        .Album(id) => {
+            let found: photos.AlbumPage = read("/api/photos/albums/${id.text()}", page, slideshow, 7_000)?
+            let items = [item(id, asset, .None, found.metadata.lookup(asset.text()) ?? photos.Details {}) for asset in found.assets]
+            Wall { items, page: found.page, next: found.next_page, total: found.album.photo_count }
+        }
+    }
+}

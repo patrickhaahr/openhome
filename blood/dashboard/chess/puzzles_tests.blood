@@ -1,0 +1,53 @@
+namespace dashboard.chess
+
+priv const FEN: str = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"
+priv const RATED: str = "00000000-0000-4000-8000-000000000001"
+
+priv fn position(id: str, rating: u16, rated_available: bool) -> puzzles.Position {
+    puzzles.Position { id: id.clone(), rating, themes: ["mateIn1"], fen: FEN, personalized: false, rated_available }
+}
+
+priv fn feedback(correct: bool, illegal: bool) -> puzzles.Feedback {
+    puzzles.Feedback { illegal, rating: .None, correct, solved: correct, reply: .None, fen: FEN }
+}
+
+test "puzzle reads, guesses and solutions follow the /api/puzzles contract" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        let daily = position("zZ0x1", 1520, false)
+        app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/daily"), body: std.json.encode(daily), limit: 1 })
+        app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/daily"), status: 503, body: r#"{"error":"Lichess puzzles unavailable"}"# })
+        app.Upstream.mount(app.Mock {
+            method: .Some(.Post), path: .Some("/api/puzzles/zZ0x1/guess"), json: .Some(r#"{"moves":["d1d8"]}"#)
+            body: std.json.encode(feedback(true, false)), times: .Some(1)
+        })
+        app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/zZ0x1/solution"), body: r#"{"moves":["d1d8"]}"# })
+        app.Upstream.mount(app.Mock { status: 404, body: r#"{"error":"Puzzle expired"}"# })
+
+        assert std.json.encode(read_puzzle(.Daily)?) == std.json.encode(daily)
+        assert std.json.encode(send_guess("zZ0x1", ["d1d8"])?) == std.json.encode(feedback(true, false))
+        let solution = read_solution("zZ0x1", false)?
+        assert solution.moves == ["d1d8"]
+        assert solution.rating == .None
+        assert (try send_guess("gone1", ["d1d8"])) is .Err(.NotFound)
+        assert (try read_puzzle(.Daily)) is .Err(.UpstreamFailed)
+    }
+}
+
+test "rated starts, guesses and reveals use POST and retain the server's outcome" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/rated"), body: std.json.encode(position(RATED, 1500, true)) })
+        app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/$RATED/guess"), body: std.json.encode(feedback(false, true)) })
+        app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/$RATED/solution"), body: r#"{"moves":["d1d8"],"rating":"lost"}"# })
+
+        let started = read_puzzle(.Rated)?
+        assert started.id == RATED
+        assert started.rated_available
+        assert send_guess(RATED, ["d1e2"])?.illegal
+        let revealed = read_solution(RATED, true)?
+        assert revealed.moves == ["d1d8"]
+        assert revealed.rating == .Some(.Lost)
+        assert dashboard.tests.sent() == [
+            "POST /api/puzzles/rated", "POST /api/puzzles/$RATED/guess", "POST /api/puzzles/$RATED/solution"
+        ]
+    }
+}

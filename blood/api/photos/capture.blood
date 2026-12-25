@@ -34,9 +34,9 @@ priv fn local_month(time: LocalTime) -> str { local_day(time).text()[0..7].clone
 priv struct Capture { taken_at: Option<LocalTime>, location: Option<str> }
 
 @derive(std.Json)
-priv struct Details {
-    @std.Json(omit_empty: true) taken_at: Option<Option<str>> = .None
-    @std.Json(omit_empty: true) location: Option<Option<str>> = .None
+pub struct Details {
+    @std.Json(omit_empty: true) pub taken_at: Option<Option<str>> = .None
+    @std.Json(omit_empty: true) pub location: Option<Option<str>> = .None
 }
 
 priv fn details(capture: Capture) -> Details {

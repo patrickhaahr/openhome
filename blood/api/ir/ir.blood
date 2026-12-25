@@ -3,13 +3,13 @@ namespace ir
 pub struct Remote { priv base_url: str }
 
 @derive(std.Json)
-priv struct Commands { edifier: Vec<str>, lgtv: Vec<str> }
+pub struct Commands { pub edifier: Vec<str>, pub lgtv: Vec<str> }
 
 @derive(std.Json)
-priv struct Status { message: str = "IR remote ready", remotes: Commands }
+pub struct Status { pub message: str = "IR remote ready", pub remotes: Commands }
 
 @derive(std.Json)
-priv struct SendCommand { command: Option<str> }
+pub struct SendCommand { pub command: Option<str> }
 
 pub fn Remote.at(url: str) -> Remote fails { std.Malformed } { Remote { base_url: bridge.base_url(url)? } }
 

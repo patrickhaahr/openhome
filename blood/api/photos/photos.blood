@@ -2,16 +2,17 @@ namespace photos
 
 pub const PAGE_SIZE: u64 = 60
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
 pub enum Failure { MissingConfiguration, NotFound, ProviderUnavailable, InvalidPage, InvalidDate }
 
 @derive(std.Json)
-priv struct AlbumPage {
-    album: AlbumSummary
-    assets: Vec<Id>
-    @std.Json(omit_empty: true) metadata: Map<str, Details>
-    page: u64
-    next_page: Option<u64>
+pub struct AlbumPage {
+    pub album: AlbumSummary
+    pub assets: Vec<Id>
+    @std.Json(omit_empty: true) pub metadata: Map<str, Details>
+    pub page: u64
+    pub next_page: Option<u64>
 }
 
 @derive(std.Json)
@@ -23,17 +24,17 @@ pub struct Page<T> {
 }
 
 @derive(std.Json)
-priv struct MergedPhoto {
-    album: Id
-    asset: Id
-    @std.Json(flatten: true) details: Details
+pub struct MergedPhoto {
+    pub album: Id
+    pub asset: Id
+    @std.Json(flatten: true) pub details: Details
 }
 
 @derive(std.Json)
 pub struct OnThisDayPhoto {
     pub album: Id
     pub asset: Id
-    @std.Json(flatten: true) details: Details
+    @std.Json(flatten: true) pub details: Details
     pub year: i32
     pub years_ago: i32
 }

@@ -1,0 +1,43 @@
+namespace dashboard.ir
+
+pub const TV_BUTTONS: [str; 31] = [
+    "power", "input", "volume-up", "volume-down", "mute", "home", "settings", "up", "down", "left", "right", "ok", "back", "exit"
+    "channel-up", "channel-down", "guide", "info", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "hdmi-1", "hdmi-2", "hdmi-3"
+]
+pub const SPEAKER_BUTTONS: [str; 6] = ["power", "bluetooth", "optical", "volume-down", "mute", "volume-up"]
+
+@derive(Copy, Eq, Show)
+pub enum Remote { Tv, Speaker }
+
+@derive(Copy, Eq, Show)
+pub enum IrFailure { Connection(dashboard.ConnectionFailure), MissingDevice, UnsupportedCommand }
+
+pub struct Remotes { pub tv: Vec<str>, pub speaker: Vec<str> }
+
+priv fn refusal(response: http.ClientResponse) -> IrFailure {
+    match (response.status, dashboard.error_message(response)) {
+        (503, "IR service is not configured") => .MissingDevice
+        (404, "Unknown command") => .UnsupportedCommand
+        _ => .Connection(.Unavailable)
+    }
+}
+
+priv fn send(call: dashboard.Call) -> http.ClientResponse needs { dashboard.OpenHome } fails { IrFailure } {
+    let response = dashboard.OpenHome.send(call) catch { failure => fail .Connection(failure) }
+    if !response.is_ok() { fail refusal(response) }
+    response
+}
+
+priv fn with_buttons(buttons: [str], reported: Vec<str>) -> Vec<str> { [button.clone() for button in buttons if reported.contains(button)] }
+
+pub fn read_remotes() -> Remotes needs { dashboard.OpenHome } fails { IrFailure } {
+    let status: ir.Status = send(dashboard.Call { path: "/api/ir", timeout_ms: 6_000 })?.json() ?? fail .Connection(.Unavailable)
+    Remotes { tv: with_buttons(TV_BUTTONS, status.remotes.lgtv), speaker: with_buttons(SPEAKER_BUTTONS, status.remotes.edifier) }
+}
+
+pub fn dispatch(remote: Remote, command: str) needs { dashboard.OpenHome } fails { IrFailure } {
+    let path = match remote { .Tv => "/api/ir/lgtv", .Speaker => "/api/ir/edifier" }
+    let body = std.json.encode(ir.SendCommand { command: .Some(command.clone()) })
+    let response = send(dashboard.Call { path, method: .Post, body: .Some(body), timeout_ms: 12_000 })?
+    if !dashboard.is_acknowledged(response) { fail .Connection(.Unavailable) }
+}

@@ -1,0 +1,60 @@
+namespace dashboard.lights
+
+priv const KEY: str = "synthetic-lights-api-key"
+
+priv fn deployment() -> dashboard.Connection { dashboard.Connection.parse(.Some("${app.UPSTREAM}/deployment/"), .Some(KEY)) }
+
+priv fn dispatch_failure(command: LightCommand) -> Option<LightFailure> needs { dashboard.OpenHome } {
+    dispatch(command) catch { failure => return .Some(failure) }
+    .None
+}
+
+test "sends each supported command once with server-held authentication and preserves the deployment prefix" {
+    provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+        app.Upstream.mount(app.Mock { body: r#"{"message":"synthetic-private-provider-detail"}"# })
+        dispatch(.On)?
+        dispatch(.Off)?
+        let sent = app.Upstream.received()
+        assert [app.sent_path(request) for request in sent] == ["/deployment/api/lights/on", "/deployment/api/lights/off"]
+        assert sent.all({ request => request.method == .Post && request.headers.get("Authorization") == .Some("Bearer $KEY") })
+    }
+}
+
+test "sanitizes unconfirmed command responses ($status, $reason)" {
+    let cases: Vec<(u16, str, LightFailure)> = [
+        (503, r#"{"error":"SwitchBot service is not configured"}"#, .MissingDevice)
+        (503, r#"{"error":"synthetic-private-provider-error"}"#, .Connection(.Unavailable))
+        (401, r#"{"error":"synthetic-private-credential-error"}"#, .Connection(.RejectedCredential))
+        (200, "synthetic-private-invalid-json", .Connection(.Unavailable))
+        (200, r#"{"power":"on","detail":"synthetic-private-state"}"#, .Connection(.Unavailable))
+    ]
+    for (status, body, reason) in cases {
+        provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+            app.Upstream.mount(app.Mock { status, body: body.clone() })
+            assert dispatch_failure(.On) == .Some(reason)
+        }
+    }
+}
+
+test "keeps missing dashboard setup distinct from missing lights" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.Connection.parse(.Some(""), .Some(""))) } {
+        assert dispatch_failure(.On) == .Some(.Connection(.MissingConfiguration))
+    }
+}
+
+test "does not follow redirects that could expose the API key or replay commands" {
+    provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+        app.Upstream.mount(app.Mock { path: .Some("/other-device"), body: r#"{"message":"accepted"}"#, times: .Some(0) })
+        app.Upstream.mount(app.Mock { status: 307, reply_headers: [("Location", "http://destination.test/other-device")] })
+        assert dispatch_failure(.On) == .Some(.Connection(.Unreachable))
+    }
+}
+
+test "bounds a stalled command without automatically retrying it" {
+    provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+        app.Upstream.mount(app.Mock { delay_ms: 3_600_000, times: .Some(1) })
+        let started = std.sys.Clock.now()
+        assert dispatch_failure(.Off) == .Some(.Connection(.Unreachable))
+        assert std.sys.Clock.now() - started < 15_000_000_000
+    }
+}

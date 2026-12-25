@@ -1,0 +1,32 @@
+namespace dashboard.hosts
+
+@derive(Copy, Eq, Show)
+pub enum HostFailure { Conflict, Limited, Unconfigured, Unconfirmed }
+
+priv fn segment(action: Option<hosts.Action>) -> str {
+    match action {
+        .None => "status"
+        .Some(.Wake) => "wake"
+        .Some(.Shutdown) => "shutdown"
+        .Some(.Reboot) => "reboot"
+    }
+}
+
+pub fn request(host: str, action: Option<hosts.Action>) -> hosts.Status needs { dashboard.OpenHome } fails { HostFailure } {
+    let call = dashboard.Call {
+        path: "/api/hosts/$host/${segment(action)}"
+        method: if action.is_some() { .Post } else { .Get }
+        timeout_ms: 20_000
+    }
+    let response = dashboard.OpenHome.send(call) ?? fail .Unconfirmed
+    match response.status {
+        409 => fail .Conflict
+        429 => fail .Limited
+        503 => fail .Unconfigured
+        status if status != (if action.is_some() { 202 } else { 200 }) => fail .Unconfirmed
+        _ => ()
+    }
+    let status: hosts.Status = response.json() ?? fail .Unconfirmed
+    if status.host != host || action.is_some() && (status.phase != "pending" || status.action != action) { fail .Unconfirmed }
+    status
+}

@@ -1,7 +1,7 @@
 namespace puzzles
 
 @derive(std.Json)
-priv struct Line { moves: Vec<str> }
+pub struct Line { pub moves: Vec<str> }
 
 priv fn answer_guess(lichess: Lichess, id: str, line: Line) -> Feedback needs { http.Client, Puzzles } fails { web.Failure } {
     let feedback = Puzzles.guess(id, line.moves)?

@@ -1,0 +1,49 @@
+namespace dashboard.adguard
+
+priv const NOT_CONFIGURED: str = r#"{"error":"AdGuard is not configured","status":503}"#
+priv const REJECTED: str = r#"{"error":"AdGuard rejected the configured credentials","status":503}"#
+
+priv fn status(protection_enabled: bool, protection_disabled_duration: i64 = 0) -> str {
+    std.json.encode(adguard.Protection {
+        protection_enabled, protection_disabled_duration, protection_disabled_until: .None, version: "v0.107.0", running: true
+    })
+}
+
+priv fn snapshot(read: AdguardRead) -> Snapshot fails { NotFound } {
+    let .Available(snapshot) = read else { fail NotFound {} }
+    snapshot.clone()
+}
+
+priv fn reason(read: AdguardRead) -> Option<AdguardFailure> { if read is .Unavailable { reason, .. } { .Some(reason) } else { .None } }
+
+test "AdGuard reads and changes go through the Axum routes and report AdGuard's answer" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        app.Upstream.mount(app.Mock { path: .Some("/api/adguard/pause"), json: .Some(r#"{"minutes":10}"#), body: status(false, 600_000) })
+        app.Upstream.mount(app.Mock { path: .Some("/api/adguard/disable"), status: 500, body: r#"{"error":"An internal error occurred"}"# })
+        app.Upstream.mount(app.Mock { body: status(true) })
+
+        assert snapshot(read())?.protection == .On
+        let paused = snapshot(change(.Pause(.TenMinutes)))?
+        assert paused.protection == .Paused { until: paused.checked_at.plus(600) }
+        assert reason(change(.Disable)) == .Some(.UpstreamFailed)
+        assert snapshot(change(.Enable))?.protection == .On
+        assert dashboard.tests.sent() == [
+            "GET /api/adguard/status", "POST /api/adguard/pause", "POST /api/adguard/disable", "POST /api/adguard/enable"
+        ]
+    }
+}
+
+test "Axum's unconfigured AdGuard answer reads as missing setup, not as off" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        app.Upstream.mount(app.Mock { status: 503, body: NOT_CONFIGURED })
+        assert reason(read()) == .Some(.NotConfigured)
+        assert reason(change(.Enable)) == .Some(.NotConfigured)
+    }
+}
+
+test "rejected AdGuard credentials are distinct from an absent integration" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        app.Upstream.mount(app.Mock { status: 503, body: REJECTED })
+        assert reason(read()) == .Some(.RejectedLogin)
+    }
+}

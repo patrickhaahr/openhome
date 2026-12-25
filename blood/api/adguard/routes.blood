@@ -3,7 +3,7 @@ namespace adguard
 priv const MAX_MINUTES: u64 = 1440
 
 @derive(std.Json)
-priv struct Pause { minutes: u64 }
+pub struct Pause { pub minutes: u64 }
 
 priv fn configured(resolver: Option<Resolver>) -> view Resolver fails { web.Failure } {
     match resolver {

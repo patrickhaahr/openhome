@@ -10,13 +10,13 @@ priv struct OnThisDayQuery { date: Option<str>, page: u64 = 0, slideshow: bool =
 priv struct Albums { state: str, albums: Vec<AlbumSummary> }
 
 @derive(std.Json)
-priv struct Ready<T> { state: str, photos: T }
+pub struct Ready<T> { pub state: str, pub photos: T }
 
 @derive(std.Json)
-priv struct Unavailable { state: str, reason: str }
+pub struct Unavailable { pub state: str, pub reason: Failure }
 
-priv fn unavailable(status: u16, reason: str) -> Option<http.Response> {
-    .Some(http.Response.json(status, Unavailable { state: "unavailable", reason: reason.clone() }))
+priv fn unavailable(status: u16, reason: Failure) -> Option<http.Response> {
+    .Some(http.Response.json(status, Unavailable { state: "unavailable", reason }))
 }
 
 priv fn ready<T: std.Json>(move photos: T) -> http.Response { http.Response.json(200, Ready { state: "ready", photos: move photos }) }
@@ -77,11 +77,11 @@ pub layer Library.Routes: http.App needs { http.App, Library, std.sys.Clock, std
 
     fn handle(mut req: http.Request) -> http.Response {
         let answer: Option<http.Response> = respond(req) catch {
-            Failure.MissingConfiguration => unavailable(503, "missing-configuration")
-            Failure.NotFound => unavailable(404, "not-found")
-            Failure.ProviderUnavailable => unavailable(503, "provider-unavailable")
-            Failure.InvalidPage => unavailable(400, "invalid-page")
-            Failure.InvalidDate => unavailable(400, "invalid-date")
+            Failure.MissingConfiguration => unavailable(503, .MissingConfiguration)
+            Failure.NotFound => unavailable(404, .NotFound)
+            Failure.ProviderUnavailable => unavailable(503, .ProviderUnavailable)
+            Failure.InvalidPage => unavailable(400, .InvalidPage)
+            Failure.InvalidDate => unavailable(400, .InvalidDate)
             failure => .Some(failure.response())
         }
         match move answer {

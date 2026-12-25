@@ -1,0 +1,34 @@
+namespace dashboard.departures
+
+priv const DEMO_STOP: str = "1000"
+priv const ROWS: u64 = 5
+priv const SECONDS_PER_MINUTE: i64 = 60
+
+pub fn upcoming(board: departures.Board, now: calendar.Moment) -> Vec<departures.Departure> {
+    let ahead = board.departures.filter({ departure => departure.expected_at >= now })
+    ahead.sort_by({ a, b => a.expected_at.cmp(b.expected_at) })
+    ahead.truncate(ROWS)
+    ahead
+}
+
+priv fn clock_minute(moment: calendar.Moment) -> i64 { moment.unix().div_floor(SECONDS_PER_MINUTE) }
+
+pub fn minutes_until(departure: departures.Departure, now: calendar.Moment) -> i64 {
+    std.num.max(0, clock_minute(departure.expected_at) - clock_minute(now))
+}
+
+pub fn delay_minutes(departure: departures.Departure) -> i64 {
+    (departure.planned_at.until(departure.expected_at) + SECONDS_PER_MINUTE / 2).div_floor(SECONDS_PER_MINUTE)
+}
+
+pub fn keep_upcoming(move held: departures.DeparturesRead, move read: departures.DeparturesRead, now: calendar.Moment) -> departures.DeparturesRead {
+    let is_outage = read is .Unavailable { reason: .ProviderUnavailable }
+    if is_outage && held is .Available { board } && !upcoming(board, now).is_empty() { held } else { read }
+}
+
+pub fn read(mode: dashboard.demo.DataMode) -> departures.DeparturesRead needs { dashboard.OpenHome } {
+    let query: Vec<(str, str)> = match mode { .Demo => [("stop", DEMO_STOP)], .Live => [] }
+    let unavailable = departures.DeparturesRead.Unavailable { reason: .ProviderUnavailable }
+    let response = dashboard.OpenHome.send(dashboard.Call { path: "/api/departures", query, timeout_ms: 7_000 }) ?? return unavailable
+    if response.is_ok() { response.json<departures.DeparturesRead>() ?? unavailable } else { unavailable }
+}

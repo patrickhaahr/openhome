@@ -1,0 +1,47 @@
+namespace dashboard.chess
+
+@derive(Copy, Eq, Show)
+pub enum PuzzleKind { Daily, Next, Rated }
+
+@derive(Copy, Eq, Show)
+pub enum ChessFailure { Connection(dashboard.ConnectionFailure), LichessAccess, RateLimited, NotFound, Illegal, UpstreamFailed }
+
+priv fn failure_of(status: u16) -> ChessFailure {
+    match status {
+        424 => .LichessAccess
+        429 => .RateLimited
+        404 => .NotFound
+        400 | 422 => .Illegal
+        502 | 503 | 504 => .UpstreamFailed
+        _ => .Connection(.Unavailable)
+    }
+}
+
+priv fn answered<T: std.Json>(path: str, method: http.Method, body: Option<str>) -> T needs { dashboard.OpenHome } fails { ChessFailure } {
+    let call = dashboard.Call { path: path.clone(), method, body: body.clone(), timeout_ms: 12_000 }
+    let response = dashboard.OpenHome.send(call) catch { failure => fail .Connection(failure) }
+    if !response.is_ok() { fail failure_of(response.status) }
+    response.json<T>() ?? fail .Connection(.Unavailable)
+}
+
+priv fn puzzle_path(id: str, part: str) -> str {
+    let path = "/api/puzzles/"
+    std.url.encode_component(mut path, id)
+    "$path/$part"
+}
+
+pub fn read_puzzle(kind: PuzzleKind) -> puzzles.Position needs { dashboard.OpenHome } fails { ChessFailure } {
+    match kind {
+        .Daily => answered("/api/puzzles/daily", .Get, .None)?
+        .Next => answered("/api/puzzles/next", .Get, .None)?
+        .Rated => answered("/api/puzzles/rated", .Post, .None)?
+    }
+}
+
+pub fn send_guess(id: str, moves: Vec<str>) -> puzzles.Feedback needs { dashboard.OpenHome } fails { ChessFailure } {
+    answered(puzzle_path(id, "guess"), .Post, .Some(std.json.encode(puzzles.Line { moves: moves.clone() })))?
+}
+
+pub fn read_solution(id: str, is_rated: bool) -> puzzles.Solution needs { dashboard.OpenHome } fails { ChessFailure } {
+    answered(puzzle_path(id, "solution"), if is_rated { .Post } else { .Get }, .None)?
+}

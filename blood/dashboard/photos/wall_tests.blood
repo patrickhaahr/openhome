@@ -1,0 +1,34 @@
+namespace dashboard.photos
+
+priv const ALBUM: str = "00000000-0000-4000-8000-000000000001"
+priv const ASSET: str = "00000000-0000-4000-8000-000000000002"
+
+test "only the slideshow asks Axum for capture metadata" {
+    let album = photos.Id.parse(ALBUM)?
+    let asset = photos.Id.parse(ASSET)?
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        app.Upstream.mount(app.Mock {
+            path: .Some("/api/photos/on-this-day")
+            body: r#"{"state":"ready","photos":{"date":"06-01","photo_count":0,"items":[],"page":0,"next_page":null}}"#
+        })
+        app.Upstream.mount(app.Mock {
+            body: """
+            {"state":"ready","photos":{
+                "album":{"id":"$ALBUM","name":"Demo places","photo_count":1,"cover_id":null,"first_month":null,"last_month":null,"missing":false},
+                "assets":["$ASSET"],
+                "metadata":{"$ASSET":{"taken_at":"2025-06-01T09:15:00","location":"Roskilde"}},
+                "page":0,"next_page":null
+            }}
+            """
+        })
+        let _ = read_wall(.Album(album), 0, false)?
+        let wall = read_wall(.Album(album), 0, true)?
+        let _ = read_wall(.OnThisDay, 0, true)?
+        assert dashboard.tests.sent() == [
+            "GET /api/photos/albums/$ALBUM?page=0"
+            "GET /api/photos/albums/$ALBUM?page=0&slideshow=true"
+            "GET /api/photos/on-this-day?page=0&slideshow=true"
+        ]
+        assert wall.items == [WallItem { album, asset, taken_at: .Some("2025-06-01T09:15:00"), location: .Some("Roskilde") }]
+    }
+}

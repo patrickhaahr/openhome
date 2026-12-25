@@ -1,0 +1,45 @@
+namespace dashboard.hosts
+
+priv const OPERATION: str = "50a27603-189a-4a2d-b6d2-59e81da08f77"
+
+priv fn online() -> hosts.Status { hosts.Status { host: "nika", status: "online", phase: "idle", action: .None, operation_id: .None } }
+
+priv fn rebooting() -> hosts.Status {
+    hosts.Status { host: "nika", status: "online", phase: "pending", action: .Some(.Reboot), operation_id: .Some(OPERATION) }
+}
+
+priv fn failure_of(host: str, action: Option<hosts.Action>) -> Option<HostFailure> needs { dashboard.OpenHome } {
+    let _ = request(host, action) catch { failure => return .Some(failure) }
+    .None
+}
+
+test "host controls authenticate empty POSTs, check dispatch and reject mismatched replies" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        for path in ["/api/hosts/nika/reboot", "/api/hosts/nika/wake"] {
+            app.Upstream.mount(app.Mock { path: .Some(path.clone()), status: 202, body: std.json.encode(rebooting()) })
+        }
+        app.Upstream.mount(app.Mock { body: std.json.encode(online()) })
+
+        assert std.json.encode(request("nika", .None)?) == std.json.encode(online())
+        assert std.json.encode(request("nika", .Some(.Reboot))?) == std.json.encode(rebooting())
+        assert failure_of("nika", .Some(.Wake)) == .Some(.Unconfirmed)
+        assert failure_of("nika", .Some(.Shutdown)) == .Some(.Unconfirmed)
+        assert failure_of("zaza", .None) == .Some(.Unconfirmed)
+
+        assert dashboard.tests.sent() == [
+            "GET /api/hosts/nika/status", "POST /api/hosts/nika/reboot", "POST /api/hosts/nika/wake"
+            "POST /api/hosts/nika/shutdown", "GET /api/hosts/zaza/status"
+        ]
+        assert app.Upstream.received().all({ request => app.sent_text(request) == "" })
+    }
+}
+
+test "host errors omit backend details at %i" {
+    let cases: Vec<(u16, HostFailure)> = [(409, .Conflict), (429, .Limited), (502, .Unconfirmed), (503, .Unconfigured)]
+    for (status, reason) in cases {
+        provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+            app.Upstream.mount(app.Mock { status, body: r#"{"error":"private address"}"# })
+            assert failure_of("nika", .Some(.Reboot)) == .Some(reason)
+        }
+    }
+}

@@ -40,7 +40,7 @@ priv fn paired_straps(straps: Vec<Strap>, logged: u64) -> Vec<u64> {
 priv fn order(session: Session) -> (Option<calendar.Moment>, i64) {
     match session {
         .Logged { workout } => (.None, workout.id)
-        .Recorded { strap, workout } => (.Some(strap.start), workout.clone().map({ move logged => logged.id }) ?? 0)
+        .Recorded { strap, workout } => (.Some(strap.start), workout.map({ move logged => logged.id }) ?? 0)
     }
 }
 
@@ -49,10 +49,10 @@ priv fn on_one_day(move workouts: Vec<Workout>, straps: Vec<Strap>) -> Vec<Sessi
     let paired = paired_straps(straps, workouts.len())
     let sessions: Vec<Session> = []
     for index in 0..straps.len() {
-        let workout = paired.find_index({ chosen => chosen == index }).map({ move at => workouts[at].clone() })
+        let workout = paired.find_index({ chosen => chosen == index }).map({ move at => workouts[at] })
         sessions.push(.Recorded { strap: straps[index].clone(), workout })
     }
-    for index in paired.len()..workouts.len() { sessions.push(.Logged { workout: workouts[index].clone() }) }
+    for index in paired.len()..workouts.len() { sessions.push(.Logged { workout: workouts[index] }) }
     sessions.sort_by({ a, b => order(b).0.cmp(order(a).0).then(order(b).1.cmp(order(a).1)) })
     sessions
 }

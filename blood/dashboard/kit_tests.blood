@@ -1,0 +1,11 @@
+namespace dashboard.tests
+
+pub const KEY: str = "synthetic-dashboard-api-key"
+
+pub fn openhome() -> dashboard.Connection { dashboard.Connection.parse(.Some(app.UPSTREAM), .Some(KEY)) }
+
+pub fn sent() -> Vec<str> needs { app.Upstream } {
+    let received = app.Upstream.received()
+    assert received.all({ request => request.headers.get("Authorization") == .Some("Bearer $KEY") })
+    ["${request.method.name()} ${app.sent_target(request)}" for request in received]
+}

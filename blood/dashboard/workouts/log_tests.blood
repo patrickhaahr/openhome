@@ -9,7 +9,7 @@ priv fn strap(summer_start: str, move sport: str, duration_min: Option<f64>) -> 
 priv fn logged_id(session: Session) -> Option<i64> {
     match session {
         .Logged { workout } => .Some(workout.id)
-        .Recorded { workout, .. } => workout.clone().map({ move logged => logged.id })
+        .Recorded { workout, .. } => workout.map({ move logged => logged.id })
     }
 }
 

@@ -1,0 +1,15 @@
+namespace dashboard.lights
+
+@derive(Copy, Eq, Show)
+pub enum LightCommand { On, Off }
+
+@derive(Copy, Eq, Show)
+pub enum LightFailure { Connection(dashboard.ConnectionFailure), MissingDevice }
+
+pub fn dispatch(command: LightCommand) needs { dashboard.OpenHome } fails { LightFailure } {
+    let path = match command { .On => "/api/lights/on", .Off => "/api/lights/off" }
+    let response = dashboard.OpenHome.send(dashboard.Call { path, method: .Post, timeout_ms: 12_000 }) catch { failure => fail .Connection(failure) }
+    if dashboard.is_acknowledged(response) { return }
+    if response.status == 503 && dashboard.error_message(response) == "SwitchBot service is not configured" { fail .MissingDevice }
+    fail .Connection(.Unavailable)
+}

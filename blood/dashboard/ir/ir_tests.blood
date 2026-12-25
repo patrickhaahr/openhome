@@ -1,0 +1,93 @@
+namespace dashboard.ir
+
+priv const KEY: str = "synthetic-ir-api-key"
+
+priv fn deployment() -> dashboard.Connection { dashboard.Connection.parse(.Some("${app.UPSTREAM}/deployment/"), .Some(KEY)) }
+
+priv fn discovery_failure() -> Option<IrFailure> needs { dashboard.OpenHome } {
+    let _ = read_remotes() catch { failure => return .Some(failure) }
+    .None
+}
+
+priv fn dispatch_failure(remote: Remote, command: str) -> Option<IrFailure> needs { dashboard.OpenHome } {
+    dispatch(remote, command) catch { failure => return .Some(failure) }
+    .None
+}
+
+test "discovers only reported commands that have Remote Buttons, in remote order, with one request" {
+    provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+        app.Upstream.mount(app.Mock {
+            body: r#"{"message":"synthetic-private-provider-detail","remotes":{
+                "edifier":["volume-up","synthetic-unknown","bluetooth"],
+                "lgtv":["hdmi-1","synthetic-unknown","mute","power"]
+            }}"#
+        })
+        let remotes = read_remotes()?
+        assert remotes.tv == ["power", "mute", "hdmi-1"]
+        assert remotes.speaker == ["bluetooth", "volume-up"]
+        let sent = app.Upstream.received()
+        assert sent.len() == 1
+        assert app.sent_path(sent[0]) == "/deployment/api/ir"
+        assert sent[0].headers.get("Authorization") == .Some("Bearer $KEY")
+    }
+}
+
+test "reports unavailable discovery without private detail ($status, $reason)" {
+    let cases: Vec<(u16, str, IrFailure)> = [
+        (503, r#"{"error":"IR service is not configured"}"#, .MissingDevice)
+        (503, r#"{"error":"synthetic-private-bridge-offline"}"#, .Connection(.Unavailable))
+        (401, r#"{"error":"synthetic-private-credential-error"}"#, .Connection(.RejectedCredential))
+        (200, r#"{"remotes":{}}"#, .Connection(.Unavailable))
+        (200, r#"{"remotes":{"lgtv":[]}}"#, .Connection(.Unavailable))
+        (200, "synthetic-private-invalid-json", .Connection(.Unavailable))
+    ]
+    for (status, body, reason) in cases {
+        provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+            app.Upstream.mount(app.Mock { status, body: body.clone() })
+            assert discovery_failure() == .Some(reason)
+        }
+    }
+}
+
+test "sends one authenticated JSON command to the $remote remote" {
+    let cases: Vec<(Remote, str, str, str)> = [
+        (.Tv, "volume-up", "/deployment/api/ir/lgtv", r#"{"command":"volume-up"}"#)
+        (.Speaker, "optical", "/deployment/api/ir/edifier", r#"{"command":"optical"}"#)
+    ]
+    for (remote, command, path, body) in cases {
+        provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+            app.Upstream.mount(app.Mock { body: r#"{"message":"synthetic-private-provider-detail"}"# })
+            dispatch(remote, command)?
+            let sent = app.Upstream.received()
+            assert sent.len() == 1
+            assert sent[0].method == .Post
+            assert app.sent_path(sent[0]) == path
+            assert app.sent_text(sent[0]) == body
+        }
+    }
+}
+
+test "sanitizes unconfirmed commands ($status, $reason)" {
+    let cases: Vec<(u16, str, IrFailure)> = [
+        (404, r#"{"error":"Unknown command"}"#, .UnsupportedCommand)
+        (404, r#"{"error":"Unknown remote"}"#, .Connection(.Unavailable))
+        (404, "synthetic-private-missing-route", .Connection(.Unavailable))
+        (503, r#"{"error":"IR service is not configured"}"#, .MissingDevice)
+        (503, r#"{"error":"synthetic-private-bridge-offline"}"#, .Connection(.Unavailable))
+        (500, r#"{"error":"synthetic-private-internal"}"#, .Connection(.Unavailable))
+        (200, r#"{"power":"on","detail":"synthetic-private-state"}"#, .Connection(.Unavailable))
+    ]
+    for (status, body, reason) in cases {
+        provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+            app.Upstream.mount(app.Mock { status, body: body.clone() })
+            assert dispatch_failure(.Speaker, "power") == .Some(reason)
+        }
+    }
+}
+
+test "keeps missing dashboard setup distinct from a missing IR remote" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.Connection.parse(.Some(""), .Some(""))) } {
+        assert discovery_failure() == .Some(.Connection(.MissingConfiguration))
+        assert dispatch_failure(.Tv, "power") == .Some(.Connection(.MissingConfiguration))
+    }
+}

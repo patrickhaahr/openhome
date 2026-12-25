@@ -1,0 +1,57 @@
+namespace dashboard.departures
+
+priv const BOARD: str = r#"{
+    "state": "available",
+    "board": {
+        "stop": {"id": 1000, "name": "Amagerhallen"},
+        "fetched_at": "2026-11-30T21:50:00Z",
+        "departures": [
+            {"line": "32", "destination": "Ørestad St.", "planned_at": "2026-11-30T22:04:00Z", "expected_at": "2026-11-30T22:04:00Z"},
+            {"line": "34", "destination": "Vestamager", "planned_at": "2026-11-30T21:55:00Z", "expected_at": "2026-11-30T21:56:32Z"},
+            {"line": "34", "destination": "Vestamager", "planned_at": "2026-11-30T21:52:00Z", "expected_at": "2026-11-30T21:51:10Z"}
+        ]
+    }
+}"#
+
+priv fn at(time: str) -> calendar.Moment fails { NotFound } { calendar.Moment.parse("2026-11-30T${time}Z").get()? }
+
+priv fn available() -> departures.DeparturesRead fails { std.json.Bad } { std.json.decode<departures.DeparturesRead>(BOARD)? }
+
+priv fn board() -> departures.Board fails { std.json.Bad, NotFound } {
+    let .Available { board } = available()? else { fail NotFound {} }
+    board
+}
+
+test "only departures still to leave count, soonest expected first" {
+    let rows = upcoming(board()?, at("21:52:00")?)
+    assert [row.expected_at for row in rows] == [at("21:56:32")?, at("22:04:00")?]
+}
+
+test "minutes until count clock minutes, so they agree with the times shown" {
+    let next = upcoming(board()?, at("21:51:50")?)[0]
+    assert minutes_until(next, at("21:51:50")?) == 5
+    assert minutes_until(next, at("21:56:05")?) == 0
+}
+
+test "delay is expected against planned, rounded to whole minutes" {
+    let rows = board()?.departures
+    assert delay_minutes(rows[1]) == 2
+    assert delay_minutes(rows[2]) == -1
+}
+
+test "a failed re-read keeps a board that still has buses to come" {
+    let failed = departures.DeparturesRead.Unavailable { reason: .ProviderUnavailable }
+    let unset = departures.DeparturesRead.Unavailable { reason: .MissingConfiguration }
+    assert keep_upcoming(available()?, failed.clone(), at("21:58:00")?) is .Available { .. }
+    assert keep_upcoming(available()?, failed, at("22:05:00")?) is .Unavailable { .. }
+    assert keep_upcoming(available()?, unset, at("21:58:00")?) is .Unavailable { .. }
+}
+
+test "Demo data always asks for public stop 1000; live data leaves the stop to OpenHome" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        app.Upstream.mount(app.Mock { body: BOARD })
+        assert std.json.encode(read(.Demo)) == std.json.encode(available()?)
+        assert std.json.encode(read(.Live)) == std.json.encode(available()?)
+        assert dashboard.tests.sent() == ["GET /api/departures?stop=1000", "GET /api/departures"]
+    }
+}

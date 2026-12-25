@@ -1,0 +1,65 @@
+namespace dashboard
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ConnectionFailure { MissingConfiguration, InvalidConfiguration, RejectedCredential, Unreachable, Unavailable }
+
+pub enum Connection {
+    Missing
+    Invalid
+    Ready { base_url: str, api_key: str }
+}
+
+pub fn Connection.parse(base_url: Option<str>, api_key: Option<str>) -> Connection {
+    let address = std.text.trim(base_url.clone() ?? "")
+    let key = std.text.trim(api_key.clone() ?? "")
+    if address == "" || key == "" { return .Missing }
+    let url = std.url.parse(address) ?? return .Invalid
+    let is_plain_http = (url.scheme == "http" || url.scheme == "https") && url.host != "" && url.userinfo == ""
+        && (url.query ?? "") == "" && (url.fragment ?? "") == ""
+    if !is_plain_http || std.text.split_whitespace(key).len() != 1 { return .Invalid }
+    .Ready { base_url: std.text.strip_suffix(address, "/") ?? address, api_key: key }
+}
+
+pub struct Call {
+    pub path: str
+    pub method: http.Method = .Get
+    pub query: Vec<(str, str)> = []
+    pub body: Option<str> = .None
+    pub member_session: Option<str> = .None
+    pub timeout_ms: u64 = 5000
+}
+
+pub service OpenHome { fn send(call: Call) -> http.ClientResponse fails { ConnectionFailure } }
+
+priv fn Call.request(call: Call, base_url: str, api_key: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    let url = "$base_url${call.path}"
+    if !call.query.is_empty() { url.push("?${query_text(call.query)}") }
+    let patience = http.ClientTimeout { connect_ms: call.timeout_ms, headers_ms: call.timeout_ms, idle_ms: call.timeout_ms, total_ms: call.timeout_ms }
+    let request = http.ClientRequest.new(call.method, url).with_bearer(api_key)?.with_timeout(patience)
+    if call.member_session is .Some(session) { request = request.with_header("X-Member-Session", session)? }
+    if call.body is .Some(json) { request = request.with_json_body(json) }
+    request
+}
+
+pub layer OpenHome.Live(connection: Connection): OpenHome needs { http.Client } {
+    fn send(call: Call) -> http.ClientResponse fails { ConnectionFailure } {
+        let (base_url, api_key) = match connection {
+            .Missing => fail .MissingConfiguration
+            .Invalid => fail .InvalidConfiguration
+            .Ready { base_url, api_key } => (base_url.clone(), api_key.clone())
+        }
+        let response = http.Client.execute(call.request(base_url, api_key) ?? fail .InvalidConfiguration) ?? fail .Unreachable
+        match response.status {
+            301 | 302 | 303 | 307 | 308 => fail .Unreachable
+            401 | 403 => fail .RejectedCredential
+            _ => response
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Refused { error: str }
+
+pub fn error_message(response: http.ClientResponse) -> str { (response.json<Refused>() ?? Refused { error: "" }).error }
+
+pub fn is_acknowledged(response: http.ClientResponse) -> bool { response.is_ok() && (try response.json<bridge.Message>()) is .Ok(_) }
