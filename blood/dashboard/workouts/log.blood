@@ -1,0 +1,70 @@
+namespace dashboard.workouts
+
+priv const MOVEMENT: [str; 24] = [
+    "run", "running", "jog", "jogging", "walk", "walking", "hike", "hiking", "trek", "cycle", "cycling", "bike", "biking"
+    "ride", "riding", "swim", "swimming", "row", "rowing", "ski", "skiing", "skate", "skating", "commute"
+]
+
+@derive(Copy)
+pub struct Workout { pub id: i64, pub date: calendar.Day }
+
+pub struct Strap { pub start: calendar.Moment, pub sport: str, pub duration_min: Option<f64> }
+
+pub enum Session {
+    Logged { workout: Workout }
+    Recorded { strap: Strap, workout: Option<Workout> }
+}
+
+priv fn is_word_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
+
+pub fn can_pair(sport: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let start = std.text.find_byte_from(sport, from, { byte => is_word_byte(byte) }) ?? return true
+        let end = std.text.find_byte_from(sport, start, { byte => !is_word_byte(byte) }) ?? sport.len()
+        if MOVEMENT.any({ word => std.text.eq_ignore_ascii_case(word, sport[start..end]) }) { return false }
+        from = end
+    }
+}
+
+priv fn paired_straps(straps: Vec<Strap>, logged: u64) -> Vec<u64> {
+    let indexes = [index for index in 0..straps.len() if can_pair(straps[index].sport)]
+    indexes.sort_by({ a, b =>
+        (straps[b].duration_min ?? 0.0).cmp(straps[a].duration_min ?? 0.0).then(straps[a].start.cmp(straps[b].start))
+    })
+    indexes.truncate(logged)
+    indexes.sort_by({ a, b => straps[a].start.cmp(straps[b].start) })
+    indexes
+}
+
+priv fn order(session: Session) -> (Option<calendar.Moment>, i64) {
+    match session {
+        .Logged { workout } => (.None, workout.id)
+        .Recorded { strap, workout } => (.Some(strap.start), workout.clone().map({ move logged => logged.id }) ?? 0)
+    }
+}
+
+priv fn on_one_day(move workouts: Vec<Workout>, straps: Vec<Strap>) -> Vec<Session> {
+    workouts.sort_by({ a, b => a.id.cmp(b.id) })
+    let paired = paired_straps(straps, workouts.len())
+    let sessions: Vec<Session> = []
+    for index in 0..straps.len() {
+        let workout = paired.find_index({ chosen => chosen == index }).map({ move at => workouts[at].clone() })
+        sessions.push(.Recorded { strap: straps[index].clone(), workout })
+    }
+    for index in paired.len()..workouts.len() { sessions.push(.Logged { workout: workouts[index].clone() }) }
+    sessions.sort_by({ a, b => order(b).0.cmp(order(a).0).then(order(b).1.cmp(order(a).1)) })
+    sessions
+}
+
+pub fn pair_sessions(workouts: Vec<Workout>, straps: Vec<Strap>) -> Vec<Session> {
+    let days = [workout.date for workout in workouts]
+    for strap in straps { days.push(strap.start.day()) }
+    days.sort_by({ a, b => b.cmp(a) })
+    days.dedup()
+    let sessions: Vec<Session> = []
+    for day in days {
+        sessions.append_move(on_one_day(workouts.filter({ workout => workout.date == day }), straps.filter({ strap => strap.start.day() == day })))
+    }
+    sessions
+}

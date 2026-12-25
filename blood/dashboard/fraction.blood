@@ -1,0 +1,7 @@
+namespace dashboard
+
+pub fn fraction(value: f64) -> str {
+    let share = "${value * 100.0}"
+    let whole = share.len() - (if share.ends_with(".0") { 2 } else { 0 })
+    "${share[0..whole]}%"
+}

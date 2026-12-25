@@ -1,0 +1,95 @@
+namespace dashboard.workouts
+
+priv fn workout(id: i64, date: str) -> Workout fails { NotFound } { Workout { id, date: calendar.Day.parse(date).get()? } }
+
+priv fn strap(summer_start: str, move sport: str, duration_min: Option<f64>) -> Strap fails { NotFound } {
+    Strap { start: calendar.Moment.parse("$summer_start+02:00").get()?, sport, duration_min }
+}
+
+priv fn logged_id(session: Session) -> Option<i64> {
+    match session {
+        .Logged { workout } => .Some(workout.id)
+        .Recorded { workout, .. } => workout.clone().map({ move logged => logged.id })
+    }
+}
+
+priv fn clock(session: Session) -> str {
+    match session {
+        .Logged { .. } => "-"
+        .Recorded { strap, .. } => strap.start.local_text()[11..16].clone()
+    }
+}
+
+priv fn line(session: Session) -> str {
+    let id = logged_id(session).map({ move id => "$id" }) ?? "-"
+    match session {
+        .Logged { workout } => "${workout.date} $id -"
+        .Recorded { strap, .. } => "${strap.start.day()} $id ${strap.sport}"
+    }
+}
+
+priv fn lines(sessions: Vec<Session>) -> Vec<str> { [line(session) for session in sessions] }
+
+test "a logged workout and a strap session on the same day are one session" {
+    let sessions = pair_sessions([workout(1, "2026-10-12")?], [strap("2026-10-12T07:50:00", "Calisthenics", .Some(52.0))?])
+    assert lines(sessions) == ["2026-10-12 1 Calisthenics"]
+}
+
+test "a strap session on another day is a near miss, even a minute across midnight" {
+    let sessions = pair_sessions([workout(1, "2026-10-12")?], [strap("2026-10-13T00:01:00", "Calisthenics", .Some(40.0))?])
+    assert lines(sessions) == ["2026-10-13 - Calisthenics", "2026-10-12 1 -"]
+}
+
+test "the Copenhagen day decides, not the UTC date" {
+    let sessions = pair_sessions([workout(1, "2026-10-13")?], [strap("2026-10-13T00:30:00", "Calisthenics", .Some(30.0))?])
+    assert lines(sessions) == ["2026-10-13 1 Calisthenics"]
+}
+
+test "sports that cover ground never pair with a logged workout" {
+    let sessions = pair_sessions([workout(1, "2026-10-12")?], [
+        strap("2026-10-12T07:00:00", "Running", .Some(40.0))?
+        strap("2026-10-12T12:00:00", "Walking", .Some(30.0))?
+    ])
+    assert lines(sessions) == ["2026-10-12 - Walking", "2026-10-12 - Running", "2026-10-12 1 -"]
+    for sport in ["Running", "Trail running"] { assert !can_pair(sport) }
+    for sport in ["Calisthenics", "Weightlifting", "Functional fitness"] { assert can_pair(sport) }
+}
+
+test "two candidates for one workout: the longer session pairs, the other stands alone" {
+    let sessions = pair_sessions([workout(1, "2026-10-12")?], [
+        strap("2026-10-12T07:00:00", "Mobility", .Some(12.0))?
+        strap("2026-10-12T18:00:00", "Calisthenics", .Some(55.0))?
+    ])
+    assert lines(sessions) == ["2026-10-12 1 Calisthenics", "2026-10-12 - Mobility"]
+}
+
+test "equal lengths go to the earlier start" {
+    let sessions = pair_sessions([workout(1, "2026-10-12")?], [
+        strap("2026-10-12T18:00:00", "Calisthenics", .Some(45.0))?
+        strap("2026-10-12T07:00:00", "Calisthenics", .Some(45.0))?
+    ])
+    assert [clock(session) for session in sessions] == ["18:00", "07:00"]
+    assert [logged_id(session) for session in sessions] == [.None, .Some(1)]
+}
+
+test "two workouts and two candidates pair in order, one to one" {
+    let sessions = pair_sessions([workout(2, "2026-10-12")?, workout(1, "2026-10-12")?], [
+        strap("2026-10-12T18:00:00", "Calisthenics", .Some(40.0))?
+        strap("2026-10-12T07:00:00", "Calisthenics", .Some(50.0))?
+    ])
+    assert [clock(session) for session in sessions] == ["18:00", "07:00"]
+    assert [logged_id(session) for session in sessions] == [.Some(2), .Some(1)]
+}
+
+test "unpaired on both sides stay separate and the log runs newest first" {
+    let sessions = pair_sessions([workout(1, "2026-10-10")?, workout(2, "2026-10-12")?], [
+        strap("2026-10-12T07:50:00", "Calisthenics", .Some(52.0))?
+        strap("2026-10-11T17:35:00", "Running", .Some(34.0))?
+    ])
+    assert lines(sessions) == ["2026-10-12 2 Calisthenics", "2026-10-11 - Running", "2026-10-10 1 -"]
+}
+
+test "a strap session with no duration still pairs" {
+    let sessions = pair_sessions([workout(1, "2026-10-12")?], [strap("2026-10-12T07:50:00", "Calisthenics", .None)?])
+    assert lines(sessions) == ["2026-10-12 1 Calisthenics"]
+}

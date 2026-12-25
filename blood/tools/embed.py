@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "blood/api/db/generated/migrations.blood"
 DATABASES = ROOT / "blood/api/testkit/generated/databases.blood"
+SNAPSHOT = ROOT / "blood/dashboard/demo/generated/snapshot.blood"
+RECORDED = ROOT / "dashboard/src/lib/demo/snapshot.json.zst"
 SEEDED_AT = "2026-12-24 12:00:00"
 SOURCES = {"MAIN": "migrations", "NOOP": "noop_migrations", "FOOD": "food_migrations"}
 
@@ -64,6 +66,10 @@ def generated(namespace: str, render) -> str:
     return f"namespace {namespace}\n\n{constants}"
 
 
+def snapshot() -> str:
+    return f'namespace dashboard.demo\n\npriv const RECORDED: str = "{base64.b64encode(RECORDED.read_bytes()).decode()}"\n'
+
+
 def dumps(text: str) -> list[list[str]]:
     result = []
     for line in text.splitlines():
@@ -82,12 +88,12 @@ def is_current(target: Path, text: str) -> bool:
 
 
 def main() -> None:
-    outputs = {MIGRATIONS: generated("db", migrations), DATABASES: generated("app", image)}
+    outputs = {MIGRATIONS: generated("db", migrations), DATABASES: generated("app", image), SNAPSHOT: snapshot()}
     for target, text in outputs.items():
         if is_current(target, text):
             continue
         if sys.argv[1:] == ["--check"]:
-            raise SystemExit(f"{target.relative_to(ROOT)} is stale; run just blood-migrations")
+            raise SystemExit(f"{target.relative_to(ROOT)} is stale; run just blood-embed")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text)
 

@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RUST_TEST = re.compile(r"#\[(?:tokio::)?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)")
 PYTHON_TEST = re.compile(r"^    def test_(\w+)\(", re.MULTILINE)
+VITEST_TEST = re.compile(r'\b(?:test|it)(?:\.each\(.*?\))?\(\s*["`]((?:[^"`\\]|\\.)*)["`]', re.DOTALL)
 BLOOD_TEST = re.compile(r'^test "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 RUST_PACKAGES = ("api", "cli", "mcp")
 ADAPTER_TESTS = ("api", "adapter")
@@ -26,6 +27,10 @@ def rust_tests(package: str) -> dict[str, list[str]]:
 
 def script_tests() -> dict[str, list[str]]:
     return named_tests(sorted((ROOT / "scripts").glob("test_*.py")), PYTHON_TEST)
+
+
+def dashboard_tests() -> dict[str, list[str]]:
+    return named_tests(sorted((ROOT / "dashboard/tests").rglob("*.test.ts*")), VITEST_TEST)
 
 
 def tested_package(test: Path) -> str:
@@ -62,5 +67,5 @@ def report(package: str, sources: dict[str, list[str]], only: str) -> int:
 
 
 only = sys.argv[1] if len(sys.argv) > 1 else ""
-suites = {package: rust_tests(package) for package in RUST_PACKAGES} | {"gates": script_tests()}
+suites = {package: rust_tests(package) for package in RUST_PACKAGES} | {"gates": script_tests(), "dashboard": dashboard_tests()}
 sys.exit(1 if sum([report(package, sources, only) for package, sources in suites.items()]) else 0)

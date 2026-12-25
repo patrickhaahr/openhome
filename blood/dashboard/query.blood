@@ -1,0 +1,10 @@
+namespace dashboard
+
+pub fn query_text(parameters: Vec<(str, str)>) -> str {
+    let text = ""
+    for (name, value) in parameters {
+        if !text.is_empty() { text.push("&") }
+        std.url.push_query(mut text, name, value)
+    }
+    text
+}

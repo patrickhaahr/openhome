@@ -1,0 +1,102 @@
+namespace dashboard.backlight
+
+priv const A: u64 = 1
+priv const B: u64 = 2
+
+priv fn after(events: Vec<DeliveryEvent>) -> Delivery {
+    let delivery = Delivery.new()
+    for event in events { delivery = delivery.next(event).delivery }
+    delivery
+}
+
+priv fn debounce(selection: backlight.Selection, id: u64) -> Debounce { Debounce { selection, id } }
+
+priv fn is(step: DeliveryStep, state: DeliveryState, effects: Vec<DeliveryEffect>) -> bool {
+    step.delivery.state() == state && step.effects == effects
+}
+
+test "starts debouncing from idle" {
+    assert is(Delivery.new().next(.Edit { selection: .Off, id: A }), .Debouncing(debounce(.Off, A)), [.Schedule(A)])
+}
+
+test "replaces a pending debounce, cancelling the old timer before scheduling the new" {
+    let step = after([.Edit { selection: .Off, id: A }]).next(.Edit { selection: .TvSync { brightness: .None }, id: B })
+    assert is(step, .Debouncing(debounce(.TvSync { brightness: .None }, B)), [.Cancel(A), .Schedule(B)])
+}
+
+test "waits behind the send in flight and replaces an earlier waiting debounce" {
+    let sending = after([.Perform { action: .Refresh, run: 1 }, .Edit { selection: .Off, id: A }])
+    let step = sending.next(.Edit { selection: .TvSync { brightness: .None }, id: B })
+    assert is(step, .Sending { run: 1, action: .Refresh, next: .Debounce(debounce(.TvSync { brightness: .None }, B)) }, [.Cancel(A), .Schedule(B)])
+}
+
+test "schedules nothing once closed" {
+    assert is(after([.Close]).next(.Edit { selection: .Off, id: A }), .Closed, [])
+}
+
+test "sends immediately from idle" {
+    let step = Delivery.new().next(.Perform { action: .Refresh, run: 1 })
+    assert is(step, .Sending { run: 1, action: .Refresh, next: .Nothing }, [.Send { action: .Refresh, run: 1 }])
+}
+
+test "cancels a pending debounce and sends" {
+    let step = after([.Edit { selection: .Off, id: A }]).next(.Perform { action: .Refresh, run: 2 })
+    assert is(step, .Sending { run: 2, action: .Refresh, next: .Nothing }, [.Cancel(A), .Send { action: .Refresh, run: 2 }])
+}
+
+test "queues behind the send in flight, replacing the waiting debounce" {
+    let sending = after([.Perform { action: .Refresh, run: 1 }, .Edit { selection: .Off, id: A }])
+    let step = sending.next(.Perform { action: .Select(.TvSync { brightness: .None }), run: 2 })
+    assert is(step, .Sending { run: 1, action: .Refresh, next: .Queued(.Select(.TvSync { brightness: .None })) }, [.Cancel(A)])
+}
+
+test "is ignored once closed" {
+    assert is(after([.Close]).next(.Perform { action: .Refresh, run: 1 }), .Closed, [])
+}
+
+test "sends the debounced selection" {
+    let step = after([.Edit { selection: .Off, id: A }]).next(.Fire { id: A, run: 1 })
+    assert is(step, .Sending { run: 1, action: .Select(.Off), next: .Nothing }, [.Send { action: .Select(.Off), run: 1 }])
+}
+
+test "queues the debounced selection behind the send in flight" {
+    let sending = after([.Perform { action: .Refresh, run: 1 }, .Edit { selection: .Off, id: A }])
+    assert is(sending.next(.Fire { id: A, run: 2 }), .Sending { run: 1, action: .Refresh, next: .Queued(.Select(.Off)) }, [])
+}
+
+test "ignores a timer that is no longer current" {
+    let step = after([.Edit { selection: .Off, id: B }]).next(.Fire { id: A, run: 1 })
+    assert is(step, .Debouncing(debounce(.Off, B)), [])
+}
+
+test "returns to idle when nothing waits" {
+    assert is(after([.Perform { action: .Refresh, run: 1 }]).next(.Settle { run: 2 }), .Idle, [])
+}
+
+test "sends the queued action under the new run" {
+    let sending = after([.Perform { action: .Refresh, run: 1 }, .Perform { action: .Select(.TvSync { brightness: .None }), run: 2 }])
+    let step = sending.next(.Settle { run: 3 })
+    assert is(step, .Sending { run: 3, action: .Select(.TvSync { brightness: .None }), next: .Nothing }, [.Send { action: .Select(.TvSync { brightness: .None }), run: 3 }])
+}
+
+test "resumes debouncing when a debounce was waiting" {
+    let sending = after([.Perform { action: .Refresh, run: 1 }, .Edit { selection: .Off, id: A }])
+    assert is(sending.next(.Settle { run: 2 }), .Debouncing(debounce(.Off, A)), [])
+}
+
+test "is ignored outside a send" {
+    assert is(Delivery.new().next(.Settle { run: 1 }), .Idle, [])
+}
+
+test "cancels a pending debounce" {
+    assert is(after([.Edit { selection: .Off, id: A }]).next(.Close), .Closed, [.Cancel(A)])
+}
+
+test "cancels the debounce waiting behind a send" {
+    let sending = after([.Perform { action: .Refresh, run: 1 }, .Edit { selection: .Off, id: A }])
+    assert is(sending.next(.Close), .Closed, [.Cancel(A)])
+}
+
+test "closes an idle delivery without effects" {
+    assert is(Delivery.new().next(.Close), .Closed, [])
+}

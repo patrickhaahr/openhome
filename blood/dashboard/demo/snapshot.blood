@@ -1,0 +1,103 @@
+namespace dashboard.demo
+
+priv const MAX_SNAPSHOT_BYTES: u64 = 1 << 24
+priv const MAX_RECOVERY_DAYS: i64 = 90
+priv const PROGRESS_PATH: str = "/api/exercises/progress"
+priv const RECOVERY_PATH: str = "/api/training/recovery/"
+priv const RECOVERY_POINT: [str; 5] = ["day", "skin_temp_deviation", "respiratory_rate", "steps", "derived_scores"]
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Snapshot { pub captured_on: calendar.Day, pub responses: Map<str, std.json.Value> }
+
+pub struct Asked { pub path: str, pub query: Vec<(str, str)> = [] }
+
+pub fn recorded_snapshot() -> Snapshot fails { std.Malformed, std.compress.zstd.Error, std.json.Bad } {
+    let packed = std.enc.base64_decode_vec(RECORDED, .Standard)?
+    std.json.decode_bytes<Snapshot>(std.compress.zstd.decompress(packed, MAX_SNAPSHOT_BYTES)?)?
+}
+
+pub fn is_demo_route(path: str) -> bool {
+    path == "/api/profile" || path == "/api/body_weight"
+        || ["/api/training", "/api/workouts", "/api/exercises"].any({ root => path == root || path.starts_with("$root/") })
+}
+
+priv fn mapped_segments(path: str, change: |str| -> str) -> str fails { std.Malformed } {
+    let mapped: Vec<str> = []
+    for segment in path.split("/") {
+        let plain = ""
+        std.url.decode_segment(segment, mut plain)?
+        let encoded = ""
+        std.url.encode_component(mut encoded, change(plain))
+        mapped.push(encoded)
+    }
+    std.text.join(mapped, "/")
+}
+
+pub fn Asked.key(asked: Asked) -> str fails { std.Malformed } {
+    let query = asked.query.clone()
+    query.sort_by({ a, b => std.text.cmp(a.0, b.0) })
+    "${mapped_segments(asked.path, { segment => segment.clone() })?}?${dashboard.query_text(query)}"
+}
+
+priv fn shifted(asked: Asked, days: i64) -> Asked fails { std.Malformed } {
+    Asked {
+        path: mapped_segments(asked.path, { segment => shift_text(segment, days) })?
+        query: [(name.clone(), shift_text(value, days)) for (name, value) in asked.query]
+    }
+}
+
+priv fn recovery_point(day: std.json.Value) -> Option<std.json.Value> {
+    let point = std.json.object()
+    for key in RECOVERY_POINT { point.push(key, day.get_view(key)?.clone()) }
+    .Some(point.finish())
+}
+
+priv fn recovery_points(snapshot: Snapshot, range: str) -> Option<std.json.Value> {
+    let days = range.split("/")
+    if days.len() != 2 { return .None }
+    let from = calendar.Day.parse(days[0])?
+    let count = from.until(calendar.Day.parse(days[1])?) + 1
+    if count > MAX_RECOVERY_DAYS { return .None }
+    let points: buf<std.json.Value> = std.buf.new()
+    for offset in 0..count {
+        let day = snapshot.responses.lookup("/api/training/days/${from.plus(offset)}/recovery?") ?? continue
+        points.push(recovery_point(day) ?? continue)
+    }
+    if points.len() == 0 { .None } else { .Some(.List { items: points }) }
+}
+
+priv fn progress_of_all(snapshot: Snapshot, asked: Asked, ids: Vec<str>) -> Option<std.json.Value> {
+    let lines: buf<std.json.Value> = std.buf.new()
+    let together: Option<std.json.Value> = .None
+    for id in ids {
+        let query = [(name.clone(), if name == "exercise_ids" { id.clone() } else { value.clone() }) for (name, value) in asked.query]
+        let single = snapshot.responses.lookup(Asked { path: asked.path.clone(), query }.key() ?? return .None)?
+        let .List { items } = single.get_view("exercises")? else { return .None }
+        for index in 0..items.len() { lines.push(items.get(index).clone()) }
+        if together.is_none() { together = .Some(single) }
+    }
+    let .Object { keys, values } = together? else { return .None }
+    let progress = std.json.object()
+    for index in 0..keys.len() {
+        progress.push(keys.get(index), if keys.get(index) == "exercises" { .List { items: lines.clone() } } else { values.get(index).clone() })
+    }
+    .Some(progress.finish())
+}
+
+priv fn recorded(snapshot: Snapshot, asked: Asked) -> Option<std.json.Value> {
+    if snapshot.responses.lookup(asked.key() ?? return .None) is .Some(body) { return .Some(body) }
+    if asked.path.starts_with(RECOVERY_PATH) {
+        return recovery_points(snapshot, asked.path[RECOVERY_PATH.len()..asked.path.len()])
+    }
+    let compared = asked.query.find({ parameter => parameter.0 == "exercise_ids" })?
+    let ids = compared.1.split(",")
+    if asked.path != PROGRESS_PATH || ids.len() < 2 { return .None }
+    progress_of_all(snapshot, asked, ids)
+}
+
+pub fn Snapshot.answer(snapshot: Snapshot, asked: Asked, today: calendar.Day) -> Option<std.json.Value> {
+    let days = snapshot.captured_on.until(today)
+    let body = recorded(snapshot, shifted(asked, -days) ?? return .None)?
+    .Some(shift_json(body, days))
+}

@@ -1,0 +1,22 @@
+namespace dashboard.recovery
+
+test "bands Charge at WHOOP's 34 and 67 thresholds and keeps missing scores apart" {
+    assert charge_band(.None) == .None
+    let scores = [0.0f64, 33.9, 34.0, 66.9, 67.0, 100.0]
+    let bands: Vec<Option<Band>> = [.Some(.Poor), .Some(.Poor), .Some(.Fair), .Some(.Fair), .Some(.Good), .Some(.Good)]
+    assert [charge_band(.Some(score)) for score in scores] == bands
+}
+
+test "bands Rest against the eight-hour reference" {
+    assert rest_band(.None) == .None
+    let minutes = [184.7f64, 336.0, 407.0, 408.0, 600.0]
+    let bands: Vec<Option<Band>> = [.Some(.Poor), .Some(.Fair), .Some(.Fair), .Some(.Good), .Some(.Good)]
+    assert [rest_band(.Some(slept)) for slept in minutes] == bands
+}
+
+test "clamps ring fills and formats sleep minutes for eyes and ears" {
+    assert [ring_share(.None, 100.0), ring_share(.Some(-5.0), 100.0), ring_share(.Some(150.0), 100.0)] == [0.0, 0.0, 1.0]
+    assert clock_duration(184.68) == "3:05"
+    assert [short_duration(32.0), short_duration(65.0)] == ["32m", "1h 05m"]
+    assert [spoken_duration(450.0), spoken_duration(60.0), spoken_duration(1.0)] == ["7 hours 30 minutes", "1 hour", "1 minute"]
+}

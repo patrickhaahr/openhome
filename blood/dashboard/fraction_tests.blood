@@ -1,0 +1,8 @@
+namespace dashboard
+
+test "fraction formats 0..1 shares as CSS percentages" {
+    assert fraction(0.0) == "0%"
+    assert fraction(0.25) == "25%"
+    assert fraction(0.8) == "80%"
+    assert fraction(1.0) == "100%"
+}

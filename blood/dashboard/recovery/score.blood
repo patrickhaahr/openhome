@@ -1,0 +1,51 @@
+namespace dashboard.recovery
+
+pub const REST_REFERENCE_MIN: f64 = 480.0
+
+@derive(Copy, Eq, Show)
+pub enum Band { Good, Fair, Poor }
+
+priv fn band(value: Option<f64>, good: f64, fair: f64) -> Option<Band> {
+    let reached = value?
+    .Some(if reached >= good { .Good } else if reached >= fair { .Fair } else { .Poor })
+}
+
+pub fn charge_band(score: Option<f64>) -> Option<Band> { band(score, 67.0, 34.0) }
+
+pub fn rest_band(minutes: Option<f64>) -> Option<Band> {
+    band(minutes.map({ move slept => slept / REST_REFERENCE_MIN }), 0.85, 0.7)
+}
+
+pub fn ring_share(value: Option<f64>, full: f64) -> f64 {
+    if full <= 0.0 { return 0.0 }
+    std.f64.clamp((value ?? 0.0) / full, 0.0, 1.0)
+}
+
+@derive(Copy)
+priv struct Slept { hours: i64, minutes: i64 }
+
+priv fn slept(minutes: f64) -> Slept {
+    let rounded = std.f64.round(minutes).to_i64()
+    Slept { hours: rounded / 60, minutes: rounded % 60 }
+}
+
+priv fn padded(minutes: i64) -> str { if minutes < 10 { "0$minutes" } else { "$minutes" } }
+
+pub fn clock_duration(minutes: f64) -> str {
+    let time = slept(minutes)
+    "${time.hours}:${padded(time.minutes)}"
+}
+
+pub fn short_duration(minutes: f64) -> str {
+    let time = slept(minutes)
+    if time.hours == 0 { "${time.minutes}m" } else { "${time.hours}h ${padded(time.minutes)}m" }
+}
+
+priv fn counted(count: i64, unit: str) -> str { if count == 1 { "1 $unit" } else { "$count ${unit}s" } }
+
+pub fn spoken_duration(minutes: f64) -> str {
+    let time = slept(minutes)
+    if time.hours == 0 { return counted(time.minutes, "minute") }
+    if time.minutes == 0 { return counted(time.hours, "hour") }
+    "${counted(time.hours, "hour")} ${counted(time.minutes, "minute")}"
+}

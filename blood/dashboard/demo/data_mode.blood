@@ -1,0 +1,35 @@
+namespace dashboard.demo
+
+priv const COOKIE: str = "openhome-data"
+priv const PARAMETER: str = "demo"
+
+@derive(Copy, Eq, Show)
+pub enum DataMode { Live, Demo }
+
+@derive(Eq, Show)
+pub struct ModeSwitch { pub mode: DataMode, pub location: str }
+
+pub fn DataMode.parse(value: Option<str>) -> DataMode { if value == .Some("demo") { .Demo } else { .Live } }
+
+pub fn DataMode.from_cookies(cookies: str) -> DataMode { DataMode.parse(dashboard.cookie_value(cookies, COOKIE)) }
+
+pub fn DataMode.cookie(mode: DataMode) -> str {
+    dashboard.remembered_cookie(COOKIE, match mode { .Live => "live", .Demo => "demo" })
+}
+
+pub fn mode_switch(target: str) -> Option<ModeSwitch> {
+    let cut = target.find("?") ?? return .None
+    let query = target[cut + 1..target.len()]
+    let mode: DataMode = match std.url.query_param(query, PARAMETER) ?? return .None {
+        "on" => .Demo
+        "off" => .Live
+        _ => return .None
+    }
+    let rest: Vec<(str, str)> = []
+    let at: u64 = 0
+    loop {
+        let parameter = std.url.next_param(query, mut at) ?? break
+        if parameter.key != PARAMETER { rest.push((parameter.key.clone(), parameter.value.clone())) }
+    }
+    .Some(ModeSwitch { mode, location: if rest.is_empty() { target[0..cut].clone() } else { "${target[0..cut]}?${dashboard.query_text(rest)}" } })
+}

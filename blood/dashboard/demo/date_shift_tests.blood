@@ -1,0 +1,52 @@
+namespace dashboard.demo
+
+priv fn day(text: str) -> calendar.Day fails { NotFound } { calendar.Day.parse(text).get()? }
+
+test "a day text moves by whole days across month ends" {
+    assert shift_text("2026-11-28", 3) == "2026-12-01"
+    assert shift_text("2026-03-01", -1) == "2026-02-28"
+}
+
+test "a datetime keeps its Copenhagen wall clock when the clocks change in between" {
+    assert shift_text("2026-10-20T07:12:00+02:00", 10) == "2026-10-30T07:12:00+01:00"
+    assert shift_text("2026-03-20T23:25:00+01:00", 10) == "2026-03-30T23:25:00+02:00"
+}
+
+test "shifting forward and back restores a datetime, fractions included" {
+    let original = "2026-10-20T23:25:41.250+02:00"
+    assert shift_text(shift_text(original, 17), -17) == original
+}
+
+test "text that is not a date passes through" {
+    for text in ["my-whoop", "2026-11-28 07:12", "2026-11-28 07:12:00+01:00", "Pull day on 2026-11-28"] {
+        assert shift_text(text, 5) == text
+    }
+}
+
+test "every date in a response moves, except the birth date" {
+    let recorded = std.json.Value.parse(r#"{
+        "day": "2026-11-28",
+        "sleep": [{"start": "2026-11-27T23:25:00+01:00", "minutes": 450}],
+        "profile": {"birth_date": "1992-03-14", "height_cm": 181},
+        "flags": [true, null]
+    }"#)?
+    assert shift_json(recorded, 2) == std.json.Value.parse(r#"{
+        "day": "2026-11-30",
+        "sleep": [{"start": "2026-11-29T23:25:00+01:00", "minutes": 450}],
+        "profile": {"birth_date": "1992-03-14", "height_cm": 181},
+        "flags": [true, null]
+    }"#)?
+}
+
+test "whole days between two days follow the calendar" {
+    assert day("2026-11-28")?.until(day("2026-11-28")?) == 0
+    assert day("2026-10-20")?.until(day("2026-11-28")?) == 39
+    assert day("2026-11-28")?.until(day("2026-11-20")?) == -8
+}
+
+test "only Copenhagen offset form counts as normal" {
+    for text in ["2026-11-28T07:12:00+01:00", "2026-11-28", "2026-10-25T02:12:19+02:00", "2026-10-25T02:12:19+01:00"] {
+        assert is_normal_form(text)
+    }
+    for text in ["2026-11-28T06:12:00Z", "2026-07-01T02:12:19+01:00"] { assert !is_normal_form(text) }
+}

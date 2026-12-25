@@ -1,0 +1,77 @@
+namespace dashboard.demo
+
+priv const RECOVERY: str = "/api/training/days/2026-11-28/recovery"
+priv const PROGRESS: str = "/api/exercises/progress"
+priv const CAPTURED: str = "2026-11-28"
+
+priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+priv fn detail(start: str) -> str { "/api/training/noop-workouts/my-whoop/${start.replace(":", "%3A").replace("+", "%2B")}/Calisthenics" }
+
+priv fn compared(from: str, to: str, exercise_ids: str) -> Asked {
+    Asked { path: PROGRESS, query: [("from", from.clone()), ("to", to.clone()), ("exercise_ids", exercise_ids.clone())] }
+}
+
+priv fn line(id: u64) -> str { r#"{"exercise":{"id":ID,"name":"Exercise ID","category":"gym"},"status":"never_logged"}"#.replace("ID", "$id") }
+
+priv fn progress(from: str, to: str, lines: Vec<str>) -> str {
+    r#"{"from":"FROM","to":"TO","logged_exercise_count":5,"exercises":[LINES]}"#
+        .replace("FROM", from).replace("TO", to).replace("LINES", std.text.join(lines, ","))
+}
+
+priv fn small_snapshot() -> Snapshot fails { std.json.Bad, NotFound, std.Malformed } {
+    let responses: Map<str, std.json.Value> = Map.new()
+    responses.insert(Asked { path: RECOVERY }.key()?, json(r#"{"day":"2026-11-28","start":"2026-11-27T23:25:00+01:00"}"#)?)
+    responses.insert(
+        Asked { path: detail("2026-11-28T07:50:00+01:00"), query: [("route", "true")] }.key()?
+        json(r#"{"start":"2026-11-28T07:50:00+01:00"}"#)?
+    )
+    for id in 0..10u64 {
+        if id != 7 && id != 9 { continue }
+        responses.insert(compared("2026-10-31", CAPTURED, "$id").key()?, json(progress("2026-10-31", CAPTURED, [line(id)]))?)
+    }
+    Snapshot { captured_on: calendar.Day.parse(CAPTURED).get()?, responses }
+}
+
+priv fn answered(asked: Asked, today: str) -> Option<std.json.Value> fails { std.json.Bad, NotFound, std.Malformed } {
+    small_snapshot()?.answer(asked, calendar.Day.parse(today).get()?)
+}
+
+test "a request made on the capture day is answered as recorded" {
+    assert answered(Asked { path: RECOVERY }, CAPTURED)? == .Some(json(r#"{"day":"2026-11-28","start":"2026-11-27T23:25:00+01:00"}"#)?)
+}
+
+test "a later day finds the capture day's entry and receives it dated that day" {
+    assert answered(Asked { path: "/api/training/days/2026-12-03/recovery" }, "2026-12-03")?
+        == .Some(json(r#"{"day":"2026-12-03","start":"2026-12-02T23:25:00+01:00"}"#)?)
+}
+
+test "a datetime in the path is shifted back to find the recorded entry" {
+    assert answered(Asked { path: detail("2026-12-03T07:50:00+01:00"), query: [("route", "true")] }, "2026-12-03")?
+        == .Some(json(r#"{"start":"2026-12-03T07:50:00+01:00"}"#)?)
+}
+
+test "a day outside the snapshot is missing" {
+    assert answered(Asked { path: "/api/training/days/2026-06-01/recovery" }, CAPTURED)? == .None
+}
+
+test "a comparison of several exercises is assembled from the single ones in the order asked" {
+    assert answered(compared("2026-11-03", "2026-12-01", "9,7"), "2026-12-01")?
+        == .Some(json(progress("2026-11-03", "2026-12-01", [line(9), line(7)]))?)
+}
+
+test "a comparison naming an exercise that was not recorded is missing" {
+    assert answered(compared("2026-10-31", CAPTURED, "7,8"), CAPTURED)? == .None
+}
+
+test "query order and path escaping do not change the key" {
+    assert Asked { path: "/api/x/a%3Ab", query: [("b", "2"), ("a", "1")] }.key()?
+        == Asked { path: "/api/x/a:b", query: [("a", "1"), ("b", "2")] }.key()?
+}
+
+test "only health and workout routes belong to demo data" {
+    for path in [RECOVERY, "/api/workouts", "/api/workouts/12", PROGRESS, "/api/profile", "/api/body_weight"] {
+        assert is_demo_route(path)
+    }
+    for path in ["/api/health", "/api/photos", "/api/profiles", "/api/nutrition/days"] { assert !is_demo_route(path) }
+}

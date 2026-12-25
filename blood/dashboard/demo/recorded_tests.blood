@@ -1,0 +1,48 @@
+namespace dashboard.demo
+
+priv fn at(body: std.json.Value, path: str) -> std.json.Value fails { NotFound } {
+    let here = body.clone()
+    for step in path.split("/") { here = if here.is_array() { here.at(std.num.parse_u64(step) ?? fail NotFound {})? } else { here.get(step)? } }
+    here
+}
+
+priv fn text_at(body: std.json.Value, path: str) -> str fails { NotFound } { at(body, path)?.as_str().get()? }
+
+test "the recorded snapshot parses" {
+    assert recorded_snapshot()?.responses.len() > 100
+}
+
+test "the home recovery glance is dated %i days after the capture" {
+    let snapshot = recorded_snapshot()?
+    let ages: [i64; 4] = [0, 1, 9, 400]
+    for later in ages {
+        let today = snapshot.captured_on.plus(later)
+        let day = snapshot.answer(Asked { path: "/api/training/days/$today/recovery" }, today).get()?
+        assert text_at(day, "day")? == today.text()
+        assert at(day, "derived_scores/recovery/value")?.is_number()
+        assert text_at(day, "sleep/sessions/0/end")?.starts_with(today.text())
+
+        let history = snapshot.answer(Asked { path: "/api/training/recovery/${today.plus(-27)}/$today" }, today).get()?
+        assert history.len() == 28
+        assert history.at(27)? == recovery_point(day).get()?
+    }
+}
+
+test "the newest workout in the log is never dated after today" {
+    let snapshot = recorded_snapshot()?
+    let today = snapshot.captured_on.plus(3)
+    let log = snapshot.answer(Asked { path: "/api/workouts", query: [("limit", "21")] }, today).get()?
+    assert text_at(log, "0/date")? == today.text()
+
+    let oldest = text_at(log, "${log.len() - 1}/date")?
+    let straps = snapshot.answer(Asked { path: "/api/training/noop-workouts", query: [("from", oldest), ("to", today.text())] }, today).get()?
+    assert text_at(straps, "${straps.len() - 1}/start")?.starts_with(today.text())
+
+    let routes: u64 = 0
+    for index in 0..straps.len() {
+        let detail = straps.at(index)?.get("detail") ?? continue
+        if detail.get("has_route")?.as_bool() == .Some(true) { routes += 1 }
+        assert detail.get_view("route").is_none()
+    }
+    assert routes > 0
+}

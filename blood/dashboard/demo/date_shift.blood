@@ -1,0 +1,58 @@
+namespace dashboard.demo
+
+priv const SECONDS_PER_DAY: i64 = 86400
+priv const WALL_CLOCK_LEN: u64 = 19
+
+priv struct Instant { unix: i64, fraction: str, zone: str }
+
+priv fn Instant.parse(text: str) -> Option<Instant> {
+    if text.len() <= WALL_CLOCK_LEN || text[10..11] != "T" { return .None }
+    let moment = calendar.Moment.parse(text)?
+    let zone = std.text.find_byte_from(text, WALL_CLOCK_LEN, { byte => byte != '.' && !std.text.is_ascii_digit(byte) })?
+    .Some(Instant { unix: moment.unix(), fraction: text[WALL_CLOCK_LEN..zone].clone(), zone: text[zone..text.len()].clone() })
+}
+
+priv fn zone_text(offset: i64) -> str { "+0${offset / 3600}:00" }
+
+priv fn offset_of_wall_clock(wall: i64) -> i64 {
+    calendar.copenhagen_offset(wall - calendar.copenhagen_offset(wall - calendar.copenhagen_offset(wall)))
+}
+
+priv fn shifted_instant(text: str, days: i64) -> Option<str> {
+    let instant = Instant.parse(text)?
+    let wall = instant.unix + calendar.copenhagen_offset(instant.unix) + days * SECONDS_PER_DAY
+    let clock = calendar.Moment.from_unix(wall)?.text()
+    .Some("${clock[0..WALL_CLOCK_LEN]}${instant.fraction}${zone_text(offset_of_wall_clock(wall))}")
+}
+
+pub fn shift_text(text: str, days: i64) -> str {
+    if days == 0 { return text.clone() }
+    if calendar.Day.parse(text) is .Some(day) { return day.plus(days).text() }
+    shifted_instant(text, days) ?? text.clone()
+}
+
+pub fn shift_json(body: std.json.Value, days: i64) -> std.json.Value {
+    match body {
+        .Str { value } => .Str { value: shift_text(value, days) }
+        .List { items } => {
+            let moved: buf<std.json.Value> = std.buf.new()
+            for index in 0..items.len() { moved.push(shift_json(items.get(index), days)) }
+            .List { items: moved }
+        }
+        .Object { keys, values } => {
+            let moved = std.json.object()
+            for index in 0..keys.len() {
+                let key = keys.get(index)
+                let value = values.get(index)
+                moved.push(key, if key == "birth_date" { value.clone() } else { shift_json(value, days) })
+            }
+            moved.finish()
+        }
+        .Null | .Bool { .. } | .Number { .. } => body.clone()
+    }
+}
+
+pub fn is_normal_form(text: str) -> bool {
+    let instant = Instant.parse(text) ?? return true
+    instant.zone == zone_text(calendar.copenhagen_offset(instant.unix))
+}

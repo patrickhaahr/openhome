@@ -1,0 +1,14 @@
+namespace dashboard
+
+priv const ONE_YEAR_SECONDS: u64 = 31536000
+
+pub fn cookie_value(cookies: str, name: str) -> Option<str> {
+    let start = "$name="
+    for part in cookies.split(";") {
+        let cookie = part.trim()
+        if cookie.starts_with(start) { return .Some(cookie[start.len()..cookie.len()].clone()) }
+    }
+    .None
+}
+
+pub fn remembered_cookie(name: str, value: str) -> str { "$name=$value; Path=/; Max-Age=$ONE_YEAR_SECONDS; SameSite=Lax" }

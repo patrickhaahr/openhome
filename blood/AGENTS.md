@@ -4,7 +4,7 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 
 - `just blood-test [PATH|-k TEXT]` runs tests, `just blood-check` is the gate, `just blood-parity [PATH]` lists source tests without a Blood counterpart.
 - Look up APIs instead of guessing: `blood map --sig 'std.text.*'`, `blood show --docs NAME`, `blood guide TOPIC`.
-- Refresh embedded SQL with `just blood-migrations` after changing `api/*migrations/`.
+- Refresh embedded files with `just blood-embed` after changing `api/*migrations/` or the Dashboard's demo snapshot.
 
 ## Layout
 
@@ -22,6 +22,7 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `openhome` | the server: `Settings`, `DotEnv`, the reactor and its 32 workers, `Jobs` |
 | `cli` (its own package) | the `openhome` command: `Command` parses, `request` maps it to one API call, `main` prints |
 | `mcp` (its own package) | the MCP adapter: one `Tool` table per area, `Tool.call` turns a tool into one API request, `check` refuses arguments in the Rust adapter's words, `Session` and `Refusal` hold the protocol; `Adapter` keeps connections and streams on the reactor, `Answers` calls the API on workers. Ported tests need the API, so they live in `api/adapter` |
+| `dashboard` (its own package) | what the Dashboard works out and asks the API for, one `dashboard.<area>` namespace each, on the API's own types (`backlight.Selection`, `calendar.Day`) |
 | `gates` (its own package) | the repository checks `comments`, `doc-links` and `file-size`; `host` holds the checkout's files and `git` |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
 

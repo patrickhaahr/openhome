@@ -1,5 +1,5 @@
 Workspace {
-    members: ["api", "cli", "gates", "mcp", "photo", "sockets"]
+    members: ["api", "cli", "dashboard", "gates", "mcp", "photo", "sockets"]
     toolchain: "0.0.22"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

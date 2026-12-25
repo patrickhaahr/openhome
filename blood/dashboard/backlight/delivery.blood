@@ -1,0 +1,122 @@
+namespace dashboard.backlight
+
+@derive(Copy, Eq)
+pub enum ProfileSource { Capture, Backup }
+
+@derive(Copy, Eq)
+pub enum Action {
+    Select(backlight.Selection)
+    Profile(ProfileSource)
+    Refresh
+    Automatic
+    Bedtime {
+        enabled: Option<bool>
+        start: Option<backlight.ClockTime>
+        end: Option<backlight.ClockTime>
+        brightness: Option<backlight.Brightness>
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Debounce { pub selection: backlight.Selection, pub id: u64 }
+
+@derive(Copy, Eq)
+pub enum Waiting { Nothing, Debounce(Debounce), Queued(Action) }
+
+@derive(Copy, Eq)
+pub enum DeliveryState {
+    Idle
+    Debouncing(Debounce)
+    Sending { run: u64, action: Action, next: Waiting }
+    Closed
+}
+
+@derive(Copy, Eq)
+pub struct Delivery { priv state: DeliveryState }
+
+@derive(Copy, Eq)
+pub enum DeliveryEvent {
+    Edit { selection: backlight.Selection, id: u64 }
+    Perform { action: Action, run: u64 }
+    Fire { id: u64, run: u64 }
+    Settle { run: u64 }
+    Close
+}
+
+@derive(Copy, Eq)
+pub enum DeliveryEffect { Cancel(u64), Schedule(u64), Send { action: Action, run: u64 } }
+
+pub struct DeliveryStep { pub delivery: Delivery, pub effects: Vec<DeliveryEffect> }
+
+pub fn Delivery.new() -> Delivery { Delivery { state: .Idle } }
+pub fn Delivery.state(delivery: Delivery) -> DeliveryState { delivery.state }
+
+priv fn step(state: DeliveryState, effects: Vec<DeliveryEffect>) -> DeliveryStep {
+    DeliveryStep { delivery: Delivery { state }, effects: effects.clone() }
+}
+
+priv fn send(action: Action, run: u64, before: Vec<DeliveryEffect>) -> DeliveryStep {
+    let effects = before.clone()
+    effects.push(.Send { action, run })
+    step(.Sending { run, action, next: .Nothing }, effects)
+}
+
+priv fn cancelled(next: Waiting) -> Vec<DeliveryEffect> { if next is .Debounce(waiting) { [.Cancel(waiting.id)] } else { [] } }
+
+priv fn edit(state: DeliveryState, debounce: Debounce) -> DeliveryStep {
+    match state {
+        .Idle => step(.Debouncing(debounce), [.Schedule(debounce.id)])
+        .Debouncing(replaced) => step(.Debouncing(debounce), [.Cancel(replaced.id), .Schedule(debounce.id)])
+        .Sending { run, action, next } => {
+            let effects = cancelled(next)
+            effects.push(.Schedule(debounce.id))
+            step(.Sending { run, action, next: .Debounce(debounce) }, effects)
+        }
+        .Closed => step(.Closed, [])
+    }
+}
+
+priv fn perform(state: DeliveryState, action: Action, run: u64) -> DeliveryStep {
+    match state {
+        .Idle => send(action, run, [])
+        .Debouncing(replaced) => send(action, run, [.Cancel(replaced.id)])
+        .Sending { run: current, action: sent, next } => step(.Sending { run: current, action: sent, next: .Queued(action) }, cancelled(next))
+        .Closed => step(.Closed, [])
+    }
+}
+
+priv fn fire(state: DeliveryState, id: u64, run: u64) -> DeliveryStep {
+    match state {
+        .Debouncing(due) if due.id == id => send(.Select(due.selection), run, [])
+        .Sending { run: current, action, next: .Debounce(due) } if due.id == id =>
+            step(.Sending { run: current, action, next: .Queued(.Select(due.selection)) }, [])
+        .Idle | .Debouncing(_) | .Sending { .. } | .Closed => step(state, [])
+    }
+}
+
+priv fn settle(state: DeliveryState, run: u64) -> DeliveryStep {
+    let .Sending { next, .. } = state else { return step(state, []) }
+    match next {
+        .Nothing => step(.Idle, [])
+        .Queued(action) => send(action, run, [])
+        .Debounce(waiting) => step(.Debouncing(waiting), [])
+    }
+}
+
+priv fn close(state: DeliveryState) -> DeliveryStep {
+    match state {
+        .Debouncing(waiting) => step(.Closed, [.Cancel(waiting.id)])
+        .Sending { next, .. } => step(.Closed, cancelled(next))
+        .Idle | .Closed => step(.Closed, [])
+    }
+}
+
+pub fn Delivery.next(delivery: Delivery, event: DeliveryEvent) -> DeliveryStep {
+    match event {
+        .Edit { selection, id } => edit(delivery.state, Debounce { selection, id })
+        .Perform { action, run } => perform(delivery.state, action, run)
+        .Fire { id, run } => fire(delivery.state, id, run)
+        .Settle { run } => settle(delivery.state, run)
+        .Close => close(delivery.state)
+    }
+}

@@ -1,0 +1,27 @@
+namespace dashboard.demo
+
+test "anything but the demo value reads as live" {
+    assert DataMode.parse(.Some("demo")) == .Demo
+    assert DataMode.parse(.Some("live")) == .Live
+    assert DataMode.parse(.None) == .Live
+    assert DataMode.parse(.Some("on")) == .Live
+}
+
+test "the cookie written for a mode reads back as that mode" {
+    let modes: [DataMode; 2] = [.Live, .Demo]
+    for mode in modes {
+        let cookie = mode.cookie()
+        assert DataMode.from_cookies("openhome-nav=top; ${cookie[0..cookie.find(";")?]}") == mode
+    }
+}
+
+test "?demo=on and ?demo=off pick a mode and drop only that parameter" {
+    assert mode_switch("/workout?view=body&demo=on") == .Some(ModeSwitch { mode: .Demo, location: "/workout?view=body" })
+    assert mode_switch("/workout?view=body&demo=on&shown=40") == .Some(ModeSwitch { mode: .Demo, location: "/workout?view=body&shown=40" })
+    assert mode_switch("/?demo=off") == .Some(ModeSwitch { mode: .Live, location: "/" })
+}
+
+test "other values of the parameter are left alone" {
+    assert mode_switch("/?demo=maybe") == .None
+    assert mode_switch("/") == .None
+}
