@@ -17,7 +17,7 @@ priv fn snapshot(read: AdguardRead) -> Snapshot fails { NotFound } {
 priv fn reason(read: AdguardRead) -> Option<AdguardFailure> { if read is .Unavailable { reason, .. } { .Some(reason) } else { .None } }
 
 test "AdGuard reads and changes go through the Axum routes and report AdGuard's answer" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
         app.Upstream.mount(app.Mock { path: .Some("/api/adguard/pause"), json: .Some(r#"{"minutes":10}"#), body: status(false, 600_000) })
         app.Upstream.mount(app.Mock { path: .Some("/api/adguard/disable"), status: 500, body: r#"{"error":"An internal error occurred"}"# })
         app.Upstream.mount(app.Mock { body: status(true) })
@@ -34,7 +34,7 @@ test "AdGuard reads and changes go through the Axum routes and report AdGuard's 
 }
 
 test "Axum's unconfigured AdGuard answer reads as missing setup, not as off" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
         app.Upstream.mount(app.Mock { status: 503, body: NOT_CONFIGURED })
         assert reason(read()) == .Some(.NotConfigured)
         assert reason(change(.Enable)) == .Some(.NotConfigured)
@@ -42,7 +42,7 @@ test "Axum's unconfigured AdGuard answer reads as missing setup, not as off" {
 }
 
 test "rejected AdGuard credentials are distinct from an absent integration" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
         app.Upstream.mount(app.Mock { status: 503, body: REJECTED })
         assert reason(read()) == .Some(.RejectedLogin)
     }

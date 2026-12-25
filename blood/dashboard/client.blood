@@ -27,6 +27,7 @@ pub struct Call {
     pub body: Option<str> = .None
     pub member_session: Option<str> = .None
     pub timeout_ms: u64 = 5000
+    pub max_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES
 }
 
 pub service OpenHome { fn send(call: Call) -> http.ClientResponse fails { ConnectionFailure } }
@@ -35,20 +36,20 @@ priv fn Call.request(call: Call, base_url: str, api_key: str) -> http.ClientRequ
     let url = "$base_url${call.path}"
     if !call.query.is_empty() { url.push("?${query_text(call.query)}") }
     let patience = http.ClientTimeout { connect_ms: call.timeout_ms, headers_ms: call.timeout_ms, idle_ms: call.timeout_ms, total_ms: call.timeout_ms }
-    let request = http.ClientRequest.new(call.method, url).with_bearer(api_key)?.with_timeout(patience)
+    let request = http.ClientRequest.new(call.method, url).with_bearer(api_key)?.with_timeout(patience).with_max_response_bytes(call.max_bytes)
     if call.member_session is .Some(session) { request = request.with_header("X-Member-Session", session)? }
     if call.body is .Some(json) { request = request.with_json_body(json) }
     request
 }
 
-pub layer OpenHome.Live(connection: Connection): OpenHome needs { http.Client } {
+pub layer OpenHome.Live(connection: Connection): OpenHome needs { http.Call } {
     fn send(call: Call) -> http.ClientResponse fails { ConnectionFailure } {
         let (base_url, api_key) = match connection {
             .Missing => fail .MissingConfiguration
             .Invalid => fail .InvalidConfiguration
             .Ready { base_url, api_key } => (base_url.clone(), api_key.clone())
         }
-        let response = http.Client.execute(call.request(base_url, api_key) ?? fail .InvalidConfiguration) ?? fail .Unreachable
+        let response = http.Call.execute(call.request(base_url, api_key) ?? fail .InvalidConfiguration) ?? fail .Unreachable
         match response.status {
             301 | 302 | 303 | 307 | 308 => fail .Unreachable
             401 | 403 => fail .RejectedCredential
@@ -63,3 +64,17 @@ priv struct Refused { error: str }
 pub fn error_message(response: http.ClientResponse) -> str { (response.json<Refused>() ?? Refused { error: "" }).error }
 
 pub fn is_acknowledged(response: http.ClientResponse) -> bool { response.is_ok() && (try response.json<bridge.Message>()) is .Ok(_) }
+
+@derive(Copy, Eq, Show)
+pub enum ResourceFailure { Connection(ConnectionFailure), Invalid, NotFound, Conflict }
+
+pub fn resource<T: std.Json>(call: Call) -> T needs { OpenHome } fails { ResourceFailure } {
+    let response = OpenHome.send(call) catch { failure => fail .Connection(failure) }
+    match response.status {
+        400 | 422 => fail .Invalid
+        404 => fail .NotFound
+        409 => fail .Conflict
+        _ if !response.is_ok() => fail .Connection(.Unavailable)
+        _ => response.json<T>() ?? fail .Connection(.Unavailable)
+    }
+}

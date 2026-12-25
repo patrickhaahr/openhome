@@ -1,0 +1,20 @@
+namespace dashboard.navigation
+
+priv const LAYOUT_COOKIE: str = "openhome-nav"
+priv const LABELS_COOKIE: str = "openhome-nav-labels"
+
+@derive(Copy, Eq, Show)
+pub enum Layout { Top, Side }
+
+@derive(Copy, Eq, Show)
+pub enum Labels { Words, Icons, Both }
+
+pub fn Layout.from_cookies(cookies: str) -> Layout { if dashboard.cookie_value(cookies, LAYOUT_COOKIE) == .Some("side") { .Side } else { .Top } }
+
+pub fn Labels.from_cookies(cookies: str) -> Labels {
+    match dashboard.cookie_value(cookies, LABELS_COOKIE) ?? "" {
+        "icons" => .Icons
+        "both" => .Both
+        _ => .Words
+    }
+}

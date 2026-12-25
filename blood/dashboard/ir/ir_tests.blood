@@ -15,7 +15,7 @@ priv fn dispatch_failure(remote: Remote, command: str) -> Option<IrFailure> need
 }
 
 test "discovers only reported commands that have Remote Buttons, in remote order, with one request" {
-    provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(deployment()) } {
         app.Upstream.mount(app.Mock {
             body: r#"{"message":"synthetic-private-provider-detail","remotes":{
                 "edifier":["volume-up","synthetic-unknown","bluetooth"],
@@ -42,7 +42,7 @@ test "reports unavailable discovery without private detail ($status, $reason)" {
         (200, "synthetic-private-invalid-json", .Connection(.Unavailable))
     ]
     for (status, body, reason) in cases {
-        provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+        provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(deployment()) } {
             app.Upstream.mount(app.Mock { status, body: body.clone() })
             assert discovery_failure() == .Some(reason)
         }
@@ -55,7 +55,7 @@ test "sends one authenticated JSON command to the $remote remote" {
         (.Speaker, "optical", "/deployment/api/ir/edifier", r#"{"command":"optical"}"#)
     ]
     for (remote, command, path, body) in cases {
-        provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+        provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(deployment()) } {
             app.Upstream.mount(app.Mock { body: r#"{"message":"synthetic-private-provider-detail"}"# })
             dispatch(remote, command)?
             let sent = app.Upstream.received()
@@ -78,7 +78,7 @@ test "sanitizes unconfirmed commands ($status, $reason)" {
         (200, r#"{"power":"on","detail":"synthetic-private-state"}"#, .Connection(.Unavailable))
     ]
     for (status, body, reason) in cases {
-        provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+        provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(deployment()) } {
             app.Upstream.mount(app.Mock { status, body: body.clone() })
             assert dispatch_failure(.Speaker, "power") == .Some(reason)
         }
@@ -86,7 +86,7 @@ test "sanitizes unconfirmed commands ($status, $reason)" {
 }
 
 test "keeps missing dashboard setup distinct from a missing IR remote" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.Connection.parse(.Some(""), .Some(""))) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.Connection.parse(.Some(""), .Some(""))) } {
         assert discovery_failure() == .Some(.Connection(.MissingConfiguration))
         assert dispatch_failure(.Tv, "power") == .Some(.Connection(.MissingConfiguration))
     }

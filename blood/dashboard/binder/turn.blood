@@ -1,0 +1,141 @@
+namespace dashboard.binder
+
+pub const TAP_SLOP: f64 = 10.0
+pub const REST_AFTER_MS: f64 = 100.0
+pub const SWIPE_DISTANCE: f64 = 48.0
+priv const FLICK_SPEED: f64 = 0.5
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Forward, Back }
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Complete, Cancel }
+
+@derive(Copy, Eq, Show)
+pub struct Span { pub left: f64, pub right: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Neighbours { pub forward: bool, pub back: bool }
+
+@derive(Copy, Eq, Show)
+pub struct Reach { pub forward: Option<f64>, pub back: Option<f64> }
+
+@derive(Copy, Eq, Show)
+pub struct Grip { pub edge: Option<Direction>, pub reach: Reach }
+
+@derive(Copy, Eq, Show)
+pub struct Touch { pub pointer: i64, pub x: f64, pub y: f64, pub time: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Drag {
+    pub pointer: i64
+    pub direction: Direction
+    pub origin: f64
+    pub reach: f64
+    pub progress: f64
+    pub last: Touch
+    pub velocity: f64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Turn {
+    Idle
+    Pressing { touch: Touch, pocket: bool, grip: Grip }
+    Dragging(Drag)
+    Refused { pointer: i64 }
+    Settling { direction: Direction, outcome: Outcome }
+    Turned { direction: Direction }
+}
+
+@derive(Copy, Eq, Show)
+pub enum TurnEvent {
+    Press { touch: Touch, pocket: bool, grip: Grip }
+    Move(Touch)
+    Release(Touch)
+    Lose { pointer: i64 }
+    Flip { direction: Direction }
+    Settled
+}
+
+pub fn outcome_of(progress: f64, velocity: f64) -> Outcome {
+    if velocity >= FLICK_SPEED { return .Complete }
+    if velocity <= -FLICK_SPEED { return .Cancel }
+    if progress >= 0.5 { .Complete } else { .Cancel }
+}
+
+pub fn grip(page: Span, x: f64, open: Neighbours) -> Grip {
+    let width = page.right - page.left
+    let column = width / 6.0
+    let edge: Option<Direction> = if open.forward && x >= page.right - column { .Some(.Forward) }
+        else if open.back && x <= page.left + column { .Some(.Back) }
+        else { .None }
+    let forward: Option<f64> = if open.forward { .Some((x - page.left).max(width / 2.0)) } else { .None }
+    let back: Option<f64> = if open.back { .Some((page.right - x).max(width / 2.0)) } else { .None }
+    Grip { edge, reach: Reach { forward, back } }
+}
+
+pub fn swipe_step(dx: f64, dy: f64) -> i64 {
+    if dx.abs() < SWIPE_DISTANCE || dx.abs() <= dy.abs() { return 0 }
+    if dx < 0.0 { 1 } else { -1 }
+}
+
+priv fn travel(direction: Direction, from: f64, to: f64) -> f64 {
+    match direction {
+        .Forward => from - to
+        .Back => to - from
+    }
+}
+
+priv fn progress_of(direction: Direction, origin: f64, reach: f64, x: f64) -> f64 { (travel(direction, origin, x) / reach).max(0.0).min(1.0) }
+
+priv fn pull(touch: Touch, grip: Grip, to: Touch) -> Option<Turn> {
+    let (dx, dy) = (to.x - touch.x, to.y - touch.y)
+    if (dx * dx + dy * dy).sqrt() < TAP_SLOP { return .None }
+    let direction: Direction = if dx < 0.0 { .Forward } else { .Back }
+    let reach = match direction { .Forward => grip.reach.forward, .Back => grip.reach.back }
+    let refused = Turn.Refused { pointer: touch.pointer }
+    if dx.abs() <= dy.abs() { return .Some(refused) }
+    let length = reach ?? return .Some(refused)
+    let elapsed = to.time - touch.time
+    .Some(.Dragging(Drag {
+        pointer: touch.pointer
+        direction
+        origin: touch.x
+        reach: length
+        progress: progress_of(direction, touch.x, length, to.x)
+        last: to
+        velocity: if elapsed > 0.0 { travel(direction, touch.x, to.x) / elapsed } else { 0.0 }
+    }))
+}
+
+priv fn Drag.follow(drag: Drag, to: Touch) -> Drag {
+    let progress = progress_of(drag.direction, drag.origin, drag.reach, to.x)
+    let elapsed = to.time - drag.last.time
+    if elapsed <= 0.0 { return Drag { progress, ..drag } }
+    Drag { progress, last: to, velocity: travel(drag.direction, drag.last.x, to.x) / elapsed, ..drag }
+}
+
+priv fn Drag.land(drag: Drag, at: Touch) -> Outcome {
+    let is_rested = at.time - drag.last.time > REST_AFTER_MS
+    outcome_of(progress_of(drag.direction, drag.origin, drag.reach, at.x), if is_rested { 0.0 } else { drag.velocity })
+}
+
+pub fn Turn.next(turn: Turn, event: TurnEvent) -> Turn {
+    match (turn, event) {
+        (.Idle, .Press { touch, pocket, grip }) => .Pressing { touch, pocket, grip }
+        (.Idle, .Flip { direction }) => .Settling { direction, outcome: .Complete }
+        (.Pressing { touch, grip, .. }, .Move(to)) if to.pointer == touch.pointer => pull(touch, grip, to) ?? turn
+        (.Pressing { touch, pocket, grip }, .Release(at)) if at.pointer == touch.pointer => {
+            let edge = grip.edge ?? return .Idle
+            if pocket { .Idle } else { .Settling { direction: edge, outcome: .Complete } }
+        }
+        (.Pressing { touch, .. }, .Lose { pointer }) if pointer == touch.pointer => .Idle
+        (.Dragging(drag), .Move(to)) if to.pointer == drag.pointer => .Dragging(drag.follow(to))
+        (.Dragging(drag), .Release(at)) if at.pointer == drag.pointer => .Settling { direction: drag.direction, outcome: drag.land(at) }
+        (.Dragging(drag), .Lose { pointer }) if pointer == drag.pointer => .Settling { direction: drag.direction, outcome: .Cancel }
+        (.Refused { pointer }, .Release(at)) if at.pointer == pointer => .Idle
+        (.Refused { pointer }, .Lose { pointer: lost }) if lost == pointer => .Idle
+        (.Settling { direction, outcome }, .Settled) => if outcome == .Complete { .Turned { direction } } else { .Idle }
+        _ => turn
+    }
+}

@@ -1,0 +1,60 @@
+namespace dashboard.idle
+
+priv const ONE: str = "5eed0000-0000-4000-8000-000000000001"
+priv const NINE: str = "5eed0000-0000-4000-8000-000000000009"
+priv const EIGHT: str = "5eed0000-0000-4000-8000-000000000008"
+
+priv fn timeout_of(text: str) -> Option<u64> { IdleSettings.parse(.Some(text.clone()), .None).timeout_ms }
+
+priv fn album(id: str, photo_count: u64, missing: bool) -> photos.AlbumSummary fails { std.Malformed } {
+    photos.AlbumSummary { id: photos.Id.parse(id)?, name: "Synthetic scenes", photo_count, cover_id: .None, first_month: .None, last_month: .None, missing }
+}
+
+priv fn mount_page(id: str, page: u64) needs { app.Upstream } fails { std.Malformed } {
+    let assets = [photos.Id.parse("5eed0000-0000-4000-8000-00000000${page + 10}0$at")? for at in 1u64..3]
+    let shown = photos.AlbumPage { album: album(id, 2, false)?, assets, metadata: Map.new(), page, next_page: .None }
+    app.Upstream.mount(app.Mock {
+        path: .Some("/api/photos/albums/$id")
+        query: [("page", "$page")]
+        body: std.json.encode(photos.Ready<photos.AlbumPage> { state: "ready", photos: shown })
+    })
+}
+
+test "reads the timeout from the server setting, with a 5-minute default and an off switch" {
+    assert IdleSettings.parse(.None, .None) == IdleSettings { timeout_ms: .Some(300_000), preview: false }
+    assert timeout_of("90") == .Some(90_000)
+    assert timeout_of("0") == .None
+    for refused in ["soon", "2", "-5"] { assert timeout_of(refused) == .Some(300_000) }
+    assert IdleSettings.parse(.Some("60"), .Some("true")).preview
+    assert !IdleSettings.parse(.Some("60"), .Some("yes")).preview
+}
+
+test "?idle=now works only where the server allows previews" {
+    assert !IdleSettings { timeout_ms: .None, preview: false }.wants_now("idle=now")
+    assert IdleSettings { timeout_ms: .None, preview: true }.wants_now("idle=now")
+    assert !IdleSettings { timeout_ms: .None, preview: true }.wants_now("idle=later")
+}
+
+test "deals pages in a random but stable order and reads one page at a time" {
+    assert shuffled([at for at in 0u64..10], 42) == [0, 7, 3, 5, 2, 1, 8, 9, 4, 6]
+    assert shuffled([at for at in 0u64..10], std.u32.MAX) == [3, 0, 9, 4, 2, 7, 6, 5, 1, 8]
+    assert seed_of("$ONE:2") == 4100518105
+    let albums = [album(ONE, 130, false)?, album(NINE, 61, false)?, album(EIGHT, 40, true)?]
+    let pages = deal_pages(albums, 42)
+    assert pages.len() == 5
+    assert deal_pages(albums, 42) == pages
+    assert !pages.any({ page => page.album.text() == EIGHT })
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        for page in 0..3 { mount_page(ONE, page)? }
+        for page in 0..2 { mount_page(NINE, page)? }
+        let deck = Deck.new(pages, 42, DeckPosition {})
+        let first = [deck.next()?, deck.next()?]
+        assert app.Upstream.received().len() == 1
+        let _ = deck.next()?
+        assert app.Upstream.received().len() == 2
+        let again = Deck.new(pages, 42, DeckPosition {})
+        assert [again.next()?, again.next()?] == first
+        let resumed = Deck.new(pages, 42, deck.position())
+        assert resumed.next()? != first[0]
+    }
+}

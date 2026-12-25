@@ -1,0 +1,17 @@
+namespace dashboard.binder
+
+test "a spread is two nine-pocket pages, with the index kept in range" {
+    let entries = [at for at in 0..40]
+    let first = paginate(entries, 0)
+    assert first.left == [at for at in 0..9]
+    assert first.right == [at for at in 9..18]
+    let last = paginate(entries, 2)
+    assert last.left == [36, 37, 38, 39] && last.right.is_empty() && last.index == 2 && last.count == 3
+    assert paginate(entries, 7).index == 2
+    assert paginate(entries, -1).index == 0
+    let full = paginate([at for at in 0..18], 1)
+    assert full.index == 0 && full.count == 1
+    let nothing: Vec<u64> = []
+    let empty = paginate(nothing, 0)
+    assert empty.left.is_empty() && empty.right.is_empty() && empty.index == 0 && empty.count == 1
+}

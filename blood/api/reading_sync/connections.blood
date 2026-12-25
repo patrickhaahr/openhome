@@ -20,17 +20,17 @@ priv struct Dispute {
 }
 
 @derive(std.Json)
-priv struct Conflict {
-    entry_id: str
-    conflict_id: str
-    status: reading.Status
-    progress: i64
-    @std.Json(omit_empty: true) edition_mismatch: Option<bool>
-    @std.Json(omit_empty: true) remote_edition_id: Option<str>
+pub struct Conflict {
+    pub entry_id: str
+    pub conflict_id: str
+    pub status: reading.Status
+    pub progress: i64
+    @std.Json(omit_empty: true) pub edition_mismatch: Option<bool>
+    @std.Json(omit_empty: true) pub remote_edition_id: Option<str>
 }
 
 @derive(std.Json)
-priv struct Connection { provider: integrations.Provider, state: str, conflicts: Vec<Conflict>, last_synced_at: Option<str> }
+pub struct Connection { pub provider: integrations.Provider, pub state: str, pub conflicts: Vec<Conflict>, pub last_synced_at: Option<str> }
 
 @derive(sql.Row)
 priv struct Activity { state: str, last_synced_at: Option<str> }

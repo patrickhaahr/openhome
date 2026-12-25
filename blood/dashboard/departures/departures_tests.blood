@@ -48,7 +48,7 @@ test "a failed re-read keeps a board that still has buses to come" {
 }
 
 test "Demo data always asks for public stop 1000; live data leaves the stop to OpenHome" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
         app.Upstream.mount(app.Mock { body: BOARD })
         assert std.json.encode(read(.Demo)) == std.json.encode(available()?)
         assert std.json.encode(read(.Live)) == std.json.encode(available()?)

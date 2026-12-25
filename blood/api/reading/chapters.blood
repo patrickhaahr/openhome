@@ -1,21 +1,21 @@
 namespace reading
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 @std.Json(deny_unknown_fields: true)
-priv struct Mark { revision: i64, chapter: i32, completed: bool }
+pub struct Mark { pub revision: i64, pub chapter: i32, pub completed: bool }
 
 @derive(sql.Row)
 priv struct Checklist { owner_id: str, entry_id: str, revision: i64, total: Option<i64>, completed: str }
 
 @derive(std.Json)
-priv struct Snapshot {
-    owner_id: str
-    entry_id: str
-    revision: i64
-    total: Option<i64>
-    completed: Vec<i32>
-    completed_count: u64
-    next_chapter: Option<i32>
+pub struct Snapshot {
+    pub owner_id: str
+    pub entry_id: str
+    pub revision: i64
+    pub total: Option<i64>
+    pub completed: Vec<i32>
+    pub completed_count: u64
+    pub next_chapter: Option<i32>
 }
 
 pub fn parse_chapters(text: str) -> Vec<i32> fails { web.Failure } {

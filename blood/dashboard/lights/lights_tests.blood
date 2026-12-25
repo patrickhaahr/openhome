@@ -10,7 +10,7 @@ priv fn dispatch_failure(command: LightCommand) -> Option<LightFailure> needs { 
 }
 
 test "sends each supported command once with server-held authentication and preserves the deployment prefix" {
-    provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(deployment()) } {
         app.Upstream.mount(app.Mock { body: r#"{"message":"synthetic-private-provider-detail"}"# })
         dispatch(.On)?
         dispatch(.Off)?
@@ -29,7 +29,7 @@ test "sanitizes unconfirmed command responses ($status, $reason)" {
         (200, r#"{"power":"on","detail":"synthetic-private-state"}"#, .Connection(.Unavailable))
     ]
     for (status, body, reason) in cases {
-        provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+        provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(deployment()) } {
             app.Upstream.mount(app.Mock { status, body: body.clone() })
             assert dispatch_failure(.On) == .Some(reason)
         }
@@ -37,13 +37,13 @@ test "sanitizes unconfirmed command responses ($status, $reason)" {
 }
 
 test "keeps missing dashboard setup distinct from missing lights" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.Connection.parse(.Some(""), .Some(""))) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.Connection.parse(.Some(""), .Some(""))) } {
         assert dispatch_failure(.On) == .Some(.Connection(.MissingConfiguration))
     }
 }
 
 test "does not follow redirects that could expose the API key or replay commands" {
-    provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(deployment()) } {
         app.Upstream.mount(app.Mock { path: .Some("/other-device"), body: r#"{"message":"accepted"}"#, times: .Some(0) })
         app.Upstream.mount(app.Mock { status: 307, reply_headers: [("Location", "http://destination.test/other-device")] })
         assert dispatch_failure(.On) == .Some(.Connection(.Unreachable))
@@ -51,7 +51,7 @@ test "does not follow redirects that could expose the API key or replay commands
 }
 
 test "bounds a stalled command without automatically retrying it" {
-    provide { app.Machine, dashboard.OpenHome.Live(deployment()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(deployment()) } {
         app.Upstream.mount(app.Mock { delay_ms: 3_600_000, times: .Some(1) })
         let started = std.sys.Clock.now()
         assert dispatch_failure(.Off) == .Some(.Connection(.Unreachable))

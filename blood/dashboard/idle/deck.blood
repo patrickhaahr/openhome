@@ -1,0 +1,82 @@
+namespace dashboard.idle
+
+@derive(Copy, Eq, Show)
+pub struct DeckPage { pub album: photos.Id, pub page: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct DeckPosition { pub page: u64 = 0, pub photo: u64 = 0 }
+
+pub struct Deck {
+    priv pages: Vec<DeckPage>
+    priv seed: u32
+    priv position: DeckPosition
+    priv held: Option<Vec<dashboard.photos.WallItem>> = .None
+}
+
+@derive(Copy)
+priv struct Dice { state: u32 }
+
+priv fn Dice.roll(mut dice: Dice, sides: u64) -> u64 {
+    dice.state = dice.state.wrapping_add(0x6d2b79f5)
+    let mixed = (dice.state ^ (dice.state >> 15)).wrapping_mul(1 | dice.state)
+    mixed = mixed ^ mixed.wrapping_add((mixed ^ (mixed >> 7)).wrapping_mul(61 | mixed))
+    ((mixed ^ (mixed >> 14)).to_u64() * sides) >> 32
+}
+
+priv fn seed_of(text: str) -> u32 {
+    let hash: u32 = 0x811c9dc5
+    for char in std.text.chars(text) { hash = (hash ^ char).wrapping_mul(0x01000193) }
+    hash
+}
+
+priv fn shuffled<T: std.Clone>(items: Vec<T>, seed: u32) -> Vec<T> {
+    let dice = Dice { state: seed }
+    let deck = items.clone()
+    let last = deck.len()
+    while last > 1 {
+        let other = dice.roll(last)
+        last -= 1
+        deck.swap(last, other)
+    }
+    deck
+}
+
+pub fn deal_pages(albums: [photos.AlbumSummary], seed: u32) -> Vec<DeckPage> {
+    let pages: Vec<DeckPage> = []
+    for album in albums {
+        if album.missing { continue }
+        for page in 0..(album.photo_count + photos.PAGE_SIZE - 1) / photos.PAGE_SIZE { pages.push(DeckPage { album: album.id, page }) }
+    }
+    shuffled(pages, seed)
+}
+
+pub fn Deck.new(pages: Vec<DeckPage>, seed: u32, start: DeckPosition) -> Deck {
+    let page = if pages.is_empty() { 0 } else { start.page % pages.len() }
+    Deck { pages: pages.clone(), seed, position: DeckPosition { page, photo: start.photo } }
+}
+
+pub fn Deck.position(deck: Deck) -> DeckPosition { deck.position }
+
+priv fn Deck.load(deck: Deck) -> Vec<dashboard.photos.WallItem> needs { dashboard.OpenHome } fails { photos.Failure } {
+    let page = deck.pages[deck.position.page]
+    let wall = dashboard.photos.read_wall(.Album(page.album), page.page, true) catch {
+        photos.Failure.NotFound | photos.Failure.InvalidPage => return []
+        failure => fail failure
+    }
+    shuffled(wall.items, deck.seed ^ seed_of("${page.album.text()}:${page.page}"))
+}
+
+pub fn Deck.next(mut deck: Deck) -> Option<dashboard.photos.WallItem> needs { dashboard.OpenHome } fails { photos.Failure } {
+    if deck.pages.is_empty() { return .None }
+    for _ in 0..deck.pages.len() + 1 {
+        if deck.held is .None { deck.held = .Some(deck.load()?) }
+        if deck.held is .Some(items) && deck.position.photo < items.len() {
+            let item = items[deck.position.photo].clone()
+            deck.position.photo += 1
+            return .Some(item)
+        }
+        deck.held = .None
+        deck.position = DeckPosition { page: (deck.position.page + 1) % deck.pages.len(), photo: 0 }
+    }
+    .None
+}

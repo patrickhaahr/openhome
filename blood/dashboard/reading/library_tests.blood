@@ -1,0 +1,63 @@
+namespace dashboard.reading
+
+priv const CSV: str = "Book Id,Title,Exclusive Shelf\n42,\"A book, in parts\",currently-reading"
+
+priv bundle Home = { app.Machine, integrations.Traffic.Live }
+
+priv fn no_providers() -> integrations.Providers { integrations.Providers.new(Map.new(), .None, false) }
+
+priv fn refusal(owner: str, entry: str, mark: reading.Mark) -> Option<dashboard.ResourceFailure> needs { dashboard.OpenHome } {
+    let _ = chapters(owner, entry, .Some(mark)) catch { failure => return .Some(failure) }
+    .None
+}
+
+priv fn imported(receipt: Receipt) -> Option<(i64, i64)> { if receipt is .Imported(done) { .Some((done.added, done.skipped)) } else { .None } }
+
+test "the Dashboard imports Goodreads without replacing progress or enabling unavailable services" {
+    provide {
+        Home, sql.sqlite.Open(app.MAIN, trusted: true), integrations.Secrets.Files(integrations.SecretFiles { members: .None, keys: .None, applications: .None })
+        household.Household.Routes, reading.Library.Routes(no_providers()), reading_sync.Connections.Routes(no_providers()), web.RequireKey(app.KEY), dashboard.tests.InProcess
+    } {
+        let owner = app.owner("Robin")
+        let connections = read_shelf()?.connections.get()?
+        assert connections.any({ connection => connection.provider == .Anilist && connection.state == "permission_required" })
+        assert (try std.json.decode<Command>(r#"{"action":"connect","provider":"anilist"}"#)).is_err()
+        let csv = Command.Import { export: reading.Export { csv: CSV } }
+        assert imported(write(owner, csv)?) == .Some((1, 0))
+        let book = read_shelf(owner)?.library.entries[0].clone()
+        let edit = reading.EditEntry { status: .Reading, revision: book.revision, progress: 79, total: .Clear }
+        assert write(owner, .Update { id: book.id.clone(), edit })? is .Saved
+        let first = reading.Mark { revision: 0, chapter: 1, completed: true }
+        let marked = chapters(owner, book.id, .Some(first))?
+        assert marked.completed == [1] && marked.revision == 1
+        assert refusal(owner, book.id, reading.Mark { chapter: 3, ..first }) == .Some(.Conflict)
+        let third = chapters(owner, book.id, .Some(reading.Mark { chapter: 3, revision: 1, ..first }))?
+        assert third.completed == [1, 3] && third.next_chapter == .Some(2) && third.total == .None
+        assert imported(write(owner, csv)?) == .Some((0, 1))
+        let kept = chapters(owner, book.id, .None)?
+        assert kept.completed == [1, 3] && kept.completed_count == 2 && kept.revision == 2
+        let cleared = chapters(owner, book.id, .Some(reading.Mark { revision: 2, completed: false, ..first }))?
+        assert cleared.completed == [3] && cleared.next_chapter == .Some(1)
+        let entries = read_shelf(owner)?.library.entries
+        assert entries.len() == 1
+        assert entries[0].title == "A book, in parts" && entries[0].status == .Reading && entries[0].progress == 79 && entries[0].total == .None
+    }
+}
+
+test "catalog selection keeps edition IDs and drops unsafe image links without dropping the result" {
+    let work = std.json.decode<reading.Record>("""
+        {"provider":"hardcover","external_id":"63","edition_id":"788","title":"North","format":"book","unit":"page","cover_url":"https://assets.hardcover.app/books/cover.jpg"}
+        """)?
+    assert std.json.encode(safe(work)) == std.json.encode(work)
+    for url in [
+        "https://assets.hardcover.app.evil.com/x"
+        "https://user:pass@assets.hardcover.app/x"
+        "javascript:alert(1)"
+        "http://localhost:3000/admin"
+        "/reading-art/../admin.svg"
+    ] {
+        let shown = safe(reading.Record { cover_url: .Some(url.clone()), ..work.clone() })
+        assert shown.cover_url == .None && shown.title == "North"
+    }
+    assert (try std.json.decode<Work>(r#"{"provider":"hardcover","id":"../entries","edition":788}"#)).is_err()
+}

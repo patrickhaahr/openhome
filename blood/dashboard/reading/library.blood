@@ -1,0 +1,91 @@
+namespace dashboard.reading
+
+priv const WRITE_PATIENCE_MS: u64 = 15_000
+priv const CATALOG_PATIENCE_MS: u64 = 20_000
+
+pub struct Shelf {
+    pub owners: Vec<household.User>
+    pub owner: Option<household.User>
+    pub library: reading.Library
+    pub connections: Option<Vec<reading_sync.Connection>>
+}
+
+@derive(std.Json)
+@std.Json(tag: "action", rename_all: "lowercase")
+pub enum Command {
+    Create { list: reading.AddList }
+    Add { entry: reading.AddEntry }
+    Apply { edition: reading_catalog.Application }
+    Update { id: str, edit: reading.EditEntry }
+    Correct { id: str, correction: reading_catalog.Correction }
+    Order { id: str, order: reading.Order }
+    Import { export: reading.Export }
+}
+
+pub enum Receipt { Saved, Created { list: str }, Imported(reading.Imports) }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Work { pub provider: integrations.Provider, pub id: u64, pub edition: Option<u64> }
+
+priv fn base(owner: str) -> str { "/api/household-users/$owner/reading" }
+
+pub fn read_shelf(person: str = "") -> Shelf needs { dashboard.OpenHome } fails { dashboard.ResourceFailure } {
+    let owners: Vec<household.User> = dashboard.resource(dashboard.Call { path: "/api/household-users" })?
+    let chosen = owners.find_index({ owner => owner.id == person }) ?? 0
+    let owner = owners.get_cloned(chosen) ?? return Shelf { owners, owner: .None, library: reading.Library { entries: [], lists: [] }, connections: .Some([]) }
+    let library: reading.Library = dashboard.resource(dashboard.Call { path: base(owner.id) })?
+    let connections: Option<Vec<reading_sync.Connection>> = try dashboard.resource(dashboard.Call { path: "${base(owner.id)}/connections" })
+    Shelf { owners, owner: .Some(owner), library, connections }
+}
+
+priv fn call_for(base: str, command: Command) -> dashboard.Call {
+    let (method, path, body): (http.Method, str, str) = match command {
+        .Create { list } => (.Post, "$base/lists", std.json.encode(list))
+        .Add { entry } => (.Post, "$base/entries", std.json.encode(entry))
+        .Apply { edition } => (.Post, "$base/catalog/apply", std.json.encode(edition))
+        .Update { id, edit } => (.Patch, "$base/entries/$id", std.json.encode(edit))
+        .Correct { id, correction } => (.Patch, "$base/entries/$id/metadata", std.json.encode(correction))
+        .Order { id, order } => (.Put, "$base/lists/$id", std.json.encode(order))
+        .Import { export } => (.Post, "$base/goodreads", std.json.encode(export))
+    }
+    dashboard.Call { path, method, body: .Some(body), timeout_ms: WRITE_PATIENCE_MS }
+}
+
+pub fn write(owner: str, command: Command) -> Receipt needs { dashboard.OpenHome } fails { dashboard.ResourceFailure } {
+    let call = call_for(base(owner), command)
+    match command {
+        .Create { .. } => return .Created { list: dashboard.resource<reading.ListAddition>(call)?.list.id }
+        .Import { .. } => return .Imported(dashboard.resource<reading.Imports>(call)?)
+        .Add { .. } | .Apply { .. } => { let _ = dashboard.resource<reading.EntryAddition>(call)? }
+        .Update { .. } | .Correct { .. } => { let _ = dashboard.resource<reading.Entry>(call)? }
+        .Order { .. } => { let _ = dashboard.resource<reading.List>(call)? }
+    }
+    .Saved
+}
+
+pub fn chapters(owner: str, entry: str, mark: Option<reading.Mark>) -> reading.Snapshot needs { dashboard.OpenHome } fails { dashboard.ResourceFailure } {
+    let path = "${base(owner)}/entries/$entry/chapters"
+    let call = if mark is .Some(change) { dashboard.Call { path, method: .Put, body: .Some(std.json.encode(change)) } } else { dashboard.Call { path } }
+    let read: reading.Snapshot = dashboard.resource(call)?
+    if read.owner_id != owner || read.entry_id != entry { fail .Connection(.Unavailable) }
+    read
+}
+
+priv fn safe(work: reading.Record) -> reading.Record {
+    let shown = work.clone()
+    if work.cover_url is .Some(url) && !reading_catalog.is_allowed_image(url, true) { shown.cover_url = .None }
+    if work.banner_url is .Some(url) && !reading_catalog.is_allowed_image(url, true) { shown.banner_url = .None }
+    shown
+}
+
+pub fn search(owner: str, provider: integrations.Provider, text: str) -> Vec<reading.Record> needs { dashboard.OpenHome } fails { dashboard.ResourceFailure } {
+    let query: Vec<(str, str)> = [("provider", provider.name()), ("q", text.clone())]
+    let found: reading_catalog.Results = dashboard.resource(dashboard.Call { path: "${base(owner)}/catalog", query, timeout_ms: CATALOG_PATIENCE_MS })?
+    [safe(work) for work in found.results]
+}
+
+pub fn details(owner: str, work: Work) -> reading.Record needs { dashboard.OpenHome } fails { dashboard.ResourceFailure } {
+    let path = "${base(owner)}/catalog/${work.provider.name()}/${work.id}"
+    let query: Vec<(str, str)> = if work.edition is .Some(edition) { [("edition_id", "$edition")] } else { [] }
+    safe(dashboard.resource<reading.Record>(dashboard.Call { path, query, timeout_ms: CATALOG_PATIENCE_MS })?)
+}

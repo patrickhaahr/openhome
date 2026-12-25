@@ -1,0 +1,13 @@
+namespace dashboard.chess
+
+pub fn theme_label(theme: str) -> str {
+    let label = ""
+    let follows_small = false
+    for letter in std.bytes.of_str(theme) {
+        if follows_small && (std.text.is_ascii_upper(letter) || std.text.is_ascii_digit(letter)) { label.push(" ") }
+        let shown = if label.is_empty() { std.text.ascii_upper(letter) } else { std.text.ascii_lower(letter) }
+        label.push(std.text.from_scalar(shown.to_u32()))
+        follows_small = std.text.is_ascii_lower(letter)
+    }
+    label
+}

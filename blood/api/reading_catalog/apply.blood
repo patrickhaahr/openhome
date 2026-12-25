@@ -5,15 +5,15 @@ priv const COLLISION: str = "This work already has a library entry. Select it an
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Application {
-    request_id: str
-    provider: str
-    external_id: str
-    edition_id: Option<str>
-    entry_id: Option<str>
-    revision: Option<i64>
-    status: Option<reading.Status>
-    progress: Option<i64>
-    list_id: Option<str>
+    pub request_id: str
+    pub provider: str
+    pub external_id: str
+    pub edition_id: Option<str>
+    pub entry_id: Option<str>
+    pub revision: Option<i64>
+    pub status: Option<reading.Status>
+    pub progress: Option<i64>
+    pub list_id: Option<str>
 }
 
 @derive(sql.Row)

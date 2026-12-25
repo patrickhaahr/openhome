@@ -7,7 +7,7 @@ priv struct Search { provider: str, q: str }
 priv struct Edition { edition_id: Option<str> }
 
 @derive(std.Json)
-priv struct Results { results: Vec<reading.Record> }
+pub struct Results { pub results: Vec<reading.Record> }
 
 priv fn respond(providers: integrations.Providers, req: http.Request) -> Option<http.Response> needs { Sources } fails { web.Failure } {
     match (req.method(), req.route_pattern() ?? return .None) {

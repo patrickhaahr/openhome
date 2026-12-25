@@ -34,6 +34,37 @@ priv fn placed(placement: str) -> Vec<Option<Man>> {
     men
 }
 
+priv fn width(rank: str) -> u64 {
+    let width = 0u64
+    for byte in std.bytes.of_str(rank) {
+        if byte >= '1' && byte <= '8' { width += (byte - '0').to_u64() }
+        else if kind(std.text.ascii_lower(byte)).is_some() { width += 1 }
+        else { return 0 }
+    }
+    width
+}
+
+pub fn Board.read(fen: str) -> Board fails { Refusal } {
+    let parts = std.text.split_whitespace(fen)
+    if parts.len() != 6 { fail .Unreadable }
+    let ranks = std.text.split(parts[0], "/")
+    if ranks.len() != 8 || ranks.any({ rank => width(rank) != 8 }) { fail .Unreadable }
+    let turn: Color = match parts[1] {
+        "w" => .White
+        "b" => .Black
+        _ => fail .Unreadable
+    }
+    let passant = std.bytes.of_str(parts[3])
+    Board {
+        men: placed(parts[0])
+        turn
+        castling: [parts[2].contains("K"), parts[2].contains("Q"), parts[2].contains("k"), parts[2].contains("q")]
+        passant: if passant.len() == 2 { square(passant[0], passant[1]) } else { .None }
+        quiet: std.num.parse_u64(parts[4]) ?? fail .Unreadable
+        number: std.num.parse_u64(parts[5]) ?? fail .Unreadable
+    }
+}
+
 priv fn square_name(square: u64) -> str {
     let name = std.text.from_scalar(97 + (square % 8).to_u32())
     name.push_u64(square / 8 + 1)

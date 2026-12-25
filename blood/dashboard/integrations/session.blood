@@ -35,7 +35,7 @@ priv struct Nothing {}
 @derive(std.Json)
 priv struct Granted<T> { ok: bool, data: T }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Denied { ok: bool, reason: Refusal }
 
 @derive(Eq, Show)

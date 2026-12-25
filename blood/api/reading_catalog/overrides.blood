@@ -2,7 +2,7 @@ namespace reading_catalog
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
-pub struct Correction { revision: i64, overrides: Map<str, std.json.Value> }
+pub struct Correction { pub revision: i64, pub overrides: Map<str, std.json.Value> }
 
 priv fn json_value<T: std.Json>(value: T) -> std.json.Value { std.json.Value.parse(std.json.encode(value)) ?? .Null }
 

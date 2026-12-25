@@ -12,7 +12,7 @@ priv fn feedback(correct: bool, illegal: bool) -> puzzles.Feedback {
 }
 
 test "puzzle reads, guesses and solutions follow the /api/puzzles contract" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
         let daily = position("zZ0x1", 1520, false)
         app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/daily"), body: std.json.encode(daily), limit: 1 })
         app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/daily"), status: 503, body: r#"{"error":"Lichess puzzles unavailable"}"# })
@@ -34,7 +34,7 @@ test "puzzle reads, guesses and solutions follow the /api/puzzles contract" {
 }
 
 test "rated starts, guesses and reveals use POST and retain the server's outcome" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
         app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/rated"), body: std.json.encode(position(RATED, 1500, true)) })
         app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/$RATED/guess"), body: std.json.encode(feedback(false, true)) })
         app.Upstream.mount(app.Mock { path: .Some("/api/puzzles/$RATED/solution"), body: r#"{"moves":["d1d8"],"rating":"lost"}"# })

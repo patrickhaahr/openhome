@@ -36,7 +36,7 @@ priv fn returned(query: str) -> app.Reply needs { http.App } {
 }
 
 test "member proof stays in a short-lived HttpOnly host cookie and a server-only header" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
         upstream()
         let verified = post_from(ORIGIN, "", r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"verify","code":"fixture"}"#)
         assert (verified.raw.header("set-cookie") ?? "") == "$COOKIE; HttpOnly; SameSite=Lax; Max-Age=900; Path=/; Secure"
@@ -58,7 +58,7 @@ test "member proof stays in a short-lived HttpOnly host cookie and a server-only
 }
 
 test "cross-site posts, wrong owners and absent sessions never reach Axum" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
         upstream()
         for source in ["", "null", "https://forged.example", "$ORIGIN:8443"] {
             let refused = post_from(source, "", r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"verify","code":"fixture"}"#)
@@ -73,7 +73,7 @@ test "cross-site posts, wrong owners and absent sessions never reach Axum" {
 }
 
 test "OAuth forwards one code and state to the member-bound callback then redirects without secrets" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
         upstream()
         for query in ["code=a", "state=b", "state=b&code=a&code=c", "state=b&code=a&error=denied"] {
             assert (returned(query).raw.header("location") ?? "").contains("oauth=failed")
@@ -90,7 +90,7 @@ test "OAuth forwards one code and state to the member-bound callback then redire
 }
 
 test "conflict choices are bound to the displayed conflict for both media types" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
         upstream()
         for provider in ["anilist", "trakt"] {
             let _ = post("{\"owner\":\"$OWNER\",\"action\":\"resolve\",\"provider\":\"$provider\",\"entry_id\":\"$ENTRY\",\"choice\":\"local\",\"conflict_id\":\"revision\"}")
@@ -103,7 +103,7 @@ test "conflict choices are bound to the displayed conflict for both media types"
 }
 
 test "an absent public origin cannot silently trust a local proxy address" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(.None) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(.None) } {
         upstream()
         let refused = post_from("http://localhost:3000", "", r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"verify","code":"fixture"}"#)
         assert refused.json("") == app.json(r#"{"ok":false,"reason":"invalid"}"#)

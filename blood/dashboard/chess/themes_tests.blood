@@ -1,0 +1,16 @@
+namespace dashboard.chess
+
+priv fn played(fen: str, uci: str) -> str fails { puzzles.Refusal } {
+    let board = puzzles.Board.read(fen)?
+    board.play(board.uci(uci)?)?.fen()
+}
+
+test "plays UCI moves including castling, en passant and promotion" {
+    assert played("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1g1")? == "r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1"
+    assert played("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6")? == "4k3/8/3P4/8/8/8/8/4K3 b - - 0 1"
+    assert played("8/4P3/8/8/8/8/8/k6K w - - 0 1", "e7e8n")? == "4N3/8/8/8/8/8/8/k6K b - - 0 1"
+    assert (try puzzles.Board.read("not a fen")) is .Err(.Unreadable)
+    assert theme_label("backRankMate") == "Back rank mate"
+    assert theme_label("mateIn2") == "Mate in 2"
+    assert failure_of(429) == .RateLimited
+}

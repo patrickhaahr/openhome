@@ -1,0 +1,16 @@
+namespace dashboard.navigation
+
+test "reads the layout from a cookie header and falls back to the top bar" {
+    assert Layout.from_cookies("a=1; openhome-nav=side; b=2") == .Side
+    assert Layout.from_cookies("openhome-nav=top") == .Top
+    assert Layout.from_cookies("openhome-nav=sideways") == .Top
+    assert Layout.from_cookies("other-openhome-nav=side") == .Top
+    assert Layout.from_cookies("") == .Top
+}
+
+test "reads the top bar's labels from a cookie header and falls back to words" {
+    assert Labels.from_cookies("openhome-nav=side; openhome-nav-labels=icons") == .Icons
+    assert Labels.from_cookies("openhome-nav-labels=both") == .Both
+    assert Labels.from_cookies("openhome-nav-labels=glyphs") == .Words
+    assert Labels.from_cookies("openhome-nav=side") == .Words
+}

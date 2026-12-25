@@ -1,0 +1,107 @@
+namespace dashboard.binder
+
+priv const PAGE: Span = Span { left: 0.0, right: 1000.0 }
+priv const BOTH: Neighbours = Neighbours { forward: true, back: true }
+priv const PRESS: Touch = Touch { pointer: 1, x: 900.0, y: 300.0, time: 0.0 }
+priv const REACH: Reach = Reach { forward: .Some(900.0), back: .Some(500.0) }
+
+priv fn run(events: [TurnEvent]) -> Turn {
+    let turn: Turn = .Idle
+    for event in events { turn = turn.next(event) }
+    turn
+}
+
+priv fn press(edge: Option<Direction>, pocket: bool) -> TurnEvent { .Press { touch: PRESS, pocket, grip: Grip { edge, reach: REACH } } }
+priv fn pressed() -> TurnEvent { press(.Some(.Forward), false) }
+priv fn at(x: f64, time: f64) -> Touch { Touch { x, time, ..PRESS } }
+priv fn move_to(x: f64, time: f64) -> TurnEvent { .Move(at(x, time)) }
+priv fn release(x: f64, time: f64) -> TurnEvent { .Release(at(x, time)) }
+
+priv fn progress(turn: Turn) -> Option<f64> { if turn is .Dragging(drag) { .Some(drag.progress) } else { .None } }
+
+test "past the midpoint completes and short of it cancels" {
+    assert outcome_of(0.5, 0.0) == .Complete
+    assert outcome_of(0.49, 0.0) == .Cancel
+}
+
+test "a flick decides whatever the progress" {
+    assert outcome_of(0.1, 0.5) == .Complete
+    assert outcome_of(0.1, 0.49) == .Cancel
+    assert outcome_of(0.9, -0.5) == .Cancel
+    assert outcome_of(0.9, -0.49) == .Complete
+}
+
+test "a tap grips only the outer pocket column, a drag either way toward a spread that exists" {
+    assert grip(PAGE, 834.0, BOTH) == Grip { edge: .Some(.Forward), reach: Reach { forward: .Some(834.0), back: .Some(500.0) } }
+    assert grip(PAGE, 832.0, BOTH).edge == .None
+    assert grip(PAGE, 166.0, BOTH) == Grip { edge: .Some(.Back), reach: Reach { forward: .Some(500.0), back: .Some(834.0) } }
+    assert grip(PAGE, 168.0, BOTH).edge == .None
+    assert grip(PAGE, 990.0, Neighbours { forward: false, back: true }) == Grip { edge: .None, reach: Reach { forward: .None, back: .Some(500.0) } }
+    assert grip(PAGE, 10.0, Neighbours { forward: true, back: false }) == Grip { edge: .None, reach: Reach { forward: .Some(500.0), back: .None } }
+}
+
+test "a swipe steps by its sideways travel, never by a short or upright one" {
+    assert swipe_step(-SWIPE_DISTANCE, 0.0) == 1
+    assert swipe_step(SWIPE_DISTANCE, 10.0) == -1
+    assert swipe_step(SWIPE_DISTANCE - 1.0, 0.0) == 0
+    assert swipe_step(-80.0, 80.0) == 0
+}
+
+test "a tap within the slop in a grip flips, on a pocket or away from a grip it ends idle" {
+    let held = run([pressed(), move_to(900.0 - TAP_SLOP + 1.0, 10.0)])
+    assert held is .Pressing { .. }
+    assert held.next(release(900.0, 20.0)) == .Settling { direction: .Forward, outcome: .Complete }
+    assert run([press(.Some(.Forward), true), release(900.0, 20.0)]) == .Idle
+    assert run([press(.None, false), release(900.0, 20.0)]) == .Idle
+}
+
+test "moving upright, or toward a spread that does not exist, is refused until release" {
+    let upright = run([pressed(), .Move(Touch { pointer: 1, x: 905.0, y: 300.0 + TAP_SLOP, time: 10.0 })])
+    assert upright == .Refused { pointer: 1 }
+    let only_back = Grip { edge: .None, reach: Reach { forward: .None, back: .Some(500.0) } }
+    let refused = run([.Press { touch: PRESS, pocket: false, grip: only_back }, move_to(900.0 - TAP_SLOP, 10.0)])
+    assert refused == .Refused { pointer: 1 }
+    assert refused.next(.Flip { direction: .Forward }) == refused
+    assert refused.next(release(800.0, 20.0)) == .Idle
+    assert refused.next(.Lose { pointer: 1 }) == .Idle
+}
+
+test "a press that loses its pointer ends idle" { assert run([pressed(), .Lose { pointer: 1 }]) == .Idle }
+
+test "moving past the slop drags, following the pointer" {
+    assert progress(run([pressed(), move_to(900.0 - TAP_SLOP, 10.0), move_to(450.0, 20.0)])) == .Some(0.5)
+    assert progress(run([pressed(), move_to(900.0 - TAP_SLOP, 10.0), move_to(1200.0, 20.0)])) == .Some(0.0)
+    assert progress(run([pressed(), move_to(800.0, 10.0), move_to(-500.0, 20.0)])) == .Some(1.0)
+}
+
+test "another pointer neither drags nor releases the turn" {
+    let dragging = run([pressed(), move_to(800.0, 10.0)])
+    assert dragging is .Dragging(_)
+    assert dragging.next(.Move(Touch { pointer: 2, ..at(100.0, 20.0) })) == dragging
+    assert dragging.next(.Release(Touch { pointer: 2, ..at(100.0, 20.0) })) == dragging
+    assert dragging.next(.Lose { pointer: 2 }) == dragging
+}
+
+test "a fast release completes, a rested one is decided by the midpoint" {
+    let flicking = run([pressed(), move_to(880.0, 10.0), move_to(800.0, 20.0)])
+    assert flicking.next(release(800.0, 30.0)) == .Settling { direction: .Forward, outcome: .Complete }
+    assert flicking.next(release(800.0, 20.0 + REST_AFTER_MS + 1.0)) == .Settling { direction: .Forward, outcome: .Cancel }
+}
+
+test "a flick delivered as one move completes short of the midpoint" {
+    assert run([pressed(), move_to(800.0, 10.0), release(800.0, 11.0)]) == .Settling { direction: .Forward, outcome: .Complete }
+}
+
+test "a lost pointer springs back, and settling ends turned or idle" {
+    let lost = run([pressed(), move_to(100.0, 10.0), .Lose { pointer: 1 }])
+    assert lost == .Settling { direction: .Forward, outcome: .Cancel }
+    assert lost.next(.Settled) == .Idle
+    assert run([.Flip { direction: .Back }, .Settled]) == .Turned { direction: .Back }
+}
+
+test "a settling or turned page ignores new presses" {
+    let settling = run([.Flip { direction: .Forward }])
+    assert settling.next(pressed()) == settling
+    let turned = settling.next(.Settled)
+    assert turned.next(pressed()) == turned
+}

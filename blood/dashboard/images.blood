@@ -1,0 +1,20 @@
+namespace dashboard
+
+priv const PATIENCE_MS: u64 = 12_000
+
+pub struct StoredImage { pub path: str, pub types: Vec<str>, pub limit: u64, pub cache_control: str }
+
+priv fn hardened(move response: http.Response, cache_control: str) -> http.Response {
+    response.with_header("cache-control", cache_control)
+        .with_header("x-content-type-options", "nosniff")
+        .with_header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+}
+
+pub fn no_image(status: u16) -> http.Response { hardened(http.Response.empty(status), "no-store") }
+
+pub fn relay_image(image: StoredImage) -> http.Response needs { OpenHome } {
+    let response = OpenHome.send(Call { path: image.path.clone(), timeout_ms: PATIENCE_MS, max_bytes: image.limit }) ?? return no_image(503)
+    let media = (response.headers.get("content-type") ?? "").clone()
+    if !response.is_ok() || !image.types.contains(media) { return no_image(if response.status == 404 { 404 } else { 503 }) }
+    hardened(http.Response.bytes(200, response.body.clone()).with_content_type(media), image.cache_control)
+}

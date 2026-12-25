@@ -1,0 +1,16 @@
+namespace dashboard.binder
+
+priv const POCKETS_PER_PAGE: u64 = 9
+priv const POCKETS_PER_SPREAD: u64 = 2 * POCKETS_PER_PAGE
+
+@derive(Eq, Show)
+pub struct Spread<T> { pub left: Vec<T>, pub right: Vec<T>, pub index: u64, pub count: u64 }
+
+pub fn paginate<T: std.Clone>(entries: Vec<T>, wanted: i64) -> Spread<T> {
+    let held = entries.len()
+    let count = std.num.max((held + POCKETS_PER_SPREAD - 1) / POCKETS_PER_SPREAD, 1)
+    let index = std.num.min(std.num.max(wanted, 0).to_u64(), count - 1)
+    let start = index * POCKETS_PER_SPREAD
+    let middle = std.num.min(start + POCKETS_PER_PAGE, held)
+    Spread<T> { left: entries.slice(start, middle), right: entries.slice(middle, std.num.min(start + POCKETS_PER_SPREAD, held)), index, count }
+}

@@ -1,0 +1,42 @@
+namespace dashboard.photos
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"]
+
+@derive(Copy, Eq, Show)
+pub struct PhotoSearch { pub album: Option<View>, pub photo: Option<photos.Id> }
+
+priv struct Month { name: str, year: str }
+
+pub fn View.parse(text: str) -> Option<View> {
+    match text {
+        "all" => .Some(.AllPhotos)
+        "on-this-day" => .Some(.OnThisDay)
+        _ => .Some(.Album(photos.Id.parse(text) ?? return .None))
+    }
+}
+
+pub fn PhotoSearch.parse(query: str) -> PhotoSearch {
+    let album = std.url.query_param(query, "album") ?? ""
+    let photo = std.url.query_param(query, "photo") ?? ""
+    PhotoSearch { album: View.parse(album), photo: try photos.Id.parse(photo) }
+}
+
+pub fn choose_view(albums: [photos.AlbumSummary], requested: Option<View>) -> Option<View> {
+    if requested is .Some(view) { return .Some(view) }
+    if albums.len() == 1 { .Some(.Album(albums[0].id)) } else { .None }
+}
+
+priv fn month_of(text: str) -> Option<Month> {
+    let parts = std.text.split_once(text, "-") ?? return .None
+    let number = std.num.parse_u64(parts.after) ?? return .None
+    if number < 1 || number > 12 { return .None }
+    .Some(Month { name: MONTHS[number - 1].clone(), year: parts.before })
+}
+
+pub fn month_span(first: Option<str>, last: Option<str>) -> Option<str> {
+    let start = month_of(first ?? return .None) ?? return .None
+    let end = month_of(last ?? return .None) ?? return .None
+    if first == last { return .Some("${end.name} ${end.year}") }
+    if start.year == end.year { return .Some("${start.name} – ${end.name} ${end.year}") }
+    .Some("${start.name} ${start.year} – ${end.name} ${end.year}")
+}

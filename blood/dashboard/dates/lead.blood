@@ -1,0 +1,25 @@
+namespace dashboard.dates
+
+priv fn counted(count: i64, one: str, many: str) -> str { "$count ${if count == 1 { one } else { many }}" }
+
+pub fn countdown(days: i64) -> str {
+    match days {
+        0 => "Today"
+        1 => "Tomorrow"
+        _ => "in $days days"
+    }
+}
+
+pub fn lead_figure(date: dates.ImportantDate) -> str {
+    let elapsed = date.elapsed ?? return countdown(date.next.days_until)
+    if date.kind == .Yearly { return countdown(date.next.days_until) }
+    let parts: Vec<str> = []
+    if elapsed.years > 0 { parts.push(counted(elapsed.years, "year", "years")) }
+    if elapsed.months > 0 { parts.push(counted(elapsed.months, "month", "months")) }
+    if elapsed.days > 0 || parts.is_empty() { parts.push(counted(elapsed.days, "day", "days")) }
+    std.text.join(parts, " · ")
+}
+
+pub fn dates_for(found: Vec<dates.ImportantDate>, person: str) -> Vec<dates.ImportantDate> {
+    [date.clone() for date in found if date.person_ids.is_empty() || date.person_ids.contains(person)]
+}

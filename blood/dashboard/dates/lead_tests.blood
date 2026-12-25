@@ -1,0 +1,43 @@
+namespace dashboard.dates
+
+priv fn together() -> dates.ImportantDate fails { NotFound } {
+    dates.ImportantDate {
+        id: "00000000-0000-4000-8000-000000000000"
+        title: "Together"
+        date: calendar.Day.parse("2024-02-14").get()?
+        kind: .Since
+        person_ids: []
+        show_when_idle: false
+        elapsed: .Some(dates.Elapsed { years: 2, months: 3, days: 12, total_days: 832 })
+        next: dates.Next { date: calendar.Day.parse("2027-02-14").get()?, days_until: 264, years: 3 }
+        milestone: .None
+    }
+}
+
+priv fn yearly(days_until: i64) -> dates.ImportantDate fails { NotFound } {
+    let date = together()?
+    date.kind = .Yearly
+    date.next.days_until = days_until
+    date
+}
+
+priv fn lasting(years: i64, total_days: i64) -> dates.ImportantDate fails { NotFound } {
+    dates.ImportantDate { elapsed: .Some(dates.Elapsed { years, months: 0, days: 0, total_days }), ..together()? }
+}
+
+priv fn owned(id: str, person_ids: Vec<str>) -> dates.ImportantDate fails { NotFound } {
+    dates.ImportantDate { id: id.clone(), person_ids: person_ids.clone(), ..together()? }
+}
+
+test "lead figures read years, months and days for since and a countdown for yearly" {
+    assert lead_figure(together()?) == "2 years · 3 months · 12 days"
+    assert lead_figure(dates.ImportantDate { milestone: .Some(.DayCount { days: 1000 }), ..together()? }) == "2 years · 3 months · 12 days"
+    assert lead_figure(lasting(1, 365)?) == "1 year"
+    assert lead_figure(lasting(0, 0)?) == "0 days"
+    assert lead_figure(dates.ImportantDate { elapsed: .None, ..together()? }) == "in 264 days"
+    assert lead_figure(yearly(264)?) == "in 264 days"
+    assert lead_figure(yearly(1)?) == "Tomorrow"
+    assert lead_figure(yearly(0)?) == "Today"
+    let shown = dates_for([owned("a", ["p1"])?, owned("b", ["p2"])?, owned("c", [])?], "p1")
+    assert [date.id.clone() for date in shown] == ["a", "c"]
+}

@@ -1,0 +1,21 @@
+namespace dashboard.idle
+
+priv const DEFAULT_SECONDS: u64 = 300
+priv const MIN_SECONDS: u64 = 10
+priv const MAX_SECONDS: u64 = 86_400
+
+@derive(Copy, Eq, Show)
+pub struct IdleSettings { pub timeout_ms: Option<u64>, pub preview: bool }
+
+pub fn IdleSettings.parse(timeout: Option<str>, preview: Option<str>) -> IdleSettings {
+    let wanted = std.num.parse_u64(std.text.trim(timeout ?? "")) ?? DEFAULT_SECONDS
+    let seconds = if wanted == 0 || (wanted >= MIN_SECONDS && wanted <= MAX_SECONDS) { wanted } else { DEFAULT_SECONDS }
+    IdleSettings {
+        timeout_ms: if seconds == 0 { .None } else { .Some(seconds * 1000) }
+        preview: std.text.trim(preview ?? "") == "true"
+    }
+}
+
+pub fn IdleSettings.wants_now(settings: IdleSettings, query: str) -> bool {
+    settings.preview && (std.url.query_param(query, "idle") ?? "") == "now"
+}

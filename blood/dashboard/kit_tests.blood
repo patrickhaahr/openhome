@@ -2,6 +2,14 @@ namespace dashboard.tests
 
 pub const KEY: str = "synthetic-dashboard-api-key"
 
+pub bundle Upstreamed = { app.Machine, http.Call.FromClient }
+
+pub layer InProcess: dashboard.OpenHome needs { http.App } {
+    fn send(call: dashboard.Call) -> http.ClientResponse fails { dashboard.ConnectionFailure } {
+        provide { http.Call.Loopback, dashboard.OpenHome.Live(dashboard.Connection.parse(.Some("http://openhome.test"), .Some(app.KEY))) } { dashboard.OpenHome.send(call)? }
+    }
+}
+
 pub fn openhome() -> dashboard.Connection { dashboard.Connection.parse(.Some(app.UPSTREAM), .Some(KEY)) }
 
 pub fn sent() -> Vec<str> needs { app.Upstream } {

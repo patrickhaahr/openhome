@@ -14,7 +14,7 @@ priv fn failure_of(host: str, action: Option<hosts.Action>) -> Option<HostFailur
 }
 
 test "host controls authenticate empty POSTs, check dispatch and reject mismatched replies" {
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
         for path in ["/api/hosts/nika/reboot", "/api/hosts/nika/wake"] {
             app.Upstream.mount(app.Mock { path: .Some(path.clone()), status: 202, body: std.json.encode(rebooting()) })
         }
@@ -37,7 +37,7 @@ test "host controls authenticate empty POSTs, check dispatch and reject mismatch
 test "host errors omit backend details at %i" {
     let cases: Vec<(u16, HostFailure)> = [(409, .Conflict), (429, .Limited), (502, .Unconfirmed), (503, .Unconfigured)]
     for (status, reason) in cases {
-        provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+        provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
             app.Upstream.mount(app.Mock { status, body: r#"{"error":"private address"}"# })
             assert failure_of("nika", .Some(.Reboot)) == .Some(reason)
         }

@@ -1,0 +1,22 @@
+namespace dashboard.photos
+
+priv fn configured(id: photos.Id) -> photos.AlbumSummary {
+    photos.AlbumSummary { id, name: "Synthetic scenes", photo_count: 3, cover_id: .None, first_month: .Some("2025-06"), last_month: .Some("2025-06"), missing: false }
+}
+
+test "one configured album opens directly; a chosen view always wins" {
+    let id = photos.Id.parse(ALBUM)?
+    let photo = photos.Id.parse(ASSET)?
+    assert choose_view([configured(id)], .None) == .Some(.Album(id))
+    assert choose_view([configured(id), configured(id)], .None) == .None
+    assert choose_view([configured(id), configured(id)], .Some(.AllPhotos)) == .Some(.AllPhotos)
+    assert PhotoSearch.parse("album=nope&photo=x") == PhotoSearch { album: .None, photo: .None }
+    assert PhotoSearch.parse("album=all&photo=$ASSET") == PhotoSearch { album: .Some(.AllPhotos), photo: .Some(photo) }
+}
+
+test "months read as one month, a span within a year or across years" {
+    assert month_span(.Some("2025-06"), .Some("2025-06")) == .Some("Jun 2025")
+    assert month_span(.Some("2025-06"), .Some("2025-08")) == .Some("Jun – Aug 2025")
+    assert month_span(.Some("2024-12"), .Some("2025-02")) == .Some("Dec 2024 – Feb 2025")
+    assert month_span(.None, .None) == .None
+}

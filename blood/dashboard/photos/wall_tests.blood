@@ -6,7 +6,7 @@ priv const ASSET: str = "00000000-0000-4000-8000-000000000002"
 test "only the slideshow asks Axum for capture metadata" {
     let album = photos.Id.parse(ALBUM)?
     let asset = photos.Id.parse(ASSET)?
-    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()) } {
         app.Upstream.mount(app.Mock {
             path: .Some("/api/photos/on-this-day")
             body: r#"{"state":"ready","photos":{"date":"06-01","photo_count":0,"items":[],"page":0,"next_page":null}}"#
