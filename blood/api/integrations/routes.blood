@@ -5,13 +5,13 @@ priv const TOKEN_BYTES: u64 = 16384
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
-priv struct Verification { code: str }
+pub struct Verification { pub code: str }
 
 @derive(std.Json)
-priv struct Session { session: str }
+pub struct Session { pub session: str }
 
 @derive(std.Json)
-priv struct SignIn { url: str }
+pub struct SignIn { pub url: str }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
@@ -19,11 +19,11 @@ priv struct Done {}
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
-priv struct Pasted { token: str }
+pub struct Pasted { pub token: str }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
-priv struct Returned { code: str, state: str }
+pub struct Returned { pub code: str, pub state: str }
 
 priv enum Input { Token(str), Callback(Returned), Empty }
 

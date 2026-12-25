@@ -1,0 +1,214 @@
+namespace dashboard.integrations
+
+priv const BODY_LIMIT: u64 = 32 * 1024
+priv const MEMBER_SECONDS: u64 = 900
+priv const TOKEN_CHARS: u64 = 43
+priv const TEXT_CHARS: u64 = 1024
+priv const PROVIDER_TOKEN_CHARS: u64 = 16384
+priv const PROVIDER_PATIENCE_MS: u64 = 45_000
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Refusal { Verification, Unavailable, Conflict, Invalid, Limited }
+
+@derive(std.Json)
+pub struct Asker { pub owner: str }
+
+@derive(std.Json)
+@std.Json(tag: "action", rename_all: "lowercase")
+pub enum Command {
+    Verify { code: str }
+    Status
+    Lock
+    Start { provider: integrations.Provider }
+    Connect { provider: integrations.Provider, token: str }
+    Enable { provider: integrations.Provider }
+    Test { provider: integrations.Provider }
+    Sync { provider: integrations.Provider }
+    Disconnect { provider: integrations.Provider }
+    Resolve { provider: integrations.Provider, entry_id: str, choice: integrations.Choice, conflict_id: str }
+}
+
+@derive(std.Json)
+priv struct Nothing {}
+
+@derive(std.Json)
+priv struct Granted<T> { ok: bool, data: T }
+
+@derive(std.Json)
+priv struct Denied { ok: bool, reason: Refusal }
+
+@derive(Eq, Show)
+pub struct Origin { priv text: str, priv is_loopback: bool }
+
+priv struct Member { owner: std.Uuid, session: str }
+
+pub fn Origin.parse(text: str) -> Option<Origin> {
+    let url = std.url.parse(text) ?? return .None
+    let is_loopback = url.scheme == "http" && (url.host == "localhost" || url.host == "127.0.0.1" || url.host == "[::1]")
+    if url.origin() != text || (url.scheme != "https" && !is_loopback) { return .None }
+    .Some(Origin { text: text.clone(), is_loopback })
+}
+
+priv fn Origin.cookie_name(origin: Origin) -> str { if origin.is_loopback { "openhome-preview-member" } else { "__Host-openhome-member" } }
+
+priv fn Origin.cookie(origin: Origin, value: str, seconds: u64) -> str {
+    let scope = if origin.is_loopback { "Path=/settings/integrations" } else { "Path=/; Secure" }
+    "${origin.cookie_name()}=$value; HttpOnly; SameSite=Lax; Max-Age=$seconds; $scope"
+}
+
+priv fn Origin.member(origin: Origin, req: http.Request) -> Option<Member> {
+    let cookie = dashboard.cookie_value(req.header("cookie") ?? return .None, origin.cookie_name()) ?? return .None
+    let proof = std.text.split_once(cookie, ".") ?? return .None
+    if !is_token(proof.after) { return .None }
+    .Some(Member { owner: std.Uuid.parse(proof.before) ?? return .None, session: proof.after })
+}
+
+priv fn is_token(text: str) -> bool {
+    text.len() == TOKEN_CHARS && std.bytes.of_str(text).all({ byte => std.text.is_ascii_alnum(byte) || byte == '_' || byte == '-' })
+}
+
+priv fn accepted(text: str, limit: u64) -> str fails { Refusal } {
+    if text == "" || text.char_count() > limit { fail .Invalid }
+    text.clone()
+}
+
+priv fn ask(call: dashboard.Call) -> http.ClientResponse needs { dashboard.OpenHome } fails { Refusal } {
+    dashboard.OpenHome.send(call) catch { failure => fail if failure == .RejectedCredential { Refusal.Verification } else { Refusal.Unavailable } }
+}
+
+priv fn verified(owner: std.Uuid, code: str) -> str needs { dashboard.OpenHome } fails { Refusal } {
+    let proof = std.json.encode(integrations.Verification { code: accepted(code, TEXT_CHARS)? })
+    let response = ask(dashboard.Call { path: "/api/household-users/${owner.text()}/integrations/verify", method: .Post, body: .Some(proof) })?
+    if response.status == 429 { fail .Limited }
+    if !response.is_ok() { fail .Verification }
+    let session = (response.json<integrations.Session>() ?? fail .Unavailable).session
+    if !is_token(session) { fail .Unavailable }
+    session
+}
+
+priv fn resolution(base: str, provider: integrations.Provider, entry_id: str, choice: integrations.Choice, conflict_id: str) -> dashboard.Call fails { Refusal } {
+    let entry = (std.Uuid.parse(entry_id) ?? fail .Invalid).text()
+    let conflict = accepted(conflict_id, TEXT_CHARS)?
+    if provider == .Trakt {
+        let body = std.json.encode(trakt.Resolution { choice, conflict_id: conflict })
+        return dashboard.Call { path: "$base/watchlist/entries/$entry/resolve", method: .Post, body: .Some(body) }
+    }
+    let body = std.json.encode(reading_sync.Resolution { entry_id: entry, conflict_id: conflict, choice })
+    dashboard.Call { path: "$base/reading/connections/${provider.name()}/resolve", method: .Post, body: .Some(body) }
+}
+
+priv fn call_for(owner: std.Uuid, command: Command) -> dashboard.Call fails { Refusal } {
+    let base = "/api/household-users/${owner.text()}"
+    let (provider, action) = match command {
+        .Verify { .. } => fail .Invalid
+        .Status => return dashboard.Call { path: "$base/integrations" }
+        .Lock => return dashboard.Call { path: "$base/integrations/lock", method: .Post, body: .Some("{}") }
+        .Resolve { provider, entry_id, choice, conflict_id } => return resolution(base, provider, entry_id, choice, conflict_id)?
+        .Connect { provider, token } => {
+            let pasted = std.json.encode(integrations.Pasted { token: accepted(token, PROVIDER_TOKEN_CHARS)? })
+            return dashboard.Call { path: "$base/integrations/${provider.name()}/connect", method: .Post, body: .Some(pasted) }
+        }
+        .Start { provider } => (provider, "start")
+        .Enable { provider } => (provider, "enable")
+        .Test { provider } => (provider, "test")
+        .Sync { provider } => (provider, "sync")
+        .Disconnect { provider } => (provider, "disconnect")
+    }
+    dashboard.Call { path: "$base/integrations/${provider.name()}/$action", method: .Post, body: .Some("{}") }
+}
+
+priv fn is_sign_in_page(origin: Origin, provider: integrations.Provider, text: str) -> bool {
+    let url = std.url.parse(text) ?? return false
+    if url.userinfo != "" { return false }
+    if origin.is_loopback && url.scheme == "http" && url.host == "127.0.0.1" { return url.path == "/${provider.name()}/oauth/authorize" }
+    match provider {
+        .Anilist => url.origin() == "https://anilist.co" && url.path == "/api/v2/oauth/authorize"
+        .Trakt => url.origin() == "https://trakt.tv" && url.path == "/oauth/authorize"
+        _ => false
+    }
+}
+
+priv fn granted<T: std.Json>(move data: T) -> http.Response { http.Response.json(200, Granted<T> { ok: true, data: move data }) }
+
+priv fn answer(origin: Origin, command: Command, response: http.ClientResponse) -> http.Response fails { Refusal } {
+    match response.status {
+        409 => fail .Conflict
+        429 => fail .Limited
+        status if status >= 500 => fail .Unavailable
+        _ if !response.is_ok() => fail .Invalid
+        _ => ()
+    }
+    match command {
+        .Status => granted(response.json<Vec<integrations.Status>>() ?? fail .Unavailable)
+        .Start { provider } => {
+            let page = response.json<integrations.SignIn>() ?? fail .Unavailable
+            if !is_sign_in_page(origin, provider, page.url) { fail .Unavailable }
+            granted(page)
+        }
+        _ => granted(Nothing {})
+    }
+}
+
+priv fn manage(configured: Option<Origin>, req: http.Request) -> http.Response needs { dashboard.OpenHome } fails { Refusal } {
+    let origin = configured.clone() ?? fail .Invalid
+    let is_own_json = (req.header("origin") ?? "") == origin.text && (req.header("content-type") ?? "") == "application/json"
+    if !is_own_json || req.body_bytes().len() > BODY_LIMIT { fail .Invalid }
+    let asker = std.json.decode_bytes<Asker>(req.body_bytes()) ?? fail .Invalid
+    let owner = std.Uuid.parse(asker.owner) ?? fail .Invalid
+    let command = std.json.decode_bytes<Command>(req.body_bytes()) ?? fail .Invalid
+    if command is .Verify { code } {
+        let session = verified(owner, code)?
+        return granted(Nothing {}).with_header("set-cookie", origin.cookie("${owner.text()}.$session", MEMBER_SECONDS))
+    }
+    let call = call_for(owner, command)?
+    let member = origin.member(req) ?? fail .Verification
+    if member.owner != owner { fail .Verification }
+    let response = try ask(dashboard.Call { member_session: .Some(member.session), timeout_ms: PROVIDER_PATIENCE_MS, ..call })
+    if command is .Lock { return granted(Nothing {}).with_header("set-cookie", origin.cookie("", 0)) }
+    answer(origin, command, response?)?
+}
+
+priv fn only(query: str, name: str) -> Option<str> {
+    let values = [pair.1.clone() for pair in http.parse_query_pairs(query) ?? [] if pair.0 == name]
+    if values.len() == 1 && values[0] != "" { .Some(values[0].clone()) } else { .None }
+}
+
+priv fn is_signed_in(member: Member, provider: integrations.Provider, query: str) -> bool needs { dashboard.OpenHome } {
+    if (http.parse_query_pairs(query) ?? []).any({ pair => pair.0 == "error" }) { return false }
+    let returned = integrations.Returned { code: only(query, "code") ?? return false, state: only(query, "state") ?? return false }
+    let response = ask(dashboard.Call {
+        path: "/api/household-users/${member.owner.text()}/integrations/${provider.name()}/callback"
+        method: .Post
+        body: .Some(std.json.encode(returned))
+        member_session: .Some(member.session.clone())
+        timeout_ms: PROVIDER_PATIENCE_MS
+    }) ?? return false
+    response.is_ok()
+}
+
+priv fn landing(configured: Option<Origin>, req: http.Request) -> str needs { dashboard.OpenHome } {
+    let failed = "/settings/integrations?oauth=failed"
+    let origin = configured.clone() ?? return failed
+    let member = origin.member(req) ?? return failed
+    let provider = integrations.Provider.parse(req.param(0) ?? "") ?? return failed
+    if provider != .Anilist && provider != .Trakt { return failed }
+    let outcome = if is_signed_in(member, provider, std.text.from_utf8_slice(req.query()) ?? "") { "success" } else { "failed" }
+    "/settings/integrations?oauth=$outcome&owner=${member.owner.text()}"
+}
+
+pub layer Routes(origin: Option<Origin>): http.App needs { http.App, dashboard.OpenHome } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Post, "/settings/integrations/manage"), (.Get, "/settings/integrations/callback/{provider}")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let response = match (req.method(), req.route_pattern() ?? "") {
+            (.Post, "/settings/integrations/manage") => manage(origin, req) catch { reason => http.Response.json(200, Denied { ok: false, reason }) }
+            (.Get, "/settings/integrations/callback/{provider}") => http.Response.empty(303).with_header("location", landing(origin, req))
+            _ => return http.App.handle(mut req)
+        }
+        response.with_header("cache-control", "no-store").with_header("referrer-policy", "no-referrer")
+    }
+}

@@ -7,6 +7,13 @@ pub enum Provider { Anilist, Hardcover, Metron, Trakt }
 impl sql.Param for Provider { fn write_sql(provider: Provider, mut b: sql.QueryBuilder) { b.push_to_val(provider) } }
 impl sql.ToVal for Provider { fn to_val(provider: Provider) -> sql.Val fails { sql.Error } { db.word(provider) } }
 
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Choice { Local, Remote }
+
+impl sql.Param for Choice { fn write_sql(choice: Choice, mut b: sql.QueryBuilder) { b.push_to_val(choice) } }
+impl sql.ToVal for Choice { fn to_val(choice: Choice) -> sql.Val fails { sql.Error } { db.word(choice) } }
+
 @derive(Eq, Show)
 pub enum Failure { Auth, Permission, Retry(u64), Invalid }
 

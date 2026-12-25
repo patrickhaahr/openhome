@@ -1,16 +1,16 @@
 namespace integrations
 
 @derive(std.Json)
-priv struct Status {
-    provider: Provider
-    state: str
-    last_success: Option<str>
-    linked: bool
-    configured: bool
-    server_credentials: bool
-    oauth: bool
-    expires_at: Option<i64>
-    error: Option<str>
+pub struct Status {
+    pub provider: Provider
+    pub state: str
+    pub last_success: Option<str>
+    pub linked: bool
+    pub configured: bool
+    pub server_credentials: bool
+    pub oauth: bool
+    pub expires_at: Option<i64>
+    pub error: Option<str>
 }
 
 @derive(sql.Row)

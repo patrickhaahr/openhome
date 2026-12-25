@@ -1,0 +1,112 @@
+namespace dashboard.integrations
+
+priv const ORIGIN: str = "https://dashboard.example"
+priv const OWNER: str = "54677ccf-f4e7-4aeb-93fd-5d011d1bec4e"
+priv const ENTRY: str = "7fa5fa77-6198-462c-ac26-26555c86b8b2"
+priv const SESSION: str = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+priv const COOKIE: str = "__Host-openhome-member=$OWNER.$SESSION"
+
+priv fn upstream() needs { app.Upstream } {
+    app.Upstream.mount(app.Mock { path: .Some("/api/household-users/$OWNER/integrations/verify"), body: std.json.encode(integrations.Session { session: SESSION }) })
+    app.Upstream.mount(app.Mock { path: .Some("/api/household-users/$OWNER/integrations/trakt/start"), body: std.json.encode(integrations.SignIn { url: "https://trakt.tv.evil.test/oauth/authorize" }) })
+    app.Upstream.mount(app.Mock { path: .Some("/api/household-users/$OWNER/integrations"), status: 401 })
+    app.Upstream.mount(app.Mock { body: r#"{"token":"must-never-return"}"# })
+}
+
+priv fn calls() -> Vec<str> needs { app.Upstream } {
+    let targets = dashboard.tests.sent()
+    let received = app.Upstream.received()
+    for request in received {
+        let expected: Option<str> = if request.url.ends_with("/verify") { .None } else { .Some(SESSION) }
+        assert request.headers.get("X-Member-Session") == expected
+    }
+    ["${targets[index]} ${app.sent_text(received[index])}" for index in 0..received.len()]
+}
+
+priv fn post_from(source: str, cookie: str, command: str) -> app.Reply needs { http.App } {
+    let request = http.TestReq.post("/settings/integrations/manage").host("proxy-internal").header("origin", source).header("x-forwarded-host", "forged.example")
+    if cookie != "" { request = request.header("cookie", cookie) }
+    app.send(request.body_json(command))
+}
+
+priv fn post(command: str) -> app.Reply needs { http.App } { post_from(ORIGIN, COOKIE, command) }
+
+priv fn returned(query: str) -> app.Reply needs { http.App } {
+    app.send(http.TestReq.get("/settings/integrations/callback/trakt?$query").host("proxy-internal").header("cookie", COOKIE))
+}
+
+test "member proof stays in a short-lived HttpOnly host cookie and a server-only header" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
+        upstream()
+        let verified = post_from(ORIGIN, "", r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"verify","code":"fixture"}"#)
+        assert (verified.raw.header("set-cookie") ?? "") == "$COOKIE; HttpOnly; SameSite=Lax; Max-Age=900; Path=/; Secure"
+        assert verified.raw.header("cache-control") == .Some("no-store")
+        assert verified.json("") == app.json(r#"{"ok":true,"data":{}}"#)
+        let connected = post(r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"connect","provider":"hardcover","token":"fixture-token"}"#)
+        assert connected.json("") == app.json(r#"{"ok":true,"data":{}}"#)
+        let status = post(r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"status"}"#)
+        assert status.json("") == app.json(r#"{"ok":false,"reason":"verification"}"#)
+        let locked = post(r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"lock"}"#)
+        assert (locked.raw.header("set-cookie") ?? "").contains("Max-Age=0")
+        assert calls() == [
+            "POST /api/household-users/$OWNER/integrations/verify {\"code\":\"fixture\"}"
+            "POST /api/household-users/$OWNER/integrations/hardcover/connect {\"token\":\"fixture-token\"}"
+            "GET /api/household-users/$OWNER/integrations "
+            "POST /api/household-users/$OWNER/integrations/lock {}"
+        ]
+    }
+}
+
+test "cross-site posts, wrong owners and absent sessions never reach Axum" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
+        upstream()
+        for source in ["", "null", "https://forged.example", "$ORIGIN:8443"] {
+            let refused = post_from(source, "", r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"verify","code":"fixture"}"#)
+            assert refused.json("") == app.json(r#"{"ok":false,"reason":"invalid"}"#)
+        }
+        for cookie in ["", "__Host-openhome-member=$ENTRY.$SESSION"] {
+            let refused = post_from(ORIGIN, cookie, r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"disconnect","provider":"anilist"}"#)
+            assert refused.json("") == app.json(r#"{"ok":false,"reason":"verification"}"#)
+        }
+        assert calls().is_empty()
+    }
+}
+
+test "OAuth forwards one code and state to the member-bound callback then redirects without secrets" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
+        upstream()
+        for query in ["code=a", "state=b", "state=b&code=a&code=c", "state=b&code=a&error=denied"] {
+            assert (returned(query).raw.header("location") ?? "").contains("oauth=failed")
+        }
+        assert calls().is_empty()
+        let finished = returned("code=fixture-code&state=nonce")
+        assert finished.status == 303
+        assert (finished.raw.header("location") ?? "") == "/settings/integrations?oauth=success&owner=$OWNER"
+        assert finished.raw.header("referrer-policy") == .Some("no-referrer")
+        assert calls() == ["POST /api/household-users/$OWNER/integrations/trakt/callback {\"code\":\"fixture-code\",\"state\":\"nonce\"}"]
+        let started = post(r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"start","provider":"trakt"}"#)
+        assert started.json("") == app.json(r#"{"ok":false,"reason":"unavailable"}"#)
+    }
+}
+
+test "conflict choices are bound to the displayed conflict for both media types" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(Origin.parse(ORIGIN)) } {
+        upstream()
+        for provider in ["anilist", "trakt"] {
+            let _ = post("{\"owner\":\"$OWNER\",\"action\":\"resolve\",\"provider\":\"$provider\",\"entry_id\":\"$ENTRY\",\"choice\":\"local\",\"conflict_id\":\"revision\"}")
+        }
+        assert calls() == [
+            "POST /api/household-users/$OWNER/reading/connections/anilist/resolve {\"entry_id\":\"$ENTRY\",\"conflict_id\":\"revision\",\"choice\":\"local\"}"
+            "POST /api/household-users/$OWNER/watchlist/entries/$ENTRY/resolve {\"choice\":\"local\",\"conflict_id\":\"revision\"}"
+        ]
+    }
+}
+
+test "an absent public origin cannot silently trust a local proxy address" {
+    provide { app.Machine, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes(.None) } {
+        upstream()
+        let refused = post_from("http://localhost:3000", "", r#"{"owner":"54677ccf-f4e7-4aeb-93fd-5d011d1bec4e","action":"verify","code":"fixture"}"#)
+        assert refused.json("") == app.json(r#"{"ok":false,"reason":"invalid"}"#)
+        assert calls().is_empty()
+    }
+}
