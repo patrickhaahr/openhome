@@ -13,11 +13,18 @@ pub enum StartFailure {
     Routes
 }
 
+priv fn reason_to_stop(signals: std.sys.SignalWatcher) -> Option<str> needs { std.sys.Signals } {
+    match try std.sys.Signals.wait(signals, .Some(0)) {
+        .Ok(.None) => .None
+        .Ok(.Some(signal)) => .Some("$signal")
+        .Err(error) => .Some("${error.kind}")
+    }
+}
+
 priv layer StopOnSignal(signals: std.sys.SignalWatcher): http.Ticker needs { Sessions, std.Log, std.sys.Signals } {
     fn on_tick(_now_ms: u64) -> http.TickAction {
-        let signal = (std.sys.Signals.wait(signals, .Some(0)) ?? .None) ?? return .Continue
-        let name = "$signal"
-        std.Log.info("Shutting down", [.Str("signal", name)])
+        let reason = reason_to_stop(signals) ?? return .Continue
+        std.Log.info("Shutting down", [.Str("reason", reason)])
         Sessions.end_all()
         .Stop
     }

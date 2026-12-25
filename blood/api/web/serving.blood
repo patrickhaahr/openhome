@@ -35,7 +35,8 @@ pub fn serve(role: Role, listener: std.os.Fd, jobs: std.sync.Channel<Job>, stop:
 
 pub fn stop_on_signal(signals: std.sys.SignalWatcher, stop: std.sync.WaitFlag) needs { std.sys.Signals } {
     while !stop.is_set() {
-        if (std.sys.Signals.wait(signals, .Some(TICK_MS * 1_000_000)) ?? .None) is .Some(_) { stop.notify_all() }
+        let heard = try std.sys.Signals.wait(signals, .Some(TICK_MS * 1_000_000))
+        if !(heard is .Ok(.None)) { stop.notify_all() }
     }
 }
 

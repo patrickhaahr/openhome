@@ -1,0 +1,17 @@
+namespace web
+
+priv layer Deaf: std.sys.Signals needs { std.sys.Signals } {
+    fn wait(_signals: std.sys.SignalWatcher, _timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } { fail std.sys.io(.Invalid, "signal watcher") }
+    ..
+}
+
+test "a server that can no longer hear signals stops" {
+    provide { std.sys.Signals.Test, Deaf } {
+        let signals = std.sys.Signals.open([.Term])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let stop = std.sync.WaitFlag.new()
+        defer std.sync.WaitFlag.close(move stop)
+        stop_on_signal(signals, stop)
+        assert stop.is_set()
+    }
+}

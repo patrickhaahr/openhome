@@ -1,0 +1,17 @@
+namespace mcp
+
+priv layer Deaf: std.sys.Signals needs { std.sys.Signals } {
+    fn wait(_signals: std.sys.SignalWatcher, _timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } { fail std.sys.io(.Invalid, "signal watcher") }
+    ..
+}
+
+test "an adapter stops for a signal, or when it can no longer hear one" {
+    provide { std.sys.Signals.Test } {
+        let signals = std.sys.Signals.open([.Term])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        assert reason_to_stop(signals) == .None
+        provide { Deaf } { assert reason_to_stop(signals) is .Some(_) }
+        std.sys.Signals.Test.inject(.Term)
+        assert reason_to_stop(signals) == .Some("Signal.Term")
+    }
+}
