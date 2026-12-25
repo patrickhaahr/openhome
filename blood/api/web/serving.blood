@@ -1,0 +1,54 @@
+namespace web
+
+priv const DRAIN_MS: u64 = 10_000
+priv const TICK_MS: u64 = 250
+priv const MAX_BODY: u64 = 2 * 1024 * 1024
+
+pub enum Role { Reactor, Worker }
+
+@derive(Copy, Eq, Show)
+pub enum ServeFailure { Routes, Socket { kind: std.sys.IoKind } }
+
+priv layer StopOn(stop: std.sync.WaitFlag): http.Ticker {
+    fn on_tick(_now_ms: u64) -> http.TickAction { if stop.is_set() { .Stop } else { .Continue } }
+}
+
+priv fn accept(listener: std.os.Fd, jobs: std.sync.Channel<Job>, stop: std.sync.WaitFlag) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { ServeFailure } {
+    let options = http.ServeOptions { config: http.Config { max_body: MAX_BODY }, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
+    provide { http.Exchange.FromApp, http.PipeLane.None, http.SseHub.None, Handoff(jobs), StopOn(stop) } {
+        http.serve_exchange_on(listener, options) catch {
+            std.sys.IoError { kind, .. } => fail .Socket { kind }
+            _ => fail .Routes
+        }
+    }
+}
+
+pub fn serve(role: Role, listener: std.os.Fd, jobs: std.sync.Channel<Job>, stop: std.sync.WaitFlag) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { ServeFailure } {
+    match role {
+        .Reactor => {
+            defer jobs.close()
+            accept(listener, jobs, stop)?
+        }
+        .Worker => work(jobs)
+    }
+}
+
+pub fn stop_on_signal(signals: std.sys.SignalWatcher, stop: std.sync.WaitFlag) needs { std.sys.Signals } {
+    while !stop.is_set() {
+        if (std.sys.Signals.wait(signals, .Some(TICK_MS * 1_000_000)) ?? .None) is .Some(_) { stop.notify_all() }
+    }
+}
+
+@inline
+pub fn with_workers(count: u64, stop: std.sync.WaitFlag, lane: |Role, std.sync.Channel<Job>| -> Result<(), ServeFailure>) needs { std.tasks.Tasks } fails { ServeFailure } {
+    defer stop.notify_all()
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer drop_jobs(move jobs)
+    scope {
+        let lanes = Vec.new_linear<std.tasks.Task<Result<(), ServeFailure>, std.tasks.NoError>>()
+        for index in 0..count + 1 { lanes.push_linear(fork { lane(if index == 0 { Role.Reactor } else { Role.Worker }, jobs) }) }
+        let served: Result<(), ServeFailure> = .Ok(())
+        for running in move lanes { if running.join_ok() is .Err(failure) { served = .Err(failure) } }
+        served?
+    }
+}

@@ -1,8 +1,5 @@
 namespace openhome
 
-priv const DRAIN_MS: u64 = 10_000
-priv const TICK_MS: u64 = 250
-priv const MAX_BODY: u64 = 2 * 1024 * 1024
 priv const WORKERS: u64 = 32
 
 @derive(Eq, Show)
@@ -13,11 +10,8 @@ pub enum StartFailure {
     Migration { path: str, failure: db.MigrationFailure }
     Preparation(web.Failure)
     Socket(std.sys.IoKind)
-    Lane(LaneFailure)
+    Serving(web.ServeFailure)
 }
-
-@derive(Copy, Eq, Show)
-pub enum LaneFailure { Routes, Socket { kind: std.sys.IoKind } }
 
 pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, http.Client, http.HostLookup }
 
@@ -27,23 +21,7 @@ pub bundle Backend = { Machine, Shared, sql.Db, db.Noop, db.Food, hosts.Hosts, p
 priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 priv const PUBLIC_SHOPS: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true }
 
-priv enum Role { Reactor, Worker }
-
-priv layer StopOn(stop: std.sync.WaitFlag): http.Ticker {
-    fn on_tick(_now_ms: u64) -> http.TickAction { if stop.is_set() { .Stop } else { .Continue } }
-}
-
-priv fn accept(listener: std.os.Fd, jobs: std.sync.Channel<web.Job>, stop: std.sync.WaitFlag) needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { LaneFailure } {
-    let options = http.ServeOptions { config: http.Config { max_body: MAX_BODY }, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
-    provide { http.Exchange.FromApp, http.PipeLane.None, http.SseHub.None, web.Handoff(jobs), StopOn(stop) } {
-        http.serve_exchange_on(listener, options) catch {
-            std.sys.IoError { kind, .. } => fail .Socket { kind }
-            _ => fail .Routes
-        }
-    }
-}
-
-priv fn lane(role: Role, settings: Settings, listener: std.os.Fd, jobs: std.sync.Channel<web.Job>, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
+priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, jobs: std.sync.Channel<web.Job>, stop: std.sync.WaitFlag) needs { Backend } fails { web.ServeFailure } {
     provide {
         web.Unrouted
         fitness.Fitness.Routes
@@ -87,32 +65,13 @@ priv fn lane(role: Role, settings: Settings, listener: std.os.Fd, jobs: std.sync
             web.RequireKey(settings.api_key)
             noop_push.Receiver.Routes(settings.push_token.clone())
         } {
-            match role {
-                .Reactor => accept(listener, jobs, stop)?
-                .Worker => web.work(jobs)
-            }
+            web.serve(role, listener, jobs, stop)?
         }
     }
 }
 
-priv fn lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { LaneFailure } {
-    defer stop.notify_all()
-    let jobs = std.sync.Channel.unbounded<web.Job>()
-    defer web.drop_jobs(move jobs)
-    scope {
-        let workers = Vec.new_linear<std.tasks.Task<(), LaneFailure>>()
-        for _ in 0..WORKERS { workers.push_linear(fork { lane(.Worker, settings, listener, jobs, stop)? }) }
-        let served = try lane(.Reactor, settings, listener, jobs, stop)
-        jobs.close()
-        for worker in move workers { let _ = worker.join() }
-        if served is .Err(failure) { fail failure }
-    }
-}
-
-priv fn stop_on_signal(signals: std.sys.SignalWatcher, stop: std.sync.WaitFlag) needs { std.sys.Signals } {
-    while !stop.is_set() {
-        if (std.sys.Signals.wait(signals, .Some(TICK_MS * 1_000_000)) ?? .None) is .Some(_) { stop.notify_all() }
-    }
+priv fn lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend } fails { web.ServeFailure } {
+    web.with_workers(WORKERS, stop, { role, jobs => try lane(role, settings, listener, jobs, stop) })?
 }
 
 priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { StartFailure } {
@@ -128,10 +87,10 @@ priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { Sta
     scope {
         let serving = fork { lanes(settings, listener, stop)? }
         let background = fork { jobs.run() }
-        stop_on_signal(signals, stop)
+        web.stop_on_signal(signals, stop)
         let served = serving.join()
         background.cancel()
-        if served is .Err(failure) { fail .Lane(failure) }
+        if served is .Err(failure) { fail .Serving(failure) }
     }
     std.Log.info("Stopped")
 }
