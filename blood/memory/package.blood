@@ -1,0 +1,9 @@
+Package {
+    name: "memory"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["openhome_*"]
+        linux: Link { c_sources: ["native.c"] }
+    }
+}

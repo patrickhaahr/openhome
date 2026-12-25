@@ -1,0 +1,15 @@
+namespace db
+
+priv const READERS: u64 = 2
+
+test "every connection to a database keeps its page cache within the bound" {
+    provide { std.sys.Host } {
+        let folder: std.r#test.TempDir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        provide { sql.sqlite.Open("${folder.path()}/bounded.db", readers: READERS) } {
+            bound_page_caches(READERS)?
+            for _ in 0..READERS { assert scalar<i64>(sql"PRAGMA cache_size")? == -250 }
+            assert sql.sqlite.Sqlite.pragma_i64("cache_size")? == -250
+        }
+    }
+}

@@ -1,6 +1,8 @@
 namespace openhome
 
 priv const WORKERS: u64 = 32
+priv const READERS: u64 = 4
+priv const SIDE_READERS: u64 = 2
 
 @derive(Eq, Show)
 pub enum StartFailure {
@@ -16,7 +18,7 @@ pub enum StartFailure {
 pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, http.Client, http.HostLookup }
 
 pub bundle Shared = { sockets.Lan, sockets.Local, photo.Encoder, cards.Turns, integrations.Secrets, integrations.Traffic, weather.Forecasts, departures.Boards, foods.Catalog, wishlist.Shops, photos.Library, route_loop.Planner, backlight.Device }
-pub bundle Backend = { Machine, Shared, sql.Db, db.Noop, db.Food, hosts.Hosts, puzzles.Puzzles, backlight.Backlight }
+pub bundle Backend = { Machine, Shared, memory.Native, sql.Db, db.Noop, db.Food, hosts.Hosts, puzzles.Puzzles, backlight.Backlight }
 
 priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 priv const PUBLIC_SHOPS: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true }
@@ -68,6 +70,7 @@ priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, stop: std.
             web.serve(role, listener, stop)?
         }
     }
+    memory.give_back()
 }
 
 priv fn lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend, web.Desk } fails { web.ServeFailure } {
@@ -84,6 +87,7 @@ priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { Sta
     defer std.sync.WaitFlag.close(move stop)
     let bound = "${settings.address}"
     std.Log.info("Listening", [.Str("address", bound)])
+    memory.give_back()
     scope {
         let serving = fork { provide { web.Desk.Staffed(WORKERS, web.PATIENCE_NS) } { lanes(settings, listener, stop)? } }
         let background = fork { jobs.run() }
@@ -95,20 +99,21 @@ priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { Sta
     std.Log.info("Stopped")
 }
 
-priv fn migrate(path: str, migrations: [db.Migration]) needs { sql.Db } fails { StartFailure } {
+priv fn prepare(path: str, readers: u64, migrations: [db.Migration]) needs { sql.Db, sql.sqlite.Sqlite } fails { StartFailure, sql.Error } {
     db.migrate(migrations) catch { failure => fail .Migration { path: path.clone(), failure } }
+    db.bound_page_caches(readers)?
 }
 
-priv fn with_databases(settings: Settings) needs { Machine, Shared, std.sys.Env, std.sys.Signals } fails { StartFailure, sql.Error, std.os.Errno } {
-    provide { sql.sqlite.Open(settings.noop_database, readers: 4, trusted: true) } {
-        migrate(settings.noop_database, db.NOOP)?
+priv fn with_databases(settings: Settings) needs { Machine, Shared, memory.Native, std.sys.Env, std.sys.Signals } fails { StartFailure, sql.Error, std.os.Errno } {
+    provide { sql.sqlite.Open(settings.noop_database, readers: SIDE_READERS, trusted: true) } {
+        prepare(settings.noop_database, SIDE_READERS, db.NOOP)?
         noop_push.initialize()?
         provide { db.Noop.Current } {
-            provide { sql.sqlite.Open(settings.food_database, readers: 4, trusted: true) } {
-                migrate(settings.food_database, db.FOOD)?
+            provide { sql.sqlite.Open(settings.food_database, readers: SIDE_READERS, trusted: true) } {
+                prepare(settings.food_database, SIDE_READERS, db.FOOD)?
                 provide { db.Food.Current } {
-                    provide { sql.sqlite.Open(settings.database, readers: 4, trusted: true) } {
-                        migrate(settings.database, db.MAIN)?
+                    provide { sql.sqlite.Open(settings.database, readers: READERS, trusted: true) } {
+                        prepare(settings.database, READERS, db.MAIN)?
                         scale.backfill() catch { failure => fail .Preparation(failure) }
                         let machines = hosts.restored(hosts.configured()) catch { failure => fail .Preparation(failure) }
                         let light = backlight.restore() catch { failure => fail .Preparation(failure) }
@@ -121,7 +126,8 @@ priv fn with_databases(settings: Settings) needs { Machine, Shared, std.sys.Env,
 }
 
 pub fn main() fails { StartFailure, sql.Error, std.os.Errno } {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, memory.Native } {
+        memory.share_heaps_without_huge_pages()
         provide {
             DotEnv
             std.Log.Null

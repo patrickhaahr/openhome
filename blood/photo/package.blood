@@ -5,6 +5,6 @@ Package {
     deps: [Dep { name: "color", source: .Blood }, Dep { name: "image", source: .Blood }]
     ffi: Ffi {
         symbols: ["openhome_avif_*"]
-        linux: Link { c_sources: ["native.c"], libs: ["avif"] }
+        linux: Link { c_sources: ["native.c"] }
     }
 }

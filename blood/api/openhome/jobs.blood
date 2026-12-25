@@ -74,6 +74,10 @@ priv fn keep_light() needs { Backend } {
 }
 
 @inline
-priv fn repeat(pass: || -> u64) needs { std.tasks.Tasks } {
-    while (try std.tasks.sleep(std.time.nanos(pass()))).is_ok() {}
+priv fn repeat(pass: || -> u64) needs { memory.Native, std.tasks.Tasks } {
+    loop {
+        let pause = std.time.nanos(pass())
+        memory.give_back()
+        if (try std.tasks.sleep(pause)) is .Err(_) { return }
+    }
 }

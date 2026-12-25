@@ -1,0 +1,9 @@
+namespace memory
+
+pub shareable extern service Native {
+    priv fn share_heaps() = "openhome_share_heaps_without_huge_pages";
+    priv fn give_back() = "openhome_give_back_memory";
+}
+
+pub fn share_heaps_without_huge_pages() needs { Native } { Native.share_heaps() }
+pub fn give_back() needs { Native } { Native.give_back() }

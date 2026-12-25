@@ -9,6 +9,7 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "image", source: .Blood }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "memory", source: .Workspace, allow_ffi: true }
         Dep { name: "photo", source: .Workspace, allow_ffi: true }
         Dep { name: "sockets", source: .Workspace, caps: [.Net], allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }

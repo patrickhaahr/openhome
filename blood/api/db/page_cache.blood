@@ -1,0 +1,9 @@
+namespace db
+
+priv const PAGE_CACHE_KIB: u64 = 250
+
+pub fn bound_page_caches(readers: u64) needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    let bound = "cache_size = -${PAGE_CACHE_KIB}"
+    for _ in 0..readers { let _ = sql.Db.run(.Auto, .Query, "PRAGMA ${bound}", [], 0)? }
+    sql.sqlite.Sqlite.pragma_exec(bound)?
+}
