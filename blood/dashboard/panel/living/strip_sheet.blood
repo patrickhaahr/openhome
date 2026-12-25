@@ -1,0 +1,179 @@
+namespace panel.living
+
+priv const WALL_HEIGHT: f32 = 172.0
+priv const WHEEL: f32 = 236.0
+priv const PRESETS: [(str, backlight.Rgb); 8] = [
+    ("Candlelight", backlight.Rgb { red: 255, green: 150, blue: 70 })
+    ("Red", backlight.Rgb { red: 255, green: 0, blue: 0 })
+    ("Amber", backlight.Rgb { red: 255, green: 176, blue: 0 })
+    ("Green", backlight.Rgb { red: 40, green: 210, blue: 80 })
+    ("Turquoise", backlight.Rgb { red: 0, green: 220, blue: 200 })
+    ("Blue", backlight.Rgb { red: 30, green: 100, blue: 255 })
+    ("Violet", backlight.Rgb { red: 150, green: 70, blue: 255 })
+    ("Pink", backlight.Rgb { red: 255, green: 90, blue: 170 })
+]
+
+priv fn gliding(mut v: ui.View<panel.Msg>, key: str, ink: ui.Color) -> ui.Color {
+    ui.Color { r: v.spring("$key-r", ink.r, ui.motion.SETTLE), g: v.spring("$key-g", ink.g, ui.motion.SETTLE), b: v.spring("$key-b", ink.b, ui.motion.SETTLE), a: 1.0 }
+}
+
+priv fn draw_wall(mut pen: panel.pen.Pen, glow: panel.house.Glow, seconds: f32, w: f32) {
+    let (tv_w, tv_h) = (212.0f32, 104.0f32)
+    let (x, y) = ((w - tv_w) * 0.5, 30.0f32)
+    let power = std.num.clamp(glow.strength, 0.0, 1.0)
+    pen.box(0.0, 0.0, w, WALL_HEIGHT, panel.pen.rgb(0x20243a), panel.pen.Look { end: .Some(panel.pen.rgb(0x12141f)) })
+    for (side, ink) in [(-1.0f32, glow.left), (1.0, glow.right)] {
+        let middle = w * 0.5 + side * tv_w * 0.33
+        let breath = 1.0 + 0.05 * std.f32.sin(seconds * 0.8 + side)
+        pen.haze(middle + side * 26.0, y + tv_h * 0.5, 158.0 * breath, 112.0 * breath, ink.with_alpha(0.62 * power), .Light)
+        pen.haze(middle, y + 4.0, 110.0, 52.0 * breath, ink.with_alpha(0.5 * power), .Light)
+        pen.haze(middle, y + tv_h, 104.0, 40.0, ink.with_alpha(0.42 * power), .Light)
+    }
+    pen.box(w * 0.5 - 20.0, y + tv_h - 2.0, 40.0, 22.0, panel.pen.rgb(0x0a0b12))
+    pen.box(x - 46.0, WALL_HEIGHT - 20.0, tv_w + 92.0, 24.0, panel.pen.rgb(0x7a5136), panel.pen.Look { end: .Some(panel.pen.rgb(0x4d3121)), radius: 4.0 })
+    pen.box(x, y, tv_w, tv_h, panel.pen.rgb(0x0a0b12), panel.pen.Look { radius: 6.0 })
+    pen.box(x + 3.5, y + 3.5, tv_w - 7.0, tv_h - 7.0, panel.pen.mixed(panel.pen.rgb(0x1b2134), glow.left, 0.55 * power), panel.pen.Look { end: .Some(panel.pen.mixed(panel.pen.rgb(0x10131f), glow.right, 0.4 * power)), radius: 3.0 })
+    let base = y + tv_h - 3.5
+    for (left, peak, right, high) in [(3.5f32, 50.0f32, 112.0f32, 52.0f32), (72.0, 136.0, tv_w - 3.5, 42.0)] {
+        pen.polygon([x + left, base, x + peak, base - high, x + right, base], panel.pen.rgb(0x0b0d16, 0.6))
+    }
+    pen.disc(x + tv_w * 0.7, y + 28.0, 9.0, 9.0, panel.pen.mixed(glow.right, panel.pen.rgb(0xffffff), 0.5).with_alpha(0.8 * power))
+}
+
+priv fn draw_preview(mut v: ui.View<panel.Msg>, strip: Strip, width: f32) {
+    let seconds = seconds_of(v)
+    let glow = glow_of(strip.selection() ?? .Off, seconds) ?? panel.house.Glow { left: panel.pen.rgb(0x20243a), right: panel.pen.rgb(0x20243a), strength: 0.0 }
+    let shown = panel.house.Glow { left: gliding(mut v, "left", glow.left), right: gliding(mut v, "right", glow.right), strength: v.spring("strength", glow.strength, ui.motion.SETTLE) }
+    let frame = v.style(ui.Style { radius: 22.0, clip_children: true })
+    v.stack("wall", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: WALL_HEIGHT }, style: frame }) { mut v => panel.kit.sketch(mut v, "wall", width, WALL_HEIGHT, { mut pen => draw_wall(mut pen, shown, seconds, width) }) }
+}
+
+priv fn draw_swatch(mut v: ui.View<panel.Msg>, selection: backlight.Selection, seconds: f32, theme: panel.kit.Theme) {
+    match selection {
+        .Off => panel.kit.symbol(mut v, "mark", .Power, 30.0, theme.soft)
+        .TvSync { .. } => panel.kit.symbol(mut v, "mark", .Screen, 30.0, theme.accent)
+        .Color { .. } => panel.kit.sketch(mut v, "mark", 30.0, 30.0, { mut pen => pen.fan(15.0, 15.0, 13.0, 30, panel.pen.rgb(0xffffff), { share => tint(share * 360.0) }) })
+        .Effect { .. } => {
+            let glow = glow_of(selection, seconds) ?? return
+            panel.kit.sketch(mut v, "mark", 30.0, 30.0, { mut pen => pen.disc(15.0, 15.0, 13.0, 13.0, glow.left, panel.pen.Look { end: .Some(glow.right), turn: -std.f32.PI * 0.25 }) })
+        }
+    }
+}
+
+priv fn is_same_mode(a: backlight.Selection, b: backlight.Selection) -> bool {
+    match (a, b) {
+        (.Off, .Off) | (.TvSync { .. }, .TvSync { .. }) | (.Color { .. }, .Color { .. }) => true
+        (.Effect { effect, .. }, .Effect { effect: other, .. }) => effect == other
+        _ => false
+    }
+}
+
+priv fn draw_modes(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.Theme, width: f32) {
+    let brightness = strip.brightness()
+    let chosen = strip.selection()
+    let rgb = if chosen is .Some(.Color { rgb, .. }) { rgb } else { PRESETS[0].1 }
+    let modes: [backlight.Selection; 8] = [
+        .Off
+        .TvSync { brightness: .None }
+        .Color { rgb, brightness }
+        .Effect { effect: .Forest, brightness }
+        .Effect { effect: .Aurora, brightness }
+        .Effect { effect: .Rainbow, brightness }
+        .Effect { effect: .Fire, brightness }
+        .Effect { effect: .Party, brightness }
+    ]
+    let seconds = seconds_of(v)
+    let each = (width - 30.0) / 4.0
+    v.col("modes", ui.Box { gap: 10.0 }) { mut v =>
+        for row in 0..2u64 {
+            v.row_ix(row, ui.Box { gap: 10.0 }) { mut v =>
+                for column in 0..4u64 {
+                    let mode = modes[row * 4 + column]
+                    let is_chosen = if chosen is .Some(selection) { is_same_mode(selection, mode) } else { false }
+                    let ability: panel.kit.Ability = if strip.is_ready() || (mode == .Off && strip.status().is_some()) { .Ready } else { .Off }
+                    panel.kit.tile(mut v, column, selection_name(mode), is_chosen, theme, each, 74.0, .Living(.Choose(mode)), { mut v => draw_swatch(mut v, mode, seconds, theme) }, ability)
+                }
+            }
+        }
+    }
+}
+
+priv fn with_brightness(selection: backlight.Selection, brightness: backlight.Brightness) -> backlight.Selection {
+    match selection {
+        .Off => .Off
+        .TvSync { .. } => .TvSync { brightness: .Some(brightness) }
+        .Color { rgb, .. } => .Color { rgb, brightness }
+        .Effect { effect, .. } => .Effect { effect, brightness }
+    }
+}
+
+priv fn draw_wheel(mut v: ui.View<panel.Msg>, rgb: backlight.Rgb, brightness: backlight.Brightness, theme: panel.kit.Theme) {
+    let (hue, saturation) = hue_of(rgb)
+    let (middle, radius) = (WHEEL * 0.5, WHEEL * 0.5 - 8.0)
+    panel.kit.sketch(mut v, "wheel", WHEEL, WHEEL, { mut pen =>
+        pen.fan(middle, middle, radius, 72, panel.pen.rgb(0xffffff), { share => tint(share * 360.0) })
+        pen.arc(middle, middle, radius, 0.0, std.f32.TAU, 2.0, theme.line)
+        let (sin, cos) = std.f32.sin_cos(hue * std.f32.PI / 180.0)
+        let (x, y) = (middle + radius * saturation * sin, middle - radius * saturation * cos)
+        pen.disc(x, y, 17.0, 17.0, panel.pen.rgb(0x0b1020, 0.35), panel.pen.Look { blur: 4.0 })
+        pen.disc(x, y, 15.0, 15.0, panel.pen.rgb(0xffffff))
+        pen.disc(x, y, 11.5, 11.5, ink_of(rgb))
+    })
+    v.describe(0, "Colour wheel")
+    v.on_drag({ event =>
+        let (dx, dy) = (event.x - event.rect.x - event.rect.w * 0.5, event.y - event.rect.y - event.rect.h * 0.5)
+        let picked = rgb_of(std.f32.rem_euclid(std.f32.atan2(dx, -dy) * 180.0 / std.f32.PI, 360.0), std.num.clamp(std.f32.hypot(dx, dy) / radius, 0.0, 1.0))
+        .Some(.Living(.Adjust(.Color { rgb: picked, brightness })))
+    })
+}
+
+priv fn draw_presets(mut v: ui.View<panel.Msg>, rgb: backlight.Rgb, brightness: backlight.Brightness, theme: panel.kit.Theme, width: f32) {
+    let across = 4u64
+    let each = (width - 10.0 * (across - 1).to_f32()) / across.to_f32()
+    v.col("presets", ui.Box { gap: 10.0 }) { mut v =>
+        for row in 0..2u64 {
+            v.row_ix(row, ui.Box { gap: 10.0 }) { mut v =>
+                for column in 0..across {
+                    let (name, preset) = PRESETS[row * across + column]
+                    let style = v.style(ui.Style { bg: .Some(ink_of(preset)), radius: 14.0, border_w: if preset == rgb { 3.0 } else { 1.0 }, border: .Some(if preset == rgb { theme.ink } else { theme.line }) })
+                    v.stack_ix(column, ui.Box { w: .Fixed { pt: each }, h: .Fixed { pt: panel.kit.TOUCH }, style }) { mut v =>
+                        panel.kit.glass(mut v, "press", name, each, panel.kit.TOUCH, 14.0, panel.pen.rgb(0x0b1020), .Living(.Choose(.Color { rgb: preset, brightness })))
+                        v.describe(if preset == rgb { ui.SELECTED } else { 0 }, "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_setup(mut v: ui.View<panel.Msg>, theme: panel.kit.Theme) {
+    v.row("setup", ui.Box { gap: 10.0 }) { mut v =>
+        panel.kit.button(mut v, "capture", "Capture TV Sync", .Strong, theme, .Living(.Perform(.Profile(.Capture))))
+        panel.kit.button(mut v, "restore", "Restore the backup", .Soft, theme, .Living(.Perform(.Profile(.Backup))))
+    }
+}
+
+fn draw_strip(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.Theme, width: f32) {
+    let room = width - 2.0 * CARD_PAD
+    let selection = strip.selection()
+    v.col("strip", ui.Box { gap: 14.0, style: panel.kit.card_style(mut v, theme, CARD_PAD) }) { mut v =>
+        draw_preview(mut v, strip, room)
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            panel.kit.say(mut v, "mode", if selection is .Some(selection) { "Behind the TV: ${panel.kit.lowered_first(selection_name(selection))}" } else { "Behind the TV" }, panel.kit.HEADING, theme.ink, room)
+            v.describe_heading()
+            panel.kit.paragraph(mut v, "state", strip.words(), panel.kit.NOTE, if strip.failure.is_some() { theme.alarm } else { theme.soft }, room)
+        }
+        if strip.status() is .Some(status) && status.setup == .Incomplete { draw_setup(mut v, theme) }
+        draw_modes(mut v, strip, theme, room)
+        if selection is .Some(.Color { rgb, brightness }) {
+            v.row("wheel-place", ui.Box { justify: .Center }) { mut v => draw_wheel(mut v, rgb, brightness, theme) }
+            draw_presets(mut v, rgb, brightness, theme, room)
+        }
+        if selection is .Some(chosen) && chosen != .Off {
+            let percent = strip.brightness().percent()
+            panel.kit.say(mut v, "brightness-label", "Brightness $percent%", panel.kit.LABEL, theme.soft)
+            panel.kit.slider(mut v, "brightness", "Brightness", percent.to_f32() / 100.0, theme.accent, theme, room, { share, _ => .Living(.Adjust(with_brightness(chosen, backlight.Brightness.of((share * 100.0).round().to_u8())))) })
+        }
+        if strip.status().is_some() && !strip.is_automatic() { panel.kit.button(mut v, "automatic", "Automatic", .Soft, theme, .Living(.Perform(.Automatic)), if strip.is_ready() { .Ready } else { .Off }) }
+    }
+}

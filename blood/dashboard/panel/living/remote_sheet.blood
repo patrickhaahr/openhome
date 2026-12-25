@@ -1,0 +1,142 @@
+namespace panel.living
+
+priv const PAD_SIZE: f32 = 208.0
+priv const KEY_GAP: f32 = 10.0
+
+priv fn draw_key(mut v: ui.View<panel.Msg>, den: Den, key: Key, text: str, w: f32, h: f32, theme: panel.kit.Theme) {
+    let is_sent = den.press.is_doing_this(key)
+    let is_power = text == "Power"
+    let ink = if is_sent { theme.on_accent } else { if is_power { theme.alarm } else { theme.ink } }
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(if text.len() <= 3 { 22.0 } else { 16.0 }, panel.type.STRONG_FACE, .Center)
+        text_trim: .Cap
+        skip_text_measure: true
+        color: .Some(ink)
+        bg: .Some(if is_sent { theme.accent } else { theme.raised })
+        hover_bg: .Some(theme.raised.mix_srgb(theme.pressed, 0.5))
+        pressed_bg: .Some(theme.accent.mix_srgb(theme.raised, 0.4))
+        border_w: 1.0
+        border: .Some(theme.line)
+        radius: 17.0
+    })
+    v.button_box(label(key.command()), text, .Fixed { pt: w }, .Fixed { pt: h }, style, .Living(.Press(key)))
+    v.describe(if den.press.is_doing() { ui.DISABLED } else { 0 }, "")
+}
+
+priv fn draw_keys(mut v: ui.View<panel.Msg>, den: Den, name: str, remote: dashboard.ir.Remote, commands: [str], across: u64, h: f32, theme: panel.kit.Theme, width: f32) {
+    let keys: Vec<Key> = []
+    for command in commands { if den.reported(remote, command) is .Some(key) { keys.push(key) } }
+    if keys.is_empty() { return }
+    let each = (width - KEY_GAP * (across - 1).to_f32()) / across.to_f32()
+    v.col(name, ui.Box { gap: KEY_GAP }) { mut v =>
+        for row in 0..(keys.len() + across - 1) / across {
+            v.row_ix(row, ui.Box { gap: KEY_GAP }) { mut v =>
+                for index in row * across..std.num.min((row + 1) * across, keys.len()) { draw_key(mut v, den, keys[index], label(keys[index].command()), each, h, theme) }
+            }
+        }
+    }
+}
+
+priv fn draw_rocker(mut v: ui.View<panel.Msg>, den: Den, name: str, up: str, down: str, w: f32, theme: panel.kit.Theme) {
+    let above = den.reported(.Tv, up)
+    let below = den.reported(.Tv, down)
+    if above.is_none() && below.is_none() { return }
+    let style = v.style(ui.Style { bg: .Some(theme.raised), border_w: 1.0, border: .Some(theme.line), radius: 30.0 })
+    let half = (PAD_SIZE - 40.0) * 0.5
+    v.stack(name, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PAD_SIZE }, style }) { mut v =>
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 40.0 }) { mut v =>
+            panel.kit.symbol(mut v, "plus", .Plus, 30.0, theme.ink)
+            panel.kit.say(mut v, "name", name, panel.kit.LABEL, theme.soft)
+            panel.kit.symbol(mut v, "minus", .Minus, 30.0, theme.ink)
+        }
+        v.decorative()
+        v.col("press", ui.Box { w: .Fill, h: .Fill, gap: 40.0 }) { mut v =>
+            if above is .Some(key) { panel.kit.glass(mut v, "up", label(up), w, half, 30.0, theme.accent, .Living(.Press(key))) }
+            if below is .Some(key) { panel.kit.glass(mut v, "down", label(down), w, half, 30.0, theme.accent, .Living(.Press(key))) }
+        }
+    }
+}
+
+priv fn draw_direction(mut v: ui.View<panel.Msg>, den: Den, command: str, x: f32, y: f32, w: f32, h: f32, theme: panel.kit.Theme) {
+    let .Some(key) = den.reported(.Tv, command) else { return }
+    v.stack(command, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        panel.kit.glass(mut v, "press", label(command), w, h, std.num.min(w, h) * 0.5, theme.accent, .Living(.Press(key)))
+    }
+}
+
+priv fn draw_directions(mut v: ui.View<panel.Msg>, den: Den, theme: panel.kit.Theme) {
+    if den.reported(.Tv, "ok").is_none() && den.reported(.Tv, "up").is_none() { return }
+    let sent = if den.press is .Doing(key) && key.remote == .Tv { key.command() } else { "" }
+    v.stack("directions", ui.Box { w: .Fixed { pt: PAD_SIZE }, h: .Fixed { pt: PAD_SIZE } }) { mut v =>
+        panel.kit.sketch(mut v, "pad", PAD_SIZE, PAD_SIZE, { mut pen =>
+            let middle = PAD_SIZE * 0.5
+            pen.disc(middle, middle, middle - 1.0, middle - 1.0, theme.line)
+            pen.disc(middle, middle, middle - 2.0, middle - 2.0, theme.raised)
+            pen.disc(middle, middle, 42.0, 42.0, if sent == "ok" { theme.accent } else { theme.pressed })
+            pen.write("OK", middle, middle, 20.0, panel.type.STRONG_FACE, if sent == "ok" { theme.on_accent } else { theme.ink }, .Center)
+            for (command, turn) in [("up", 0.0f32), ("right", 0.25), ("down", 0.5), ("left", 0.75)] {
+                pen.within(pen.frame.moved(middle, middle).turned(turn * std.f32.TAU)) { mut pen => pen.zigzag([-11.0, -66.0, 0.0, -78.0, 11.0, -66.0], 4.0, if sent == command { theme.accent } else { theme.ink }) }
+            }
+        })
+        draw_direction(mut v, den, "up", 58.0, 4.0, 92.0, 58.0, theme)
+        draw_direction(mut v, den, "down", 58.0, 146.0, 92.0, 58.0, theme)
+        draw_direction(mut v, den, "left", 4.0, 58.0, 58.0, 92.0, theme)
+        draw_direction(mut v, den, "right", 146.0, 58.0, 58.0, 92.0, theme)
+        draw_direction(mut v, den, "ok", 64.0, 64.0, 80.0, 80.0, theme)
+    }
+}
+
+priv fn draw_status(mut v: ui.View<panel.Msg>, den: Den, remote: dashboard.ir.Remote, theme: panel.kit.Theme, width: f32) {
+    let seconds = seconds_of(v)
+    let is_sending = if den.press is .Doing(key) { key.remote == remote } else { false }
+    let is_troubled = (if den.press is .Failed { what, .. } { what.remote == remote } else { false }) || den.remotes.failure().is_some()
+    v.row("status", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        panel.kit.sketch(mut v, "led", 24.0, 24.0, { mut pen =>
+            let strength = if is_sending { 0.5 + 0.5 * std.f32.sin(seconds * 30.0) } else { 0.22 }
+            let red = panel.pen.rgb(0xff3b30)
+            if is_sending && theme.is_dark { pen.glow(12.0, 12.0, 12.0, red.with_alpha(strength)) }
+            pen.disc(12.0, 12.0, 5.5, 5.5, red.with_alpha(strength + 0.1))
+        })
+        panel.kit.paragraph(mut v, "words", den.remote_words(remote), panel.kit.NOTE, if is_troubled { theme.alarm } else { theme.soft }, width - 36.0)
+    }
+    if den.remotes.failure().is_some() { panel.kit.button(mut v, "again", "Check again", .Strong, theme, .Living(.Check)) }
+}
+
+fn draw_tv(mut v: ui.View<panel.Msg>, den: Den, theme: panel.kit.Theme, width: f32) {
+    draw_status(mut v, den, .Tv, theme, width)
+    draw_keys(mut v, den, "main", .Tv, ["power", "input", "mute", "settings"], 4, 56.0, theme, width)
+    let side = std.num.min((width - PAD_SIZE) * 0.5 - 16.0, 96.0)
+    v.row("middle", ui.Box { gap: 16.0, justify: .Center }) { mut v =>
+        draw_rocker(mut v, den, "Volume", "volume-up", "volume-down", side, theme)
+        draw_directions(mut v, den, theme)
+        draw_rocker(mut v, den, "Channel", "channel-up", "channel-down", side, theme)
+    }
+    draw_keys(mut v, den, "ways", .Tv, ["back", "home", "exit", "guide", "info"], 5, 50.0, theme, width)
+    draw_keys(mut v, den, "digits", .Tv, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], 5, 50.0, theme, width)
+    draw_keys(mut v, den, "inputs", .Tv, ["hdmi-1", "hdmi-2", "hdmi-3"], 3, 50.0, theme, width)
+}
+
+priv fn draw_loudspeakers(mut pen: panel.pen.Pen, w: f32, beat: f32, theme: panel.kit.Theme) {
+    let wood = if theme.is_dark { 0x3a2d2a } else { 0xb98a62 }
+    let edge = if theme.is_dark { 0x241b1b } else { 0x8d6242 }
+    for x in [w * 0.5 - 122.0, w * 0.5 + 26.0] {
+        pen.box(x, 6.0, 96.0, 160.0, panel.pen.rgb(wood), panel.pen.Look { end: .Some(panel.pen.rgb(edge)), radius: 12.0 })
+        pen.box(x + 8.0, 14.0, 80.0, 144.0, panel.pen.rgb(0x1c1a22), panel.pen.Look { radius: 8.0 })
+        for (y, reach) in [(46.0f32, 17.0f32), (110.0, 33.0)] {
+            let grown = reach * (1.0 + 0.07 * beat)
+            pen.disc(x + 48.0, y, reach + 4.0, reach + 4.0, panel.pen.rgb(0x4b4655))
+            pen.disc(x + 48.0, y, grown, grown, panel.pen.rgb(0x2b2833), panel.pen.Look { end: .Some(panel.pen.rgb(0x131118)) })
+            pen.disc(x + 48.0, y, grown * 0.36, grown * 0.36, panel.pen.rgb(0x6d6778), panel.pen.Look { end: .Some(panel.pen.rgb(0x37333f)) })
+        }
+    }
+}
+
+fn draw_speaker(mut v: ui.View<panel.Msg>, den: Den, theme: panel.kit.Theme, width: f32) {
+    let seconds = seconds_of(v)
+    let is_sending = if den.press is .Doing(key) { key.remote == .Speaker } else { false }
+    let beat = std.f32.abs(std.f32.sin(seconds * if is_sending { 14.0 } else { 2.6 }))
+    draw_status(mut v, den, .Speaker, theme, width)
+    panel.kit.sketch(mut v, "loudspeakers", width, 172.0, { mut pen => draw_loudspeakers(mut pen, width, beat, theme) })
+    draw_keys(mut v, den, "volume", .Speaker, ["volume-down", "mute", "volume-up"], 3, 64.0, theme, width)
+    draw_keys(mut v, den, "main", .Speaker, ["power", "bluetooth", "optical"], 3, 56.0, theme, width)
+}

@@ -151,7 +151,7 @@ void main() {
   }
   if (${has(MARK_GRAIN)}) {
     float dust = speckle(floor(gl_FragCoord.xy / max(1.0, dpr * 0.6)));
-    cover *= smoothstep(dust - 0.35, dust + 0.35, paint.a * cover * 1.7) * 1.25;
+    cover *= mix(1.0, smoothstep(dust - 0.35, dust + 0.35, paint.a * cover * 1.7) * 1.25, 0.4);
   }
   paint *= cover * insideClip();
   color = dithered(${has(MARK_LIGHT)} ? vec4(paint.rgb, 0.0) : paint);

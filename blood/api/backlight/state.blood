@@ -40,19 +40,19 @@ pub enum Event {
 
 @derive(std.Json)
 pub struct Status {
-    effects: Vec<EffectInfo>
-    setup: Setup
-    reachability: Reachability
-    intended: Selection
-    acknowledged: Option<Selection>
-    observed: Option<Observation>
-    stale: bool
-    command: Command
-    recovery: Recovery
-    bedtime: Bedtime
-    control_source: ControlSource
-    override_expires_at: Option<calendar.Moment>
-    next_transition: Option<calendar.Moment>
+    pub effects: Vec<EffectInfo>
+    pub setup: Setup
+    pub reachability: Reachability
+    pub intended: Selection
+    pub acknowledged: Option<Selection>
+    pub observed: Option<Observation>
+    pub stale: bool
+    pub command: Command
+    pub recovery: Recovery
+    pub bedtime: Bedtime
+    pub control_source: ControlSource
+    pub override_expires_at: Option<calendar.Moment>
+    pub next_transition: Option<calendar.Moment>
 }
 
 pub fn State.new(target: Target, profile: Option<Profile>, configured: bool) -> State {

@@ -1,0 +1,103 @@
+namespace panel.living
+
+@derive(Copy, Eq)
+pub struct Key { pub remote: dashboard.ir.Remote, pub index: u8 }
+
+pub fn Key.command(key: Key) -> str {
+    match key.remote {
+        .Tv => dashboard.ir.TV_BUTTONS[key.index.to_u64()].clone()
+        .Speaker => dashboard.ir.SPEAKER_BUTTONS[key.index.to_u64()].clone()
+    }
+}
+
+pub fn Key.of(remote: dashboard.ir.Remote, command: str) -> Option<Key> {
+    let index = match remote {
+        .Tv => dashboard.ir.TV_BUTTONS.find_index({ button => button == command })?
+        .Speaker => dashboard.ir.SPEAKER_BUTTONS.find_index({ button => button == command })?
+    }
+    .Some(Key { remote, index: index.to_u8() })
+}
+
+fn Key.letter(key: Key) -> panel.mail.Letter {
+    let path = match key.remote { .Tv => "/api/ir/lgtv", .Speaker => "/api/ir/edifier" }
+    panel.mail.Letter { path, method: "POST", body: .Some(std.json.encode(ir.SendCommand { command: .Some(key.command()) })) }
+}
+
+pub fn Den.reported(den: Den, remote: dashboard.ir.Remote, command: str) -> Option<Key> {
+    let status = den.remotes.value()?
+    let commands = match remote { .Tv => status.remotes.lgtv.view_of(), .Speaker => status.remotes.edifier.view_of() }
+    if commands.any({ reported => reported == command }) { Key.of(remote, command) } else { .None }
+}
+
+pub fn device(remote: dashboard.ir.Remote) -> str { match remote { .Tv => "TV", .Speaker => "speaker" } }
+
+pub fn label(command: str) -> str {
+    match command {
+        "power" => "Power"
+        "input" => "Input"
+        "volume-up" => "Volume up"
+        "volume-down" => "Volume down"
+        "mute" => "Mute"
+        "home" => "Home"
+        "settings" => "Settings"
+        "up" => "Up"
+        "down" => "Down"
+        "left" => "Left"
+        "right" => "Right"
+        "ok" => "OK"
+        "back" => "Back"
+        "exit" => "Exit"
+        "channel-up" => "Channel up"
+        "channel-down" => "Channel down"
+        "guide" => "Guide"
+        "info" => "Info"
+        "hdmi-1" => "HDMI 1"
+        "hdmi-2" => "HDMI 2"
+        "hdmi-3" => "HDMI 3"
+        "bluetooth" => "Bluetooth"
+        "optical" => "Optical"
+        _ => command.clone()
+    }
+}
+
+priv fn refusal(key: Key, failure: panel.mail.Failure) -> str {
+    let device = device(key.remote)
+    match failure {
+        .Refused { status: 503, note } if note == "IR service is not configured" => "The $device remote is not configured. Ask the installer to set up the IR remote in OpenHome."
+        .Refused { status: 404, .. } => "The IR remote no longer reports this command. The buttons are being read again."
+        .Offline | .Connection(.Unreachable) => "No acknowledgement received. The $device may have responded. Look at it before you try again."
+        .Connection(_) => failure.words()
+        _ => "Command not confirmed. Check the $device and OpenHome’s IR remote before you try again."
+    }
+}
+
+pub fn Den.remote_words(den: Den, remote: dashboard.ir.Remote) -> str {
+    match den.press {
+        .Doing(key) if key.remote == remote => return "Sending ${label(key.command())}…"
+        .Done(key) if key.remote == remote => return "${label(key.command())} command accepted by OpenHome."
+        .Failed { what, failure } if what.remote == remote => return refusal(what, failure)
+        _ => ()
+    }
+    match den.remotes {
+        .Nothing => "Checking which ${device(remote)} commands OpenHome reports…"
+        .Fresh { .. } => "Ready to send a command."
+        .Stale { failure, .. } | .Missing { failure } => if failure is .Refused { status: 503, .. } {
+            "The ${device(remote)} remote is not configured. Ask the installer to set up the IR remote in OpenHome."
+        } else {
+            "OpenHome could not list the ${device(remote)} commands. ${failure.words()}"
+        }
+    }
+}
+
+pub fn Den.lamp_words(den: Den) -> str {
+    match den.lamps {
+        .Rest => "OpenHome sends the command. The lights do not report back."
+        .Doing(.On) => "Asking for light…"
+        .Doing(.Off) => "Asking for darkness…"
+        .Done(.On) => "OpenHome accepted “on”. The lights do not report back."
+        .Done(.Off) => "OpenHome accepted “off”. The lights do not report back."
+        .Failed { failure: .Refused { status: 503, note }, .. } if note == "SwitchBot service is not configured" => "The lights are not configured. Ask the installer to set up SwitchBot in OpenHome."
+        .Failed { failure: .Connection(connection), .. } if connection != .Unreachable && connection != .Unavailable => panel.mail.Failure.Connection(connection).words()
+        .Failed { .. } => "Command not confirmed. Look at the lights before you try again."
+    }
+}

@@ -4,7 +4,10 @@ namespace panel.house
 pub struct Meals { pub energy: f32, pub protein: f32, pub carbs: f32, pub fat: f32, pub is_known: bool }
 
 @derive(Copy)
-pub struct Screen { pub glow: Option<u32>, pub is_december: bool }
+pub struct Glow { pub left: ui.Color, pub right: ui.Color, pub strength: f32 }
+
+@derive(Copy)
+pub struct Screen { pub glow: Option<Glow>, pub is_december: bool }
 
 priv const CREAM: (u32, u32) = (0xf3dfae, 0xe3c487)
 priv const TERRACOTTA: (u32, u32) = (0xcb6a50, 0xa94c3f)
@@ -106,13 +109,15 @@ pub fn draw_kitchen(mut pen: panel.pen.Pen, mood: Mood, meals: Meals, note: str)
 
 priv fn draw_television(mut pen: panel.pen.Pen, mood: Mood, screen: Screen) {
     let flicker = 0.86 + 0.08 * wave(mood.seconds, 0.7) + 0.06 * wave(mood.seconds, 1.9, 1.3)
-    if screen.glow is .Some(hue) {
-        pen.haze(222.0, -78.0, 86.0, 62.0, ink(hue, 0.7 * flicker), .Light)
-        pen.haze(222.0, -78.0, 52.0, 38.0, ink(hue, 0.6 * flicker), .Light)
+    if screen.glow is .Some(glow) {
+        for (x, hue) in [(200.0f32, glow.left), (244.0, glow.right)] {
+            pen.haze(x, -78.0, 74.0, 60.0, hue.with_alpha(0.62 * glow.strength * flicker), .Light)
+            pen.haze(x, -78.0, 44.0, 38.0, hue.with_alpha(0.5 * glow.strength * flicker), .Light)
+        }
     }
     pen.box(186.0, -101.0, 72.0, 43.0, ink(0x2a2631), fading(0x151219, 2.4))
-    if screen.glow is .Some(hue) {
-        pen.box(188.5, -98.5, 67.0, 38.0, panel.pen.mixed(ink(hue), ink(0xffffff), 0.35), panel.pen.Look { end: .Some(panel.pen.mixed(ink(hue), ink(0x101522), 0.55)), radius: 1.0 })
+    if screen.glow is .Some(glow) {
+        pen.box(188.5, -98.5, 67.0, 38.0, panel.pen.mixed(glow.left, ink(0xffffff), 0.35), panel.pen.Look { end: .Some(panel.pen.mixed(glow.right, ink(0x101522), 0.55)), radius: 1.0 })
         pen.blob([188.5, -62.0, 204.0, -84.0, 220.0, -73.0, 236.0, -88.0, 255.5, -70.0, 255.5, -60.5, 188.5, -60.5, 188.5, -62.0, 188.5, -62.0], ink(0x101522, 0.45))
     } else {
         pen.box(188.5, -98.5, 67.0, 38.0, ink(0x3b4358), fading(0x1d2230, 1.0))

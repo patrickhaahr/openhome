@@ -34,3 +34,5 @@ pub fn lowered(text: str) -> str {
     for rune in text.chars() { lower.push_scalar(if rune >= 0x41 && rune <= 0x5a { rune + 0x20 } else { rune }) }
     lower
 }
+
+pub fn lowered_first(text: str) -> str { if text.len() > 1 && text[1..2] == text[1..2].upper() { text.clone() } else { "${lowered(text[0..1])}${text[1..]}" } }

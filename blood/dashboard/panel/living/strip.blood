@@ -1,0 +1,215 @@
+namespace panel.living
+
+priv const SETTLE_MS: i64 = 260
+priv const PLAIN: u8 = 60
+pub const DIAL_STEP: u16 = 15
+
+priv struct Due { id: u64, at_ms: i64 }
+
+@derive(Copy, Eq, Show)
+pub enum Side { Start, End }
+
+pub struct Strip {
+    pub read: panel.mail.Feed<backlight.Status> = .Nothing
+    pub draft: Option<backlight.Selection> = .None
+    pub bedtime_draft: Option<backlight.Bedtime> = .None
+    pub held: Option<Side> = .None
+    pub failure: Option<panel.mail.Failure> = .None
+    delivery: dashboard.backlight.Delivery = dashboard.backlight.Delivery.new()
+    due: Option<Due> = .None
+    count: u64 = 0
+}
+
+@derive(std.Json)
+priv struct BedtimePatch {
+    @std.Json(omit_empty: true) enabled: Option<bool>
+    @std.Json(omit_empty: true) start: Option<backlight.ClockTime>
+    @std.Json(omit_empty: true) end: Option<backlight.ClockTime>
+    @std.Json(omit_empty: true) brightness: Option<backlight.Brightness>
+}
+
+fn letter_of(action: dashboard.backlight.Action) -> panel.mail.Letter {
+    match action {
+        .Select(selection) => panel.mail.Letter { path: "/api/backlight/selection", method: "PUT", body: .Some(std.json.encode(selection)) }
+        .Automatic => panel.mail.Letter { path: "/api/backlight/automatic", method: "POST" }
+        .Refresh => panel.mail.Letter { path: "/api/backlight/refresh", method: "POST" }
+        .Profile(.Capture) => panel.mail.Letter { path: "/api/backlight/profile", method: "POST", body: .Some("{\"source\":\"capture\"}") }
+        .Profile(.Backup) => panel.mail.Letter { path: "/api/backlight/profile", method: "POST", body: .Some("{\"source\":\"backup\"}") }
+        .Bedtime { enabled, start, end, brightness } => panel.mail.Letter { path: "/api/backlight/bedtime", method: "PATCH", body: .Some(std.json.encode(BedtimePatch { enabled, start, end, brightness })) }
+    }
+}
+
+pub fn Strip.status(strip: Strip) -> Option<view backlight.Status> { strip.read.value() }
+
+pub fn Strip.is_busy(strip: Strip) -> bool { !(strip.delivery.state() is .Idle) }
+
+pub fn Strip.is_ready(strip: Strip) -> bool { if strip.status() is .Some(status) { status.setup == .Ready } else { false } }
+
+pub fn Strip.selection(strip: Strip) -> Option<backlight.Selection> {
+    if strip.draft is .Some(draft) { return .Some(draft) }
+    .Some(strip.status()?.intended)
+}
+
+pub fn Strip.bedtime(strip: Strip) -> Option<backlight.Bedtime> {
+    if strip.bedtime_draft is .Some(draft) { return .Some(draft.clone()) }
+    .Some(strip.status()?.bedtime.clone())
+}
+
+pub fn Strip.brightness(strip: Strip) -> backlight.Brightness {
+    match strip.selection() {
+        .Some(.Color { brightness, .. }) | .Some(.Effect { brightness, .. }) | .Some(.TvSync { brightness: .Some(brightness) }) => brightness
+        _ => if strip.status() is .Some(status) && status.observed is .Some(seen) { backlight.Brightness.of(seen.brightness) } else { backlight.Brightness.of(PLAIN) }
+    }
+}
+
+fn Strip.needs(strip: Strip, is_near: bool) -> Vec<panel.mail.Need> {
+    if strip.is_busy() { return [] }
+    [panel.mail.Need { ask: .Living(.Strip), every_s: if is_near { 15 } else { 60 } }]
+}
+
+priv fn Strip.apply(mut strip: Strip, event: dashboard.backlight.DeliveryEvent, now_ms: i64, mut mail: panel.mail.Mail) {
+    let step = strip.delivery.next(event)
+    strip.delivery = step.delivery
+    for effect in step.effects {
+        match effect {
+            .Cancel(id) => if strip.due is .Some(due) && due.id == id { strip.due = .None }
+            .Schedule(id) => strip.due = .Some(Due { id, at_ms: now_ms + SETTLE_MS })
+            .Send { action, .. } => {
+                mail.forget(.Living(.Strip))
+                let _ = mail.send(.Living(.Tune(action)))
+            }
+        }
+    }
+    if !strip.is_busy() {
+        strip.draft = .None
+        strip.bedtime_draft = .None
+    }
+}
+
+fn Strip.perform(mut strip: Strip, action: dashboard.backlight.Action, now_ms: i64, mut mail: panel.mail.Mail) {
+    strip.count += 1
+    strip.failure = .None
+    if action is .Select(selection) { strip.draft = .Some(selection) }
+    if action is .Automatic { strip.draft = .None }
+    strip.apply(.Perform { action, run: strip.count }, now_ms, mut mail)
+}
+
+fn Strip.edit(mut strip: Strip, selection: backlight.Selection, now_ms: i64, mut mail: panel.mail.Mail) {
+    strip.count += 1
+    strip.failure = .None
+    strip.draft = .Some(selection)
+    strip.apply(.Edit { selection, id: strip.count }, now_ms, mut mail)
+}
+
+pub fn Strip.beat(mut strip: Strip, now_ms: i64, mut mail: panel.mail.Mail) {
+    let .Some(due) = strip.due else { return }
+    if now_ms < due.at_ms { return }
+    strip.due = .None
+    strip.count += 1
+    strip.apply(.Fire { id: due.id, run: strip.count }, now_ms, mut mail)
+}
+
+fn Strip.settle(mut strip: Strip, action: dashboard.backlight.Action, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    match try answer.read<backlight.Status>() {
+        .Ok(status) => {
+            strip.read = .Fresh { value: status.clone(), at_ms: now_ms }
+            strip.failure = .None
+        }
+        .Err(failure) => {
+            strip.failure = .Some(failure.clone())
+            mail.renew(.Living(.Strip))
+        }
+    }
+    if action is .Bedtime { .. } && strip.held is .None { strip.bedtime_draft = .None }
+    strip.count += 1
+    strip.apply(.Settle { run: strip.count }, now_ms, mut mail)
+}
+
+priv fn distance(from: u16, to: u16) -> u16 {
+    let gap = if from > to { from - to } else { to - from }
+    std.num.min(gap, 1440 - gap)
+}
+
+priv fn Strip.save_bedtime(mut strip: Strip, now_ms: i64, mut mail: panel.mail.Mail) {
+    let .Some(draft) = strip.bedtime_draft else { return }
+    let .Some(status) = strip.status() else { return }
+    let is_moved = draft.start != status.bedtime.start || draft.end != status.bedtime.end
+    let is_dimmed = draft.brightness != status.bedtime.brightness
+    if !is_moved && !is_dimmed {
+        strip.bedtime_draft = .None
+        return
+    }
+    let action: dashboard.backlight.Action = .Bedtime {
+        enabled: .None
+        start: if is_moved { .Some(draft.start) } else { .None }
+        end: if is_moved { .Some(draft.end) } else { .None }
+        brightness: if is_dimmed { .Some(draft.brightness) } else { .None }
+    }
+    strip.perform(action, now_ms, mut mail)
+}
+
+fn Strip.turn(mut strip: Strip, minute: u16, hold: panel.kit.Hold, now_ms: i64, mut mail: panel.mail.Mail) {
+    let .Some(bedtime) = strip.bedtime() else { return }
+    if hold == .Start { strip.held = .Some(if distance(minute, bedtime.start.minutes()) <= distance(minute, bedtime.end.minutes()) { .Start } else { .End }) }
+    let .Some(side) = strip.held else { return }
+    let time = backlight.ClockTime.at((minute + DIAL_STEP / 2) / DIAL_STEP * DIAL_STEP)
+    let turned = match side {
+        .Start => backlight.Bedtime { start: time, end: bedtime.end, enabled: bedtime.enabled, brightness: bedtime.brightness }
+        .End => backlight.Bedtime { start: bedtime.start, end: time, enabled: bedtime.enabled, brightness: bedtime.brightness }
+    }
+    if turned.start != turned.end { strip.bedtime_draft = .Some(move turned) }
+    if hold == .End {
+        strip.held = .None
+        strip.save_bedtime(now_ms, mut mail)
+    }
+}
+
+fn Strip.dim(mut strip: Strip, percent: u8, hold: panel.kit.Hold, now_ms: i64, mut mail: panel.mail.Mail) {
+    let .Some(bedtime) = strip.bedtime() else { return }
+    strip.bedtime_draft = .Some(backlight.Bedtime { brightness: backlight.Brightness.of(percent), ..bedtime })
+    if hold == .End { strip.save_bedtime(now_ms, mut mail) }
+}
+
+priv fn clock(moment: calendar.Moment) -> str { std.time.format_civil(moment.local(), "%H:%M") }
+
+pub fn selection_name(selection: backlight.Selection) -> str {
+    match selection {
+        .Off => "Off"
+        .TvSync { .. } => "TV Sync"
+        .Color { .. } => "One colour"
+        .Effect { effect, .. } => effect_name(effect)
+    }
+}
+
+pub fn effect_name(effect: backlight.Effect) -> str {
+    match effect {
+        .Forest => "Forest"
+        .Aurora => "Aurora"
+        .Rainbow => "Rainbow"
+        .Fire => "Fire"
+        .Party => "Party"
+    }
+}
+
+pub fn Strip.is_automatic(strip: Strip) -> bool { strip.draft is .None && (if strip.status() is .Some(status) { status.control_source == .Automatic } else { false }) }
+
+priv fn routine_words(status: backlight.Status) -> str {
+    if !status.bedtime.enabled { return "Automatic. Follows the TV picture." }
+    if status.intended is .Color { .. } { return "Automatic. Red until ${status.bedtime.end.text()}, then the TV picture." }
+    "Automatic. Follows the TV picture, red from ${status.bedtime.start.text()}."
+}
+
+pub fn Strip.words(strip: Strip) -> str {
+    if strip.failure is .Some(failure) { return "Not confirmed. ${failure.words()}" }
+    if strip.is_busy() { return "Sending your latest choice…" }
+    let .Some(status) = strip.status() else {
+        return if strip.read.failure() is .Some(failure) { failure.words() } else { "Asking OpenHome…" }
+    }
+    if strip.read.failure() is .Some(failure) { return "Last read at ${clock(calendar.Moment.from_unix_ms(strip.read.at_ms()) ?? return failure.words())}. ${failure.words()}" }
+    if status.setup == .Incomplete { return "TV Sync has no saved settings yet. Save them first; Off works already." }
+    if status.reachability == .Unconfigured { return "The backlight is not configured in OpenHome." }
+    if status.command == .Failed || status.reachability == .Unreachable { return "The backlight does not answer. OpenHome keeps trying." }
+    if status.command == .Pending || status.recovery is .Pending | .Retrying { return "Waiting for the backlight…" }
+    if status.control_source == .Automatic { return routine_words(status) }
+    if status.override_expires_at is .Some(until) { "Your choice until ${clock(until)}, then automatic again." } else { "Your choice until you choose again." }
+}

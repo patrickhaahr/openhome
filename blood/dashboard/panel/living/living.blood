@@ -1,0 +1,101 @@
+namespace panel.living
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Light, Tv, Speaker }
+
+@derive(Copy, Eq)
+pub enum Ask {
+    Strip
+    Tune(dashboard.backlight.Action)
+    Remotes
+    Press(Key)
+    Lamps(dashboard.lights.LightCommand)
+}
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Open(Tab)
+    Lamps(dashboard.lights.LightCommand)
+    Press(Key)
+    Choose(backlight.Selection)
+    Adjust(backlight.Selection)
+    Perform(dashboard.backlight.Action)
+    Turn { minute: u16, hold: panel.kit.Hold }
+    Dim { percent: u8, hold: panel.kit.Hold }
+    Check
+}
+
+pub struct Den {
+    pub tab: Tab = .Light
+    pub strip: Strip = Strip {}
+    pub remotes: panel.mail.Feed<ir.Status> = .Nothing
+    pub press: panel.mail.Deed<Key> = .Rest
+    pub lamps: panel.mail.Deed<dashboard.lights.LightCommand> = .Rest
+}
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    match ask {
+        .Strip => panel.mail.Letter { path: "/api/backlight" }
+        .Tune(action) => letter_of(action)
+        .Remotes => panel.mail.Letter { path: "/api/ir" }
+        .Press(key) => key.letter()
+        .Lamps(.On) => panel.mail.Letter { path: "/api/lights/on", method: "POST" }
+        .Lamps(.Off) => panel.mail.Letter { path: "/api/lights/off", method: "POST" }
+    }
+}
+
+pub fn Den.needs(den: Den, is_near: bool) -> Vec<panel.mail.Need> {
+    let needs = den.strip.needs(is_near)
+    if is_near { needs.push(panel.mail.Need { ask: .Living(.Remotes), every_s: 3600 }) }
+    needs
+}
+
+pub fn Den.hear(mut den: Den, ask: Ask, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    match ask {
+        .Strip => den.strip.read.hear(answer, now_ms)
+        .Tune(action) => den.strip.settle(action, answer, now_ms, mut mail)
+        .Remotes => den.remotes.hear(answer, now_ms)
+        .Press(key) => {
+            den.press = panel.mail.Deed.after(key, answer.acknowledged())
+            if answer.status == 404 { mail.renew(.Living(.Remotes)) }
+        }
+        .Lamps(command) => den.lamps = panel.mail.Deed.after(command, answer.acknowledged())
+    }
+}
+
+pub fn Den.on(mut den: Den, msg: Msg, now_ms: i64, mut mail: panel.mail.Mail) {
+    match msg {
+        .Open(tab) => den.tab = tab
+        .Lamps(command) => if !den.lamps.is_doing() {
+            den.lamps = .Doing(command)
+            let _ = mail.send(.Living(.Lamps(command)))
+        }
+        .Press(key) => if !den.press.is_doing() {
+            den.press = .Doing(key)
+            let _ = mail.send(.Living(.Press(key)))
+        }
+        .Choose(selection) => den.strip.perform(.Select(selection), now_ms, mut mail)
+        .Adjust(selection) => den.strip.edit(selection, now_ms, mut mail)
+        .Perform(action) => den.strip.perform(action, now_ms, mut mail)
+        .Turn { minute, hold } => den.strip.turn(minute, hold, now_ms, mut mail)
+        .Dim { percent, hold } => den.strip.dim(percent, hold, now_ms, mut mail)
+        .Check => {
+            mail.renew(.Living(.Strip))
+            mail.renew(.Living(.Remotes))
+        }
+    }
+}
+
+pub fn Den.glow(den: Den, seconds: f32) -> Option<panel.house.Glow> { glow_of(den.strip.selection()?, seconds) }
+
+pub fn Den.sign(den: Den) -> str {
+    if den.strip.selection() is .Some(selection) && selection != .Off { selection_name(selection) } else { "" }
+}
+
+pub fn Den.news(den: Den) -> str {
+    match den.tab {
+        .Light => if den.lamps is .Rest { if den.strip.failure.is_some() { den.strip.words() } else { "" } } else { den.lamp_words() }
+        .Tv => if den.press is .Rest { "" } else { den.remote_words(.Tv) }
+        .Speaker => if den.press is .Rest { "" } else { den.remote_words(.Speaker) }
+    }
+}

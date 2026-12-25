@@ -6,7 +6,7 @@ priv const BEAT_MS: i64 = 1000
 @derive(Eq, Show, std.Json)
 pub enum PageWord { Clock { unix_ms: i64, at_ms: i64 }, Shown, Hidden, Hung { slot: u32, url: str, aspect: Option<f32> }, Kept { text: str } }
 
-@derive(Eq, Show)
+@derive(Eq)
 pub enum Msg {
     Page(PageWord)
     Answer { request: u32, status: u16, body: Vec<u8> }
@@ -16,6 +16,7 @@ pub enum Msg {
     Weather(panel.weather.Msg)
     Travel(panel.travel.Msg)
     Server(panel.server.Msg)
+    Living(panel.living.Msg)
 }
 
 pub struct Home {
@@ -31,6 +32,7 @@ pub struct Home {
     pub outlook: panel.weather.Outlook = panel.weather.Outlook {}
     pub board: panel.travel.Board = panel.travel.Board {}
     pub rack: panel.server.Rack = panel.server.Rack {}
+    pub den: panel.living.Den = panel.living.Den {}
 }
 
 @derive(std.Json)
@@ -47,6 +49,7 @@ priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
     let needs = home.outlook.needs()
     needs.append_move(home.board.needs(home.is_in(.Travel)))
     needs.append_move(home.rack.needs(home.is_in(.Server), now_ms))
+    needs.append_move(home.den.needs(home.is_in(.Living)))
     needs
 }
 
@@ -65,6 +68,7 @@ priv fn Home.hear(mut home: Home, request: u32, answer: panel.mail.Answer) {
         .Weather(ask) => home.outlook.hear(ask, answer, now_ms)
         .Travel(ask) => home.board.hear(ask, answer, now_ms)
         .Server(ask) => home.rack.hear(ask, answer, now_ms, mut home.mail)
+        .Living(ask) => home.den.hear(ask, answer, now_ms, mut home.mail)
     }
 }
 
@@ -91,7 +95,10 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
     match msg {
         .Page(word) => home.heed(word, mut cmds)
         .Answer { request, status, body } => home.hear(request, panel.mail.Answer { status, body: body.clone() })
-        .Tick => home.beat(mut cmds)
+        .Tick => {
+            home.den.strip.beat(now_ms, mut home.mail)
+            home.beat(mut cmds)
+        }
         .Enter(room) => {
             home.place = .Inside(room)
             home.last_room = room
@@ -100,6 +107,7 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Weather(msg) => home.outlook.on(msg)
         .Travel(_) => ()
         .Server(msg) => home.rack.on(msg, now_ms, mut home.mail)
+        .Living(msg) => home.den.on(msg, now_ms, mut home.mail)
     }
     home.follow()
     cmds
@@ -108,6 +116,7 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
 priv fn Home.news(home: Home) -> str {
     match home.place {
         .Inside(.Server) => home.rack.shield.news()
+        .Inside(.Living) => home.den.news()
         _ => ""
     }
 }

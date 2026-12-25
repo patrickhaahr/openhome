@@ -2,7 +2,7 @@ namespace dashboard.gateway
 
 priv const PATIENCE_MS: u64 = 40_000
 
-pub const ROUTES: [(http.Method, str); 13] = [
+pub const ROUTES: [(http.Method, str); 25] = [
     (.Get, "/api/weather")
     (.Get, "/api/departures")
     (.Get, "/api/adguard/status")
@@ -16,6 +16,18 @@ pub const ROUTES: [(http.Method, str); 13] = [
     (.Post, "/api/routes/loops")
     (.Get, "/api/household-users")
     (.Get, "/api/important-dates")
+    (.Post, "/api/lights/on")
+    (.Post, "/api/lights/off")
+    (.Get, "/api/ir")
+    (.Post, "/api/ir/lgtv")
+    (.Post, "/api/ir/edifier")
+    (.Get, "/api/backlight")
+    (.Put, "/api/backlight/selection")
+    (.Patch, "/api/backlight/bedtime")
+    (.Post, "/api/backlight/automatic")
+    (.Post, "/api/backlight/refresh")
+    (.Post, "/api/backlight/profile")
+    (.Get, "/api/map")
 ]
 
 @derive(std.Json)

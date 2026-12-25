@@ -56,6 +56,10 @@ pub fn ClockTime.parse(text: str) -> Option<ClockTime> {
 
 priv fn padded(value: u16) -> str { if value < 10 { "0$value" } else { "$value" } }
 
+pub fn ClockTime.at(minute_of_day: u16) -> ClockTime { ClockTime { minute_of_day: minute_of_day % 1440 } }
+
+pub fn ClockTime.minutes(time: ClockTime) -> u16 { time.minute_of_day }
+
 pub fn ClockTime.text(time: ClockTime) -> str { "${padded(time.minute_of_day / 60)}:${padded(time.minute_of_day % 60)}" }
 
 pub fn BedtimeUpdate.is_empty(update: BedtimeUpdate) -> bool {

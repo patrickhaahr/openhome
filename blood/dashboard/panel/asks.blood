@@ -1,10 +1,11 @@
 namespace panel
 
-@derive(Eq, Show)
+@derive(Eq)
 pub enum Ask {
     Weather(panel.weather.Ask)
     Travel(panel.travel.Ask)
     Server(panel.server.Ask)
+    Living(panel.living.Ask)
 }
 
 pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
@@ -12,5 +13,6 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
         .Weather(ask) => ask.letter()
         .Travel(ask) => ask.letter()
         .Server(ask) => ask.letter()
+        .Living(ask) => ask.letter()
     }
 }

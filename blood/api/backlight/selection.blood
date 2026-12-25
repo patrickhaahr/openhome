@@ -3,6 +3,8 @@ namespace backlight
 @derive(Copy, Eq)
 pub struct Brightness { priv percent: u8 }
 
+pub fn Brightness.of(percent: u8) -> Brightness { Brightness { percent: std.num.min(percent, 100) } }
+
 pub fn Brightness.percent(brightness: Brightness) -> u8 { brightness.percent }
 
 impl std.Json for Brightness {

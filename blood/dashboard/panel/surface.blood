@@ -51,7 +51,7 @@ pub fn answer_surface(handle: u64, request: u32, status: u32, body: [u8]) -> boo
 }
 
 @export("grips_surface")
-pub fn grips_surface(handle: u64) -> bool { on_state(handle, false, { mut state => false }) }
+pub fn grips_surface(handle: u64) -> bool { on_state(handle, false, { mut state => state.surface.win.is_dragging() }) }
 
 @export("read_surface_outbox")
 pub fn read_surface_outbox(handle: u64, mut out: [u8]) -> u32 {

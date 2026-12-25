@@ -1,0 +1,56 @@
+namespace panel.living
+
+priv fn channel(hue: f32, saturation: f32, shift: f32) -> f32 {
+    let place = std.f32.rem_euclid(shift + hue / 60.0, 6.0)
+    1.0 - saturation * std.num.clamp(std.num.min(place, 4.0 - place), 0.0, 1.0)
+}
+
+priv fn byte(part: f32) -> u8 { (std.num.clamp(part, 0.0, 1.0) * 255.0).round().to_u8() }
+
+pub fn rgb_of(hue: f32, saturation: f32) -> backlight.Rgb {
+    backlight.Rgb { red: byte(channel(hue, saturation, 5.0)), green: byte(channel(hue, saturation, 3.0)), blue: byte(channel(hue, saturation, 1.0)) }
+}
+
+pub fn hue_of(rgb: backlight.Rgb) -> (f32, f32) {
+    let (red, green, blue) = (rgb.red.to_f32(), rgb.green.to_f32(), rgb.blue.to_f32())
+    let most = std.num.max(red, std.num.max(green, blue))
+    let spread = most - std.num.min(red, std.num.min(green, blue))
+    if spread <= 0.0 { return (0.0, 0.0) }
+    let sixth = if most == red { (green - blue) / spread } else { if most == green { 2.0 + (blue - red) / spread } else { 4.0 + (red - green) / spread } }
+    (std.f32.rem_euclid(sixth * 60.0, 360.0), spread / most)
+}
+
+pub fn ink_of(rgb: backlight.Rgb) -> ui.Color { panel.pen.rgb((rgb.red.to_u32() << 16) | (rgb.green.to_u32() << 8) | rgb.blue.to_u32()) }
+
+pub fn tint(hue: f32, saturation: f32 = 1.0) -> ui.Color { ink_of(rgb_of(std.f32.rem_euclid(hue, 360.0), saturation)) }
+
+priv fn swing(seconds: f32, speed: f32, shift: f32 = 0.0) -> f32 { 0.5 + 0.5 * std.f32.sin(seconds * speed + shift) }
+
+priv fn between(from: u32, to: u32, share: f32) -> ui.Color { panel.pen.mixed(panel.pen.rgb(from), panel.pen.rgb(to), share) }
+
+priv fn effect_glow(effect: backlight.Effect, seconds: f32, strength: f32) -> panel.house.Glow {
+    match effect {
+        .Forest => panel.house.Glow { left: between(0x2f9e4f, 0xc3dc4e, swing(seconds, 0.5)), right: between(0x1f7f5c, 0xe5b84a, swing(seconds, 0.4, 2.0)), strength }
+        .Aurora => panel.house.Glow { left: between(0x25e0a0, 0x3f8cff, swing(seconds, 0.6)), right: between(0x8a5cff, 0x2fe0c0, swing(seconds, 0.45, 1.4)), strength }
+        .Rainbow => panel.house.Glow { left: tint(seconds * 36.0), right: tint(seconds * 36.0 + 130.0), strength }
+        .Fire => {
+            let flicker = 0.74 + 0.16 * std.f32.sin(seconds * 9.0) + 0.1 * std.f32.sin(seconds * 23.0 + 1.0)
+            panel.house.Glow { left: between(0xff4a1c, 0xffb03a, swing(seconds, 3.0)), right: between(0xff7a24, 0xff3a14, swing(seconds, 2.3, 1.0)), strength: strength * flicker }
+        }
+        .Party => {
+            let step = (seconds * 2.0).floor()
+            panel.house.Glow { left: tint(step * 77.0, 0.95), right: tint(step * 77.0 + 180.0, 0.95), strength }
+        }
+    }
+}
+
+priv fn strength_of(brightness: backlight.Brightness) -> f32 { 0.2 + 0.8 * brightness.percent().to_f32() / 100.0 }
+
+pub fn glow_of(selection: backlight.Selection, seconds: f32) -> Option<panel.house.Glow> {
+    match selection {
+        .Off => .None
+        .TvSync { .. } => .Some(panel.house.Glow { left: between(0x4b8fe0, 0xe08f5a, swing(seconds, 0.35)), right: between(0x7a5ae0, 0x54c0c8, swing(seconds, 0.28, 2.0)), strength: 0.7 })
+        .Color { rgb, brightness } => .Some(panel.house.Glow { left: ink_of(rgb), right: ink_of(rgb), strength: strength_of(brightness) })
+        .Effect { effect, brightness } => .Some(effect_glow(effect, seconds, strength_of(brightness)))
+    }
+}

@@ -1,0 +1,117 @@
+namespace panel.living
+
+priv const ACCEPTED: str = r#"{"message":"sent"}"#
+priv const REMOTES: str = r#"{"message":"IR remote ready","remotes":{"edifier":["power","volume-up"],"lgtv":["power","volume-up","volume-down","ok","hdmi-1"]}}"#
+priv const SELECTION: str = "/api/backlight/selection"
+priv const BEDTIME: str = "/api/backlight/bedtime"
+
+priv fn status(intended: backlight.Selection, source: backlight.ControlSource = .Automatic) -> str {
+    let bedtime = backlight.Bedtime { enabled: true, start: backlight.ClockTime.at(1350), end: backlight.ClockTime.at(420), brightness: backlight.Brightness.of(12) }
+    std.json.encode(backlight.Status {
+        effects: []
+        setup: .Ready
+        reachability: .Reachable
+        intended
+        acknowledged: .None
+        observed: .None
+        stale: true
+        command: .Acknowledged
+        recovery: .Recovered
+        bedtime
+        control_source: source
+        override_expires_at: .None
+        next_transition: .None
+    })
+}
+
+priv fn open(tab: Tab) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Living)?
+    screen.answer("GET", "/api/backlight", 200, status(.TvSync { brightness: .None }))?
+    screen.answer("GET", "/api/ir", 200, REMOTES)?
+    screen.tell(.Living(.Open(tab)))
+    screen
+}
+
+priv fn colour(red: u8, percent: u8) -> backlight.Selection { .Color { rgb: backlight.Rgb { red, green: 0, blue: 0 }, brightness: backlight.Brightness.of(percent) } }
+
+test "sends one command for queued and pending taps and announces acceptance without claiming power" {
+    let screen = open(.Light)?
+    for _ in 0..3u32 { screen.press("Lights on")? }
+    assert screen.count("POST", "/api/lights/on") == 1
+    screen.answer("POST", "/api/lights/on", 200, ACCEPTED)?
+    assert screen.announced == "OpenHome accepted “on”. The lights do not report back."
+}
+
+test "recovers from failed commands and keeps private RPC errors out of the page" {
+    let screen = open(.Light)?
+    screen.press("Lights off")?
+    screen.answer("POST", "/api/lights/off", 500, r#"{"error":"tcp 192.0.2.7 refused"}"#)?
+    assert screen.shows("Command not confirmed. Look at the lights before you try again.")
+    assert !screen.shows("192.0.2.7")
+    screen.press("Lights off")?
+    assert screen.count("POST", "/api/lights/off") == 1
+}
+
+test "the full remote groups every reported command and omits unreported ones" {
+    let screen = open(.Tv)?
+    for name in ["Power", "Volume up", "Volume down", "OK", "HDMI 1"] { let _ = screen.button(name)? }
+    for name in ["Mute", "Channel up", "HDMI 2", "7"] { assert (try screen.button(name)) is .Err(_) }
+}
+
+test "sends one command for queued and pending taps and never claims TV power or volume" {
+    let screen = open(.Tv)?
+    screen.press("Volume up")?
+    screen.press("Power")?
+    assert screen.count("POST", "/api/ir/lgtv") == 1
+    assert screen.open_errand("POST", "/api/ir/lgtv").get()?.body == .Some(r#"{"command":"volume-up"}"#)
+    screen.answer("POST", "/api/ir/lgtv", 200, ACCEPTED)?
+    assert screen.announced == "Volume up command accepted by OpenHome."
+}
+
+test "refreshes stale discovery after the remote rejects a command, without reloading" {
+    let screen = open(.Tv)?
+    screen.press("HDMI 1")?
+    screen.answer("POST", "/api/ir/lgtv", 404, r#"{"error":"Unknown command"}"#)?
+    assert screen.shows("The IR remote no longer reports this command.")
+    screen.answer("GET", "/api/ir", 200, r#"{"message":"IR remote ready","remotes":{"edifier":[],"lgtv":["power"]}}"#)?
+    assert (try screen.button("HDMI 1")) is .Err(_)
+}
+
+test "RGB and brightness edits coalesce, keep the newest edit during dispatch, and expose requested rather than confirmed color" {
+    let screen = open(.Light)?
+    for percent in [10u8, 20, 30] { screen.tell(.Living(.Adjust(colour(200, percent)))) }
+    screen.pass(1)
+    assert screen.count("PUT", SELECTION) == 1
+    assert screen.open_errand("PUT", SELECTION).get()?.body == .Some(r#"{"mode":"color","rgb":{"red":200,"green":0,"blue":0},"brightness":30}"#)
+
+    screen.tell(.Living(.Adjust(colour(90, 40))))
+    screen.pass(1)
+    screen.answer("PUT", SELECTION, 200, status(colour(200, 30), .Manual))?
+    assert screen.home.den.strip.selection() == .Some(colour(90, 40))
+    assert screen.open_errand("PUT", SELECTION).get()?.body == .Some(r#"{"mode":"color","rgb":{"red":90,"green":0,"blue":0},"brightness":40}"#)
+
+    screen.answer("PUT", SELECTION, 502, r#"{"error":"The backlight is away"}"#)?
+    assert screen.home.den.strip.selection() == .Some(colour(200, 30))
+    assert screen.shows("Not confirmed. The backlight is away")
+}
+
+test "Bedtime dial never collapses the window, saves one settled edit, and springs back when refused" {
+    let screen = open(.Light)?
+    screen.tell(.Living(.Turn { minute: 1345, hold: .Start }))
+    for minute in [1300u16, 420, 424] { screen.tell(.Living(.Turn { minute, hold: .Move })) }
+    assert screen.home.den.strip.bedtime().get()?.start.text() == "21:45"
+    screen.tell(.Living(.Turn { minute: 1262, hold: .End }))
+    assert screen.open_errand("PATCH", BEDTIME).get()?.body == .Some(r#"{"start":"21:00","end":"07:00"}"#)
+    assert screen.shows("21:00")
+
+    screen.answer("PATCH", BEDTIME, 400, r#"{"error":"Start and End must be different"}"#)?
+    assert screen.shows("Not confirmed. Start and End must be different")
+    assert screen.home.den.strip.bedtime().get()?.start.text() == "22:30"
+}
+
+test "a colour picked on the wheel is found again at its place" {
+    for (hue, saturation) in [(0.0f32, 1.0f32), (75.0, 0.6), (210.0, 1.0), (330.0, 0.35)] {
+        let (found_hue, found_saturation) = hue_of(rgb_of(hue, saturation))
+        assert std.f32.abs(found_hue - hue) < 1.0 && std.f32.abs(found_saturation - saturation) < 0.01
+    }
+}

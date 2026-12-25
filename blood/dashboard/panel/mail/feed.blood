@@ -31,6 +31,13 @@ pub fn Answer.read<T: std.Json>(answer: Answer) -> T fails { Failure } {
     std.json.decode_bytes<T>(answer.body) ?? fail .Garbled
 }
 
+pub fn Answer.acknowledged(answer: Answer) -> std.Result<(), Failure> {
+    match try answer.read<bridge.Message>() {
+        .Ok(_) => .Ok(())
+        .Err(failure) => .Err(failure.clone())
+    }
+}
+
 pub fn Failure.words(failure: Failure) -> str {
     match failure {
         .Offline => "The dashboard server does not answer."

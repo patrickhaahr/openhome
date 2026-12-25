@@ -1,0 +1,99 @@
+namespace panel.living
+
+priv const DIAL: f32 = 252.0
+priv const RING: f32 = 100.0
+priv const BEDTIME_RED: u32 = 0xe0412c
+
+priv fn angle_of(minute: f32) -> f32 { (minute / 1440.0) * std.f32.TAU - std.f32.PI * 0.5 }
+
+priv fn draw_handle(mut pen: panel.pen.Pen, time: backlight.ClockTime, icon: panel.kit.Icon, is_held: bool, ring: ui.Color, theme: panel.kit.Theme) {
+    let (sin, cos) = std.f32.sin_cos(angle_of(time.minutes().to_f32()))
+    let reach = if is_held { 21.0f32 } else { 17.0 }
+    pen.within(pen.frame.moved(DIAL * 0.5 + RING * cos, DIAL * 0.5 + RING * sin)) { mut pen =>
+        pen.disc(0.0, 2.0, reach, reach, panel.pen.rgb(0x0b1020, 0.3), panel.pen.Look { blur: 4.0 })
+        pen.disc(0.0, 0.0, reach, reach, ring)
+        pen.disc(0.0, 0.0, reach - 3.0, reach - 3.0, theme.paper)
+        pen.within(pen.frame.moved(-9.0, -9.0).scaled(0.75)) { mut pen => panel.kit.draw_icon(mut pen, icon, theme.ink) }
+    }
+}
+
+priv fn draw_face(mut pen: panel.pen.Pen, strip: Strip, bedtime: backlight.Bedtime, minute: f32, theme: panel.kit.Theme) {
+    let middle = DIAL * 0.5
+    let ring = if bedtime.enabled { panel.pen.rgb(BEDTIME_RED) } else { theme.soft }
+    pen.arc(middle, middle, RING, 0.0, std.f32.TAU, 18.0, theme.pressed)
+    for hour in 0..24u32 {
+        let (sin, cos) = std.f32.sin_cos(angle_of(hour.to_f32() * 60.0))
+        let is_quarter = hour % 6 == 0
+        if is_quarter { pen.write("$hour", middle + 73.0 * cos, middle + 73.0 * sin, 14.0, panel.type.STRONG_FACE, theme.soft, .Center) } else { pen.disc(middle + 78.0 * cos, middle + 78.0 * sin, 1.6, 1.6, theme.soft.with_alpha(0.7)) }
+    }
+    let from = angle_of(bedtime.start.minutes().to_f32())
+    let length = std.f32.rem_euclid(angle_of(bedtime.end.minutes().to_f32()) - from, std.f32.TAU)
+    pen.arc(middle, middle, RING, from, from + length, 18.0, ring)
+    let (sin, cos) = std.f32.sin_cos(angle_of(minute))
+    pen.line(middle + 90.0 * cos, middle + 90.0 * sin, middle + 110.0 * cos, middle + 110.0 * sin, 3.0, theme.ink)
+    draw_handle(mut pen, bedtime.start, .Moon, strip.held == .Some(.Start), ring, theme)
+    draw_handle(mut pen, bedtime.end, .Sun, strip.held == .Some(.End), ring, theme)
+}
+
+priv fn draw_dial(mut v: ui.View<panel.Msg>, strip: Strip, bedtime: backlight.Bedtime, now: calendar.Moment, theme: panel.kit.Theme) {
+    let local = now.local().time
+    let minute = local.hour.to_f32() * 60.0 + local.minute.to_f32()
+    v.stack("dial", ui.Box { w: .Fixed { pt: DIAL }, h: .Fixed { pt: DIAL } }) { mut v =>
+        panel.kit.sketch(mut v, "face", DIAL, DIAL, { mut pen => draw_face(mut pen, strip, bedtime, minute, theme) })
+        v.describe(0, "Bedtime from ${bedtime.start.text()} to ${bedtime.end.text()}")
+        v.on_drag({ event =>
+            let turn = std.f32.rem_euclid(std.f32.atan2(event.x - event.rect.x - event.rect.w * 0.5, event.rect.y + event.rect.h * 0.5 - event.y) / std.f32.TAU, 1.0)
+            .Some(.Living(.Turn { minute: (turn * 1439.0).to_u16(), hold: panel.kit.hold_of(event.kind) }))
+        })
+        v.col("times", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+            panel.kit.say(mut v, "start", bedtime.start.text(), panel.kit.FIGURE.sized(30.0), theme.ink)
+            panel.kit.say(mut v, "end", bedtime.end.text(), panel.kit.FIGURE.sized(30.0), theme.soft)
+        }
+        v.decorative()
+    }
+}
+
+priv fn draw_step(mut v: ui.View<panel.Msg>, key: str, label: str, icon: panel.kit.Icon, start: backlight.ClockTime, end: backlight.ClockTime, theme: panel.kit.Theme) {
+    panel.kit.icon_button(mut v, key, label, icon, theme, .Living(.Perform(.Bedtime { enabled: .None, start: .Some(start), end: .Some(end), brightness: .None })), if start == end { .Off } else { .Ready })
+}
+
+priv fn draw_steps(mut v: ui.View<panel.Msg>, bedtime: backlight.Bedtime, theme: panel.kit.Theme) {
+    let step = DIAL_STEP
+    let (start, end) = (bedtime.start, bedtime.end)
+    let (sooner, later) = (backlight.ClockTime.at(start.minutes() + 1440 - step), backlight.ClockTime.at(start.minutes() + step))
+    let (wake_sooner, wake_later) = (backlight.ClockTime.at(end.minutes() + 1440 - step), backlight.ClockTime.at(end.minutes() + step))
+    v.col("steps", ui.Box { gap: 8.0 }) { mut v =>
+        panel.kit.say(mut v, "start-label", "Starts ${start.text()}", panel.kit.LABEL, theme.soft)
+        v.row("start", ui.Box { gap: 10.0 }) { mut v =>
+            draw_step(mut v, "sooner", "Start 15 minutes earlier", .Minus, sooner, end, theme)
+            draw_step(mut v, "later", "Start 15 minutes later", .Plus, later, end, theme)
+        }
+        panel.kit.say(mut v, "end-label", "Ends ${end.text()}", panel.kit.LABEL, theme.soft)
+        v.row("end", ui.Box { gap: 10.0 }) { mut v =>
+            draw_step(mut v, "sooner", "End 15 minutes earlier", .Minus, start, wake_sooner, theme)
+            draw_step(mut v, "later", "End 15 minutes later", .Plus, start, wake_later, theme)
+        }
+    }
+}
+
+fn draw_bedtime(mut v: ui.View<panel.Msg>, strip: Strip, bedtime: backlight.Bedtime, now: calendar.Moment, theme: panel.kit.Theme, width: f32) {
+    let room = width - 2.0 * CARD_PAD
+    v.col("bedtime", ui.Box { gap: 12.0, style: panel.kit.card_style(mut v, theme, CARD_PAD) }) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            v.col("words", ui.Box { w: .Fixed { pt: room - 74.0 }, gap: 3.0 }) { mut v =>
+                panel.kit.say(mut v, "title", "Bedtime red", panel.kit.HEADING, theme.ink)
+                v.describe_heading()
+                panel.kit.say(mut v, "note", if bedtime.enabled { "The backlight turns red at night." } else { "Off. The times are kept." }, panel.kit.NOTE, theme.soft, room - 74.0)
+            }
+            v.space()
+            panel.kit.switch(mut v, "enabled", "Bedtime red", bedtime.enabled, theme, .Living(.Perform(.Bedtime { enabled: .Some(!bedtime.enabled), start: .None, end: .None, brightness: .None })))
+        }
+        v.row("dial-row", ui.Box { gap: 24.0, align: .Center, justify: .Center }) { mut v =>
+            draw_dial(mut v, strip, bedtime, now, theme)
+            if room > DIAL + 24.0 + 130.0 { draw_steps(mut v, bedtime, theme) }
+        }
+        let percent = bedtime.brightness.percent()
+        panel.kit.say(mut v, "red-label", "Red brightness $percent%", panel.kit.LABEL, theme.soft)
+        panel.kit.slider(mut v, "red", "Red brightness", percent.to_f32() / 100.0, panel.pen.rgb(BEDTIME_RED), theme, room, { share, hold => .Living(.Dim { percent: (share * 100.0).round().to_u8(), hold }) })
+    }
+}

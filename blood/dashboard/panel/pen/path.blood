@@ -116,6 +116,22 @@ priv fn Pen.stroke_path(mut pen: Pen, width: f32, ink: ui.Color, finish: Finish,
     pen.disc(to.x, to.y, half * (1.0 - taper), half * (1.0 - taper), ink, Look { finish })
 }
 
+pub fn Pen.fan(mut pen: Pen, x: f32, y: f32, radius: f32, count: u32, middle: ui.Color, rim: |f32| -> ui.Color) {
+    let center = pen.frame.point(x, y)
+    let before = pen.frame.point(x, y - radius)
+    let before_ink = pen.shaded(rim(0.0), .Flat)
+    let middle_ink = pen.shaded(middle, .Flat)
+    for step in 1..=count {
+        let share = step.to_f32() / count.to_f32()
+        let (sin, cos) = std.f32.sin_cos(share * std.f32.TAU)
+        let next = pen.frame.point(x + radius * sin, y - radius * cos)
+        let next_ink = pen.shaded(rim(share), .Flat)
+        pen.marks.push(ui.engine.tri_inst(center.x, center.y, before.x, before.y, next.x, next.y, middle_ink, before_ink, next_ink, pen.alpha, ui.engine.NO_CLIP, 0))
+        before = next
+        before_ink = next_ink
+    }
+}
+
 pub fn Pen.curve(mut pen: Pen, curves: [f32], width: f32, ink: ui.Color, finish: Finish = .Flat, taper: f32 = 0.0) {
     pen.trace(curves)
     pen.stroke_path(width, ink, finish, taper)

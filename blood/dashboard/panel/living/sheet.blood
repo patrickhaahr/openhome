@@ -1,0 +1,47 @@
+namespace panel.living
+
+priv const CARD_PAD: f32 = 18.0
+
+fn seconds_of(v: ui.View<panel.Msg>) -> f32 { (v.now_ns / 1_000_000).to_f32() / 1000.0 }
+
+priv fn draw_bulb(mut v: ui.View<panel.Msg>, command: dashboard.lights.LightCommand, is_doing: bool, theme: panel.kit.Theme) {
+    let seconds = seconds_of(v)
+    let pulse = if is_doing { 0.5 + 0.5 * std.f32.sin(seconds * 8.0) } else { 1.0 }
+    panel.kit.sketch(mut v, "bulb", 60.0, 48.0, { mut pen =>
+        let amber = panel.pen.rgb(if theme.is_dark { 0xffc65a } else { 0xb86e00 })
+        if command == .On && theme.is_dark { pen.glow(30.0, 22.0, 30.0, amber.with_alpha(0.5 * pulse)) }
+        pen.within(pen.frame.moved(9.0, 2.0).scaled(1.8)) { mut pen => panel.kit.draw_icon(mut pen, if command == .On { .Bulb } else { .Moon }, (if command == .On { amber } else { theme.soft }).with_alpha(0.35 + 0.65 * pulse)) }
+    })
+}
+
+priv fn draw_lamps(mut v: ui.View<panel.Msg>, den: Den, theme: panel.kit.Theme, width: f32) {
+    let room = width - 2.0 * CARD_PAD
+    let commands: [(dashboard.lights.LightCommand, str); 2] = [(.On, "Lights on"), (.Off, "Lights off")]
+    v.col("lamps", ui.Box { gap: 12.0, style: panel.kit.card_style(mut v, theme, CARD_PAD) }) { mut v =>
+        v.row("commands", ui.Box { gap: 12.0 }) { mut v =>
+            for index in 0..commands.len() {
+                let (command, label) = commands[index]
+                panel.kit.tile(mut v, index, label, false, theme, (room - 12.0) * 0.5, 92.0, .Living(.Lamps(command)), { mut v => draw_bulb(mut v, command, den.lamps.is_doing_this(command), theme) })
+            }
+        }
+        panel.kit.paragraph(mut v, "words", den.lamp_words(), panel.kit.NOTE, if den.lamps is .Failed { .. } { theme.alarm } else { theme.soft }, room)
+    }
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, den: Den, now: calendar.Moment, theme: panel.kit.Theme, width: f32) {
+    let tabs: [panel.kit.Choice<panel.Msg>; 3] = [
+        panel.kit.Choice { label: "Light", is_chosen: den.tab == .Light, msg: .Living(.Open(.Light)) }
+        panel.kit.Choice { label: "TV", is_chosen: den.tab == .Tv, msg: .Living(.Open(.Tv)) }
+        panel.kit.Choice { label: "Speaker", is_chosen: den.tab == .Speaker, msg: .Living(.Open(.Speaker)) }
+    ]
+    panel.kit.segments(mut v, "tabs", tabs, theme, width)
+    match den.tab {
+        .Light => {
+            draw_lamps(mut v, den, theme, width)
+            draw_strip(mut v, den.strip, theme, width)
+            if den.strip.bedtime() is .Some(bedtime) { draw_bedtime(mut v, den.strip, bedtime, now, theme, width) }
+        }
+        .Tv => draw_tv(mut v, den, theme, width)
+        .Speaker => draw_speaker(mut v, den, theme, width)
+    }
+}
