@@ -1,6 +1,6 @@
 # Blood port guidance
 
-A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.23. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed.
+A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.23. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed. [The comparison](COMPARISON.md) holds the measurements, the parts that are not ported and the known differences.
 
 - `just blood-test [PATH|-k TEXT]` runs tests, `just blood-check` is the gate, `just blood-parity [PATH]` lists source tests without a Blood counterpart.
 - `just blood-dashboard` builds the Dashboard server and what its panel needs into `build/dashboard`. Start `openhome-dashboard` there with `OPENHOME_API_URL` and `API_KEY`; `DASHBOARD_BIND_ADDR` moves it from `0.0.0.0:3000`.
