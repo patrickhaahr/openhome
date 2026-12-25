@@ -44,7 +44,7 @@ pub fn limit_words(nutrient: micronutrients.NutrientStatus) -> str {
 
 pub fn nova_words(nova: foods.NovaShare) -> str {
     let count = nova.unclassified_portions
-    let left_out = if count == 0 { "" } else { " · $count unclassified ${if count == 1 { "portion" } else { "portions" }} left out" }
+    let left_out = if count == 0 { "" } else { " · ${panel.kit.counted(count, "unclassified portion")} left out" }
     if nova.nova_1_share.is_none() { return "Nothing classified yet$left_out" }
     "Unprocessed or minimally processed, of ${amount(nova.classified_kcal)} classified kcal$left_out"
 }

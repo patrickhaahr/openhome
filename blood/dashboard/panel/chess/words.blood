@@ -1,0 +1,79 @@
+namespace panel.chess
+
+pub fn trouble_words(failure: panel.mail.Failure) -> str {
+    match failure {
+        .Refused { status: 424, .. } => "The Lichess puzzle token has expired. Renew it on the server; daily puzzles still work."
+        .Refused { status: 429, .. } => "Lichess is limiting requests. Wait a minute, then try again."
+        .Refused { status: 404, .. } => "OpenHome no longer holds this puzzle. Load it again to keep solving."
+        .Refused { status: 400, .. } | .Refused { status: 422, .. } => "OpenHome did not accept this line of moves. Load the puzzle again to restart it."
+        .Refused { status: 502, .. } | .Refused { status: 503, .. } | .Refused { status: 504, .. } => "OpenHome got no answer from Lichess. Try again in a minute."
+        _ => failure.words()
+    }
+}
+
+pub fn is_stale(failure: panel.mail.Failure) -> bool { failure is .Refused { status: 404, .. } | .Refused { status: 400, .. } | .Refused { status: 422, .. } }
+
+pub fn rating_words(rating: puzzles.Rating) -> str {
+    match rating {
+        .Won => "Lichess recorded a win."
+        .Lost => "Lichess recorded a loss."
+        .Unknown => "Lichess did not confirm the result. Check your puzzle history."
+        .Unsent => "This result was not sent to Lichess."
+    }
+}
+
+pub fn Game.heading(game: Game) -> str {
+    match game.phase {
+        .Thinking(.Right { .. }) => "Good move"
+        .Thinking(.Wrong { .. }) => "Not that move"
+        .Thinking(.Illegal) => "Not allowed"
+        .Promoting { .. } => "What does the pawn become?"
+        .Failed { again: .Guess(_), .. } => "Your move was not checked"
+        .Failed { again: .Solution, .. } => "The solution did not load"
+        .Unconfirmed => "The reply was lost"
+        .Solved => "Solved"
+        .Review { .. } => "The solution"
+        _ => "${color_name(game.player())} to move"
+    }
+}
+
+priv fn Game.verdict(game: Game) -> str {
+    match game.phase {
+        .Thinking(.Start) => "Find the best move. Tap a piece and its square, or drag it there."
+        .Thinking(.Right { answer }) => if answer == "" { "Find the next one." } else { "$answer Find the next one." }
+        .Thinking(.Wrong { tried, .. }) => "${panel.kit.capital(tried)} does not solve it. Try another move, or look at the solution."
+        .Thinking(.Illegal) => "OpenHome says that this move is not legal here. Try another one."
+        .Promoting { .. } => "Choose the piece that comes onto the board."
+        .Checking(move_) => "Checking ${game.settled.words(move_)}…"
+        .Fetching => "Fetching the solution…"
+        .Failed { failure, .. } => trouble_words(failure)
+        .Unconfirmed => "Check your Lichess history before you go on. This attempt is not sent again."
+        .Solved => if game.is_missed { "The puzzle is complete, after a miss along the way." } else { "Every move was right." }
+        .Review { moves, step, .. } => if step == 0 { "This line of ${panel.kit.counted(moves.len(), "move")} solves it. This puzzle takes no more guesses." } else { "Move $step of ${moves.len()}: ${game.words_of_step(moves, step - 1)}." }
+    }
+}
+
+priv fn Game.theme_words(game: Game) -> str {
+    if game.puzzle.themes.is_empty() || !(game.is_hinted || game.is_over()) { return "" }
+    let names = std.text.join([panel.kit.lowered_first(dashboard.chess.theme_label(theme)) for theme in game.puzzle.themes], ", ")
+    if game.is_over() { "${panel.kit.capital(names)}." } else { "Hint: $names." }
+}
+
+pub fn Game.message(game: Game) -> str {
+    let rating = if game.rating is .Some(rating) { rating_words(rating) } else { "" }
+    let parts: Vec<str> = [game.verdict(), rating, game.theme_words()]
+    parts.retain({ part => part != "" })
+    std.text.join(parts, " ")
+}
+
+priv fn Game.words_of_step(game: Game, moves: [str], step: u64) -> str {
+    let table = game.start()
+    for index in 0..step { table = table.after(moves[index]) ?? break }
+    table.words(moves[step])
+}
+
+pub fn Chess.news(chess: Chess) -> str {
+    if chess.trouble is .Some(trouble) { return "No other puzzle loaded. ${trouble_words(trouble.failure)}" }
+    let game = chess.game ?? return ""
+    "${game.heading()}. ${game.message()}"
+}

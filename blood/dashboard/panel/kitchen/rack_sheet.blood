@@ -46,7 +46,7 @@ fn draw_micronutrients(mut v: ui.View<panel.Msg>, kitchen: Kitchen, day: Day, th
     match day.micronutrients {
         .Available { nutrients, trailing_window, .. } => {
             let days = trailing_window.logged_days
-            panel.kit.paragraph(mut v, "vitamins-basis", "A full bottle is the Recommended Intake. Upper Limits look at $days logged ${if days == 1 { "day" } else { "days" }} of the last 7.", panel.kit.NOTE, theme.soft, width)
+            panel.kit.paragraph(mut v, "vitamins-basis", "A full bottle is the Recommended Intake. Upper Limits look at ${panel.kit.counted(days, "logged day")} of the last 7.", panel.kit.NOTE, theme.soft, width)
             draw_rack(mut v, kitchen, nutrients, theme, width)
         }
         .Unavailable { reason, .. } => panel.kit.paragraph(mut v, "vitamins-basis", "$reason. Sex and birth date are set in the workout room.", panel.kit.NOTE, theme.soft, width)

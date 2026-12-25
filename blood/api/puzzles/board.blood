@@ -16,8 +16,8 @@ pub struct Move { pub from: u64, pub to: u64, pub promotion: Option<Kind> }
 pub enum Refusal { Unreadable, Illegal }
 
 pub struct Board {
-    men: Vec<Option<Man>>
-    turn: Color
+    pub men: Vec<Option<Man>>
+    pub turn: Color
     castling: [bool; 4]
     passant: Option<u64>
     quiet: u64
@@ -35,7 +35,7 @@ pub fn Board.start() -> Board {
     }
 }
 
-priv fn Color.other(color: Color) -> Color { match color { .White => .Black, .Black => .White } }
+pub fn Color.other(color: Color) -> Color { match color { .White => .Black, .Black => .White } }
 
 priv fn file(square: u64) -> i64 { (square % 8).to_i64() }
 priv fn rank(square: u64) -> i64 { (square / 8).to_i64() }

@@ -1,0 +1,101 @@
+namespace panel.chess
+
+priv const RIM: f32 = 0.026
+priv const FOOT: [(f32, f32); 6] = [(0.0, 0.285), (0.02, 0.32), (0.07, 0.32), (0.09, 0.275), (0.125, 0.26), (0.155, 0.195)]
+priv const PAWN: [(f32, f32); 6] = [(0.21, 0.145), (0.31, 0.102), (0.375, 0.095), (0.395, 0.16), (0.425, 0.165), (0.445, 0.095)]
+priv const ROOK: [(f32, f32); 7] = [(0.21, 0.18), (0.32, 0.148), (0.47, 0.138), (0.5, 0.14), (0.53, 0.205), (0.56, 0.215), (0.655, 0.215)]
+priv const BISHOP: [(f32, f32); 12] = [(0.22, 0.14), (0.38, 0.098), (0.49, 0.088), (0.51, 0.158), (0.54, 0.163), (0.56, 0.098), (0.59, 0.092), (0.64, 0.13), (0.69, 0.143), (0.76, 0.118), (0.82, 0.062), (0.85, 0.024)]
+priv const QUEEN: [(f32, f32); 12] = [(0.22, 0.16), (0.4, 0.105), (0.55, 0.092), (0.57, 0.168), (0.6, 0.174), (0.62, 0.108), (0.655, 0.1), (0.72, 0.125), (0.8, 0.178), (0.83, 0.19), (0.85, 0.135), (0.9, 0.04)]
+priv const KING: [(f32, f32); 12] = [(0.22, 0.165), (0.42, 0.108), (0.585, 0.096), (0.605, 0.176), (0.635, 0.182), (0.655, 0.114), (0.69, 0.106), (0.76, 0.14), (0.84, 0.18), (0.865, 0.18), (0.895, 0.12), (0.925, 0.05)]
+priv const HORSE: [(f32, f32, f32, f32); 11] = [
+    (-0.195, -0.155, 0.2, -0.155), (-0.18, -0.25, 0.225, -0.25), (-0.13, -0.34, 0.238, -0.36), (-0.115, -0.4, 0.24, -0.45), (-0.25, -0.42, 0.234, -0.52)
+    (-0.325, -0.475, 0.222, -0.58), (-0.315, -0.545, 0.206, -0.63), (-0.215, -0.63, 0.176, -0.685), (-0.135, -0.715, 0.13, -0.74), (-0.07, -0.775, 0.07, -0.785), (-0.035, -0.86, -0.005, -0.862)
+]
+priv const CROWN: [f32; 5] = [-0.165, -0.088, 0.0, 0.088, 0.165]
+
+priv struct Wood { rim: ui.Color, tones: [(f32, ui.Color); 4] }
+
+fn ink(hex: u32, alpha: f32 = 1.0) -> ui.Color { panel.pen.rgb(hex, alpha) }
+
+priv fn wood(color: puzzles.Color) -> Wood {
+    match color {
+        .White => Wood { rim: ink(0x5c4329), tones: [(0.0, ink(0xcfb286)), (0.3, ink(0xfffbef)), (0.62, ink(0xeedcb6)), (1.0, ink(0xab8b5c))] }
+        .Black => Wood { rim: ink(0x0d090c), tones: [(0.0, ink(0x45363e)), (0.28, ink(0x9b8792)), (0.52, ink(0x46373f)), (1.0, ink(0x191216))] }
+    }
+}
+
+priv fn body(kind: puzzles.Kind) -> Vec<(f32, f32)> {
+    match kind { .Pawn => [at for at in PAWN], .Rook => [at for at in ROOK], .Bishop => [at for at in BISHOP], .Queen => [at for at in QUEEN], .King => [at for at in KING], .Knight => [] }
+}
+
+priv fn turned(profile: [(f32, f32)], grown: f32) -> Vec<(f32, f32, f32, f32)> {
+    let (low, top) = (profile[0], profile[profile.len() - 1])
+    let rows: Vec<(f32, f32, f32, f32)> = if grown == 0.0 { [] } else { [(-low.1, grown - low.0, low.1, grown - low.0)] }
+    for (height, half) in profile { rows.push((-half - grown, -height, half + grown, -height)) }
+    if grown > 0.0 { rows.push((-top.1, -top.0 - grown, top.1, -top.0 - grown)) }
+    rows
+}
+
+priv fn draw_ball(mut pen: panel.pen.Pen, x: f32, y: f32, radius: f32, wood: Wood) {
+    pen.disc(x, y, radius, radius, wood.tones[2].1, panel.pen.Look { end: .Some(wood.tones[3].1) })
+    pen.haze(x - radius * 0.34, y - radius * 0.36, radius * 0.6, radius * 0.6, wood.tones[1].1)
+}
+
+priv fn draw_head(mut pen: panel.pen.Pen, kind: puzzles.Kind, wood: Wood) {
+    let dark = wood.rim
+    match kind {
+        .Pawn => draw_ball(mut pen, 0.0, -0.555, 0.128, wood)
+        .Rook => {
+            pen.disc(0.0, -0.655, 0.2, 0.034, dark.with_alpha(0.7))
+            for (from, to) in [(-0.215f32, -0.108f32), (-0.055, 0.055), (0.108, 0.215)] { pen.ribbon([(from, -0.725, to, -0.725), (from, -0.645, to, -0.645)], [(0.0, wood.tones[1].1), (1.0, wood.tones[2].1)]) }
+        }
+        .Bishop => {
+            pen.line(0.015, -0.7, 0.085, -0.79, 0.022, dark)
+            draw_ball(mut pen, 0.0, -0.875, 0.036, wood)
+        }
+        .Queen => {
+            for x in CROWN { draw_ball(mut pen, x, -0.862 + 0.16 * x * x * 6.0, 0.036, wood) }
+            draw_ball(mut pen, 0.0, -0.93, 0.046, wood)
+        }
+        .King => {
+            pen.box(-0.026, -1.075, 0.052, 0.16, dark, panel.pen.Look { radius: 0.012 })
+            pen.box(-0.078, -1.034, 0.156, 0.056, dark, panel.pen.Look { radius: 0.012 })
+            pen.box(-0.014, -1.062, 0.028, 0.14, wood.tones[2].1)
+            pen.box(-0.064, -1.021, 0.128, 0.03, wood.tones[1].1)
+        }
+        .Knight => {
+            pen.disc(-0.148, -0.625, 0.02, 0.017, dark)
+            pen.disc(-0.284, -0.505, 0.011, 0.009, dark)
+            pen.curve([-0.3, -0.448, -0.24, -0.462, -0.205, -0.446], 0.012, dark.with_alpha(0.75))
+            pen.curve([0.03, -0.78, 0.12, -0.63, 0.13, -0.33], 0.016, dark.with_alpha(0.55))
+            pen.curve([-0.02, -0.7, 0.06, -0.55, 0.07, -0.33], 0.012, dark.with_alpha(0.32))
+        }
+    }
+}
+
+priv fn draw_rim(mut pen: panel.pen.Pen, kind: puzzles.Kind, hue: ui.Color) {
+    let tones: [(f32, ui.Color); 2] = [(0.0, hue), (1.0, hue)]
+    pen.ribbon(turned(FOOT, RIM), tones)
+    if kind == .Knight {
+        let horse: Vec<(f32, f32, f32, f32)> = [(x0 - RIM, y0 + if y0 < -0.8 { -RIM * 1.6 } else { 0.0 }, x1 + RIM, y1 + if y1 < -0.8 { -RIM * 1.6 } else { 0.0 }) for (x0, y0, x1, y1) in HORSE]
+        pen.ribbon(horse, tones)
+    } else { pen.ribbon(turned(body(kind), RIM), tones) }
+    match kind {
+        .Pawn => pen.disc(0.0, -0.555, 0.128 + RIM, 0.128 + RIM, hue)
+        .Rook => for (from, to) in [(-0.215f32, -0.108f32), (-0.055, 0.055), (0.108, 0.215)] { pen.box(from - RIM, -0.725 - RIM, to - from + 2.0 * RIM, 0.1, hue) }
+        .Bishop => pen.disc(0.0, -0.875, 0.036 + RIM, 0.036 + RIM, hue)
+        .Queen => {
+            for x in CROWN { pen.disc(x, -0.862 + 0.96 * x * x, 0.036 + RIM, 0.036 + RIM, hue) }
+            pen.disc(0.0, -0.93, 0.046 + RIM, 0.046 + RIM, hue)
+        }
+        _ => ()
+    }
+}
+
+pub fn draw_man(mut pen: panel.pen.Pen, man: puzzles.Man) {
+    let wood = wood(man.color)
+    draw_rim(mut pen, man.kind, wood.rim)
+    pen.ribbon(turned(FOOT, 0.0), wood.tones)
+    if man.kind == .Knight { pen.ribbon(HORSE, wood.tones) } else { pen.ribbon(turned(body(man.kind), 0.0), wood.tones) }
+    draw_head(mut pen, man.kind, wood)
+}

@@ -62,18 +62,16 @@ pub fn load_words(set: fitness.LoggedSet, category: str) -> str {
 }
 
 pub fn set_words(set: fitness.LoggedSet, category: str) -> str {
-    let effort = if set.reps is .Some(reps) { "$reps ${if reps == 1 { "rep" } else { "reps" }}" } else { "Hold ${effort_words(set)}" }
+    let effort = if set.reps is .Some(reps) { panel.kit.counted(reps.to_u64(), "rep") } else { "Hold ${effort_words(set)}" }
     let timed = if set.reps.is_some() && set.duration_seconds is .Some(seconds) { " in ${hold_words(seconds)}" } else { "" }
     let hard = if set.rpe is .Some(rpe) { " · RPE $rpe" } else { "" }
     "$effort$timed · ${load_words(set, category)}$hard"
 }
 
-pub fn counted(count: u64, one: str, many: str) -> str { "$count ${if count == 1 { one } else { many }}" }
-
 pub fn workout_words(workout: fitness.Workout) -> str {
     let sets = 0u64
     for entry in workout.exercises { sets += entry.sets.len() }
-    "${counted(workout.exercises.len(), "exercise", "exercises")}, ${counted(sets, "set", "sets")}"
+    "${panel.kit.counted(workout.exercises.len(), "exercise")}, ${panel.kit.counted(sets, "set")}"
 }
 
 pub fn reason_words(reason: workout_detail.UnavailableReason) -> str {

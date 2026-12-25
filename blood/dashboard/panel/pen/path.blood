@@ -88,6 +88,21 @@ pub fn Pen.crescent(mut pen: Pen, corners: [f32], ink: ui.Color) {
     }
 }
 
+priv fn Pen.across(pen: Pen, row: (f32, f32, f32, f32), share: f32) -> ui.canvas.Pt { pen.frame.point(row.0 + (row.2 - row.0) * share, row.1 + (row.3 - row.1) * share) }
+
+pub fn Pen.ribbon(mut pen: Pen, rows: [(f32, f32, f32, f32)], tones: [(f32, ui.Color)]) {
+    for index in 1..rows.len() {
+        for place in 1..tones.len() {
+            let (left, right) = (tones[place - 1].0, tones[place].0)
+            let (first, second) = (pen.shaded(tones[place - 1].1, .Flat), pen.shaded(tones[place].1, .Flat))
+            let (a, b) = (pen.across(rows[index - 1], left), pen.across(rows[index - 1], right))
+            let (c, d) = (pen.across(rows[index], left), pen.across(rows[index], right))
+            pen.marks.push(ui.engine.tri_inst(a.x, a.y, b.x, b.y, c.x, c.y, first, second, first, pen.alpha, ui.engine.NO_CLIP, 0))
+            pen.marks.push(ui.engine.tri_inst(b.x, b.y, d.x, d.y, c.x, c.y, second, second, first, pen.alpha, ui.engine.NO_CLIP, 0))
+        }
+    }
+}
+
 priv fn Pen.stroke_path(mut pen: Pen, width: f32, ink: ui.Color, finish: Finish, taper: f32) {
     let count = pen.path.len()
     if count < 2 { return }

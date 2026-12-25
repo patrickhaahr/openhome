@@ -50,6 +50,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
         .Recovery => panel.bedroom.draw(mut v, home.bedroom, now.day(), theme, width)
         .Gym => panel.gym.draw(mut v, home.gym, now.day(), theme, width)
         .Binder => panel.cabinet.draw(mut v, home.cabinet, home.people, home.frames, theme, ui.Size { w: content.w, h: content.h })
+        .Chess => panel.chess.draw(mut v, home.chess, theme, ui.Size { w: content.w, h: content.h })
         _ => panel.kit.say(mut v, "soon", "This room is still empty.", panel.kit.BODY, theme.soft)
     }
 }
@@ -57,6 +58,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
 priv fn Home.note(home: Home, room: Room) -> str {
     match room {
         .Travel => panel.travel.stop_name(home.board)
+        .Chess => home.chess.note()
         _ => ""
     }
 }

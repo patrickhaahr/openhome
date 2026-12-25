@@ -1,0 +1,227 @@
+namespace panel.chess
+
+priv const BACK_RANK: str = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"
+priv const DAILY: str = "/api/puzzles/daily"
+priv const RATED: str = "00000000-0000-4000-8000-000000000001"
+priv const GUESS: str = "/api/puzzles/zZ0x1/guess"
+
+priv fn puzzle(id: str) -> puzzles.Position {
+    puzzles.Position { id: id.clone(), rating: 1520, themes: ["mateIn1", "backRankMate", "endgame"], fen: BACK_RANK, personalized: false, rated_available: false }
+}
+
+priv fn rated_puzzle(id: str) -> str { std.json.encode(puzzles.Position { rated_available: true, themes: [], ..puzzle(id) }) }
+
+priv fn feedback(is_correct: bool, is_solved: bool, fen: str) -> puzzles.Feedback {
+    puzzles.Feedback { illegal: false, rating: .None, correct: is_correct, solved: is_solved, reply: .None, fen: fen.clone() }
+}
+
+priv fn set_up(puzzle: puzzles.Position) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Chess)?
+    screen.answer("GET", DAILY, 200, std.json.encode(puzzle))?
+    screen
+}
+
+priv fn laid(screen: panel.tests.Screen) -> Game fails { NotFound } { screen.home.chess.game.clone().get()? }
+
+priv fn play(mut screen: panel.tests.Screen, from: str, to: str) fails { NotFound } {
+    screen.press(from)?
+    screen.press(to)?
+}
+
+priv fn sent(screen: panel.tests.Screen, path: str) -> str fails { NotFound } { screen.open_errand("POST", path).get()?.body ?? "" }
+
+priv fn after(fen: str, moves: [str]) -> Table fails { NotFound } {
+    let table = Table.read(fen).get()?
+    for index in 0..moves.len() { table = table.after(moves[index]).get()? }
+    table
+}
+
+test "men keep their places through castling, en passant and promotion" {
+    let castled = after("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", ["e1g1", "e8c8"])?
+    assert castled.board.fen() == "2kr3r/8/8/8/8/8/8/R4RK1 w - - 2 2"
+    assert [figure.post for figure in castled.figures] == [.On(0), .On(6), .On(5), .On(59), .On(58), .On(63)]
+    let passed = after("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", ["e5d6"])?
+    assert [figure.post for figure in passed.figures] == [.On(4), .Taken(0), .On(43), .On(60)]
+    let promoted = after("8/4P3/8/8/8/8/8/k6K w - - 0 1", ["e7e8n"])?
+    assert promoted.square_words(60) == "e8, white knight" && promoted.figures.len() == 3
+}
+
+test "shows the daily puzzle with rating, themes and the side to move at the bottom" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    for words in ["Daily puzzle, rating 1520", "White to move"] { assert screen.shows(words) }
+    assert !screen.shows("Back rank mate") && laid(screen)?.player() == .White
+    screen.press("Hint")?
+    assert screen.shows("Hint: mate in 1, back rank mate, endgame.")
+}
+
+test "a correct move with a reply grows the full line sent with the next guess" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    screen.press("g8, black king")?
+    assert laid(screen)?.hand.is_none()
+    play(mut screen, "d1, white rook", "d2, empty")?
+    assert sent(screen, GUESS)? == r#"{"moves":["d1d2"]}"#
+    screen.answer("POST", GUESS, 200, std.json.encode(puzzles.Feedback { reply: .Some("g8h8"), ..feedback(true, false, "7k/5ppp/8/8/8/8/3R1PPP/6K1 w - - 2 2") }))?
+    assert screen.shows("Good move") && screen.shows("Black answers: king g8 to h8.")
+    assert !screen.button("h8, black king")?.is_disabled
+    play(mut screen, "d2, white rook", "d8, empty")?
+    assert sent(screen, GUESS)? == r#"{"moves":["d1d2","g8h8","d2d8"]}"#
+    screen.answer("POST", GUESS, 200, std.json.encode(feedback(true, true, "3R3k/5ppp/8/8/8/8/5PPP/6K1 b - - 3 2")))?
+    assert screen.shows("Every move was right. Mate in 1, back rank mate, endgame.")
+    assert !screen.button("Next puzzle")?.is_disabled
+}
+
+test "a wrong move is refused, the board resets and the miss is not hidden" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    play(mut screen, "d1, white rook", "d5, empty")?
+    screen.answer("POST", GUESS, 200, std.json.encode(feedback(false, false, BACK_RANK)))?
+    assert screen.shows("Not that move") && screen.shows("Rook d1 to d5 does not solve it.")
+    assert laid(screen)?.marks().refused == square_of("d5")
+    play(mut screen, "d1, white rook", "d8, empty")?
+    assert sent(screen, GUESS)? == r#"{"moves":["d1d8"]}"#
+    screen.answer("POST", GUESS, 200, std.json.encode(feedback(true, true, "3R2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 1 1")))?
+    assert screen.shows("after a miss")
+}
+
+test "a lost guess can be retried without replaying the board" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    play(mut screen, "d1, white rook", "d8, empty")?
+    screen.answer("POST", GUESS, 502, r#"{"connection":"Unreachable"}"#)?
+    assert screen.shows("Your move was not checked")
+    assert !screen.button("d1, white rook")?.is_disabled
+    screen.press("Try again")?
+    assert screen.count("POST", GUESS) == 1 && sent(screen, GUESS)? == r#"{"moves":["d1d8"]}"#
+    screen.answer("POST", GUESS, 200, std.json.encode(feedback(true, true, "3R2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 1 1")))?
+    assert screen.shows("Solved")
+}
+
+test "revealing the solution steps through the line and stops taking guesses" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    screen.press("Show solution")?
+    screen.answer("GET", "/api/puzzles/zZ0x1/solution", 200, r#"{"moves":["d1d8"]}"#)?
+    assert screen.shows("This line of 1 move solves it.")
+    screen.press("Next move")?
+    assert screen.shows("Move 1 of 1: rook d1 to d8")
+    assert screen.button("d8, white rook")?.is_disabled
+    screen.press("Previous move")?
+    assert screen.button("d1, white rook")?.is_disabled
+    screen.pass(5)
+    assert screen.shows("This line of 1 move solves it.")
+}
+
+test "a revealed line plays itself until a step is chosen" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    screen.press("Show solution")?
+    screen.answer("GET", "/api/puzzles/zZ0x1/solution", 200, r#"{"moves":["d1d2","g8h8","d2d8"]}"#)?
+    screen.pass(2)
+    assert screen.shows("Move 1 of 3: rook d1 to d2")
+    screen.pass(6)
+    assert screen.shows("Move 3 of 3: rook d2 to d8") && screen.button("Next move")?.is_disabled
+}
+
+test "an unavailable puzzle shows no board and recovers on retry" {
+    let screen = panel.tests.Screen.open(.Chess)?
+    screen.answer("GET", DAILY, 429, r#"{"error":"Lichess rate limit reached"}"#)?
+    assert screen.home.chess.game.is_none() && screen.shows("Lichess is limiting requests")
+    screen.press("Try again")?
+    screen.answer("GET", DAILY, 200, std.json.encode(puzzle("zZ0x1")))?
+    assert screen.shows("White to move")
+}
+
+test "pawn promotion asks which piece before sending the guess" {
+    let screen = set_up(puzzles.Position { fen: "8/4P3/8/8/8/8/8/k6K w - - 0 1", themes: [], ..puzzle("pr0m0") })?
+    play(mut screen, "e7, white pawn", "e8, empty")?
+    assert screen.count("POST", "/api/puzzles/pr0m0/guess") == 0
+    screen.press("Cancel")?
+    play(mut screen, "e7, white pawn", "e8, empty")?
+    screen.press("Knight")?
+    assert sent(screen, "/api/puzzles/pr0m0/guess")? == r#"{"moves":["e7e8n"]}"#
+}
+
+test "a piece is dragged to its square and falls back from any other" {
+    let game = Game.lay(puzzle("zZ0x1"), .Daily, 1).get()?
+    let at = ui.canvas.Pt { x: 40.0, y: 40.0 }
+    for touch in [Touch.Press(square_of("d1")), .Carry(at)] { assert game.touch(touch).is_none() }
+    assert game.hand.clone().get()?.at == .Some(at)
+    assert game.touch(.Drop(square_of("a4"))).is_none() && game.hand.is_none()
+    for touch in [Touch.Press(square_of("d1")), .Carry(at)] { assert game.touch(touch).is_none() }
+    assert game.touch(.Drop(square_of("d8"))) == .Some(.Guess { id: "zZ0x1", moves: ["d1d8"] })
+}
+
+priv fn tapped(mut game: Game, square: str) -> Option<Ask> {
+    let _ = game.touch(.Press(square_of(square)))
+    game.touch(.Drop(square_of(square)))
+}
+
+test "a finger picks a piece up, taps its square or puts it back" {
+    let game = Game.lay(puzzle("zZ0x1"), .Daily, 1).get()?
+    assert tapped(mut game, "d1").is_none() && game.hand.is_some()
+    assert tapped(mut game, "d1").is_none() && game.hand.is_none()
+    let _ = game.touch(.Press(square_of("g1")))
+    let _ = game.touch(.Lost)
+    assert game.hand.is_none()
+    assert tapped(mut game, "d1").is_none() && tapped(mut game, "d8") == .Some(.Guess { id: "zZ0x1", moves: ["d1d8"] })
+}
+
+test "personalized practice identifies the source without implying rating changes" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    screen.press("Skip")?
+    screen.answer("GET", "/api/puzzles/next", 200, std.json.encode(puzzles.Position { personalized: true, ..puzzle("extra") }))?
+    assert screen.shows("A puzzle Lichess chose for you, rating 1520") && !screen.shows("Rated")
+    screen.press("Daily puzzle")?
+    assert screen.shows("Daily puzzle, rating 1520") && screen.count("GET", DAILY) == 0
+}
+
+test "rated mode needs consent, keeps the first result and ends locally even when the next load fails" {
+    let screen = panel.tests.Screen.open(.Chess)?
+    screen.answer("GET", DAILY, 200, rated_puzzle("daily"))?
+    let (load, guess) = ("/api/puzzles/rated", "/api/puzzles/$RATED/guess")
+    assert screen.shows("counts as a loss") && screen.count("POST", load) == 0
+    screen.press("Start rated session")?
+    screen.answer("POST", load, 200, rated_puzzle(RATED))?
+    screen.press("Skip")?
+    screen.answer("POST", load, 200, rated_puzzle(RATED))?
+    assert screen.count("POST", guess) == 0
+
+    play(mut screen, "d1, white rook", "d3, empty")?
+    screen.answer("POST", guess, 200, std.json.encode(puzzles.Feedback { illegal: true, ..feedback(false, false, BACK_RANK) }))?
+    assert screen.shows("Not allowed") && !screen.shows("recorded a loss")
+    play(mut screen, "d1, white rook", "d2, empty")?
+    screen.answer("POST", guess, 200, std.json.encode(puzzles.Feedback { rating: .Some(.Lost), ..feedback(false, false, BACK_RANK) }))?
+    assert screen.shows("Lichess recorded a loss.")
+    play(mut screen, "d1, white rook", "d8, empty")?
+    screen.answer("POST", guess, 200, std.json.encode(feedback(true, true, "3R2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 1 1")))?
+    assert screen.shows("after a miss along the way. Lichess recorded a loss.")
+
+    screen.press("Next puzzle")?
+    screen.answer("POST", load, 502, r#"{"connection":"Unreachable"}"#)?
+    assert screen.shows("No other puzzle loaded.")
+    screen.press("End rated session")?
+    assert screen.shows("Daily puzzle") && !screen.shows("recorded a loss") && !screen.shows("No other puzzle loaded.")
+    assert screen.count("POST", load) == 0
+}
+
+test "rated reveals report uncertain submissions without retrying" {
+    let screen = panel.tests.Screen.open(.Chess)?
+    screen.answer("GET", DAILY, 200, rated_puzzle("daily"))?
+    screen.press("Start rated session")?
+    screen.answer("POST", "/api/puzzles/rated", 200, rated_puzzle(RATED))?
+    screen.press("Show solution")?
+    screen.answer("POST", "/api/puzzles/$RATED/solution", 200, r#"{"moves":["d1d8"],"rating":"unknown"}"#)?
+    assert screen.shows("Lichess did not confirm the result.") && screen.shows("This line of 1 move")
+    screen.press("Next puzzle")?
+    screen.answer("POST", "/api/puzzles/rated", 200, rated_puzzle(RATED))?
+    assert screen.count("POST", "/api/puzzles/$RATED/solution") == 0 && !screen.shows("did not confirm")
+}
+
+test "a lost rated response locks the round instead of replaying the guess" {
+    let screen = panel.tests.Screen.open(.Chess)?
+    screen.answer("GET", DAILY, 200, rated_puzzle("daily"))?
+    screen.press("Start rated session")?
+    screen.answer("POST", "/api/puzzles/rated", 200, rated_puzzle(RATED))?
+    play(mut screen, "d1, white rook", "d8, empty")?
+    screen.answer("POST", "/api/puzzles/$RATED/guess", 502, r#"{"connection":"Unreachable"}"#)?
+    assert screen.shows("Check your Lichess history") && !screen.shows("Try again")
+    assert screen.button("d1, white rook")?.is_disabled
+    screen.press("End rated session")?
+    assert !screen.button("Start rated session")?.is_disabled
+}

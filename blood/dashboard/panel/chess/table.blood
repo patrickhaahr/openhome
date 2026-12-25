@@ -1,0 +1,76 @@
+namespace panel.chess
+
+@derive(Copy, Eq, Show)
+pub enum Post { On(u64), Taken(u64) }
+
+@derive(Copy, Eq, Show)
+pub struct Figure { pub man: puzzles.Man, pub post: Post }
+
+pub struct Table { pub board: puzzles.Board, pub figures: Vec<Figure>, pub last: Option<(u64, u64)> = .None }
+
+pub fn square_of(text: str) -> Option<u64> {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() < 2 || bytes[0] < 'a' || bytes[0] > 'h' || bytes[1] < '1' || bytes[1] > '8' { return .None }
+    .Some((bytes[1] - '1').to_u64() * 8 + (bytes[0] - 'a').to_u64())
+}
+
+pub fn square_name(square: u64) -> str { "${std.text.from_scalar(97 + (square % 8).to_u32())}${square / 8 + 1}" }
+
+pub fn uci(from: u64, to: u64, promotion: Option<puzzles.Kind>) -> str {
+    let letter = match promotion { .Some(.Queen) => "q", .Some(.Rook) => "r", .Some(.Bishop) => "b", .Some(.Knight) => "n", _ => "" }
+    "${square_name(from)}${square_name(to)}$letter"
+}
+
+pub fn Table.read(fen: str) -> Option<Table> {
+    let board = puzzles.Board.read(fen) ?? return .None
+    let figures: Vec<Figure> = []
+    for square in 0..board.men.len() { if board.men[square] is .Some(man) { figures.push(Figure { man, post: .On(square) }) } }
+    .Some(Table { board, figures })
+}
+
+pub fn Table.at(table: Table, square: u64) -> Option<puzzles.Man> { table.board.men[square] }
+
+pub fn Table.after(table: Table, move_: str) -> Option<Table> {
+    let step = table.board.uci(move_) ?? return .None
+    let board = table.board.play(step) ?? return .None
+    let mover = table.board.turn
+    let is_castling = if table.at(step.to) is .Some(own) { own.color == mover } else { false }
+    let landing = if !is_castling { step.to } else { if step.to > step.from { step.from + 2 } else { step.from - 2 } }
+    let lost = table.figures.filter({ figure => figure.post is .Taken(_) && figure.man.color != mover }).len()
+    let figures = table.figures.clone()
+    for index in 0..figures.len() {
+        let .On(square) = figures[index].post else { continue }
+        if square == step.from {
+            figures[index] = Figure { man: board.men[landing] ?? figures[index].man, post: .On(landing) }
+        } else if board.men[square] != .Some(figures[index].man) {
+            figures[index].post = if figures[index].man.color == mover { .On((step.from + landing) / 2) } else { .Taken(lost) }
+        }
+    }
+    .Some(Table { board, figures, last: .Some((step.from, landing)) })
+}
+
+pub fn Table.promotes(table: Table, from: u64, to: u64) -> bool {
+    if table.at(from) is .Some(man) { man.kind == .Pawn && (to / 8 == 0 || to / 8 == 7) } else { false }
+}
+
+pub fn Table.reach(table: Table, from: u64) -> Vec<u64> {
+    [to for to in 0..64u64 if table.board.allows(uci(from, to, if table.promotes(from, to) { .Some(.Queen) } else { .None }))]
+}
+
+pub fn color_name(color: puzzles.Color) -> str { match color { .White => "White", .Black => "Black" } }
+
+pub fn kind_name(kind: puzzles.Kind) -> str {
+    match kind { .Pawn => "pawn", .Knight => "knight", .Bishop => "bishop", .Rook => "rook", .Queen => "queen", .King => "king" }
+}
+
+pub fn Table.words(table: Table, move_: str) -> str {
+    let step = table.board.uci(move_) ?? return move_.clone()
+    let man = table.at(step.from) ?? return move_.clone()
+    let taken = if table.at(step.to) is .Some(target) && target.color != man.color { " takes ${kind_name(target.kind)}" } else { "" }
+    let promoted = if step.promotion is .Some(kind) { ", promotes to ${kind_name(kind)}" } else { "" }
+    "${kind_name(man.kind)} ${move_[0..2]} to ${move_[2..4]}$taken$promoted"
+}
+
+pub fn Table.square_words(table: Table, square: u64) -> str {
+    "${square_name(square)}, ${if table.at(square) is .Some(man) { "${color_name(man.color).lower()} ${kind_name(man.kind)}" } else { "empty" }}"
+}

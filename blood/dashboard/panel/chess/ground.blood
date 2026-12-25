@@ -1,0 +1,126 @@
+namespace panel.chess
+
+priv const SLANT: f32 = 0.2
+priv const DEPTH: f32 = 6.24
+priv const HEADROOM: f32 = 0.68
+priv const FRONT: f32 = 0.76
+priv const BORDER: f32 = 0.4
+priv const FILES: [str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"]
+
+@derive(Copy)
+pub struct Spot { pub x: f32, pub y: f32, pub unit: f32 }
+
+@derive(Copy)
+pub struct Ground { pub w: f32, pub h: f32, pub unit: f32, pub is_turned: bool }
+
+pub struct Marks { pub trace: Option<(u64, u64)>, pub held: Option<u64>, pub reach: Vec<u64>, pub taken: Vec<u64>, pub refused: Option<u64> }
+
+pub fn Ground.fitting(w: f32, room: f32, is_turned: bool) -> Ground {
+    let unit = std.num.min((w - 8.0) / (8.0 + 2.0 * BORDER), room / (HEADROOM + DEPTH + FRONT))
+    Ground { w, h: unit * (HEADROOM + DEPTH + FRONT), unit, is_turned }
+}
+
+pub fn Ground.spot(ground: Ground, across: f32, away: f32) -> Spot {
+    let near = 1.0 / (1.0 + SLANT * away / 8.0)
+    Spot { x: ground.w * 0.5 + (across - 4.0) * ground.unit * near, y: ground.unit * (HEADROOM + DEPTH - DEPTH * away / 8.0 * (1.0 + SLANT) * near), unit: ground.unit * near }
+}
+
+priv fn Ground.place(ground: Ground, square: u64) -> (f32, f32) {
+    let (file, rank) = ((square % 8).to_f32(), (square / 8).to_f32())
+    if ground.is_turned { (7.0 - file, 7.0 - rank) } else { (file, rank) }
+}
+
+pub fn Ground.home(ground: Ground, square: u64) -> Spot {
+    let (file, rank) = ground.place(square)
+    ground.spot(file + 0.5, rank + 0.42)
+}
+
+pub fn Ground.aside(ground: Ground, nth: u64, is_right: bool) -> Spot {
+    let spot = ground.spot(if is_right { 9.0 } else { -1.0 }, 7.3 - nth.to_f32() * 0.95)
+    let edge = spot.unit * 0.27
+    Spot { x: std.num.clamp(spot.x, edge, ground.w - edge), y: spot.y, unit: spot.unit * 0.74 }
+}
+
+pub fn Ground.under(ground: Ground, x: f32, y: f32) -> Option<u64> {
+    let climbed = (ground.unit * (HEADROOM + DEPTH) - y) / (ground.unit * DEPTH)
+    let away = climbed / (1.0 + SLANT - climbed * SLANT)
+    let across = 4.0 + (x - ground.w * 0.5) * (1.0 + SLANT * away) / ground.unit
+    if away < 0.0 || away >= 1.0 || across < 0.0 || across >= 8.0 { return .None }
+    let square = (away * 8.0).to_u64() * 8 + across.to_u64()
+    .Some(if ground.is_turned { 63 - square } else { square })
+}
+
+pub fn Ground.cell(ground: Ground, square: u64) -> ui.Rect {
+    let (file, rank) = ground.place(square)
+    let (near, far) = (ground.spot(file, rank), ground.spot(file + 0.5, rank + 1.0))
+    ui.Rect.new(ground.spot(file + 0.5, rank + 0.5).x - far.unit * 0.5, far.y, far.unit, near.y - far.y)
+}
+
+priv fn Ground.quad(ground: Ground, mut pen: panel.pen.Pen, from: (f32, f32), to: (f32, f32), hue: ui.Color, end: Option<ui.Color> = .None) {
+    let (a, b, c, d) = (ground.spot(from.0, to.1), ground.spot(to.0, to.1), ground.spot(to.0, from.1), ground.spot(from.0, from.1))
+    pen.polygon([a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y], hue, panel.pen.Look { end })
+}
+
+priv fn Ground.tint(ground: Ground, mut pen: panel.pen.Pen, square: u64, hue: ui.Color) {
+    let (file, rank) = ground.place(square)
+    ground.quad(mut pen, (file, rank), (file + 1.0, rank + 1.0), hue)
+}
+
+priv fn Ground.draw_table(ground: Ground, mut pen: panel.pen.Pen, seconds: f32, theme: panel.kit.Theme) {
+    pen.box(0.0, 0.0, ground.w, ground.h, ink(0x8a6a47), panel.pen.Look { end: .Some(ink(0xb08a5e)) })
+    for plank in 0..12u32 {
+        let left = -5.6 + plank.to_f32() * 1.62
+        let dice = panel.heaven.dice(plank + 3)
+        ground.quad(mut pen, (left, -1.4), (left + 1.58, 9.6), panel.pen.mixed(ink(0x9a774f), ink(0x86643f), dice), .Some(panel.pen.mixed(ink(0xc29c6c), ink(0xae875a), dice)))
+    }
+    for leaf in 0..5u32 {
+        let sway = std.f32.sin(seconds * 0.35 + leaf.to_f32() * 1.7)
+        pen.haze(ground.w * (0.06 + 0.24 * leaf.to_f32()) + sway * 12.0, ground.h * panel.heaven.dice(leaf + 21) + sway * 6.0, 84.0, 40.0, if theme.is_dark { ink(0x0b1020, 0.2) } else { ink(0x2f4a1a, 0.13) })
+    }
+}
+
+priv fn Ground.draw_squares(ground: Ground, mut pen: panel.pen.Pen) {
+    for step in 0..4u32 {
+        let reach = BORDER + 0.05 + step.to_f32() * 0.09
+        ground.quad(mut pen, (-reach, -reach - 0.12), (8.0 + reach, 8.0 + reach * 0.4), ink(0x1c1008, 0.13))
+    }
+    let (left, right) = (ground.spot(-BORDER, -BORDER), ground.spot(8.0 + BORDER, -BORDER))
+    pen.polygon([left.x, left.y, right.x, right.y, right.x - 2.0, right.y + ground.unit * 0.17, left.x + 2.0, left.y + ground.unit * 0.17], ink(0x5b361e), panel.pen.Look { end: .Some(ink(0x3a2010)) })
+    ground.quad(mut pen, (-BORDER, -BORDER), (8.0 + BORDER, 8.0 + BORDER), ink(0x6a4226), .Some(ink(0x8a5a36)))
+    ground.quad(mut pen, (-0.07, -0.07), (8.07, 8.07), ink(0xd9b173))
+    for square in 0..64u64 {
+        let (file, rank) = ((square % 8).to_f32(), (square / 8).to_f32())
+        let shade = panel.heaven.dice(square.to_u32() + 40)
+        let hue = if (square / 8 + square % 8) % 2 == 0 { panel.pen.mixed(ink(0xa9744a), ink(0x9b683f), shade) } else { panel.pen.mixed(ink(0xf0dcb6), ink(0xe8d1a6), shade) }
+        ground.quad(mut pen, (file, rank), (file + 1.0, rank + 1.0), hue)
+    }
+    for index in 0..8u64 {
+        let at = index.to_f32() + 0.5
+        let (below, beside) = (ground.spot(at, -0.22), ground.spot(-0.22, at))
+        pen.write(FILES[if ground.is_turned { 7 - index } else { index }].clone(), below.x, below.y, ground.unit * 0.21, panel.type.STRONG_FACE, ink(0xf2dcb4, 0.92), .Center)
+        pen.write("${if ground.is_turned { 8 - index } else { index + 1 }}", beside.x, beside.y, beside.unit * 0.21, panel.type.STRONG_FACE, ink(0xf2dcb4, 0.92), .Center)
+    }
+}
+
+priv fn Ground.draw_marks(ground: Ground, mut pen: panel.pen.Pen, marks: Marks, seconds: f32) {
+    if marks.trace is .Some((from, to)) {
+        ground.tint(mut pen, from, ink(0xf3c63a, 0.36))
+        ground.tint(mut pen, to, ink(0xf3c63a, 0.52))
+    }
+    if marks.refused is .Some(square) { ground.tint(mut pen, square, ink(0xe0402c, 0.62)) }
+    if marks.held is .Some(square) { ground.tint(mut pen, square, ink(0x58a63c, 0.62)) }
+    let breath = 1.0 + 0.09 * std.f32.sin(seconds * 3.2)
+    for square in marks.reach {
+        let spot = ground.home(square)
+        let middle = spot.y - spot.unit * 0.04
+        if marks.taken.contains(square) { pen.disc(spot.x, middle, spot.unit * 0.44, spot.unit * 0.33, ink(0x3f8f2b, 0.8), panel.pen.Look { hole: 0.8 }) } else {
+            pen.disc(spot.x, middle, spot.unit * 0.16 * breath, spot.unit * 0.12 * breath, ink(0x3f8f2b, 0.8))
+        }
+    }
+}
+
+pub fn Ground.draw(ground: Ground, mut pen: panel.pen.Pen, marks: Marks, seconds: f32, theme: panel.kit.Theme) {
+    ground.draw_table(mut pen, seconds, theme)
+    ground.draw_squares(mut pen)
+    ground.draw_marks(mut pen, marks, seconds)
+}

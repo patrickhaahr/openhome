@@ -1,0 +1,222 @@
+namespace panel.chess
+
+@derive(Copy, Eq, Show)
+pub enum Source { Daily, Next, Rated }
+
+@derive(Eq)
+pub enum Told { Start, Right { answer: str }, Wrong { tried: str, square: u64 }, Illegal }
+
+@derive(Eq)
+pub enum Again { Guess(str), Solution }
+
+@derive(Eq)
+pub enum Phase {
+    Thinking(Told)
+    Promoting { from: u64, to: u64 }
+    Checking(str)
+    Fetching
+    Failed { failure: panel.mail.Failure, again: Again }
+    Unconfirmed
+    Solved
+    Review { moves: Vec<str>, step: u64, next_at_ms: Option<i64> }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Grip { Set, Fresh, Again }
+
+pub struct Hand { pub from: u64, pub reach: Vec<u64>, pub grip: Grip = .Set, pub at: Option<ui.canvas.Pt> = .None }
+
+@derive(Eq)
+pub enum Touch { Press(Option<u64>), Carry(ui.canvas.Pt), Drop(Option<u64>), Lost }
+
+pub struct Game {
+    pub puzzle: puzzles.Position
+    pub source: Source
+    pub round: u64
+    pub settled: Table
+    pub shown: Table
+    pub line: Vec<str> = []
+    pub phase: Phase = .Thinking(.Start)
+    pub hand: Option<Hand> = .None
+    pub is_missed: bool = false
+    pub rating: Option<puzzles.Rating> = .None
+    pub is_laid: bool = false
+    pub is_hinted: bool = false
+}
+
+priv const REVIEW_STEP_MS: i64 = 1300
+
+pub fn Game.lay(puzzle: puzzles.Position, source: Source, round: u64) -> Option<Game> {
+    let table = Table.read(puzzle.fen) ?? return .None
+    .Some(Game { puzzle: puzzle.clone(), source, round, settled: table.clone(), shown: table })
+}
+
+pub fn Game.player(game: Game) -> puzzles.Color { if game.line.len() % 2 == 0 { game.settled.board.turn } else { game.settled.board.turn.other() } }
+
+pub fn Game.is_open(game: Game) -> bool { game.phase is .Thinking(_) | .Failed { .. } }
+
+pub fn Game.is_over(game: Game) -> bool { game.phase is .Solved | .Unconfirmed | .Review { .. } }
+
+pub fn Game.is_underway(game: Game) -> bool { !game.is_over() && (!game.is_open() || !game.line.is_empty() || game.hand.is_some()) }
+
+priv fn Game.is_own(game: Game, square: u64) -> bool { if game.settled.at(square) is .Some(man) { man.color == game.player() } else { false } }
+
+priv fn Game.grasp(mut game: Game, square: u64, grip: Grip) { game.hand = .Some(Hand { from: square, reach: game.settled.reach(square), grip }) }
+
+priv fn Game.place(mut game: Game, from: u64, to: u64) -> Option<Ask> {
+    if game.settled.promotes(from, to) {
+        game.hand = .None
+        game.phase = .Promoting { from, to }
+        return .None
+    }
+    game.guess(uci(from, to, .None))
+}
+
+priv fn Game.guess(mut game: Game, move_: str) -> Option<Ask> {
+    game.hand = .None
+    game.shown = game.settled.after(move_) ?? game.settled.clone()
+    game.phase = .Checking(move_.clone())
+    let moves = game.line.clone()
+    moves.push(move_.clone())
+    .Some(.Guess { id: game.puzzle.id.clone(), moves })
+}
+
+pub fn Game.tap(mut game: Game, square: u64) -> Option<Ask> {
+    if !game.is_open() { return .None }
+    if game.hand is .Some(hand) {
+        if hand.from == square {
+            game.hand = .None
+            return .None
+        }
+        if hand.reach.contains(square) { return game.place(hand.from, square) }
+    }
+    if game.is_own(square) { game.grasp(square, .Set) } else { game.hand = .None }
+    .None
+}
+
+priv fn Game.press(mut game: Game, square: u64) {
+    if !game.is_own(square) { return }
+    let is_held = game.hand is .Some(hand) && hand.from == square
+    game.grasp(square, if is_held { .Again } else { .Fresh })
+}
+
+priv fn Game.drop(mut game: Game, square: Option<u64>) -> Option<Ask> {
+    let hand = game.hand.take() ?? return .None
+    if hand.at.is_some() {
+        let goal = square ?? return .None
+        return if hand.reach.contains(goal) { game.place(hand.from, goal) } else { .None }
+    }
+    match hand.grip {
+        .Again => .None
+        .Fresh => {
+            game.hand = .Some(Hand { grip: .Set, ..move hand })
+            .None
+        }
+        .Set => {
+            game.hand = .Some(move hand)
+            if square is .Some(goal) { game.tap(goal) } else { .None }
+        }
+    }
+}
+
+pub fn Game.touch(mut game: Game, touch: Touch) -> Option<Ask> {
+    if !game.is_open() { return .None }
+    match touch {
+        .Press(square) => if square is .Some(square) { game.press(square) }
+        .Carry(at) => {
+            let hand = game.hand.take() ?? return .None
+            game.hand = .Some(Hand { at: if hand.grip == .Set { .None } else { .Some(at) }, ..move hand })
+        }
+        .Drop(square) => return game.drop(square)
+        .Lost => {
+            let hand = game.hand.take() ?? return .None
+            if hand.grip != .Fresh { game.hand = .Some(Hand { grip: .Set, at: .None, ..move hand }) }
+        }
+    }
+    .None
+}
+
+pub fn Game.promote(mut game: Game, kind: Option<puzzles.Kind>) -> Option<Ask> {
+    let .Promoting { from, to } = game.phase else { return .None }
+    game.phase = .Thinking(.Start)
+    if kind.is_some() { game.guess(uci(from, to, kind)) } else { .None }
+}
+
+pub fn Game.reveal(mut game: Game) -> Option<Ask> {
+    if !game.is_open() { return .None }
+    game.hand = .None
+    game.phase = .Fetching
+    .Some(.Solution { id: game.puzzle.id.clone(), is_rated: game.source == .Rated })
+}
+
+pub fn Game.again(mut game: Game) -> Option<Ask> {
+    let .Failed { again, .. } = game.phase else { return .None }
+    match again.clone() { .Guess(move_) => game.guess(move_), .Solution => game.reveal() }
+}
+
+priv fn Game.fail_with(mut game: Game, failure: panel.mail.Failure, again: Again) {
+    game.shown = game.settled.clone()
+    game.phase = if game.source == .Rated { .Unconfirmed } else { .Failed { failure: failure.clone(), again: again.clone() } }
+}
+
+pub fn Game.judge(mut game: Game, answer: panel.mail.Answer) {
+    let .Checking(move_) = game.phase else { return }
+    let tried = move_.clone()
+    let verdict = match try answer.read<puzzles.Feedback>() { .Ok(verdict) => verdict, .Err(failure) => {
+        game.fail_with(failure, .Guess(tried))
+        return
+    } }
+    if game.rating.is_none() { game.rating = verdict.rating }
+    if !verdict.correct {
+        game.is_missed = game.is_missed || !verdict.illegal
+        game.phase = .Thinking(if verdict.illegal { .Illegal } else { .Wrong { tried: game.settled.words(tried), square: square_of(tried[2..4]) ?? 0 } })
+        game.shown = game.settled.clone()
+        return
+    }
+    game.line.push(tried)
+    let told = ""
+    if verdict.reply is .Some(reply) {
+        told = "${color_name(game.shown.board.turn)} answers: ${game.shown.words(reply)}."
+        game.shown = game.shown.after(reply) ?? game.shown.clone()
+        game.line.push(reply)
+    }
+    if game.shown.board.fen() != verdict.fen { game.shown = Table.read(verdict.fen) ?? game.shown.clone() }
+    game.settled = game.shown.clone()
+    game.phase = if verdict.solved { .Solved } else { .Thinking(.Right { answer: told }) }
+}
+
+pub fn Game.unveil(mut game: Game, answer: panel.mail.Answer, now_ms: i64) {
+    if !(game.phase is .Fetching) { return }
+    let solution = match try answer.read<puzzles.Solution>() { .Ok(solution) => solution, .Err(failure) => {
+        game.fail_with(failure, .Solution)
+        return
+    } }
+    if game.rating.is_none() { game.rating = solution.rating }
+    game.phase = .Review { moves: solution.moves.clone(), step: 0, next_at_ms: .Some(now_ms + REVIEW_STEP_MS) }
+    game.show_step()
+}
+
+pub fn Game.start(game: Game) -> Table { Table.read(game.puzzle.fen) ?? game.settled.clone() }
+
+priv fn Game.show_step(mut game: Game) {
+    let .Review { moves, step, .. } = game.phase else { return }
+    let table = game.start()
+    for index in 0..step { table = table.after(moves[index]) ?? break }
+    game.shown = table
+}
+
+pub fn Game.step(mut game: Game, to: u64) {
+    let .Review { moves, .. } = game.phase else { return }
+    game.phase = .Review { moves: moves.clone(), step: std.num.min(to, moves.len()), next_at_ms: .None }
+    game.show_step()
+}
+
+pub fn Game.beat(mut game: Game, now_ms: i64) {
+    game.is_laid = true
+    let .Review { moves, step, next_at_ms } = game.phase else { return }
+    let due = next_at_ms ?? return
+    if now_ms < due { return }
+    let next = std.num.min(step + 1, moves.len())
+    game.phase = .Review { moves: moves.clone(), step: next, next_at_ms: if next < moves.len() { .Some(now_ms + REVIEW_STEP_MS) } else { .None } }
+    game.show_step()
+}

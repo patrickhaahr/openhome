@@ -1,0 +1,132 @@
+namespace panel.chess
+
+@derive(Eq)
+pub enum Ask { Daily, Next, Rated, Guess { id: str, moves: Vec<str> }, Solution { id: str, is_rated: bool } }
+
+@derive(Eq)
+pub enum Msg {
+    Check
+    Load(Source)
+    Tap(u64)
+    Touch(Touch)
+    Promote(Option<puzzles.Kind>)
+    Hint
+    Reveal
+    Again
+    Step(u64)
+}
+
+pub struct Trouble { pub source: Source, pub failure: panel.mail.Failure }
+
+pub struct Chess {
+    pub daily: panel.mail.Feed<puzzles.Position> = .Nothing
+    pub game: Option<Game> = .None
+    pub loading: Option<Source> = .None
+    pub trouble: Option<Trouble> = .None
+    pub round: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Moves { moves: Vec<str> }
+
+priv fn puzzle_path(id: str, part: str) -> str {
+    let path = "/api/puzzles/"
+    std.url.encode_component(mut path, id)
+    "$path/$part"
+}
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    match ask {
+        .Daily => panel.mail.Letter { path: "/api/puzzles/daily" }
+        .Next => panel.mail.Letter { path: "/api/puzzles/next" }
+        .Rated => panel.mail.Letter { path: "/api/puzzles/rated", method: "POST" }
+        .Guess { id, moves } => panel.mail.Letter { path: puzzle_path(id, "guess"), method: "POST", body: .Some(std.json.encode(Moves { moves: moves.clone() })) }
+        .Solution { id, is_rated } => panel.mail.Letter { path: puzzle_path(id, "solution"), method: if is_rated { "POST" } else { "GET" } }
+    }
+}
+
+pub fn Chess.needs(chess: Chess, is_near: bool) -> Vec<panel.mail.Need> { [panel.mail.Need { ask: .Chess(.Daily), every_s: if is_near { 900 } else { 3600 } }] }
+
+priv fn Chess.lay(mut chess: Chess, puzzle: puzzles.Position, source: Source) {
+    chess.round += 1
+    chess.trouble = .None
+    chess.game = Game.lay(puzzle, source, chess.round)
+    if chess.game.is_none() { chess.trouble = .Some(Trouble { source, failure: .Garbled }) }
+}
+
+priv fn Chess.follow_daily(mut chess: Chess) {
+    let puzzle = chess.daily.value() ?? return
+    let is_new = if chess.game is .Some(game) { game.source == .Daily && game.puzzle.id != puzzle.id && !game.is_underway() } else { true }
+    if is_new { chess.lay(puzzle.clone(), .Daily) }
+}
+
+priv fn Chess.receive(mut chess: Chess, answer: panel.mail.Answer, source: Source) {
+    chess.loading = .None
+    match try answer.read<puzzles.Position>() {
+        .Ok(puzzle) => chess.lay(puzzle, source)
+        .Err(failure) => chess.trouble = .Some(Trouble { source, failure })
+    }
+}
+
+pub fn Chess.hear(mut chess: Chess, ask: Ask, answer: panel.mail.Answer, now_ms: i64) {
+    match ask {
+        .Daily => {
+            chess.daily.hear(answer, now_ms)
+            chess.follow_daily()
+        }
+        .Next => chess.receive(answer, .Next)
+        .Rated => chess.receive(answer, .Rated)
+        .Guess { id, .. } => chess.change({ mut game => if game.puzzle.id == id { game.judge(answer) } })
+        .Solution { id, .. } => chess.change({ mut game => if game.puzzle.id == id { game.unveil(answer, now_ms) } })
+    }
+}
+
+priv fn Chess.load(mut chess: Chess, source: Source, mut mail: panel.mail.Mail) {
+    if chess.loading.is_some() { return }
+    if source == .Daily {
+        if chess.daily.value() is .Some(puzzle) { chess.lay(puzzle.clone(), .Daily) } else { mail.renew(.Chess(.Daily)) }
+        return
+    }
+    if mail.send(.Chess(if source == .Rated { .Rated } else { .Next })) { chess.loading = .Some(source) }
+}
+
+priv fn Chess.change(mut chess: Chess, act: |mut Game| -> ()) {
+    let game = chess.game.take() ?? return
+    act(mut game)
+    chess.game = .Some(move game)
+}
+
+pub fn Chess.beat(mut chess: Chess, now_ms: i64) { chess.change({ mut game => game.beat(now_ms) }) }
+
+pub fn Chess.on(mut chess: Chess, msg: Msg, mut mail: panel.mail.Mail) {
+    match msg {
+        .Check => mail.renew(.Chess(.Daily))
+        .Load(source) => chess.load(source, mut mail)
+        _ => ()
+    }
+    let game = chess.game.take() ?? return
+    let ask: Option<Ask> = match msg {
+        .Tap(square) => game.tap(square)
+        .Touch(touch) => game.touch(touch)
+        .Promote(kind) => game.promote(kind)
+        .Reveal => game.reveal()
+        .Again => game.again()
+        .Hint => {
+            game.is_hinted = true
+            .None
+        }
+        .Step(to) => {
+            game.step(to)
+            .None
+        }
+        .Check | .Load(_) => .None
+    }
+    chess.game = .Some(move game)
+    if ask is .Some(ask) { let _ = mail.send(.Chess(ask.clone())) }
+}
+
+pub fn Chess.note(chess: Chess) -> str {
+    let game = chess.game ?? return ""
+    let name = match game.source { .Daily => "Daily puzzle", .Next => if game.puzzle.personalized { "A puzzle Lichess chose for you" } else { "Practice puzzle" }, .Rated => "Rated puzzle" }
+    "$name, rating ${game.puzzle.rating}"
+}

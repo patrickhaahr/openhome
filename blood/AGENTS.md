@@ -89,6 +89,8 @@ The Dashboard is a house in cross-section under the real sky of Copenhagen; each
 - Every View function is compiled again for each message type, so all rooms draw a `ui.View<panel.Msg>`.
 - Texts of a node are painted before its triangles; words that belong on top stand in a nested `stack`.
 - Only a button's label names it for screen readers. A picture that can be pressed gets `kit.glass` over it.
+- A press goes only to the topmost control. Something that is dragged gets a clear `rect` with `on_drag` on top, and `v.decorative()` when buttons beneath it already do the same (`panel.chess` is the example).
+- A named spring that needs more than 4 s to settle, which 0 to 1 does with a `duration` above 2.7, silently runs in 0.25 s.
 - Test a room through `panel.tests.Screen`: open the room, answer its requests, press what the page shows. Nodes that fade in become controls after the first frame, and controls outside the visible part of a sheet do not exist.
 - `cmds.after` cannot be cancelled, so the house has a single `Tick` and works out what is due from the time.
 - `ui` compiles C sources, which find headers only in the compiler's own prefix: `compiler.nix` builds that prefix for `BLOOD_CC`. The release archive lacks the scripts that host a panel, so `browser-host.nix` takes them from Blood's Git tag.
