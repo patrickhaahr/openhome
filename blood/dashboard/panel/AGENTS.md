@@ -1,0 +1,27 @@
+# Browser panel guidance
+
+The Dashboard is a house in cross-section under the real sky of Copenhagen; each room is one area. `panel.Home` holds everything, `panel.on` is the one transition function, `panel.draw` draws every frame, `surface` exports both to `../web/page.js`.
+
+| Part | Holds |
+|---|---|
+| `panel.<area>` (`weather`, `travel`, `server`, ..) | one room: its state, `Ask` with the `letter` it sends, `Msg`, `needs` (what to read and how often), `hear`, `on`, `draw`. A new room is wired into `asks`, `home` and `draw`, and its API routes into `dashboard.gateway.ROUTES` |
+| `panel.mail` | `Mail` keeps one open request per `Ask` and repeats reads, `Feed` is a read value (fresh, stale or missing), `Deed` a change on its way, `Frames` gives each picture a slot while a room wants it |
+| `panel.kit` | paper, letters, buttons, sheets, charts and icons for the rooms |
+| `panel.heaven`, `panel.garden`, `panel.house` | the picture: sky and light by the real sun and moon, land and season, the rooms' walls and furniture |
+| `panel.pen`, `panel.type` | shapes as marks for one shader, and the width of every letter of the fonts |
+
+- The panel touches neither the network nor the page. Its `Outbox` names the requests to send, the pictures to load and the words to speak; `page.js` acts on it and answers with a `PageWord` as JSON.
+- `page.js` runs Blood's own browser host with `render.js` in place of its renderer: the household's iPad has no WebGPU. A mark's shape travels in the flags of a `TriInst` (`pen.blood`, `shaders.js`).
+- The address follows the room (`Room.path`), and `dashboard.PLACES` lists the addresses at which the server answers with the house. A link starts with `PageWord.Arrived`.
+- The browser hides what is typed into a field whose name ends in `code` or `token` (`page.js`).
+- Text gets its size from `panel.type`, because the browser measures every letter as 7 points ([anomalyco/blood#2814](https://github.com/anomalyco/blood/issues/2814)): write with `kit.say` and `kit.paragraph`.
+- Every View function is compiled again for each message type, so all rooms draw a `ui.View<panel.Msg>`.
+- Texts of a node are painted before its triangles; words that belong on top stand in a nested `stack`.
+- Only a button's label names it for screen readers. A picture that can be pressed gets `kit.glass` over it.
+- Draw a bent line with one `pen.zigzag`, `curve` or `arc`: separate lines leave beads where their round ends meet. `pen.comet` is an arc whose ink changes on the way.
+- Rows do not wrap by themselves: `kit.keys` and `kit.chips` do, for buttons and for choices.
+- A press goes only to the topmost control. Something that is dragged gets a clear `rect` with `on_drag` on top, and `v.decorative()` when buttons beneath it already do the same (`panel.chess` is the example).
+- A named spring that needs more than 4 s to settle, which 0 to 1 does with a `duration` above 2.7, silently runs in 0.25 s.
+- Test a room through `panel.tests.Screen`: open the room, answer its requests, press what the page shows. Nodes that fade in become controls after the first frame, and controls outside the visible part of a sheet do not exist.
+- `cmds.after` cannot be cancelled, so the house has a single `Tick` and works out what is due from the time.
+- `ui` compiles C sources, which find headers only in the compiler's own prefix: `compiler.nix` builds that prefix for `BLOOD_CC`. The release archive lacks the scripts that host a panel, so `browser-host.nix` takes them from Blood's Git tag.

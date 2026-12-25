@@ -1,0 +1,8 @@
+namespace panel.kit
+
+test "what does not fit beside the others starts the next row, and nothing is lost" {
+    assert in_rows([100.0, 100.0, 100.0], 320.0, 10.0) == [Span { from: 0, to: 3 }]
+    assert in_rows([100.0, 100.0, 100.0], 319.0, 10.0) == [Span { from: 0, to: 2 }, Span { from: 2, to: 3 }]
+    assert in_rows([50.0, 400.0, 50.0], 200.0, 10.0) == [Span { from: 0, to: 1 }, Span { from: 1, to: 2 }, Span { from: 2, to: 3 }]
+    assert in_rows([], 200.0, 10.0) == []
+}

@@ -5,7 +5,7 @@ priv const PATIENCE_MS: u64 = 4_000
 @derive(std.Json)
 priv struct Reported { status: str }
 
-priv struct Outcome { label: str, title: str, detail: str }
+pub struct Outcome { pub label: str, pub title: str, pub detail: str }
 
 priv fn check() needs { dashboard.OpenHome } fails { dashboard.ConnectionFailure } {
     let response = dashboard.OpenHome.send(dashboard.Call { path: "/api/health", timeout_ms: PATIENCE_MS })?
@@ -13,7 +13,7 @@ priv fn check() needs { dashboard.OpenHome } fails { dashboard.ConnectionFailure
     if !response.is_ok() || reported.status != "ok" { fail .Unavailable }
 }
 
-priv fn explained(failure: Option<dashboard.ConnectionFailure>) -> Outcome {
+pub fn explained(failure: Option<dashboard.ConnectionFailure>) -> Outcome {
     match failure {
         .None => Outcome { label: "Connected", title: "Your home is connected.", detail: "OpenHome accepted the API key and returned a healthy response." }
         .Some(.MissingConfiguration) => Outcome {

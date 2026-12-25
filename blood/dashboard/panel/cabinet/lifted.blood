@@ -128,11 +128,7 @@ priv fn draw_plate(mut v: ui.View<panel.Msg>, cabinet: Cabinet, entry: binder.Bi
         draw_note(mut v, cabinet, entry, theme, room, ability)
         if cabinet.deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
         if cabinet.lifted.is_leaving {
-            panel.kit.paragraph(mut v, "sure", "Take this card out of ${people.name(entry.owner_id)}’s binder for good?", panel.kit.NOTE, theme.ink, room)
-            v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
-                panel.kit.button(mut v, "keep", "Keep it", .Soft, theme, .Binder(.Doubt(false)), ability)
-                panel.kit.button(mut v, "remove", "Take it out", .Alarm, theme, .Binder(.Remove), ability)
-            }
+            panel.kit.draw_doubt(mut v, "Take this card out of ${people.name(entry.owner_id)}’s binder for good?", "Take it out", theme, room, ability, panel.Msg.Binder(.Doubt(false)), panel.Msg.Binder(.Remove))
         } else {
             v.row("ways", ui.Box { w: .Fixed { pt: room }, gap: 12.0, align: .Center }) { mut v =>
                 draw_count(mut v, entry.quantity, { count => .Binder(.Own { count }) }, theme, ability)

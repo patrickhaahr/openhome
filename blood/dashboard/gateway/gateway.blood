@@ -2,7 +2,8 @@ namespace dashboard.gateway
 
 priv const PATIENCE_MS: u64 = 40_000
 
-pub const ROUTES: [(http.Method, str); 72] = [
+pub const ROUTES: [(http.Method, str); 81] = [
+    (.Get, "/api/health")
     (.Get, "/api/weather")
     (.Get, "/api/departures")
     (.Get, "/api/adguard/status")
@@ -15,6 +16,9 @@ pub const ROUTES: [(http.Method, str); 72] = [
     (.Put, "/api/routes/active")
     (.Post, "/api/routes/loops")
     (.Get, "/api/household-users")
+    (.Post, "/api/household-users")
+    (.Patch, "/api/household-users/{owner}")
+    (.Delete, "/api/household-users/{owner}")
     (.Get, "/api/important-dates")
     (.Post, "/api/lights/on")
     (.Post, "/api/lights/off")
@@ -34,15 +38,20 @@ pub const ROUTES: [(http.Method, str); 72] = [
     (.Get, "/api/watchlist/entries")
     (.Post, "/api/watchlist/entries")
     (.Get, "/api/watchlist/search")
+    (.Get, "/api/household-users/{owner}/watchlist/tracking")
     (.Patch, "/api/household-users/{owner}/watchlist/entries/{id}")
     (.Delete, "/api/household-users/{owner}/watchlist/entries/{id}")
     (.Get, "/api/wishlists")
+    (.Post, "/api/wishlists")
+    (.Patch, "/api/household-users/{owner}/wishlists/{list}")
+    (.Delete, "/api/household-users/{owner}/wishlists/{list}")
     (.Get, "/api/wishlists/{list}/items")
     (.Post, "/api/wishlist/items")
     (.Post, "/api/wishlist/url-metadata")
     (.Patch, "/api/household-users/{owner}/wishlists/{list}/items/{id}")
     (.Delete, "/api/household-users/{owner}/wishlists/{list}/items/{id}")
     (.Get, "/api/household-users/{owner}/reading")
+    (.Get, "/api/household-users/{owner}/reading/connections")
     (.Patch, "/api/household-users/{owner}/reading/entries/{id}")
     (.Get, "/api/photos/albums")
     (.Get, "/api/photos/albums/{album}")
@@ -80,6 +89,9 @@ pub const ROUTES: [(http.Method, str); 72] = [
 @derive(std.Json)
 priv struct Cut { connection: dashboard.ConnectionFailure }
 
+@derive(std.Json)
+priv struct Refusal { error: str }
+
 priv fn is_from_this_page(req: http.Request) -> bool {
     let origin = std.url.parse(req.header("origin") ?? return false) ?? return false
     origin.origin().ends_with("://${req.header("host") ?? return false}")
@@ -91,6 +103,16 @@ priv fn target(req: http.Request) -> Option<str> {
     .Some(if query == "" { path } else { "$path?$query" })
 }
 
+priv fn refused(status: u16, error: str) -> http.Response { http.Response.json(status, Refusal { error: error.clone() }) }
+
+priv fn recorded(req: http.Request, path: str) -> http.Response needs { std.sys.Clock } {
+    if req.method() != .Get { return refused(405, "Demo data is read-only. Switch to live data to save changes.") }
+    let snapshot = dashboard.demo.recorded_snapshot() catch { _ => return refused(500, "The demo data cannot be read.") }
+    let query = http.parse_query_pairs(std.text.from_utf8_slice(req.query()) ?? "") ?? []
+    let answer = snapshot.answer(dashboard.demo.Asked { path: path.clone(), query }, calendar.Moment.now().day()) ?? return refused(404, "Demo data has nothing for this request.")
+    http.Response.json(200, answer)
+}
+
 priv fn forwarded(req: http.Request) -> http.Response needs { dashboard.OpenHome } {
     if req.method() != .Get && !is_from_this_page(req) { return http.Response.empty(403) }
     let body: Option<str> = if req.body_bytes().is_empty() { .None } else { .Some(std.text.from_utf8_slice(req.body_bytes()) ?? return http.Response.empty(400)) }
@@ -100,7 +122,7 @@ priv fn forwarded(req: http.Request) -> http.Response needs { dashboard.OpenHome
     http.Response.bytes(response.status, response.body.clone()).with_content_type(response.headers.get("content-type") ?? "application/json")
 }
 
-pub layer Routes: http.App needs { http.App, dashboard.OpenHome } {
+pub layer Routes: http.App needs { http.App, dashboard.OpenHome, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         web.add_routes(mut b, ROUTES)?
@@ -108,6 +130,8 @@ pub layer Routes: http.App needs { http.App, dashboard.OpenHome } {
 
     fn handle(mut req: http.Request) -> http.Response {
         if !(req.route_pattern() ?? "").starts_with("/api/") { return http.App.handle(mut req) }
-        forwarded(req).with_header("cache-control", "no-store")
+        let path = std.text.from_utf8_slice(req.path()) ?? ""
+        let is_demo = dashboard.demo.is_demo_route(path) && dashboard.demo.DataMode.from_cookies(req.header("cookie") ?? "") == .Demo
+        (if is_demo { recorded(req, path) } else { forwarded(req) }).with_header("cache-control", "no-store")
     }
 }

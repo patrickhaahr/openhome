@@ -16,7 +16,7 @@ test "the page reads and changes the home through the listed paths only, with th
         let change = app.send(pressed("/api/adguard/pause", "https://$HOUSE").body_json(r#"{"minutes":10}"#)).raw
         assert (change.status, change.body_text()?) == (409, r#"{"error":"busy"}"#)
 
-        for path in ["/api/health", "/api/household-users/x/integrations", "/api/adguard"] { assert app.get(path).status == 404 }
+        for path in ["/api/household-users/x/integrations", "/api/adguard"] { assert app.get(path).status == 404 }
         assert dashboard.tests.sent() == ["GET /api/weather?day=2026-06-01&note=a%20b", "POST /api/adguard/pause"]
     }
 }
@@ -26,6 +26,25 @@ test "another website cannot press the buttons of the house" {
         for origin in ["https://elsewhere.test", "https://$HOUSE.elsewhere.test", "null", ""] { assert app.send(pressed("/api/adguard/disable", origin)).status == 403 }
         assert app.send(http.TestReq.post("/api/adguard/disable").host(HOUSE)).status == 403
         assert dashboard.tests.sent() == []
+    }
+}
+
+test "demo data answers for health and workouts only, and nothing can be saved in it" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        app.Upstream.mount(app.Mock { body: r#"{"state":"fresh"}"# })
+        let demo = "openhome-data=demo"
+
+        let profile = app.send(http.TestReq.get("/api/profile").header("cookie", demo)).raw
+        assert profile.status == 200
+        assert (profile.body_text()?).contains("height")
+        assert app.send(http.TestReq.get("/api/training/days/1999-01-01/recovery").header("cookie", demo)).raw.body_text()? == r#"{"error":"Demo data has nothing for this request."}"#
+
+        let change = app.send(pressed("/api/body_weight", "https://$HOUSE").header("cookie", demo).body_json(r#"{"weight":80}"#)).raw
+        assert (change.status, change.body_text()?) == (405, r#"{"error":"Demo data is read-only. Switch to live data to save changes."}"#)
+        assert dashboard.tests.sent() == []
+
+        assert app.send(http.TestReq.get("/api/weather").header("cookie", demo)).raw.body_text()? == r#"{"state":"fresh"}"#
+        assert dashboard.tests.sent() == ["GET /api/weather"]
     }
 }
 

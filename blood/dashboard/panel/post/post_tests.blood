@@ -1,0 +1,191 @@
+namespace panel.post
+
+priv const DESK_PATH: str = "/settings/integrations/manage"
+priv const HOUSEHOLD: str = r#"[{"id":"u1","name":"Alex"},{"id":"u2","name":"Robin"}]"#
+priv const REFUSED: str = r#"{"ok":false,"reason":"verification"}"#
+priv const DONE: str = r#"{"ok":true,"data":{}}"#
+
+priv fn service(provider: integrations.Provider, state: str) -> integrations.Status {
+    integrations.Status { provider, state: state.clone(), last_success: .Some("2026-06-01T07:30:00Z"), linked: state != "disconnected", configured: true, server_credentials: false, oauth: provider is .Trakt | .Anilist, expires_at: .None, error: .None }
+}
+
+priv fn at_the_desk() -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Mailbox)?
+    screen.answer("GET", "/api/household-users", 200, HOUSEHOLD)?
+    screen.press("Services")?
+    screen
+}
+
+priv fn verified(services: Vec<integrations.Status>) -> panel.tests.Screen fails { NotFound } {
+    let screen = at_the_desk()?
+    screen.answer("POST", DESK_PATH, 200, REFUSED)?
+    screen.tell(.Post(.Services(.Secret(" bo-code "))))
+    screen.press("Verify member")?
+    assert last_order(screen) == r#"{"owner":"u1","action":"verify","code":"bo-code"}"#
+    screen.answer("POST", DESK_PATH, 200, DONE)?
+    assert last_order(screen) == r#"{"owner":"u1","action":"status"}"#
+    screen.answer("POST", DESK_PATH, 200, "{\"ok\":true,\"data\":${std.json.encode(services)}}")?
+    screen
+}
+
+priv fn last_order(screen: panel.tests.Screen) -> str { if screen.open_errand("POST", DESK_PATH) is .Some(errand) { errand.body ?? "" } else { "" } }
+
+test "a link opens its room, and the address follows the way through the house" {
+    for room in panel.ROOMS {
+        assert panel.Place.at(room.path()) == .Inside(room)
+        assert dashboard.PLACES.any({ place => place == room.path() })
+    }
+    let screen = panel.tests.Screen.open(.Weather)?
+    assert screen.path == "/weather"
+    screen.tell(.Page(.Arrived { path: "/chess", query: "", cookies: "" }))
+    assert screen.home.place == .Inside(.Chess)
+    assert screen.path == "/chess"
+    screen.tell(.Leave)
+    assert screen.path == "/"
+    assert panel.Place.at("/somewhere") == .Outside
+}
+
+test "the picture breaks where the connection does, and says what to do about it" {
+    for (status, body, halt, title) in [
+        (0u16, "", Halt.Street, "This screen lost the Dashboard.")
+        (502, r#"{"connection":"MissingConfiguration"}"#, .House, "Connect your home.")
+        (502, r#"{"connection":"InvalidConfiguration"}"#, .House, "The connection needs a correction.")
+        (502, r#"{"connection":"Unreachable"}"#, .Road, "We couldn’t reach your home.")
+        (401, r#"{"error":"Unauthorized"}"#, .Office, "OpenHome rejected the API key.")
+        (500, "", .Office, "OpenHome couldn’t confirm its health.")
+        (200, r#"{"status":"starting"}"#, .Office, "OpenHome couldn’t confirm its health.")
+    ] {
+        let screen = panel.tests.Screen.open(.Mailbox)?
+        assert screen.shows("Asking OpenHome")
+        screen.answer("GET", "/api/health", status, body)?
+        assert screen.home.post.line.halt() == .Some(halt)
+        assert screen.shows(title)
+        assert screen.shows("OPENHOME_API_URL") == (halt == .House)
+        screen.press("Check again")?
+        screen.answer("GET", "/api/health", 200, r#"{"status":"ok"}"#)?
+        assert screen.home.post.line.halt() == .None
+        assert screen.shows("Your home is connected.")
+        assert screen.shows("Last good answer at 12:00")
+    }
+}
+
+test "a member proves who they are, and their services close again when they leave the desk" {
+    let screen = at_the_desk()?
+    screen.answer("POST", DESK_PATH, 200, REFUSED)?
+    assert screen.button("Verify member")?.is_disabled
+    screen.tell(.Post(.Services(.Secret("wrong"))))
+    screen.press("Verify member")?
+    assert screen.home.post.counter.secret == ""
+    screen.answer("POST", DESK_PATH, 200, REFUSED)?
+    assert screen.shows("Check the member and the code, then try again.")
+
+    let open = verified([service(.Anilist, "connected")])?
+    assert open.shows("Connected")
+    assert open.shows("Last success 1 Jun, 09:30")
+    open.press("Connection")?
+    assert last_order(open) == r#"{"owner":"u1","action":"lock"}"#
+    open.press("Services")?
+    assert !open.shows("AniList")
+    assert last_order(open) == r#"{"owner":"u1","action":"status"}"#
+}
+
+test "choosing another person locks the first one's services" {
+    let screen = verified([service(.Anilist, "connected")])?
+    screen.press("Robin")?
+    let orders: Vec<str> = []
+    for errand in screen.asked.view_of() { if errand.path == DESK_PATH && errand.body is .Some(order) { orders.push(order.clone()) } }
+    assert orders == [r#"{"owner":"u1","action":"lock"}"#, r#"{"owner":"u2","action":"status"}"#]
+}
+
+test "a pasted token connects a service and is forgotten at once" {
+    let screen = verified([service(.Hardcover, "disconnected")])?
+    assert !screen.names().contains("Sync Hardcover")
+    screen.press("Connect Hardcover")?
+    assert screen.button("Test and connect")?.is_disabled
+    screen.tell(.Post(.Services(.Secret("synthetic-token"))))
+    screen.press("Test and connect")?
+    assert last_order(screen) == r#"{"owner":"u1","action":"connect","provider":"hardcover","token":"synthetic-token"}"#
+    assert screen.home.post.counter.secret == ""
+    screen.answer("POST", DESK_PATH, 200, r#"{"ok":false,"reason":"invalid"}"#)?
+    assert screen.shows("Check the credentials and try again.")
+}
+
+test "a sign-in leaves for the service's own page, and its return says how it went" {
+    let screen = verified([service(.Trakt, "disconnected")])?
+    screen.press("Sign in with Trakt")?
+    screen.answer("POST", DESK_PATH, 200, r#"{"ok":true,"data":{"url":"https://trakt.tv/oauth/authorize?state=x"}}"#)?
+    assert screen.visit == .Some(.Here { url: "https://trakt.tv/oauth/authorize?state=x" })
+    for (outcome, words) in [("success", "The sign-in is finished."), ("failed", "The sign-in was not finished.")] {
+        let back = panel.tests.Screen.open(.Weather)?
+        back.answer("GET", "/api/household-users", 200, HOUSEHOLD)?
+        back.tell(.Page(.Arrived { path: "/settings/integrations", query: "oauth=$outcome&owner=u2", cookies: "" }))
+        assert back.shows(words)
+        assert last_order(back) == r#"{"owner":"u2","action":"status"}"#
+    }
+}
+
+test "a service is disconnected only after a second question" {
+    let screen = verified([service(.Anilist, "connected")])?
+    screen.press("Disconnect AniList")?
+    screen.press("Keep it")?
+    screen.press("Disconnect AniList")?
+    screen.press("Disconnect")?
+    assert last_order(screen) == r#"{"owner":"u1","action":"disconnect","provider":"anilist"}"#
+    assert screen.button("Disconnect")?.is_disabled
+    screen.answer("POST", DESK_PATH, 200, DONE)?
+    assert screen.shows("Disconnected. Your history is still here.")
+}
+
+test "conflict choices are bound to the displayed conflict for both media types" {
+    let screen = verified([service(.Hardcover, "conflict"), service(.Trakt, "conflict")])?
+    assert screen.shows("Reading the changes")
+    screen.answer("GET", "/api/watchlist/entries", 200, r#"[{"id":"w1","owner_id":"u1","kind":"movie","title":"Arrival","status":"planned","date_added":"2026-01-01","completion_date":null,"tmdb_id":1,"overview":null,"release_date":null,"poster_path":null}]"#)?
+    screen.answer("GET", "/api/household-users/u1/watchlist/tracking", 200, r#"[{"entry_id":"w1","episodes":[],"conflict":"Trakt has a watch.","conflict_id":"t9"}]"#)?
+    assert screen.shows("Arrival")
+    assert screen.shows("Trakt has a watch.")
+    screen.press("Use Trakt")?
+    assert last_order(screen) == r#"{"owner":"u1","action":"resolve","provider":"trakt","entry_id":"w1","choice":"remote","conflict_id":"t9"}"#
+    screen.answer("POST", DESK_PATH, 200, DONE)?
+    assert screen.shows("Choice saved.")
+    assert screen.open_errand("GET", "/api/household-users/u1/watchlist/tracking").is_some()
+}
+
+test "demo data is chosen for this screen, and the page starts again with it" {
+    let screen = panel.tests.Screen.open(.Mailbox)?
+    screen.press("Demo data")?
+    assert screen.visit == .Some(.Here { url: "/settings/integrations?demo=on" })
+    screen.tell(.Page(.Arrived { path: "/settings/integrations", query: "", cookies: "a=1; openhome-data=demo" }))
+    assert screen.shows("Nothing can be saved there until you switch back.")
+    screen.press("Live data")?
+    assert screen.visit == .Some(.Here { url: "/settings/integrations?demo=off" })
+}
+
+test "a name plate renames a person and looks after their wishlists" {
+    let screen = panel.tests.Screen.open(.Mailbox)?
+    screen.press("Household")?
+    screen.answer("GET", "/api/household-users", 200, HOUSEHOLD)?
+    screen.answer("GET", "/api/wishlists", 200, r#"[{"id":"l1","owner_id":"u1","name":"Birthday"},{"id":"l2","owner_id":"u2","name":"Garden"}]"#)?
+    screen.press("Change Alex")?
+    assert !screen.names().contains("Change Garden")
+    assert screen.button("Save")?.is_disabled
+    screen.tell(.Post(.Names(.Write(" Alexandra "))))
+    screen.press("Save")?
+    assert (screen.open_errand("PATCH", "/api/household-users/u1").get()?).body == .Some(r#"{"name":"Alexandra"}"#)
+    screen.answer("PATCH", "/api/household-users/u1", 409, r#"{"error":"This name is taken"}"#)?
+    assert screen.shows("Not saved. This name is taken")
+    screen.tell(.Post(.Names(.Write("Alex"))))
+
+    screen.press("Change Birthday")?
+    screen.answer("GET", "/api/wishlists/l1/items", 200, "[]")?
+    screen.press("Remove Birthday")?
+    assert screen.shows("Remove Alex’s list Birthday with 0 wishes on it?")
+    screen.press("Remove for good")?
+    screen.answer("DELETE", "/api/household-users/u1/wishlists/l1", 204, "")?
+    assert screen.home.post.plates.form is .Closed
+    assert screen.open_errand("GET", "/api/wishlists").is_some()
+
+    screen.press("Add a person")?
+    screen.tell(.Post(.Names(.Write("Sam"))))
+    screen.press("Save")?
+    assert (screen.open_errand("POST", "/api/household-users").get()?).body == .Some(r#"{"name":"Sam"}"#)
+}

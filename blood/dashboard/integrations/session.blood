@@ -14,7 +14,7 @@ pub enum Refusal { Verification, Unavailable, Conflict, Invalid, Limited }
 @derive(std.Json)
 pub struct Asker { pub owner: str }
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 @std.Json(tag: "action", rename_all: "lowercase")
 pub enum Command {
     Verify { code: str }

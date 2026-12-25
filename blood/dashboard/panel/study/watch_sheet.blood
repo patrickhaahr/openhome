@@ -42,14 +42,6 @@ priv fn draw_posters(mut v: ui.View<panel.Msg>, entries: [watchlist.Entry], peop
     }
 }
 
-priv fn draw_leaving(mut v: ui.View<panel.Msg>, title: str, theme: panel.kit.Theme, room: f32, ability: panel.kit.Ability, keep: panel.Msg, delete: panel.Msg) {
-    panel.kit.paragraph(mut v, "sure", "Remove “$title” for good?", panel.kit.NOTE, theme.ink, room)
-    v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
-        panel.kit.button(mut v, "keep", "Keep it", .Soft, theme, keep.clone(), ability)
-        panel.kit.button(mut v, "delete", "Remove for good", .Alarm, theme, delete.clone(), ability)
-    }
-}
-
 priv fn draw_entry(mut v: ui.View<panel.Msg>, form: panel.mail.Form<WatchDraft>, draft: WatchDraft, entry: watchlist.Entry, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
     let ability: panel.kit.Ability = if form.is_saving() { .Busy } else { .Ready }
     panel.kit.card(mut v, "entry", theme, width, { mut v, room =>
@@ -65,7 +57,7 @@ priv fn draw_entry(mut v: ui.View<panel.Msg>, form: panel.mail.Form<WatchDraft>,
             }
         }
         if form.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
-        if draft.is_leaving { draw_leaving(mut v, entry.title, theme, room, ability, .Study(.Watch(.Doubt(false))), .Study(.Watch(.Delete))) } else {
+        if draft.is_leaving { panel.kit.draw_doubt(mut v, "Remove “${entry.title}” for good?", "Remove for good", theme, room, ability, panel.Msg.Study(.Watch(.Doubt(false))), panel.Msg.Study(.Watch(.Delete))) } else {
             v.row("moves", ui.Box { gap: 10.0 }) { mut v =>
                 for (status, label) in [(watchlist.Status.Planned, "Plan it"), (.Watching, "Watching now"), (.Completed, "Seen it")] {
                     if entry.status != status { panel.kit.button(mut v, label, label, if status == .Completed { .Strong } else { .Soft }, theme, .Study(.Watch(.Move(status))), ability) }
@@ -120,7 +112,7 @@ priv fn draw_addition(mut v: ui.View<panel.Msg>, programme: Programme, draft: Wa
 }
 
 fn draw_programme(mut v: ui.View<panel.Msg>, programme: Programme, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
-    people.draw(mut v, theme, true)
+    people.draw(mut v, theme, width, true)
     panel.kit.draw_waiting(mut v, programme.read, "Reading the programme…", theme, width, .Study(.Check))
     if programme.form.draft() is .Some(draft) {
         if draft.entry is .Some(entry) { draw_entry(mut v, programme.form, draft, entry, people, frames, theme, width) } else { draw_addition(mut v, programme, draft, people, frames, theme, width) }

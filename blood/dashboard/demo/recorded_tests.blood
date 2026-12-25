@@ -28,6 +28,24 @@ test "the home recovery glance is dated %i days after the capture" {
     }
 }
 
+test "any window of days is cut out of what was recorded" {
+    let snapshot = recorded_snapshot()?
+    let today = snapshot.captured_on.plus(5)
+    let (from, to) = (today.plus(-9), today.plus(-3))
+    for (path, day) in [("/api/workouts", "date"), ("/api/training/noop-workouts", "start"), ("/api/body_weight", "date")] {
+        let log = snapshot.answer(Asked { path: path.clone(), query: [("from", from.text()), ("to", to.text()), ("limit", "500")] }, today).get()?
+        assert log.len() > 0
+        for index in 0..log.len() { assert text_at(log, "$index/$day")? >= from.text() && text_at(log, "$index/$day")?[0..10] <= to.text() }
+    }
+    let trend = snapshot.answer(Asked { path: "/api/training/trends/hrv/${today.plus(-59)}/$today" }, today).get()?
+    assert (text_at(trend, "from_day")?, text_at(trend, "to_day")?) == (today.plus(-59).text(), today.text())
+    assert at(trend, "daily_points")?.len() == 60
+    assert text_at(trend, "daily_points/59/day")? == today.text()
+    let nights = snapshot.answer(Asked { path: "/api/training/sleep/recent/14" }, today).get()?
+    assert at(nights, "nights")?.len() == 14
+    assert text_at(nights, "nights/0/wake_day")? == today.text()
+}
+
 test "the newest workout in the log is never dated after today" {
     let snapshot = recorded_snapshot()?
     let today = snapshot.captured_on.plus(3)

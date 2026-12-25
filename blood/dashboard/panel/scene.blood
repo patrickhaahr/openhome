@@ -13,6 +13,7 @@ pub struct Facts {
     pub training: panel.house.Training = panel.house.Training { days: [0.0; 7], today: 0 }
     pub rack: panel.house.Rack = panel.house.Rack { hosts: [.Dark; 4], count: 4, shield: .Dark }
     pub traffic: panel.garden.Traffic = panel.garden.Traffic { minutes: .None }
+    pub flag: f32 = 0.0
     pub notes: Vec<(Room, str)> = []
 }
 
@@ -89,7 +90,7 @@ pub fn Scene.draw(scene: Scene, mut pen: panel.pen.Pen) {
     pen.within(world) { mut pen =>
         panel.garden.draw_far(mut pen, around, reach)
         pen.lit(light.outside) { mut pen => panel.garden.draw_near(mut pen, around, reach) }
-        panel.garden.draw_garden(mut pen, around, scene.facts.traffic)
+        panel.garden.draw_garden(mut pen, around, scene.facts.traffic, scene.facts.flag)
     }
     panel.heaven.draw_weather(mut pen, view, light, air, seconds)
     pen.within(world) { mut pen =>

@@ -90,6 +90,7 @@ priv fn recorded(snapshot: Snapshot, asked: Asked) -> Option<std.json.Value> {
     if asked.path.starts_with(RECOVERY_PATH) {
         return recovery_points(snapshot, asked.path[RECOVERY_PATH.len()..asked.path.len()])
     }
+    if snapshot.window(asked) is .Some(body) { return .Some(body) }
     let compared = asked.query.find({ parameter => parameter.0 == "exercise_ids" })?
     let ids = compared.1.split(",")
     if asked.path != PROGRESS_PATH || ids.len() < 2 { return .None }

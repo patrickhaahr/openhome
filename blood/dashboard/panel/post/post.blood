@@ -1,0 +1,116 @@
+namespace panel.post
+
+priv const DESK: str = "/settings/integrations"
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Line, Services, Household }
+
+@derive(Eq)
+pub enum Ask {
+    Health
+    Manage { owner: str, command: dashboard.integrations.Command }
+    Tracking { owner: str }
+    Connections { owner: str }
+    Name(panel.mail.Letter)
+}
+
+@derive(Eq)
+pub enum Msg {
+    Show(Tab)
+    CheckLine
+    Data(dashboard.demo.DataMode)
+    Services(ServicesMsg)
+    Names(NamesMsg)
+}
+
+pub struct Post {
+    pub tab: Tab = .Line
+    pub data: dashboard.demo.DataMode = .Live
+    pub is_signed_in: Option<bool> = .None
+    pub line: Line = Line {}
+    pub counter: Counter = Counter {}
+    pub plates: Plates = Plates {}
+}
+
+priv fn order(owner: str, command: dashboard.integrations.Command) -> str {
+    let wish = std.json.encode(command)
+    "{\"owner\":${std.json.encode(owner)},${wish[1..wish.len()]}"
+}
+
+pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
+    match ask {
+        .Health => panel.mail.Letter { path: "/api/health" }
+        .Manage { owner, command } => panel.mail.Letter { path: "$DESK/manage", method: "POST", body: .Some(order(owner, command)) }
+        .Tracking { owner } => panel.mail.Letter { path: "/api/household-users/$owner/watchlist/tracking" }
+        .Connections { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading/connections" }
+        .Name(letter) => letter.clone()
+    }
+}
+
+pub fn Post.arrive(mut post: Post, query: str, cookies: str) {
+    post.data = dashboard.demo.DataMode.from_cookies(cookies)
+    let outcome = std.url.query_param(query, "oauth") ?? return
+    post.tab = .Services
+    post.is_signed_in = .Some(outcome == "success")
+}
+
+pub fn Post.attend(mut post: Post, owner: str, mut mail: panel.mail.Mail) { post.counter.serve(if post.tab == .Services { owner.clone() } else { "" }, mut mail) }
+
+pub fn Post.needs(post: Post, is_near: bool) -> Vec<panel.mail.Need> {
+    let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Post(.Health), every_s: if is_near { 15 } else { 60 } }]
+    if !is_near { return needs }
+    match post.tab {
+        .Line => ()
+        .Services => needs.append_move(post.counter.needs())
+        .Household => {
+            needs.push(panel.mail.Need { ask: .Study(.Lists), every_s: 3600 })
+            if post.plates.form.draft() is .Some(draft) && draft.what is .List { id, .. } { needs.push(panel.mail.Need { ask: .Study(.Wishes { list: id.clone() }), every_s: 3600 }) }
+        }
+    }
+    needs
+}
+
+pub fn Post.hear(mut post: Post, ask: Ask, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    match ask {
+        .Health => post.line.read.hear(answer, now_ms)
+        .Manage { owner, command } => post.counter.hear(owner, command, answer, mut mail)
+        .Tracking { owner } => if post.counter.owner == owner { post.counter.tracking.hear(answer, now_ms) }
+        .Connections { owner } => if post.counter.owner == owner { post.counter.connections.hear(answer, now_ms) }
+        .Name(_) => post.plates.settle(answer, mut mail)
+    }
+}
+
+pub fn Post.on(mut post: Post, msg: Msg, mut mail: panel.mail.Mail) {
+    match msg {
+        .Show(tab) => post.tab = tab
+        .CheckLine => mail.renew(.Post(.Health))
+        .Data(mode) => if mode != post.data { mail.visit = .Some(.Here { url: "$DESK?demo=${if mode == .Demo { "on" } else { "off" }}" }) }
+        .Services(msg) => {
+            post.is_signed_in = .None
+            post.counter.on(msg, mut mail)
+        }
+        .Names(msg) => post.plates.on(msg, mut mail)
+    }
+}
+
+pub fn Post.note(post: Post) -> str {
+    if post.tab != .Line { return "" }
+    let outcome = post.line.outcome() ?? return "Asking OpenHome…"
+    outcome.label.clone()
+}
+
+pub fn Post.news(post: Post) -> str { match post.tab { .Line => post.note(), .Services => post.counter.news(), .Household => "" } }
+
+pub fn draw(mut v: ui.View<panel.Msg>, post: Post, people: panel.People, study: panel.study.Study, is_checking: bool, theme: panel.kit.Theme, width: f32) {
+    let tabs: [panel.kit.Choice<panel.Msg>; 3] = [
+        panel.kit.choice("Connection", post.tab == .Line, .Post(.Show(.Line)))
+        panel.kit.choice("Services", post.tab == .Services, .Post(.Show(.Services)))
+        panel.kit.choice("Household", post.tab == .Household, .Post(.Show(.Household)))
+    ]
+    panel.kit.segments(mut v, "tabs", tabs, theme, width)
+    match post.tab {
+        .Line => draw_line(mut v, post.line, post.data, is_checking, theme, width)
+        .Services => draw_services(mut v, post, people, study, theme, width)
+        .Household => draw_household(mut v, post.plates, people, study.wishes, theme, width)
+    }
+}

@@ -38,7 +38,7 @@ priv fn draw_book(mut v: ui.View<panel.Msg>, index: u64, library: Library, entry
 }
 
 fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.People, theme: panel.kit.Theme, width: f32) {
-    people.draw(mut v, theme, false)
+    people.draw(mut v, theme, width, false)
     panel.kit.draw_waiting(mut v, library.read, "Reading the shelf…", theme, width, .Study(.Check))
     if library.deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "The bookmark was not moved. ${failure.words()}", panel.kit.NOTE, theme.alarm, width) }
     if library.read.value() is .Some(read) && read.entries.is_empty() { panel.kit.paragraph(mut v, "none", "${people.name(people.one())} has no books here yet. Books arrive from AniList, Goodreads or Metron.", panel.kit.BODY, theme.soft, width) }

@@ -23,6 +23,16 @@ test "the browser gets a panel's files compressed, once, and only from their fol
         assert (part.status, part.body.len(), part.header("content-encoding")) == (206, 2000, .None)
 
         for name in ["", "missing.js", "../secret", "%2e%2e/secret"] { assert asset(name, "accept", "*/*").status >= 400 }
-        assert (app.get("/").raw.body_text() ?? "").contains("page.js")
+        for place in PLACES { assert (app.get(place).raw.body_text() ?? "").contains("page.js") }
+    }
+}
+
+test "a link chooses between live and demo data and leaves the rest of the address alone" {
+    provide { app.Machine, Site.Routes(std.path.OsPath.from_str(ASSETS)) } {
+        for (link, location, mode) in [("/workout?demo=on", "/workout", dashboard.demo.DataMode.Demo), ("/recovery?day=2026-06-01&demo=off", "/recovery?day=2026-06-01", .Live)] {
+            let switched = app.get(link).raw
+            assert (switched.status, switched.header("location"), switched.header("set-cookie")) == (303, .Some(location.clone()), .Some(mode.cookie()))
+        }
+        assert app.get("/workout?demo=maybe").status == 200
     }
 }

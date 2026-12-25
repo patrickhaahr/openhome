@@ -1,0 +1,35 @@
+namespace panel.post
+
+pub struct Dispute { pub entry: str, pub id: str, pub title: str, pub detail: str, pub is_other_edition: bool }
+
+priv fn standing(status: reading.Status) -> str { match status { .Planning => "to read", .Reading => "reading", .Complete => "read" } }
+
+priv fn shelf_dispute(conflict: reading_sync.Conflict, entry: reading.Entry, service: str) -> Dispute {
+    let is_other_edition = conflict.edition_mismatch == .Some(true)
+    let detail = if is_other_edition { "The editions differ. $service has edition ${conflict.remote_edition_id ?? "on file"}. Choose the same edition on $service." } else {
+        "OpenHome: ${standing(entry.status)}, ${panel.kit.lowered_first(panel.study.place_words(entry))}. $service: ${standing(conflict.status)}, ${entry.unit} ${conflict.progress}."
+    }
+    Dispute { entry: entry.id.clone(), id: conflict.conflict_id.clone(), title: entry.title.clone(), detail, is_other_edition }
+}
+
+priv fn film_disputes(counter: Counter, entries: [watchlist.Entry]) -> Option<Vec<Dispute>> {
+    let rows = counter.tracking.value()?
+    let found: Vec<Dispute> = []
+    for row in rows.view_of() {
+        let index = entries.find_index({ entry => entry.id == row.entry_id && entry.owner_id == counter.owner }) ?? continue
+        if row.conflict is .Some(detail) && row.conflict_id is .Some(id) { found.push(Dispute { entry: row.entry_id.clone(), id: id.clone(), title: entries[index].title.clone(), detail: detail.clone(), is_other_edition: false }) }
+    }
+    .Some(move found)
+}
+
+pub fn Counter.disputes(counter: Counter, provider: integrations.Provider, study: panel.study.Study) -> Option<Vec<Dispute>> {
+    if provider == .Trakt { return film_disputes(counter, study.watch.read.value()?.view_of()) }
+    let connections = counter.connections.value()?
+    let library = study.reading.read.value()?
+    let connection = connections.find({ connection => connection.provider == provider })?
+    let found: Vec<Dispute> = []
+    for conflict in connection.conflicts.view_of() {
+        if library.entries.find({ entry => entry.id == conflict.entry_id }) is .Some(entry) { found.push(shelf_dispute(conflict, entry, service_name(provider))) }
+    }
+    .Some(move found)
+}

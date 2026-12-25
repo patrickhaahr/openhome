@@ -1,0 +1,217 @@
+namespace panel.post
+
+priv const PICTURE_H: f32 = 208.0
+priv const FLOOR: f32 = 48.0
+priv const TRIP_S: f32 = 6.0
+priv const DOTS: u32 = 15
+
+@derive(Copy, Eq, Show)
+priv enum Standing { Unknown, Fine, Troubled }
+
+@derive(Copy)
+priv struct Way { from: ui.canvas.Pt, top: ui.canvas.Pt, to: ui.canvas.Pt }
+
+priv struct Street { w: f32, floor: f32, theme: panel.kit.Theme, is_known: bool, halt: Option<Halt> }
+
+fn ink(hex: u32, alpha: f32 = 1.0) -> ui.Color { panel.pen.rgb(hex, alpha) }
+
+fn fading(hex: u32, radius: f32 = 0.0) -> panel.pen.Look { panel.pen.Look { end: .Some(ink(hex)), radius } }
+
+priv fn Halt.place(halt: Halt) -> u32 { match halt { .Street => 0, .House => 1, .Road => 2, .Office => 3 } }
+
+priv fn Street.standing(street: Street, stop: Halt) -> Standing {
+    if !street.is_known { return .Unknown }
+    let halt = street.halt ?? return .Fine
+    if stop == halt { .Troubled } else { if stop.place() < halt.place() { .Fine } else { .Unknown } }
+}
+
+priv fn Way.at(way: Way, share: f32) -> ui.canvas.Pt {
+    let rest = 1.0 - share
+    let (first, second, third) = (rest * rest, 2.0 * rest * share, share * share)
+    ui.canvas.Pt { x: first * way.from.x + second * way.top.x + third * way.to.x, y: first * way.from.y + second * way.top.y + third * way.to.y }
+}
+
+priv fn Street.way(street: Street, left: f32, right: f32) -> Way {
+    Way { from: ui.canvas.Pt { x: left, y: street.floor - 50.0 }, top: ui.canvas.Pt { x: (left + right) * 0.5, y: street.floor - 142.0 }, to: ui.canvas.Pt { x: right, y: street.floor - 54.0 } }
+}
+
+priv fn Street.ways(street: Street) -> [Way; 2] {
+    let middle = street.w * 0.5
+    [street.way(street.w * 0.15 + 24.0, middle - 26.0), street.way(middle + 26.0, street.w * 0.85 - 24.0)]
+}
+
+priv fn Street.draw_land(street: Street, mut pen: panel.pen.Pen, h: f32) {
+    let is_dark = street.theme.is_dark
+    pen.box(0.0, 0.0, street.w, h, ink(if is_dark { 0x141d3a } else { 0xb9ddf4 }), fading(if is_dark { 0x3a3d63 } else { 0xfdf1d6 }))
+    if is_dark { for star in 0..22u32 { pen.disc(street.w * panel.heaven.dice(star), 90.0 * panel.heaven.dice(star + 40), 0.9, 0.9, ink(0xffffff, 0.35 + 0.5 * panel.heaven.dice(star + 80))) } }
+    for (x, wide) in [(0.2f32, 190.0f32), (0.58, 230.0), (0.95, 170.0)] { pen.disc(street.w * x, street.floor + 26.0, wide, 74.0, ink(if is_dark { 0x25385a } else { 0xa9cfa0 })) }
+    pen.box(0.0, street.floor, street.w, h - street.floor, ink(if is_dark { 0x1d3a30 } else { 0x93c274 }), fading(if is_dark { 0x152a26 } else { 0x7eb062 }))
+}
+
+priv fn Street.draw_way(street: Street, mut pen: panel.pen.Pen, way: Way, standing: Standing, phase: f32) {
+    let still = ink(if street.theme.is_dark { 0x8d96b8 } else { 0x6f7f97 }, 0.55)
+    for dot in 0..DOTS {
+        let share = (dot.to_f32() + 0.5) / DOTS.to_f32()
+        if standing == .Troubled && share > 0.38 && share < 0.62 { continue }
+        let at = way.at(share)
+        let is_open = standing == .Fine || (standing == .Troubled && share < 0.5)
+        let wave = std.f32.rem_euclid(phase - share, 1.0)
+        let light = if street.theme.seconds > 0.0 { std.num.clamp(1.0 - wave * 3.4, 0.0, 1.0) } else { 0.6 }
+        let size = if is_open { 2.1 + 1.3 * light } else { 2.0 }
+        pen.disc(at.x, at.y, size, size, if is_open { still.mix_srgb(street.theme.accent, 0.45 + 0.55 * light) } else { still })
+    }
+    if standing != .Troubled { return }
+    let at = way.at(0.5)
+    pen.disc(at.x, at.y, 14.0, 14.0, street.theme.paper)
+    pen.line(at.x - 5.0, at.y - 5.0, at.x + 5.0, at.y + 5.0, 3.2, street.theme.alarm)
+    pen.line(at.x - 5.0, at.y + 5.0, at.x + 5.0, at.y - 5.0, 3.2, street.theme.alarm)
+}
+
+priv fn draw_screen(mut pen: panel.pen.Pen) {
+    pen.haze(0.0, 1.0, 34.0, 6.0, ink(0x0b1a10, 0.5))
+    pen.polygon([-9.0, -12.0, 9.0, -12.0, 15.0, 0.0, -15.0, 0.0], ink(0xa9764c), fading(0x7a5135))
+    pen.box(-28.0, -48.0, 56.0, 39.0, ink(0x24262e), panel.pen.Look { radius: 5.0 })
+    pen.box(-24.0, -44.5, 48.0, 32.0, ink(0x86c6ff), fading(0xffe6b8, 2.0))
+    pen.box(-24.0, -21.0, 48.0, 8.5, ink(0x7eb062), panel.pen.Look { radius: 2.0 })
+    pen.box(-2.0, -31.0, 16.0, 12.0, ink(0xf4e3c4))
+    pen.polygon([-5.0, -31.0, 17.0, -31.0, 6.0, -39.0], ink(0xb5443a))
+}
+
+priv fn draw_house(mut pen: panel.pen.Pen, glow: f32) {
+    pen.haze(0.0, 1.0, 36.0, 6.0, ink(0x0b1a10, 0.5))
+    pen.box(11.0, -58.0, 8.0, 18.0, ink(0x9a5a44))
+    pen.box(-23.0, -34.0, 46.0, 34.0, ink(0xf6e7ca), fading(0xe2cba0))
+    pen.polygon([-30.0, -33.0, 30.0, -33.0, 0.0, -57.0], ink(0xc2503f), fading(0x9b3a30))
+    pen.box(-16.0, -24.0, 13.0, 13.0, ink(0x5f87a6).mix_srgb(ink(0xffd98a), glow), panel.pen.Look { radius: 1.0 })
+    pen.box(-10.2, -24.0, 1.4, 13.0, ink(0xf6e7ca))
+    pen.box(4.0, -22.0, 12.0, 22.0, ink(0x6b4630), fading(0x54351f, 1.0))
+    pen.disc(13.6, -11.0, 1.1, 1.1, ink(0xf0c25c))
+}
+
+priv fn draw_office(mut pen: panel.pen.Pen, lamp: ui.Color, seconds: f32, is_awake: bool) {
+    pen.haze(0.0, 1.0, 30.0, 6.0, ink(0x0b1a10, 0.5))
+    pen.box(-20.0, -58.0, 40.0, 58.0, ink(0x4a5264), fading(0x2b3140, 5.0))
+    for row in 0..4u32 {
+        let top = -53.0 + row.to_f32() * 13.0
+        pen.box(-16.0, top, 32.0, 10.0, ink(0x1d222e), panel.pen.Look { radius: 2.0 })
+        for slot in 0..4u32 { pen.box(-13.0 + slot.to_f32() * 4.4, top + 3.0, 2.6, 4.0, ink(0x566076), panel.pen.Look { radius: 0.8 }) }
+        let beat = if is_awake { 0.62 + 0.38 * std.f32.sin(seconds * (2.0 + row.to_f32() * 0.7) + row.to_f32()) } else { 1.0 }
+        pen.disc(11.0, top + 5.0, 2.0, 2.0, lamp.scale_alpha(beat))
+    }
+}
+
+priv fn draw_wing(mut pen: panel.pen.Pen, flap: f32, hex: u32) { pen.polygon([-5.0, -2.6, 5.0, -2.6, 1.0, -2.6 - 13.0 * flap, -7.0, -2.6 - 17.0 * flap], ink(hex)) }
+
+priv fn draw_pigeon(mut pen: panel.pen.Pen, at: ui.canvas.Pt, facing: f32, flap: f32, seal: Option<ui.Color>) {
+    pen.within(pen.frame.moved(at.x, at.y).stretched(facing, 1.0)) { mut pen =>
+        pen.polygon([-8.0, -2.0, -18.0, -4.5, -17.0, 2.0, -7.0, 2.6], ink(0x8d95a6))
+        draw_wing(mut pen, flap, 0x8a93a6)
+        pen.disc(0.0, 0.0, 10.5, 5.8, ink(0xeef1f6), panel.pen.Look { end: .Some(ink(0xb9c1d0)), turn: -0.14 })
+        pen.disc(9.4, -4.4, 4.2, 4.0, ink(0xd3dae6))
+        pen.disc(10.8, -5.0, 0.9, 0.9, ink(0x24262e))
+        pen.polygon([13.0, -5.0, 17.0, -3.4, 13.0, -2.4], ink(0xf0a640))
+        draw_wing(mut pen, flap * 0.9, 0xc4ccda)
+        if seal is .Some(seal) {
+            pen.box(12.0, -2.2, 15.0, 10.0, ink(0xfff6e2), panel.pen.Look { radius: 1.2 })
+            pen.zigzag([12.6, -1.6, 19.5, 3.4, 26.4, -1.6], 1.0, ink(0xc9b48c))
+            pen.disc(19.5, 3.6, 2.0, 2.0, seal)
+        }
+    }
+}
+
+priv fn Street.badge(street: Street, mut pen: panel.pen.Pen, x: f32, y: f32, standing: Standing) {
+    let fill = match standing { .Fine => ink(0x2f8f5b), .Troubled => ink(0xc23a2e), .Unknown => ink(0x7b8496) }
+    pen.disc(x, y, 9.5, 9.5, street.theme.paper)
+    pen.disc(x, y, 7.8, 7.8, fill)
+    match standing {
+        .Fine => pen.zigzag([x - 3.4, y + 0.2, x - 0.9, y + 2.8, x + 3.8, y - 2.8], 1.9, ink(0xffffff))
+        .Troubled => {
+            pen.line(x, y - 3.8, x, y + 0.8, 2.0, ink(0xffffff))
+            pen.disc(x, y + 3.8, 1.2, 1.2, ink(0xffffff))
+        }
+        .Unknown => for dot in 0..3u32 { pen.disc(x - 3.4 + 3.4 * dot.to_f32(), y, 1.1, 1.1, ink(0xffffff)) }
+    }
+}
+
+priv fn Street.draw_courier(street: Street, mut pen: panel.pen.Pen) {
+    let ways = street.ways()
+    let reach: f32 = match street.halt { .None => 2.0, .Some(.Street) => 0.36, .Some(.House) => 1.0, .Some(.Road) => 1.36, .Some(.Office) => 2.0 }
+    let trip = std.f32.rem_euclid(street.theme.seconds / TRIP_S, 2.0)
+    let is_leaving = trip < 1.0
+    let share = if is_leaving { trip } else { 2.0 - trip }
+    let along = reach * share * share * (3.0 - 2.0 * share)
+    let at = if along < 1.0 { ways[0].at(along) } else { ways[1].at(along - 1.0) }
+    let flap = std.f32.sin(street.theme.seconds * 13.0)
+    draw_pigeon(mut pen, ui.canvas.Pt { x: at.x, y: at.y - 8.0 }, if is_leaving { 1.0 } else { -1.0 }, flap, if is_leaving { .Some(street.theme.accent) } else { if street.halt.is_none() { .Some(ink(0x2f8f5b)) } else { .None } })
+}
+
+priv fn Street.draw(street: Street, mut pen: panel.pen.Pen, h: f32) {
+    let floor = street.floor
+    let seconds = street.theme.seconds
+    street.draw_land(mut pen, h)
+    let phase = seconds / 2.6
+    street.draw_way(mut pen, street.ways()[0], street.standing(.Street), phase)
+    street.draw_way(mut pen, street.ways()[1], street.standing(.Road), phase)
+    let (screen, house, office) = (street.w * 0.15, street.w * 0.5, street.w * 0.85)
+    let ambient = if street.theme.is_dark { ink(0xb8bedb) } else { ink(0xffffff) }
+    let lamp = match street.standing(.Office) { .Fine => ink(0x5fe39b), .Troubled => ink(0xff6b57), .Unknown => ink(0x566076) }
+    pen.lit(ambient) { mut pen =>
+        pen.within(pen.frame.moved(screen, floor)) { mut pen => draw_screen(mut pen) }
+        pen.within(pen.frame.moved(house, floor)) { mut pen => draw_house(mut pen, if street.standing(.House) == .Fine { 1.0 } else { 0.0 }) }
+        pen.within(pen.frame.moved(office, floor)) { mut pen => draw_office(mut pen, lamp, seconds, street.standing(.Office) == .Fine) }
+    }
+    if street.is_known { street.draw_courier(mut pen) }
+    street.badge(mut pen, screen + 28.0, floor - 8.0, .Fine)
+    street.badge(mut pen, house + 26.0, floor - 8.0, street.standing(.House))
+    street.badge(mut pen, office + 22.0, floor - 8.0, street.standing(.Office))
+    for (x, name) in [(screen, "This screen"), (house, "Dashboard"), (office, "OpenHome")] { pen.write(name.clone(), x, h - 22.0, panel.kit.LABEL.size, panel.kit.LABEL.face, street.theme.ink, .Center) }
+}
+
+priv fn draw_picture(mut v: ui.View<panel.Msg>, line: Line, theme: panel.kit.Theme, width: f32) {
+    let frame = v.style(ui.Style { radius: 22.0, clip_children: true })
+    v.stack("street", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: PICTURE_H }, style: frame }) { mut v =>
+        let street = Street { w: width, floor: PICTURE_H - FLOOR, theme, is_known: line.outcome().is_some(), halt: line.halt() }
+        panel.kit.sketch(mut v, "picture", width, PICTURE_H, { mut pen => street.draw(mut pen, PICTURE_H) })
+    }
+}
+
+priv fn draw_setup(mut v: ui.View<panel.Msg>, theme: panel.kit.Theme, width: f32) {
+    panel.kit.card(mut v, "setup", theme, width, { mut v, room =>
+        panel.kit.heading(mut v, "title", "For the installer", theme, room)
+        panel.kit.paragraph(mut v, "how", "Set these private variables on the Dashboard server, restart it and check again.", panel.kit.NOTE, theme.soft, room)
+        for (name, what) in [("OPENHOME_API_URL", "The address of the OpenHome API"), ("API_KEY", "The key that is set on the API")] {
+            v.col(name, ui.Box { gap: 2.0 }) { mut v =>
+                panel.kit.say(mut v, "name", name, panel.kit.STRONG, theme.ink, room)
+                panel.kit.say(mut v, "what", what, panel.kit.NOTE, theme.soft, room)
+            }
+        }
+    }, 10.0)
+}
+
+priv fn draw_data(mut v: ui.View<panel.Msg>, data: dashboard.demo.DataMode, theme: panel.kit.Theme, width: f32) {
+    panel.kit.card(mut v, "data", theme, width, { mut v, room =>
+        panel.kit.heading(mut v, "title", "Health and workouts", theme, room)
+        let modes: [panel.kit.Choice<panel.Msg>; 2] = [
+            panel.kit.choice("Live data", data == .Live, .Post(.Data(.Live)))
+            panel.kit.choice("Demo data", data == .Demo, .Post(.Data(.Demo)))
+        ]
+        panel.kit.segments(mut v, "mode", modes, theme, room)
+        panel.kit.paragraph(mut v, "about", if data == .Demo { "Recovery and Workouts show a recorded made-up person on this screen. Nothing can be saved there until you switch back." } else { "Demo data shows a recorded made-up person in Recovery and Workouts, on this screen only." }, panel.kit.NOTE, theme.soft, room)
+    })
+}
+
+fn draw_line(mut v: ui.View<panel.Msg>, line: Line, data: dashboard.demo.DataMode, is_checking: bool, theme: panel.kit.Theme, width: f32) {
+    draw_picture(mut v, line, theme, width)
+    v.col("outcome", ui.Box { gap: 6.0 }) { mut v =>
+        if line.outcome() is .Some(outcome) {
+            panel.kit.paragraph(mut v, "title", outcome.title, panel.kit.HEADING.sized(25.0), if line.halt().is_none() { theme.ink } else { theme.alarm }, width)
+            v.describe_heading()
+            panel.kit.paragraph(mut v, "detail", outcome.detail, panel.kit.BODY, theme.ink, width)
+        } else { panel.kit.say(mut v, "asking", "Asking OpenHome…", panel.kit.HEADING.sized(25.0), theme.ink, width) }
+        if line.read.at_ms() > 0 && calendar.Moment.from_unix_ms(line.read.at_ms()) is .Some(moment) { panel.kit.say(mut v, "when", "Last good answer at ${panel.kit.clock(moment)}", panel.kit.NOTE, theme.soft, width) }
+    }
+    panel.kit.button(mut v, "check", if is_checking { "Checking…" } else { "Check again" }, .Strong, theme, .Post(.CheckLine), if is_checking { .Busy } else { .Ready }, 150.0)
+    if line.halt() == .Some(.House) { draw_setup(mut v, theme, width) }
+    draw_data(mut v, data, theme, width)
+    panel.kit.paragraph(mut v, "key", "The API key stays on the Dashboard server. It is never saved on this screen.", panel.kit.NOTE, theme.soft, width)
+}

@@ -4,6 +4,8 @@ priv const PAPER_SLIP: u32 = 0xfffdf8
 priv const EVENING_SLIP: u32 = 0xe9e2d2
 priv const CHIP: f32 = 42.0
 
+pub fn chip_width(label: str) -> f32 { LABEL.sized(LABEL.size + 1.0).width(label).ceil() + 34.0 }
+
 pub fn chip<Msg>(mut v: ui.View<Msg>, index: u64, label: str, is_chosen: bool, theme: Theme, move msg: Msg) {
     let style = v.style(ui.Style {
         font: ui.Font.aligned(LABEL.size + 1.0, LABEL.face, .Center)
@@ -17,7 +19,7 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, index: u64, label: str, is_chosen: bool, t
         radius: CHIP * 0.5
     })
     v.stack_ix(index, ui.Box { w: .Hug, h: .Fixed { pt: CHIP } }) { mut v =>
-        v.button_box("chip", label, .Fixed { pt: LABEL.sized(LABEL.size + 1.0).width(label).ceil() + 34.0 }, .Fixed { pt: CHIP }, style, move msg)
+        v.button_box("chip", label, .Fixed { pt: chip_width(label) }, .Fixed { pt: CHIP }, style, move msg)
         v.describe(if is_chosen { ui.SELECTED } else { 0 }, "")
     }
 }

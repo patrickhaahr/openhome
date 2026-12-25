@@ -1,5 +1,7 @@
 namespace dashboard
 
+pub const PLACES: [str; 13] = ["/", "/weather", "/photos", "/recovery", "/lists", "/binder", "/food", "/controls", "/workout", "/server", "/chess", "/travel", "/settings/integrations"]
+
 priv fn house() -> http.Response {
     http.Response.html(200, html"""
         <!doctype html>
@@ -28,17 +30,25 @@ priv fn house() -> http.Response {
         """).with_header("cache-control", "no-store")
 }
 
+priv fn arrival(req: http.Request) -> http.Response {
+    let target = "${std.text.from_utf8_slice(req.path()) ?? "/"}?${std.text.from_utf8_slice(req.query()) ?? ""}"
+    let switched = dashboard.demo.mode_switch(target) ?? return house()
+    http.Response.empty(303).with_header("location", switched.location).with_header("set-cookie", switched.mode.cookie())
+}
+
 pub service Site {}
 
 pub layer Site.Routes(assets: std.path.OsPath): http.App needs { http.App, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
-        web.add_routes(mut b, [(.Get, "/"), (.Get, "/assets/*file")])?
+        web.add_routes(mut b, [(.Get, "/assets/*file")])?
+        for place in PLACES { web.add_routes(mut b, [(.Get, place.clone())])? }
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        match req.route_pattern() ?? "" {
-            "/" => house()
+        let pattern = req.route_pattern() ?? ""
+        if PLACES.any({ place => place == pattern }) { return arrival(req) }
+        match pattern {
             "/assets/*file" => http.serve_file(assets, req.param(0) ?? "", req, http.FileOptions { index: .None, cache_control: .Some("no-cache") })
             _ => http.App.handle(mut req)
         }

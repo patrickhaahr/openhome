@@ -14,6 +14,7 @@ pub enum Ask {
     Recovery(panel.bedroom.Ask)
     Gym(panel.gym.Ask)
     Chess(panel.chess.Ask)
+    Post(panel.post.Ask)
 }
 
 pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
@@ -30,5 +31,6 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
         .Recovery(ask) => ask.letter()
         .Gym(ask) => ask.letter()
         .Chess(ask) => ask.letter()
+        .Post(ask) => ask.letter()
     }
 }

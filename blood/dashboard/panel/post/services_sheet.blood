@@ -1,0 +1,193 @@
+namespace panel.post
+
+priv const LANDING: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.45, bounce: 0.35 }, exit: ui.motion.Spring { duration: 0.3, bounce: 0.0 } }
+
+fn service_name(provider: integrations.Provider) -> str {
+    match provider {
+        .Anilist => "AniList"
+        .Hardcover => "Hardcover"
+        .Metron => "Metron"
+        .Trakt => "Trakt"
+    }
+}
+
+priv fn scope_of(provider: integrations.Provider) -> str {
+    match provider {
+        .Anilist => "Manga and light novels"
+        .Hardcover => "Books and novels"
+        .Metron => "Comics"
+        .Trakt => "Films and series"
+    }
+}
+
+priv fn work_of(provider: integrations.Provider) -> str {
+    match provider {
+        .Anilist => "Keeps the reading list, chapters and finished titles the same on both sides."
+        .Hardcover => "Keeps the library, pages and finished books the same on both sides."
+        .Metron => "Looks up covers, creators and story arcs. Reading progress stays at home."
+        .Trakt => "Keeps plans, films and single episodes the same on both sides. Finishing a series does not mark its episodes as seen."
+    }
+}
+
+priv fn state_words(state: str) -> str {
+    match state {
+        "connected" => "Connected"
+        "disconnected" => "Not connected"
+        "unconfigured" => "Setup needed"
+        "retrying" => "Retrying"
+        "reauthorize" => "Sign in again"
+        "permission_required" => "Approval needed"
+        "syncing" => "Syncing"
+        "conflict" => "Needs a decision"
+        _ => panel.kit.capital(state)
+    }
+}
+
+priv fn state_ink(state: str, theme: panel.kit.Theme) -> ui.Color {
+    match state {
+        "connected" => ink(0x2f8f5b)
+        "conflict" | "reauthorize" => theme.alarm
+        "retrying" | "syncing" => ink(0xe0932b)
+        _ => theme.soft
+    }
+}
+
+priv fn moment_words(text: Option<str>) -> Option<str> {
+    let moment = calendar.Moment.parse(text ?? return .None) ?? return .None
+    .Some("${panel.kit.short_date(moment.day())}, ${panel.kit.clock(moment)}")
+}
+
+priv fn draw_state(mut v: ui.View<panel.Msg>, status: integrations.Status, theme: panel.kit.Theme, room: f32) {
+    v.row("state", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        let beat = if status.state is "syncing" | "retrying" { 0.65 + 0.35 * std.f32.sin(theme.seconds * 4.0) } else { 1.0 }
+        panel.kit.sketch(mut v, "lamp", 12.0, 12.0, { mut pen => pen.disc(6.0, 6.0, 5.4, 5.4, state_ink(status.state, theme).scale_alpha(beat)) })
+        panel.kit.say(mut v, "words", state_words(status.state), panel.kit.STRONG, theme.ink, room - 20.0)
+    }
+}
+
+priv fn draw_label(mut v: ui.View<panel.Msg>, status: integrations.Status, theme: panel.kit.Theme, room: f32) {
+    let last = moment_words(status.last_success)
+    v.row("label", ui.Box { gap: 18.0 }) { mut v =>
+        let press = v.spring("press", if status.linked { 1.0 } else { 0.0 }, LANDING)
+        let day = if last is .Some(words) { std.text.upper(words[0..words.find(",") ?? words.len()]) } else { "" }
+        panel.kit.sketch(mut v, "stamp", STAMP_W, STAMP_H, { mut pen => draw_stamp(mut pen, status.provider, day, press, theme.raised) })
+        let words = room - STAMP_W - 18.0
+        v.col("words", ui.Box { gap: 5.0 }) { mut v =>
+            panel.kit.heading(mut v, "name", service_name(status.provider), theme, words)
+            panel.kit.say(mut v, "scope", scope_of(status.provider), panel.kit.NOTE, theme.soft, words)
+            draw_state(mut v, status, theme, words)
+            if last is .Some(last) { panel.kit.say(mut v, "last", "Last success $last", panel.kit.NOTE, theme.soft, words) }
+            if status.expires_at is .Some(at) && calendar.Moment.from_unix(at) is .Some(moment) {
+                panel.kit.say(mut v, "expires", "Access until ${panel.kit.short_date(moment.day())}${if status.provider == .Trakt { ", renewed by itself" } else { "" }}", panel.kit.NOTE, theme.soft, words)
+            }
+        }
+    }
+}
+
+priv fn draw_dispute(mut v: ui.View<panel.Msg>, index: u64, provider: integrations.Provider, dispute: Dispute, theme: panel.kit.Theme, room: f32, ability: panel.kit.Ability) {
+    let slip = v.style(ui.Style { bg: .Some(theme.pressed), radius: 14.0, pad: ui.Insets.all(12.0) })
+    v.col_ix(index, ui.Box { w: .Fixed { pt: room }, gap: 8.0, style: slip }) { mut v =>
+        panel.kit.paragraph(mut v, "title", dispute.title, panel.kit.STRONG, theme.ink, room - 24.0, 2)
+        panel.kit.paragraph(mut v, "detail", dispute.detail, panel.kit.NOTE, theme.ink, room - 24.0)
+        if dispute.is_other_edition { return }
+        v.row("sides", ui.Box { gap: 10.0 }) { mut v =>
+            for (choice, name) in [(integrations.Choice.Local, "OpenHome"), (.Remote, service_name(provider))] {
+                panel.kit.button(mut v, name, "Use $name", .Soft, theme, .Post(.Services(.Run(.Resolve { provider, entry_id: dispute.entry.clone(), choice, conflict_id: dispute.id.clone() }))), ability)
+                if ability == .Ready { v.describe(0, dispute.title) }
+            }
+        }
+    }
+}
+
+priv fn draw_disputes(mut v: ui.View<panel.Msg>, counter: Counter, status: integrations.Status, study: panel.study.Study, theme: panel.kit.Theme, room: f32, ability: panel.kit.Ability) {
+    let disputes = counter.disputes(status.provider, study) ?? {
+        panel.kit.say(mut v, "asking", "Reading the changes…", panel.kit.NOTE, theme.soft, room)
+        return
+    }
+    if disputes.is_empty() { return }
+    if status.provider == .Trakt { panel.kit.paragraph(mut v, "sides", "“Use OpenHome” sends the missing plans and films to Trakt. “Use Trakt” leaves them out. Both keep the history.", panel.kit.NOTE, theme.soft, room) }
+    for index in 0..disputes.len() { draw_dispute(mut v, index, status.provider, disputes[index], theme, room, ability) }
+}
+
+priv fn ways(status: integrations.Status) -> Vec<panel.kit.Key<panel.Msg>> {
+    let (provider, name) = (status.provider, service_name(status.provider))
+    let is_permitted = status.state != "permission_required"
+    let first: panel.kit.Tone = if status.linked { .Soft } else { .Strong }
+    let ways: Vec<panel.kit.Key<panel.Msg>> = []
+    if status.linked && is_permitted {
+        if provider != .Metron { ways.push(panel.kit.key("Sync $name", .Strong, .Post(.Services(.Run(.Sync { provider }))))) }
+        ways.push(panel.kit.key("Test $name", .Soft, .Post(.Services(.Run(.Test { provider })))))
+    }
+    if status.configured && is_permitted && status.oauth { ways.push(panel.kit.key(if status.linked { "Reconnect $name" } else { "Sign in with $name" }, first, .Post(.Services(.Run(.Start { provider }))))) }
+    if status.configured && provider is .Hardcover | .Metron { ways.push(panel.kit.key(if status.linked { "Replace $name token" } else { "Connect $name" }, first, .Post(.Services(.Open(.Token(provider)))))) }
+    if status.server_credentials && is_permitted && (!status.linked || status.state == "reauthorize") { ways.push(panel.kit.key("Use the server’s $name access", .Soft, .Post(.Services(.Run(.Enable { provider }))))) }
+    if status.linked { ways.push(panel.kit.key("Disconnect $name", .Alarm, .Post(.Services(.Open(.Parting(provider)))))) }
+    ways
+}
+
+priv fn draw_ways(mut v: ui.View<panel.Msg>, counter: Counter, status: integrations.Status, theme: panel.kit.Theme, room: f32, ability: panel.kit.Ability) {
+    let (provider, name) = (status.provider, service_name(status.provider))
+    match counter.desk {
+        .Parting(parting) if parting == provider => panel.kit.draw_doubt(mut v, "Disconnect $name? OpenHome keeps the history.", "Disconnect", theme, room, ability, panel.Msg.Post(.Services(.Open(.Clear))), panel.Msg.Post(.Services(.Run(.Disconnect { provider }))))
+        .Token(asked) if asked == provider => {
+            panel.kit.field(mut v, "token", "$name API token", counter.secret, theme, room, { move text => .Post(.Services(.Secret(move text))) })
+            v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
+                panel.kit.button(mut v, "send", "Test and connect", .Strong, theme, .Post(.Services(.SendToken)), if counter.secret == "" { .Off } else { ability })
+                panel.kit.button(mut v, "drop", "Cancel", .Soft, theme, .Post(.Services(.Open(.Clear))), ability)
+            }
+        }
+        _ => panel.kit.keys(mut v, "ways", ways(status), theme, room, ability)
+    }
+}
+
+priv fn draw_service(mut v: ui.View<panel.Msg>, index: u64, counter: Counter, status: integrations.Status, study: panel.study.Study, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if counter.is_busy() { .Busy } else { .Ready }
+    let room = width - 36.0
+    v.col_ix(index, ui.Box { w: .Fixed { pt: width }, gap: 12.0, style: panel.kit.card_style(mut v, theme, 18.0) }) { mut v =>
+        draw_label(mut v, status, theme, room)
+        panel.kit.paragraph(mut v, "work", work_of(status.provider), panel.kit.NOTE, theme.ink, room)
+        if status.error is .Some(error) { panel.kit.paragraph(mut v, "error", error, panel.kit.NOTE, theme.alarm, room) }
+        if status.state == "unconfigured" { panel.kit.paragraph(mut v, "setup", "Ask the administrator to finish the server setup for ${service_name(status.provider)}.", panel.kit.NOTE, theme.soft, room) }
+        if is_disputed(status) { draw_disputes(mut v, counter, status, study, theme, room, ability) }
+        draw_ways(mut v, counter, status, theme, room, ability)
+        if counter.task is .Told { provider, words, is_fine } && provider == status.provider { panel.kit.paragraph(mut v, "told", words, panel.kit.STRONG, if is_fine { theme.accent } else { theme.alarm }, room) }
+    }
+}
+
+priv fn draw_locked(mut v: ui.View<panel.Msg>, counter: Counter, name: str, words: str, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if counter.is_busy() { .Busy } else { .Ready }
+    panel.kit.card(mut v, "verify", theme, width, { mut v, room =>
+        v.row("letter-place", ui.Box { w: .Fixed { pt: room }, justify: .Center }) { mut v =>
+            panel.kit.sketch(mut v, "letter", 264.0, 158.0, { mut pen => draw_sealed_letter(mut pen, name, 264.0, 150.0, theme.seconds) })
+        }
+        panel.kit.heading(mut v, "title", "Verify as $name", theme, room)
+        panel.kit.paragraph(mut v, "how", "The private code from the household administrator opens the services for 15 minutes.", panel.kit.NOTE, theme.soft, room)
+        panel.kit.field(mut v, "code", "Member verification code", counter.secret, theme, room, { move text => .Post(.Services(.Secret(move text))) })
+        if words != "" { panel.kit.paragraph(mut v, "words", words, panel.kit.STRONG, theme.alarm, room) }
+        panel.kit.button(mut v, "send", if counter.is_busy() { "Verifying…" } else { "Verify member" }, .Strong, theme, .Post(.Services(.Verify)), if counter.secret == "" && !counter.is_busy() { .Off } else { ability }, 170.0)
+    })
+}
+
+fn draw_services(mut v: ui.View<panel.Msg>, post: Post, people: panel.People, study: panel.study.Study, theme: panel.kit.Theme, width: f32) {
+    let counter = post.counter
+    if people.one() == "" {
+        panel.kit.draw_waiting(mut v, people.read, "Reading the household…", theme, width, .Post(.Services(.Retry)))
+        if people.read.value().is_some() { panel.kit.paragraph(mut v, "nobody", "Add a person to the household first.", panel.kit.BODY, theme.ink, width) }
+        return
+    }
+    people.draw(mut v, theme, width, false)
+    if post.is_signed_in is .Some(is_signed_in) { panel.kit.notice(mut v, "landed", if is_signed_in { .Check } else { .Warning }, if is_signed_in { "The sign-in is finished. Check the connection below." } else { "The sign-in was not finished. Verify the member and try again." }, theme, width) }
+    match counter.access {
+        .Checking => panel.kit.say(mut v, "checking", "Checking access…", panel.kit.BODY, theme.soft, width)
+        .Silent => {
+            panel.kit.notice(mut v, "silent", .Warning, "The services could not be read. Check the connection to the server.", theme, width)
+            panel.kit.button(mut v, "again", "Try again", .Strong, theme, .Post(.Services(.Retry)))
+        }
+        .Locked { words } => draw_locked(mut v, counter, people.name(people.one()), words, theme, width)
+        .Open(services) => {
+            for index in 0..services.len() { draw_service(mut v, index, counter, services[index], study, theme, width) }
+            panel.kit.paragraph(mut v, "about", "The services stay in step also when this screen is off. Lock them before you leave a shared screen.", panel.kit.NOTE, theme.soft, width)
+            panel.kit.button(mut v, "lock", "Lock the services", .Soft, theme, .Post(.Services(.Run(.Lock))), if counter.is_busy() { .Busy } else { .Ready })
+        }
+    }
+}

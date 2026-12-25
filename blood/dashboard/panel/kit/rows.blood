@@ -1,0 +1,50 @@
+namespace panel.kit
+
+priv const KEY_GAP: f32 = 10.0
+priv const CHIP_GAP: f32 = 8.0
+
+@derive(Copy, Eq, Show)
+pub struct Span { pub from: u64, pub to: u64 }
+
+pub struct Key<Msg> { pub label: str, pub tone: Tone, pub msg: Msg }
+
+pub fn key<Msg>(label: str, tone: Tone, move msg: Msg) -> Key<Msg> { Key { label: label.clone(), tone, msg: move msg } }
+
+pub fn in_rows(widths: [f32], room: f32, gap: f32) -> Vec<Span> {
+    let rows: Vec<Span> = []
+    let from: u64 = 0
+    let used: f32 = 0.0
+    for index in 0..widths.len() {
+        if index > from && used + gap + widths[index] > room {
+            rows.push(Span { from, to: index })
+            from = index
+        }
+        used = if index == from { widths[index] } else { used + gap + widths[index] }
+    }
+    if from < widths.len() { rows.push(Span { from, to: widths.len() }) }
+    rows
+}
+
+pub fn keys<Msg: std.Clone>(mut v: ui.View<Msg>, name: str, keys: [Key<Msg>], theme: Theme, width: f32, ability: Ability = .Ready) {
+    let rows = in_rows([button_width(key.label) for key in keys], width, KEY_GAP)
+    v.col(name, ui.Box { gap: KEY_GAP }) { mut v =>
+        for row in 0..rows.len() {
+            v.row_ix(row, ui.Box { gap: KEY_GAP }) { mut v => for index in rows[row].from..rows[row].to { button(mut v, keys[index].label, keys[index].label, keys[index].tone, theme, keys[index].msg.clone(), ability) } }
+        }
+    }
+}
+
+pub fn chips<Msg: std.Clone>(mut v: ui.View<Msg>, name: str, choices: [Choice<Msg>], theme: Theme, width: f32) {
+    let rows = in_rows([chip_width(choice.label) for choice in choices], width, CHIP_GAP)
+    v.col(name, ui.Box { gap: CHIP_GAP }) { mut v =>
+        for row in 0..rows.len() {
+            v.row_ix(row, ui.Box { gap: CHIP_GAP }) { mut v => for index in rows[row].from..rows[row].to { chip(mut v, index, choices[index].label, choices[index].is_chosen, theme, choices[index].msg.clone()) } }
+        }
+    }
+}
+
+pub fn draw_doubt<Msg: std.Clone>(mut v: ui.View<Msg>, question: str, removal: str, theme: Theme, width: f32, ability: Ability, move keep: Msg, move remove: Msg) {
+    paragraph(mut v, "sure", question, NOTE, theme.ink, width)
+    let answers: [Key<Msg>; 2] = [key("Keep it", .Soft, move keep), key(removal, .Alarm, move remove)]
+    keys(mut v, "answers", answers, theme, width, ability)
+}

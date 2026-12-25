@@ -122,7 +122,7 @@ pub fn draw(mut v: ui.View<panel.Msg>, cabinet: Cabinet, people: panel.People, f
         return
     }
     v.row("top", ui.Box { h: .Fixed { pt: panel.kit.TOUCH }, align: .Center }) { mut v =>
-        v.stack("people-place", ui.Box { w: .Fixed { pt: room.w - 60.0 } }) { mut v => people.draw(mut v, theme, false) }
+        v.stack("people-place", ui.Box { w: .Fixed { pt: room.w - 60.0 } }) { mut v => people.draw(mut v, theme, room.w - 60.0, false) }
         v.space()
         if cabinet.read.value().is_some() { panel.kit.icon_button(mut v, "add", "Add a card", .Plus, theme, .Binder(.Add), .Ready, .Strong) }
     }

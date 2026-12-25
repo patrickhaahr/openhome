@@ -1,0 +1,185 @@
+namespace panel.post
+
+@derive(Copy, Eq, Show)
+pub enum Desk { Clear, Token(integrations.Provider), Parting(integrations.Provider) }
+
+@derive(Eq)
+pub enum ServicesMsg {
+    Secret(str)
+    Verify
+    Retry
+    Open(Desk)
+    SendToken
+    Run(dashboard.integrations.Command)
+}
+
+pub enum Access { Checking, Locked { words: str }, Silent, Open(Vec<integrations.Status>) }
+
+@derive(Eq)
+pub enum Task { Rest, Doing(dashboard.integrations.Command), Told { provider: integrations.Provider, words: str, is_fine: bool } }
+
+@derive(std.Json)
+priv struct Reply<T> { ok: bool, data: Option<T> = .None, reason: Option<dashboard.integrations.Refusal> = .None }
+
+@derive(std.Json)
+priv struct Done { url: Option<str> = .None }
+
+pub struct Counter {
+    pub owner: str = ""
+    pub access: Access = .Checking
+    pub is_proven: bool = false
+    pub secret: str = ""
+    pub desk: Desk = .Clear
+    pub task: Task = .Rest
+    pub tracking: panel.mail.Feed<Vec<trakt.EntryProgress>> = .Nothing
+    pub connections: panel.mail.Feed<Vec<reading_sync.Connection>> = .Nothing
+}
+
+priv fn verdict<T: std.Json + std.Clone>(answer: panel.mail.Answer) -> T fails { dashboard.integrations.Refusal } {
+    let reply = answer.read<Reply<T>>() catch { _ => fail .Unavailable }
+    if reply.reason is .Some(reason) { fail reason }
+    reply.data ?? fail .Unavailable
+}
+
+pub fn provider_of(command: dashboard.integrations.Command) -> Option<integrations.Provider> {
+    match command {
+        .Verify { .. } | .Status | .Lock => .None
+        .Start { provider } | .Connect { provider, .. } | .Enable { provider } | .Test { provider } | .Sync { provider } | .Disconnect { provider } | .Resolve { provider, .. } => .Some(provider)
+    }
+}
+
+priv fn success(command: dashboard.integrations.Command) -> str {
+    match command {
+        .Start { .. } => "Opening the sign-in page…"
+        .Connect { .. } => "Account connected."
+        .Enable { .. } => "Server credentials enabled."
+        .Test { .. } => "Connection test passed."
+        .Sync { .. } => "Sync requested."
+        .Disconnect { .. } => "Disconnected. Your history is still here."
+        .Resolve { .. } => "Choice saved."
+        .Verify { .. } | .Status | .Lock => ""
+    }
+}
+
+priv fn refused(command: dashboard.integrations.Command, reason: dashboard.integrations.Refusal) -> str {
+    if command is .Resolve { .. } { return "This choice was not saved. Check the latest changes." }
+    match reason {
+        .Verification => "Verify this member again."
+        .Conflict => "The account or list changed. Check its current status before trying again."
+        .Invalid => "Check the credentials and try again."
+        .Limited => "The service is busy. Try again later."
+        .Unavailable => "The connection could not be confirmed. Check the credentials and try again."
+    }
+}
+
+priv fn turned_away(reason: dashboard.integrations.Refusal) -> str {
+    match reason {
+        .Limited => "Too many attempts. Check the code or try again in five minutes."
+        .Unavailable => "Verification is unavailable. Check the server setup."
+        _ => "Check the member and the code, then try again."
+    }
+}
+
+pub fn Counter.ask(counter: Counter, command: dashboard.integrations.Command) -> panel.Ask { .Post(.Manage { owner: counter.owner.clone(), command: command.clone() }) }
+
+pub fn Counter.is_busy(counter: Counter) -> bool { counter.task is .Doing(_) }
+
+pub fn Counter.services(counter: Counter) -> Vec<integrations.Status> { if counter.access is .Open(services) { services.clone() } else { [] } }
+
+priv fn is_disputed(status: integrations.Status) -> bool { status.state == "conflict" || status.state == "retrying" }
+
+pub fn Counter.needs(counter: Counter) -> Vec<panel.mail.Need> {
+    let needs: Vec<panel.mail.Need> = []
+    if counter.owner == "" || !(counter.access is .Checking | .Open(_)) { return needs }
+    needs.push(panel.mail.Need { ask: counter.ask(.Status), every_s: 15 })
+    let disputed = counter.services().filter(is_disputed)
+    if disputed.any({ status => status.provider == .Trakt }) {
+        needs.push(panel.mail.Need { ask: .Post(.Tracking { owner: counter.owner.clone() }), every_s: 60 })
+        needs.push(panel.mail.Need { ask: .Study(.Watch), every_s: 3600 })
+    }
+    if disputed.any({ status => status.provider != .Trakt }) {
+        needs.push(panel.mail.Need { ask: .Post(.Connections { owner: counter.owner.clone() }), every_s: 60 })
+        needs.push(panel.mail.Need { ask: .Study(.Reading { owner: counter.owner.clone() }), every_s: 3600 })
+    }
+    needs
+}
+
+pub fn Counter.serve(mut counter: Counter, owner: str, mut mail: panel.mail.Mail) {
+    if counter.owner == owner { return }
+    if counter.is_proven { let _ = mail.send(counter.ask(.Lock)) }
+    counter = Counter { owner: owner.clone() }
+    mail.renew(counter.ask(.Status))
+}
+
+priv fn Counter.close(mut counter: Counter, words: str) { counter = Counter { owner: counter.owner.clone(), access: .Locked { words: words.clone() } } }
+
+priv fn Counter.look_again(mut counter: Counter, mut mail: panel.mail.Mail) {
+    for ask in [counter.ask(.Status), .Post(.Tracking { owner: counter.owner.clone() }), .Post(.Connections { owner: counter.owner.clone() })] { mail.renew(ask) }
+}
+
+pub fn Counter.hear(mut counter: Counter, owner: str, command: dashboard.integrations.Command, answer: panel.mail.Answer, mut mail: panel.mail.Mail) {
+    if counter.owner != owner { return }
+    match command {
+        .Status => match try verdict<Vec<integrations.Status>>(answer) {
+            .Ok(services) => {
+                counter.access = .Open(services.clone())
+                counter.is_proven = true
+            }
+            .Err(.Verification) => counter.close("")
+            .Err(_) => counter.access = .Silent
+        }
+        .Lock => counter.close("")
+        .Verify { .. } => match try verdict<Done>(answer) {
+            .Ok(_) => {
+                counter = Counter { owner: owner.clone(), is_proven: true }
+                counter.look_again(mut mail)
+            }
+            .Err(reason) => counter.close(turned_away(reason))
+        }
+        _ => {
+            let provider = provider_of(command) ?? return
+            match try verdict<Done>(answer) {
+                .Ok(done) => {
+                    if done.url is .Some(url) { mail.visit = .Some(.Here { url: url.clone() }) }
+                    counter.desk = .Clear
+                    counter.task = .Told { provider, words: success(command), is_fine: true }
+                }
+                .Err(reason) => counter.task = .Told { provider, words: refused(command, reason), is_fine: false }
+            }
+            counter.look_again(mut mail)
+        }
+    }
+}
+
+priv fn Counter.run(mut counter: Counter, command: dashboard.integrations.Command, mut mail: panel.mail.Mail) {
+    if counter.is_busy() || !mail.send(counter.ask(command)) { return }
+    counter.secret = ""
+    counter.task = .Doing(command.clone())
+}
+
+pub fn Counter.on(mut counter: Counter, msg: ServicesMsg, mut mail: panel.mail.Mail) {
+    let secret = std.text.trim(counter.secret)
+    match msg {
+        .Secret(text) => counter.secret = text.clone()
+        .Verify => if secret != "" { counter.run(.Verify { code: secret }, mut mail) }
+        .Retry => {
+            counter.access = .Checking
+            counter.look_again(mut mail)
+        }
+        .Open(desk) => if !counter.is_busy() {
+            counter.desk = desk
+            counter.secret = ""
+            counter.task = .Rest
+        }
+        .SendToken => if counter.desk is .Token(provider) && secret != "" { counter.run(.Connect { provider, token: secret }, mut mail) }
+        .Run(command) => counter.run(command, mut mail)
+    }
+}
+
+pub fn Counter.news(counter: Counter) -> str {
+    match counter.task {
+        .Doing(_) => "Working…"
+        .Told { words, .. } => words.clone()
+        .Rest => if counter.access is .Locked { words } { words.clone() } else { "" }
+    }
+}

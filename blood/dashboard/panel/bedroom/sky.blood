@@ -2,7 +2,6 @@ namespace panel.bedroom
 
 pub const SKY: f32 = 236.0
 priv const ORBIT: f32 = 11.0
-priv const TRAIL: u64 = 40
 
 pub struct Orbit { pub name: str, pub figure: str, pub note: str, pub share: f32, pub hue: ui.Color }
 
@@ -61,11 +60,7 @@ priv fn draw_orbit(mut pen: panel.pen.Pen, x: f32, y: f32, radius: f32, share: f
     pen.arc(x, y, radius, 0.0, std.f32.TAU, ORBIT, track)
     let sweep = std.f32.TAU * std.num.clamp(share, 0.0, 1.0)
     if sweep < 0.02 { return }
-    let pieces = std.num.max((TRAIL.to_f32() * share).ceil(), 1.0).to_u64()
-    for piece in 0..pieces {
-        let (from, to) = (piece.to_f32() / pieces.to_f32(), (piece + 1).to_f32() / pieces.to_f32())
-        pen.arc(x, y, radius, top + sweep * from, top + sweep * to, ORBIT, track.mix_srgb(hue, 0.22 + 0.78 * to * to))
-    }
+    pen.comet(x, y, radius, top, top + sweep, ORBIT, { share => track.mix_srgb(hue, 0.22 + 0.78 * share * share) })
     let (sin, cos) = std.f32.sin_cos(top + sweep)
     let (px, py) = (x + radius * cos, y + radius * sin)
     pen.glow(px, py, 26.0, hue.with_alpha(0.5 + 0.1 * std.f32.sin(seconds * 1.7 + radius)))

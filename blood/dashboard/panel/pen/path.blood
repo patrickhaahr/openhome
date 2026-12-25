@@ -183,9 +183,34 @@ pub fn Pen.zigzag(mut pen: Pen, corners: [f32], width: f32, ink: ui.Color, finis
     pen.stroke_path(width, ink, finish, 0.0)
 }
 
-pub fn Pen.arc(mut pen: Pen, x: f32, y: f32, radius: f32, from: f32, to: f32, width: f32, ink: ui.Color, finish: Finish = .Flat) {
+priv fn Pen.steps_around(pen: Pen, radius: f32, turn: f32) -> u64 {
     let turn_per_step = std.f32.sqrt(8.0 * FLATNESS / std.num.max(radius * pen.frame.scale(), 0.5))
-    let count = std.num.clamp((std.f32.abs(to - from) / turn_per_step).ceil(), 2.0, 96.0).to_u64()
+    std.num.clamp((std.f32.abs(turn) / turn_per_step).ceil(), 2.0, 96.0).to_u64()
+}
+
+pub fn Pen.comet(mut pen: Pen, x: f32, y: f32, radius: f32, from: f32, to: f32, width: f32, ink_at: |f32| -> ui.Color) {
+    let count = pen.steps_around(radius, to - from)
+    let (inner, outer) = (radius - width * 0.5, radius + width * 0.5)
+    let (sin, cos) = std.f32.sin_cos(from)
+    let tail = pen.shaded(ink_at(0.0), .Flat)
+    let a = pen.frame.point(x + inner * cos, y + inner * sin)
+    let b = pen.frame.point(x + outer * cos, y + outer * sin)
+    pen.disc(x + radius * cos, y + radius * sin, width * 0.5, width * 0.5, ink_at(0.0))
+    for step in 1..=count {
+        let share = step.to_f32() / count.to_f32()
+        let (sin, cos) = std.f32.sin_cos(from + (to - from) * share)
+        let head = pen.shaded(ink_at(share), .Flat)
+        let (c, d) = (pen.frame.point(x + inner * cos, y + inner * sin), pen.frame.point(x + outer * cos, y + outer * sin))
+        pen.marks.push(ui.engine.tri_inst(a.x, a.y, b.x, b.y, c.x, c.y, tail, tail, head, pen.alpha, ui.engine.NO_CLIP, 0))
+        pen.marks.push(ui.engine.tri_inst(b.x, b.y, d.x, d.y, c.x, c.y, tail, head, head, pen.alpha, ui.engine.NO_CLIP, 0))
+        a = c
+        b = d
+        tail = head
+    }
+}
+
+pub fn Pen.arc(mut pen: Pen, x: f32, y: f32, radius: f32, from: f32, to: f32, width: f32, ink: ui.Color, finish: Finish = .Flat) {
+    let count = pen.steps_around(radius, to - from)
     pen.path.clear()
     for step in 0..=count {
         let (sin, cos) = std.f32.sin_cos(from + (to - from) * step.to_f32() / count.to_f32())

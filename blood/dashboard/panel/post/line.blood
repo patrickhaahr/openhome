@@ -1,0 +1,33 @@
+namespace panel.post
+
+@derive(std.Json)
+pub struct Health { pub status: str }
+
+@derive(Copy, Eq, Show)
+pub enum Halt { Street, House, Road, Office }
+
+pub struct Line { pub read: panel.mail.Feed<Health> = .Nothing }
+
+priv fn Line.trouble(line: Line) -> Option<panel.mail.Failure> {
+    if line.read.failure() is .Some(failure) { return .Some(failure) }
+    if line.read.value() is .Some(health) && health.status != "ok" { .Some(.Connection(.Unavailable)) } else { .None }
+}
+
+pub fn Line.halt(line: Line) -> Option<Halt> {
+    match line.trouble()? {
+        .Offline => .Some(.Street)
+        .Connection(.MissingConfiguration | .InvalidConfiguration) => .Some(.House)
+        .Connection(.Unreachable) => .Some(.Road)
+        _ => .Some(.Office)
+    }
+}
+
+pub fn Line.outcome(line: Line) -> Option<dashboard.connection.Outcome> {
+    if line.read is .Nothing { return .None }
+    let trouble = line.trouble()
+    if trouble == .Some(.Offline) {
+        return .Some(dashboard.connection.Outcome { label: "Offline", title: "This screen lost the Dashboard.", detail: "Check that this screen is on the home network and that the Dashboard server runs, then try again." })
+    }
+    let failure: Option<dashboard.ConnectionFailure> = match trouble { .Some(.Connection(failure)) => .Some(failure), .Some(_) => .Some(.Unavailable), .None => .None }
+    .Some(dashboard.connection.explained(failure))
+}

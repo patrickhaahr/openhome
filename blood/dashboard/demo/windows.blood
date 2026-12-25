@@ -1,0 +1,88 @@
+namespace dashboard.demo
+
+priv const LOGS: [str; 3] = ["/api/workouts", "/api/training/noop-workouts", "/api/body_weight"]
+priv const TRENDS_PATH: str = "/api/training/trends/"
+priv const NIGHTS_PATH: str = "/api/training/sleep/recent/"
+priv const DAY_CHARS: u64 = 10
+priv const MOST_NIGHTS: i64 = 14
+
+priv struct Window { from: calendar.Day, to: calendar.Day }
+
+priv fn Window.has(window: Window, day: calendar.Day) -> bool { window.from.until(day) >= 0 && day.until(window.to) >= 0 }
+
+priv fn text_of(value: std.json.Value, key: str) -> Option<str> { value.get_view(key)?.as_str() }
+
+priv fn day_in(text: str) -> Option<calendar.Day> { calendar.Day.parse(text[0..std.num.min(DAY_CHARS, text.len())]) }
+
+priv fn asked_day(asked: Asked, name: str) -> Option<calendar.Day> {
+    let parameter = asked.query.find({ parameter => parameter.0 == name })?
+    calendar.Day.parse(parameter.1)
+}
+
+priv fn Snapshot.recorded_under(snapshot: Snapshot, start: str) -> Vec<std.json.Value> {
+    let found: Vec<std.json.Value> = []
+    for key in snapshot.responses.keys_view() { if key.starts_with(start) && snapshot.responses.lookup(key) is .Some(body) { found.push(move body) } }
+    found
+}
+
+priv fn log_window(snapshot: Snapshot, asked: Asked) -> Option<std.json.Value> {
+    let window = Window { from: asked_day(asked, "from")?, to: asked_day(asked, "to") ?? snapshot.captured_on }
+    let logs = snapshot.recorded_under("${asked.path}?")
+    logs.sort_by({ a, b => b.len().cmp(a.len()) })
+    if logs.is_empty() { return .None }
+    let kept: buf<std.json.Value> = std.buf.new()
+    for index in 0..logs[0].len() {
+        let item = logs[0].at_view(index)?
+        let day = day_in(text_of(item, "date") ?? text_of(item, "start")?)?
+        if window.has(day) { kept.push(item.to_owned()) }
+    }
+    .Some(.List { items: kept })
+}
+
+priv fn trend_window(snapshot: Snapshot, asked: str) -> Option<std.json.Value> {
+    let parts = asked.split("/")
+    if parts.len() != 3 { return .None }
+    let window = Window { from: calendar.Day.parse(parts[1])?, to: calendar.Day.parse(parts[2])? }
+    let trends = snapshot.recorded_under("$TRENDS_PATH${parts[0]}/")
+    if trends.is_empty() { return .None }
+    let points: Map<str, std.json.Value> = Map.new()
+    for trend in trends.view_of() {
+        let recorded = trend.get_view("daily_points")?
+        for index in 0..recorded.len() {
+            let point = recorded.at_view(index)?
+            points.insert(text_of(point, "day")?, point.to_owned())
+        }
+    }
+    let line: buf<std.json.Value> = std.buf.new()
+    for offset in 0..window.from.until(window.to) + 1 { if points.lookup(window.from.plus(offset).text()) is .Some(point) { line.push(move point) } }
+    let trend = std.json.object()
+    for key in ["metric", "time_zone", "unit", "installation_id", "last_push_at"] { trend.push(key, trends[0].get_view(key)?.clone()) }
+    trend.push("from_day", .Str(window.from.text()))
+    trend.push("to_day", .Str(window.to.text()))
+    trend.push("daily_points", .List { items: line })
+    trend.push("weekly_summaries", .List { items: std.buf.new() })
+    .Some(trend.finish())
+}
+
+priv fn recent_nights(snapshot: Snapshot, count: i64) -> Option<std.json.Value> {
+    if count < 1 || count > MOST_NIGHTS { return .None }
+    let nights: buf<std.json.Value> = std.buf.new()
+    for ago in 0..count {
+        let recorded = snapshot.responses.lookup("/api/training/days/${snapshot.captured_on.plus(-ago)}/recovery?") ?? continue
+        let night = std.json.object()
+        for (name, key) in [("wake_day", "day"), ("wake_day_start", "day_start"), ("wake_day_end", "day_end"), ("sleep", "sleep"), ("noop", "noop")] { night.push(name, recorded.get_view(key)?.clone()) }
+        nights.push(night.finish())
+    }
+    let answer = std.json.object()
+    answer.push("time_zone", .Str("Europe/Copenhagen"))
+    answer.push("nights", .List { items: nights })
+    .Some(answer.finish())
+}
+
+fn Snapshot.window(snapshot: Snapshot, asked: Asked) -> Option<std.json.Value> {
+    let path = asked.path
+    if LOGS.any({ log => log == path }) { return log_window(snapshot, asked) }
+    if path.starts_with(TRENDS_PATH) { return trend_window(snapshot, path[TRENDS_PATH.len()..path.len()]) }
+    if path.starts_with(NIGHTS_PATH) { return recent_nights(snapshot, std.num.parse_i64(path[NIGHTS_PATH.len()..path.len()]) ?? return .None) }
+    .None
+}

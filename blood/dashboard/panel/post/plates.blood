@@ -1,0 +1,48 @@
+namespace panel.post
+
+@derive(Eq, Show)
+pub enum Named { NewPerson, Person(str), NewList { owner: str }, List { owner: str, id: str } }
+
+@derive(Eq)
+pub enum NamesMsg { Open { what: Named, name: str }, Write(str), Drop, Doubt(bool), Save, Remove }
+
+pub struct PlateDraft { pub what: Named, pub before: str, pub name: str, pub is_leaving: bool = false }
+
+pub struct Plates { pub form: panel.mail.Form<PlateDraft> = .Closed }
+
+@derive(std.Json)
+priv struct Naming { name: str, @std.Json(omit_empty: true) owner_id: Option<str> }
+
+priv fn Named.path(what: Named) -> str {
+    match what {
+        .NewPerson => "/api/household-users"
+        .Person(id) => "/api/household-users/$id"
+        .NewList { .. } => "/api/wishlists"
+        .List { owner, id } => "/api/household-users/$owner/wishlists/$id"
+    }
+}
+
+pub fn Named.is_new(what: Named) -> bool { what is .NewPerson | .NewList { .. } }
+
+pub fn PlateDraft.is_changed(draft: PlateDraft) -> bool { std.text.trim(draft.name) != "" && std.text.trim(draft.name) != draft.before }
+
+priv fn PlateDraft.letter(draft: PlateDraft) -> panel.mail.Letter {
+    let owner_id: Option<str> = if draft.what is .NewList { owner } { .Some(owner.clone()) } else { .None }
+    panel.mail.Letter { path: draft.what.path(), method: if draft.what.is_new() { "POST" } else { "PATCH" }, body: .Some(std.json.encode(Naming { name: std.text.trim(draft.name), owner_id })) }
+}
+
+pub fn Plates.on(mut plates: Plates, msg: NamesMsg, mut mail: panel.mail.Mail) {
+    match msg {
+        .Open { what, name } => plates.form = panel.mail.Form.open(PlateDraft { what: what.clone(), before: name.clone(), name: name.clone() })
+        .Write(text) => plates.form.edit({ mut draft => draft.name = text.clone() })
+        .Drop => if !plates.form.is_saving() { plates.form = .Closed }
+        .Doubt(is_leaving) => plates.form.edit({ mut draft => draft.is_leaving = is_leaving })
+        .Save => if plates.form is .Open { draft, .. } && draft.is_changed() && mail.send(.Post(.Name(draft.letter()))) { plates.form.save() }
+        .Remove => if plates.form is .Open { draft, .. } && !draft.what.is_new() && mail.send(.Post(.Name(panel.mail.Letter { path: draft.what.path(), method: "DELETE" }))) { plates.form.save() }
+    }
+}
+
+pub fn Plates.settle(mut plates: Plates, answer: panel.mail.Answer, mut mail: panel.mail.Mail) {
+    plates.form.settle(answer)
+    mail.renew_all()
+}

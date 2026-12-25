@@ -17,14 +17,11 @@ pub fn People.one(people: People) -> str {
 
 pub fn People.is_shown(people: People, owner: str) -> bool { people.chosen == "" || people.chosen == owner }
 
-pub fn People.draw(people: People, mut v: ui.View<Msg>, theme: panel.kit.Theme, has_everyone: bool) {
+pub fn People.draw(people: People, mut v: ui.View<Msg>, theme: panel.kit.Theme, width: f32, has_everyone: bool) {
     let users = people.read.value() ?? return
-    let one = people.one()
-    v.row("people", ui.Box { gap: 8.0 }) { mut v =>
-        if has_everyone { panel.kit.chip(mut v, 0, "Everyone", people.chosen == "", theme, .Person("")) }
-        for index in 0..users.len() {
-            let is_chosen = if has_everyone { people.chosen == users[index].id } else { one == users[index].id }
-            panel.kit.chip(mut v, index + 1, users[index].name, is_chosen, theme, .Person(users[index].id.clone()))
-        }
-    }
+    let chosen = if has_everyone { people.chosen.clone() } else { people.one() }
+    let choices: Vec<panel.kit.Choice<Msg>> = []
+    if has_everyone { choices.push(panel.kit.choice("Everyone", chosen == "", .Person(""))) }
+    for user in users.view_of() { choices.push(panel.kit.choice(user.name, chosen == user.id, .Person(user.id.clone()))) }
+    panel.kit.chips(mut v, "people", choices, theme, width)
 }

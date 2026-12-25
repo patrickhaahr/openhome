@@ -172,7 +172,7 @@ pub fn Wishes.on(mut wishes: Wishes, msg: WishesMsg, people: panel.People, stamp
             wishes.preview = .Nothing
             let _ = mail.send(.Study(.Preview(draft.link.clone())))
         }
-        .Visit => if wishes.form.draft() is .Some(draft) && draft.link.starts_with("http") { mail.visit = .Some(draft.link.clone()) }
+        .Visit => if wishes.form.draft() is .Some(draft) && draft.link.starts_with("http") { mail.visit = .Some(.Aside { url: draft.link.clone() }) }
         .Save => if wishes.form is .Open { draft, .. } && draft.title != "" && draft.list != "" {
             draft.send(mut mail)
             wishes.form.save()

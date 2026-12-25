@@ -3,10 +3,11 @@ namespace panel
 priv const SCENERY_MARKS: u64 = 6000
 priv const ROUND_MS: u64 = 14_400_000
 
-priv fn Home.facts(home: Home, air: panel.heaven.Air, seconds: f32) -> Facts {
+priv fn Home.facts(home: Home, air: panel.heaven.Air, flag: f32, seconds: f32) -> Facts {
     Facts {
         air
         traffic: panel.garden.Traffic { minutes: home.travel.board.minutes(home.now()) }
+        flag
         rack: home.rack.lamps()
         photos: home.loft.prints(home.frames)
         shelf: home.study.dates.shelf()
@@ -51,7 +52,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
         .Gym => panel.gym.draw(mut v, home.gym, now.day(), theme, width)
         .Binder => panel.cabinet.draw(mut v, home.cabinet, home.people, home.frames, theme, ui.Size { w: content.w, h: content.h })
         .Chess => panel.chess.draw(mut v, home.chess, theme, ui.Size { w: content.w, h: content.h })
-        _ => panel.kit.say(mut v, "soon", "This room is still empty.", panel.kit.BODY, theme.soft)
+        .Mailbox => panel.post.draw(mut v, home.post, home.people, home.study, home.mail.is_open(.Post(.Health)), theme, width)
     }
 }
 
@@ -59,6 +60,7 @@ priv fn Home.note(home: Home, room: Room) -> str {
     match room {
         .Travel => home.travel.note()
         .Chess => home.chess.note()
+        .Mailbox => home.post.note()
         _ => ""
     }
 }
@@ -102,12 +104,13 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
     let focus = std.num.clamp(v.spring("focus", if is_inside { 1.0 } else { 0.0 }, ui.motion.DRIFT), 0.0, 1.0)
     let air = home.air(mut v)
     let light = panel.heaven.light_at(home.sky_second(mut v), air.cover)
+    let flag = v.spring("flag", if home.post.line.halt().is_some() { 1.0 } else { 0.0 }, ui.motion.MORPH)
     let seconds = if home.is_calm { 0.0f32 } else { (v.now_ns / 1_000_000 % ROUND_MS).to_f32() / 1000.0 }
     let dusk = std.num.clamp(v.spring("dusk", if light.is_bright { 0.0 } else { 1.0 }, ui.motion.DRIFT), 0.0, 1.0)
     v.stack("home", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if !v.is_probe {
             let pen = panel.pen.Pen.new(ui.Size { w: stage.w, h: stage.h }, SCENERY_MARKS)
-            Scene { stage, camera, facts: home.facts(air, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: glance_place(stage) }.draw(mut pen)
+            Scene { stage, camera, facts: home.facts(air, flag, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: glance_place(stage) }.draw(mut pen)
             pen.put("picture", mut v)
         }
         home.draw_glance(mut v, stage, dusk, focus)

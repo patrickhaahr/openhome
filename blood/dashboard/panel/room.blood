@@ -25,6 +25,29 @@ pub fn Room.title(room: Room) -> str {
     }
 }
 
+pub fn Room.path(room: Room) -> str {
+    match room {
+        .Weather => "/weather"
+        .Photos => "/photos"
+        .Recovery => "/recovery"
+        .Lists => "/lists"
+        .Binder => "/binder"
+        .Kitchen => "/food"
+        .Living => "/controls"
+        .Gym => "/workout"
+        .Server => "/server"
+        .Chess => "/chess"
+        .Travel => "/travel"
+        .Mailbox => "/settings/integrations"
+    }
+}
+
+pub fn Place.at(path: str) -> Place { if ROOMS.find_index({ room => room.path() == path }) is .Some(index) { .Inside(ROOMS[index]) } else { .Outside } }
+
+pub fn Place.path(place: Place) -> str { match place { .Outside => "/", .Inside(room) => room.path() } }
+
+pub fn Place.title(place: Place) -> str { match place { .Outside => "OpenHome", .Inside(room) => "${room.title()} · OpenHome" } }
+
 pub fn Room.walls(room: Room) -> ui.Rect {
     match room {
         .Weather => ui.Rect.new(2.0, -531.0, 275.0, 187.0)

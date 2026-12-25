@@ -4,7 +4,7 @@ priv const FRAME_MS: i64 = 50
 priv const BEAT_MS: i64 = 1000
 
 @derive(Eq, Show, std.Json)
-pub enum PageWord { Clock { unix_ms: i64, at_ms: i64 }, Shown, Hidden, Hung { slot: u32, url: str, aspect: Option<f32> }, Kept { text: str } }
+pub enum PageWord { Arrived { path: str, query: str, cookies: str }, Clock { unix_ms: i64, at_ms: i64 }, Shown, Hidden, Hung { slot: u32, url: str, aspect: Option<f32> }, Kept { text: str } }
 
 @derive(Eq)
 pub enum Msg {
@@ -25,6 +25,7 @@ pub enum Msg {
     Recovery(panel.bedroom.Msg)
     Gym(panel.gym.Msg)
     Chess(panel.chess.Msg)
+    Post(panel.post.Msg)
 }
 
 pub struct Home {
@@ -34,6 +35,7 @@ pub struct Home {
     pub canvas: ui.Size = ui.Size { w: 1024.0, h: 768.0 }
     pub is_shown: bool = false
     pub place: Place = .Outside
+    pub shown_place: Option<Place> = .Some(.Outside)
     pub last_room: Room = .Weather
     pub told: str = ""
     pub mail: panel.mail.Mail = panel.mail.Mail.new()
@@ -50,10 +52,21 @@ pub struct Home {
     pub bedroom: panel.bedroom.Bedroom = panel.bedroom.Bedroom {}
     pub gym: panel.gym.Gym = panel.gym.Gym {}
     pub chess: panel.chess.Chess = panel.chess.Chess {}
+    pub post: panel.post.Post = panel.post.Post {}
 }
 
+@derive(Eq, Show, std.Json)
+pub struct Address { pub path: str, pub title: str }
+
 @derive(std.Json)
-pub struct Outbox { pub errands: Vec<panel.mail.Errand>, pub pictures: Option<Vec<panel.mail.Hanging>>, pub announcement: Option<str>, pub kept: Option<str>, pub visit: Option<str> }
+pub struct Outbox {
+    pub errands: Vec<panel.mail.Errand>
+    pub pictures: Option<Vec<panel.mail.Hanging>>
+    pub announcement: Option<str>
+    pub kept: Option<str>
+    pub address: Option<Address>
+    pub visit: Option<panel.mail.Visit>
+}
 
 pub fn Home.now_ms(home: Home) -> i64 { home.clock.unix_ms_at(home.now_ns) }
 
@@ -76,6 +89,7 @@ priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
     needs.append_move(home.bedroom.needs(home.is_in(.Recovery), home.now().day()))
     needs.append_move(home.gym.needs(home.is_in(.Gym), home.now().day()))
     needs.append_move(home.chess.needs(home.is_in(.Chess)))
+    needs.append_move(home.post.needs(home.is_in(.Mailbox)))
     needs.push(panel.mail.Need { ask: .People, every_s: 3600 })
     needs
 }
@@ -91,6 +105,7 @@ priv fn Home.wants(home: Home) -> Vec<str> {
 
 priv fn Home.follow(mut home: Home) {
     if !home.is_shown || home.clock.unix_ms == 0 { return }
+    home.post.attend(if home.is_in(.Mailbox) { home.people.one() } else { "" }, mut home.mail)
     home.mail.follow(home.needs(), home.now_ms())
     home.frames.follow(home.wants())
 }
@@ -111,6 +126,7 @@ priv fn Home.hear(mut home: Home, request: u32, answer: panel.mail.Answer) {
         .Recovery(ask) => home.bedroom.hear(ask, answer, now_ms)
         .Gym(ask) => home.gym.hear(ask, answer, now_ms, mut home.mail)
         .Chess(ask) => home.chess.hear(ask, answer, now_ms)
+        .Post(ask) => home.post.hear(ask, answer, now_ms, mut home.mail)
     }
 }
 
@@ -118,8 +134,22 @@ priv fn Home.beat(home: Home, mut cmds: ui.Cmds<Msg>) {
     if home.is_shown { cmds.after(std.time.millis(if home.is_calm { BEAT_MS } else { FRAME_MS }), .Tick) }
 }
 
+priv fn Home.enter(mut home: Home, place: Place) {
+    home.place = place
+    if place is .Inside(room) { home.last_room = room }
+}
+
+priv fn Home.arrive(mut home: Home, path: str, query: str, cookies: str) {
+    home.enter(Place.at(path))
+    home.shown_place = .None
+    let owner = std.url.query_param(query, "owner") ?? ""
+    if owner != "" { home.people.chosen = owner }
+    home.post.arrive(query, cookies)
+}
+
 priv fn Home.heed(mut home: Home, word: PageWord, mut cmds: ui.Cmds<Msg>) {
     match word {
+        .Arrived { path, query, cookies } => home.arrive(path, query, cookies)
         .Clock { unix_ms, at_ms } => home.clock = Clock { unix_ms, at_ms }
         .Shown => if !home.is_shown {
             home.is_shown = true
@@ -146,10 +176,7 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             home.travel.beat()
             home.beat(mut cmds)
         }
-        .Enter(room) => {
-            home.place = .Inside(room)
-            home.last_room = room
-        }
+        .Enter(room) => home.enter(.Inside(room))
         .Leave => home.place = .Outside
         .Weather(msg) => home.outlook.on(msg)
         .Travel(msg) => home.travel.on(msg, home.map(), mut home.mail, mut home.frames)
@@ -163,6 +190,7 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Recovery(msg) => home.bedroom.on(msg, home.now().day(), mut home.mail)
         .Gym(msg) => home.gym.on(msg, home.now().day(), home.stamp(), mut home.mail)
         .Chess(msg) => home.chess.on(msg, mut home.mail)
+        .Post(msg) => home.post.on(msg, mut home.mail)
     }
     home.follow()
     cmds
@@ -174,6 +202,7 @@ priv fn Home.news(home: Home) -> str {
         .Inside(.Living) => home.den.news()
         .Inside(.Chess) => home.chess.news()
         .Inside(.Travel) => home.travel.news()
+        .Inside(.Mailbox) => home.post.news()
         _ => ""
     }
 }
@@ -181,9 +210,10 @@ priv fn Home.news(home: Home) -> str {
 pub fn Home.outbox(home: Home) -> Option<Outbox> {
     let news = home.news()
     let announcement: Option<str> = if news != home.told { .Some(news) } else { .None }
-    if home.mail.outbox.is_empty() && home.mail.visit.is_none() && !home.frames.is_changed && announcement.is_none() { return .None }
+    let address: Option<Address> = if home.shown_place != .Some(home.place) { .Some(Address { path: home.place.path(), title: home.place.title() }) } else { .None }
+    if home.mail.outbox.is_empty() && home.mail.visit.is_none() && !home.frames.is_changed && announcement.is_none() && address.is_none() { return .None }
     let pictures: Option<Vec<panel.mail.Hanging>> = if home.frames.is_changed { .Some(home.frames.hangings()) } else { .None }
-    .Some(Outbox { errands: home.mail.outbox.clone(), pictures, announcement, kept: .None, visit: home.mail.visit.clone() })
+    .Some(Outbox { errands: home.mail.outbox.clone(), pictures, announcement, kept: .None, address, visit: home.mail.visit.clone() })
 }
 
 pub fn Home.posted(mut home: Home) {
@@ -191,4 +221,5 @@ pub fn Home.posted(mut home: Home) {
     home.mail.visit = .None
     home.frames.is_changed = false
     home.told = home.news()
+    home.shown_place = .Some(home.place)
 }

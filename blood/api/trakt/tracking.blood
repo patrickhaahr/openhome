@@ -1,7 +1,7 @@
 namespace trakt
 
 @derive(std.Json)
-priv struct EntryProgress { entry_id: str, episodes: Vec<Episode>, conflict: Option<str>, conflict_id: Option<str> }
+pub struct EntryProgress { pub entry_id: str, pub episodes: Vec<Episode>, pub conflict: Option<str>, pub conflict_id: Option<str> }
 
 @derive(sql.Row)
 priv struct Conflicted { entry_id: str, conflict: Option<str>, conflict_id: Option<str> }

@@ -1,0 +1,126 @@
+namespace panel.post
+
+pub const STAMP_W: f32 = 82.0
+pub const STAMP_H: f32 = 102.0
+priv const INSET: f32 = 8.0
+priv const TOOTH: f32 = 2.5
+
+priv fn draw_mountain(mut pen: panel.pen.Pen, w: f32, h: f32) {
+    pen.box(0.0, 0.0, w, h, ink(0x3f7fc4), fading(0xf7c9a0))
+    pen.disc(w * 0.72, h * 0.3, 9.5, 9.5, ink(0xe8523c))
+    pen.polygon([0.0, h * 0.82, w * 0.4, h * 0.3, w * 0.8, h * 0.82], ink(0x3b4f86), fading(0x6d7fb0))
+    pen.polygon([w * 0.29, h * 0.445, w * 0.4, h * 0.3, w * 0.51, h * 0.445, w * 0.45, h * 0.41, w * 0.4, h * 0.46, w * 0.35, h * 0.41], ink(0xffffff))
+    pen.polygon([w * 0.5, h * 0.76, w * 0.08, h * 0.7, w * 0.08, h * 0.92, w * 0.5, h * 0.98], ink(0xfff6e2), fading(0xe6d7b8))
+    pen.polygon([w * 0.5, h * 0.76, w * 0.92, h * 0.7, w * 0.92, h * 0.92, w * 0.5, h * 0.98], ink(0xfff6e2), fading(0xd8c7a4))
+    pen.line(w * 0.5, h * 0.77, w * 0.5, h * 0.97, 1.2, ink(0x8a7650))
+}
+
+priv fn draw_books(mut pen: panel.pen.Pen, w: f32, h: f32) {
+    pen.box(0.0, 0.0, w, h, ink(0xf1bf6a), fading(0xc06a30))
+    let spines: [(f32, f32, u32); 3] = [(0.12, 0.52, 0x23506b), (0.29, 0.62, 0x9b2f4d), (0.46, 0.46, 0x2f6b4b)]
+    for (x, tall, hex) in spines {
+        pen.box(w * x, h * (0.88 - tall), w * 0.15, h * tall, ink(hex), panel.pen.Look { radius: 1.6 })
+        pen.box(w * (x + 0.03), h * (0.96 - tall), w * 0.09, 2.2, ink(0xf5dfae))
+        pen.box(w * (x + 0.03), h * 0.78, w * 0.09, 1.4, ink(0xf5dfae))
+    }
+    pen.within(pen.frame.moved(w * 0.72, h * 0.88).turned(0.24)) { mut pen =>
+        pen.box(-w * 0.075, -h * 0.55, w * 0.15, h * 0.55, ink(0x5b3f8a), panel.pen.Look { radius: 1.6 })
+        pen.box(-w * 0.045, -h * 0.47, w * 0.09, 2.2, ink(0xf5dfae))
+    }
+    pen.box(0.0, h * 0.88, w, h * 0.12, ink(0x6b3f22), fading(0x4a2a16))
+}
+
+priv fn draw_burst(mut pen: panel.pen.Pen, w: f32, h: f32) {
+    pen.box(0.0, 0.0, w, h, ink(0xffd84a), fading(0xf59a2f))
+    for row in 0..9u32 {
+        for column in 0..8u32 { pen.disc(4.0 + column.to_f32() * 8.4 + (row % 2).to_f32() * 4.2, 4.0 + row.to_f32() * 9.0, 0.6 + 0.16 * row.to_f32(), 0.6 + 0.16 * row.to_f32(), ink(0xd9571f, 0.5)) }
+    }
+    let spikes: Vec<f32> = []
+    let inner: Vec<f32> = []
+    for point in 0..24u32 {
+        let (sin, cos) = std.f32.sin_cos(point.to_f32() * std.f32.TAU / 24.0)
+        let reach = if point % 2 == 0 { 0.47 + 0.05 * (point % 3).to_f32() } else { 0.31 }
+        spikes.push(w * (0.5 + reach * cos))
+        spikes.push(h * (0.46 + reach * 0.86 * sin))
+        inner.push(w * (0.5 + (reach - 0.045) * cos))
+        inner.push(h * (0.46 + (reach - 0.045) * 0.86 * sin))
+    }
+    pen.polygon(spikes, ink(0x1f2433))
+    pen.polygon(inner, ink(0xffffff), fading(0xffe9e0))
+    pen.write("POW", w * 0.5, h * 0.46, 17.0, panel.type.STRONG_FACE, ink(0xd12f2a), .Center, -0.16)
+}
+
+priv fn draw_reel(mut pen: panel.pen.Pen, w: f32, h: f32) {
+    pen.box(0.0, 0.0, w, h, ink(0xd9463c), fading(0x6f1524))
+    pen.box(0.0, h * 0.74, w, h * 0.17, ink(0x1f1a22))
+    for hole in 0..8u32 { pen.box(2.5 + hole.to_f32() * 8.4, h * 0.785, 4.6, h * 0.08, ink(0xf6e7ca), panel.pen.Look { radius: 1.0 }) }
+    pen.disc(w * 0.5, h * 0.4, w * 0.33, w * 0.33, ink(0xf2ede2), panel.pen.Look { end: .Some(ink(0xbdb4a2)) })
+    for hole in 0..5u32 {
+        let (sin, cos) = std.f32.sin_cos(hole.to_f32() * std.f32.TAU / 5.0 - 1.5708)
+        pen.disc(w * (0.5 + 0.2 * cos), h * 0.4 + w * 0.2 * sin, w * 0.075, w * 0.075, ink(0x6f1524))
+    }
+    pen.disc(w * 0.5, h * 0.4, 2.6, 2.6, ink(0x6f1524))
+}
+
+priv fn draw_postmark(mut pen: panel.pen.Pen, day: str, press: f32) {
+    let hue = ink(0x232a44)
+    pen.faded(std.num.clamp(press, 0.0, 1.0) * 0.86) { mut pen =>
+        pen.within(pen.frame.moved(STAMP_W - 25.0, 27.0).turned(-0.24).scaled(1.0 + 0.7 * (1.0 - press))) { mut pen =>
+            for wave in 0..3u32 {
+                let y = -8.0 + wave.to_f32() * 8.0
+                pen.curve([-22.0, y, -27.0, y - 4.0, -32.0, y, -37.0, y + 4.0, -42.0, y, -47.0, y - 4.0, -52.0, y], 1.5, hue)
+            }
+            pen.disc(0.0, 0.0, 20.0, 20.0, ink(0xf8f1e2, 0.62))
+            pen.arc(0.0, 0.0, 20.0, 0.0, std.f32.TAU, 1.8, hue)
+            pen.arc(0.0, 0.0, 16.4, 0.0, std.f32.TAU, 0.9, hue)
+            pen.write(day.clone(), 0.0, 0.0, 10.5, panel.type.STRONG_FACE, hue, .Center)
+        }
+    }
+}
+
+fn draw_stamp(mut pen: panel.pen.Pen, provider: integrations.Provider, day: str, press: f32, behind: ui.Color) {
+    let (w, h) = (STAMP_W - 2.0 * INSET, STAMP_H - 2.0 * INSET)
+    pen.box(1.0, 2.0, STAMP_W - 2.0, STAMP_H - 2.0, ink(0x0b1020, 0.34), panel.pen.Look { radius: 3.0, blur: 4.0 })
+    pen.box(0.0, 0.0, STAMP_W, STAMP_H, ink(0xf5e9cd))
+    for tooth in 0..12u32 {
+        let x = 4.0 + tooth.to_f32() * 6.727
+        pen.disc(x, 0.0, TOOTH, TOOTH, behind)
+        pen.disc(x, STAMP_H, TOOTH, TOOTH, behind)
+    }
+    for tooth in 0..15u32 {
+        let y = 4.0 + tooth.to_f32() * 6.714
+        pen.disc(0.0, y, TOOTH, TOOTH, behind)
+        pen.disc(STAMP_W, y, TOOTH, TOOTH, behind)
+    }
+    pen.within(pen.frame.moved(INSET, INSET)) { mut pen =>
+        match provider {
+            .Anilist => draw_mountain(mut pen, w, h)
+            .Hardcover => draw_books(mut pen, w, h)
+            .Metron => draw_burst(mut pen, w, h)
+            .Trakt => draw_reel(mut pen, w, h)
+        }
+        pen.faded(0.62 * (1.0 - std.num.clamp(press, 0.0, 1.0))) { mut pen => pen.box(0.0, 0.0, w, h, ink(0xfdf8ec)) }
+    }
+    if press > 0.01 { draw_postmark(mut pen, day, press) }
+}
+
+fn draw_sealed_letter(mut pen: panel.pen.Pen, name: str, w: f32, h: f32, seconds: f32) {
+    pen.box(4.0, 7.0, w - 8.0, h - 6.0, ink(0x0b1020, 0.28), panel.pen.Look { radius: 8.0, blur: 8.0 })
+    pen.box(0.0, 0.0, w, h, ink(0xfdf3dc), fading(0xeedcb6, 7.0))
+    pen.line(3.0, h - 3.0, w * 0.4, h * 0.5, 1.4, ink(0xd3bd8f))
+    pen.line(w - 3.0, h - 3.0, w * 0.6, h * 0.5, 1.4, ink(0xd3bd8f))
+    pen.polygon([3.0, 1.0, w - 3.0, 1.0, w * 0.5, h * 0.62], ink(0xf7e9c8), fading(0xe6d2a4))
+    pen.zigzag([3.0, 2.0, w * 0.5, h * 0.62, w - 3.0, 2.0], 1.4, ink(0xc9b27f))
+    let (x, y) = (w * 0.5, h * 0.55)
+    pen.disc(x, y + 2.0, 18.0, 17.0, ink(0x5a1512, 0.4))
+    for drop in 0..7u32 {
+        let (sin, cos) = std.f32.sin_cos(drop.to_f32() * std.f32.TAU / 7.0 + 0.4)
+        pen.disc(x + 12.4 * cos, y + 12.0 * sin, 6.0, 6.0, ink(0xb3322c))
+    }
+    pen.disc(x, y, 15.0, 15.0, ink(0xd4473c), panel.pen.Look { end: .Some(ink(0xa32a26)) })
+    pen.arc(x, y, 11.0, 0.0, std.f32.TAU, 1.2, ink(0x8c211e))
+    pen.disc(x, y - 2.4, 3.2, 3.2, ink(0x6f1815))
+    pen.polygon([x - 1.8, y - 1.0, x + 1.8, y - 1.0, x + 3.0, y + 6.4, x - 3.0, y + 6.4], ink(0x6f1815))
+    if seconds > 0.0 { pen.glow(x - 5.0, y - 6.0, 8.0, ink(0xffffff, 0.14 + 0.1 * std.f32.sin(seconds * 1.7))) }
+    pen.write(name.clone(), w * 0.5, h - 14.0, 15.0, panel.type.HEADING, ink(0x4a3a1c), .Center)
+}

@@ -8,6 +8,9 @@ pub struct Letter { pub path: str, pub method: str = "GET", pub body: Option<str
 @derive(Eq, Show, std.Json)
 pub struct Errand { pub request: u32, pub method: str, pub path: str, pub body: Option<str> }
 
+@derive(Eq, Show, std.Json)
+pub enum Visit { Aside { url: str }, Here { url: str } }
+
 pub struct Need { pub ask: panel.Ask, pub every_s: i64 }
 
 priv struct Ticket { request: u32, ask: panel.Ask }
@@ -19,7 +22,7 @@ pub struct Mail {
     priv open: Vec<Ticket> = []
     priv settled: Vec<Settled> = []
     pub outbox: Vec<Errand> = []
-    pub visit: Option<str> = .None
+    pub visit: Option<Visit> = .None
 }
 
 pub fn Mail.new() -> Mail { Mail {} }

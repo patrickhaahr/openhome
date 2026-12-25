@@ -48,7 +48,7 @@ pub fn Travel.on(mut travel: Travel, msg: Msg, size: ui.Size, mut mail: panel.ma
         .Show(tab) => travel.tab = tab
         .Loops(msg) => travel.planner.on(msg, size, mut mail)
         .Reload => frames.retry()
-        .Credit => mail.visit = .Some("https://www.openstreetmap.org/copyright")
+        .Credit => mail.visit = .Some(.Aside { url: "https://www.openstreetmap.org/copyright" })
     }
 }
 

@@ -7,6 +7,7 @@ const PATIENCE_MS = 45_000
 const CLOCK_MS = 60_000
 const KEPT = "openhome"
 const OUTSIDE = { clientX: -1, clientY: -1, pointerId: 0 }
+const SECRET = /(code|token)$/
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -15,6 +16,7 @@ const instantiate = WebAssembly.instantiate
 const template = document.querySelector("template")
 template.replaceWith(template.content)
 const surface = document.querySelector("#surface")
+const access = document.querySelector("#access")
 const error = document.querySelector("#error")
 
 let house
@@ -80,7 +82,7 @@ function deliver() {
   const { wasm, handle, letterbox } = house
   const length = wasm.read_surface_outbox(handle, letterbox, LETTERBOX_BYTES)
   if (length === 0) return
-  const { errands, pictures, announcement, kept, visit } = JSON.parse(
+  const { errands, pictures, announcement, kept, address, visit } = JSON.parse(
     decoder.decode(new Uint8Array(wasm.memory.buffer, letterbox, length))
   )
 
@@ -88,9 +90,31 @@ function deliver() {
   if (pictures !== null) showPictures(pictures)
   if (announcement !== null) announce(announcement)
   if (kept !== null) localStorage.setItem(KEPT, kept)
-  if (visit !== null)
-    if (visit.startsWith("/")) location.assign(visit)
-    else window.open(visit, "_blank", "noopener,noreferrer")
+  if (address !== null) showAddress(address)
+  if (visit?.Here) location.assign(visit.Here.url)
+  if (visit?.Aside)
+    window.open(visit.Aside.url, "_blank", "noopener,noreferrer")
+}
+
+function showAddress({ path, title }) {
+  document.title = title
+  if (path !== location.pathname) history.pushState(null, "", path)
+}
+
+function arrive() {
+  tell({
+    Arrived: {
+      path: location.pathname,
+      query: location.search.slice(1),
+      cookies: document.cookie,
+    },
+  })
+  history.replaceState(null, "", location.pathname)
+}
+
+function hideSecrets() {
+  for (const input of access.querySelectorAll("input:not([type=password])"))
+    if (SECRET.test(input.ariaLabel)) input.type = "password"
 }
 
 async function run({ request, method, path, body }) {
@@ -149,7 +173,14 @@ start({ captureScroll: true }).then((host) => {
   document
     .querySelector("#back")
     .addEventListener("webglcontextlost", () => location.reload())
+  new MutationObserver(hideSecrets).observe(access, {
+    attributeFilter: ["aria-label"],
+    childList: true,
+    subtree: true,
+  })
   tell({ Kept: { text: localStorage.getItem(KEPT) ?? "" } })
+  window.addEventListener("popstate", arrive)
+  arrive()
   document.addEventListener("visibilitychange", followVisibility)
   setInterval(tellTime, CLOCK_MS)
   followVisibility()
