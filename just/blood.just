@@ -5,6 +5,15 @@
 blood-test *args:
     blood test "$@"
 
+# Build the Dashboard server into blood/build/dashboard, with everything its panel needs in the browser
+[group('blood')]
+[working-directory: 'blood']
+blood-dashboard:
+    mkdir -p build/dashboard/assets
+    blood build dashboard -o build/dashboard/openhome-dashboard
+    blood build panel.open_surface -o build/dashboard/assets/surface.wasm --target wasm32-unknown-unknown --emit cdylib --opt s
+    cp --no-preserve=mode "$BLOOD_BROWSER_HOST"/* dashboard/web/* build/dashboard/assets/
+
 # Regenerate the migrations, test databases and demo data embedded in the Blood port
 [group('blood')]
 blood-embed:

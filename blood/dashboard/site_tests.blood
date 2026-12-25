@@ -1,0 +1,29 @@
+namespace dashboard
+
+priv const ASSETS: str = "/srv/assets"
+
+priv fn asset(name: str, header: str, value: str) -> http.TestRes needs { http.App } {
+    app.send(http.TestReq.get("/assets/$name").header("accept-encoding", "gzip").header(header, value)).raw
+}
+
+test "the browser gets a panel's files compressed, once, and only from their folder" {
+    provide { app.Machine, Site.Routes(std.path.OsPath.from_str(ASSETS)), web.Gzip.Large } {
+        std.sys.Fs.make_dir_all(ASSETS)?
+        std.sys.Fs.write("$ASSETS/surface.wasm", Vec.filled(4000, 7u8))?
+        std.sys.Fs.write("/srv/secret", std.bytes.of_str("synthetic-private-file"))?
+
+        let sent = asset("surface.wasm", "accept", "*/*")
+        assert sent.status == 200
+        assert sent.header("content-type") == .Some("application/wasm")
+        assert sent.header("content-encoding") == .Some("gzip")
+        assert sent.body.len() < 1000
+
+        assert asset("surface.wasm", "if-none-match", sent.header("etag") ?? "").status == 304
+        let part = asset("surface.wasm", "range", "bytes=0-1999")
+        assert (part.status, part.body.len(), part.header("content-encoding")) == (206, 2000, .None)
+
+        for name in ["", "missing.js", "../secret", "%2e%2e/secret"] { assert asset(name, "accept", "*/*").status >= 400 }
+        assert app.get("/").raw.header("location") == .Some("/server")
+        assert (app.get("/server").raw.body_text() ?? "").contains("page.js")
+    }
+}

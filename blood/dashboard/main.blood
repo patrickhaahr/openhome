@@ -1,0 +1,56 @@
+namespace dashboard
+
+priv const WORKERS: u64 = 16
+priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+@derive(Eq, Show)
+pub enum StartFailure {
+    Invalid(str)
+    Socket(std.sys.IoKind)
+    Serving(web.ServeFailure)
+}
+
+pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client }
+
+priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, jobs: std.sync.Channel<web.Job>, stop: std.sync.WaitFlag) needs { Machine } fails { web.ServeFailure } {
+    provide {
+        http.Call.FromClient
+        OpenHome.Live(settings.connection.clone())
+        web.Unrouted
+        Site.Routes(settings.assets.clone())
+        web.Gzip.Large
+        dashboard.adguard.Routes
+        dashboard.connection.Routes
+        dashboard.pictures.Routes
+        dashboard.integrations.Routes(settings.origin.clone())
+    } { web.serve(role, listener, jobs, stop)? }
+}
+
+priv fn lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Machine } fails { web.ServeFailure } {
+    web.with_workers(WORKERS, stop, { role, jobs => try lane(role, settings, listener, jobs, stop) })?
+}
+
+priv fn serve(settings: Settings) needs { Machine, std.sys.Signals } fails { StartFailure } {
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { error => fail .Socket(error.kind) }
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let listener = std.sys.Net.listen(settings.address, std.sys.ListenOptions { reuse_addr: true }) catch { error => fail .Socket(error.kind) }
+    defer { std.sys.Net.close(move listener) ?? () }
+    let stop = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move stop)
+    let bound = "${settings.address}"
+    std.Log.info("Dashboard listening", [.Str("address", bound)])
+    scope {
+        let serving = fork { lanes(settings, listener, stop)? }
+        web.stop_on_signal(signals, stop)
+        serving.join() catch { failure => fail .Serving(failure) }
+    }
+}
+
+pub fn main() fails { StartFailure } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.Log.Null, log.Stderr(log.Stderr.Config { min_level: .Trace }), log.Filter.By(log.Filter.Spec.from_env("RUST_LOG")), http.DnsLookup } {
+            let settings = Settings.read()?
+            provide { http.ClientFetch(HOME_NETWORK) } { serve(settings)? }
+        }
+    }
+}

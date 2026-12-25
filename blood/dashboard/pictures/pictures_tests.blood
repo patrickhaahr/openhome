@@ -1,0 +1,99 @@
+namespace dashboard.pictures
+
+priv const OWNER: str = "00000000-0000-4000-8000-000000000011"
+priv const LIST: str = "00000000-0000-4000-8000-000000000012"
+priv const ITEM: str = "00000000-0000-4000-8000-000000000013"
+
+priv layer Unencoded: photo.Encoder {
+    fn encode(bytes: [u8], _settings: photo.Settings, _long_sides: [u32]) -> Vec<photo.Encoded> fails { photo.Failure } {
+        [photo.Encoded { bytes: bytes.to_vec(), size: photo.Size { width: 1, height: 1 } }]
+    }
+}
+
+priv fn mount(status: u16, media: str, bytes: Vec<u8>) needs { app.Upstream } {
+    app.Upstream.mount(app.Mock {
+        status, bytes: bytes.clone(), limit: 1
+        reply_headers: [("Content-Type", media.clone()), ("X-Provider-Key", "synthetic-private-key"), ("Location", "https://private.invalid/image")]
+    })
+}
+
+test "relays a stored card image through Start and rejects anything else" {
+    provide {
+        app.Machine, Unencoded, cards.Turns.Live, sql.sqlite.Open(app.MAIN, trusted: true), household.Household.Routes
+        cards.Cards.Routes(app.UPSTREAM), binder.Binder.Routes(app.UPSTREAM), web.RequireKey(app.KEY), dashboard.tests.InProcess
+    } {
+        binder.fixtures.mount_catalogue()
+        assert binder.fixtures.add(app.owner("Alex"), "OP01-001", "first").status == 201
+        provide { web.Unrouted, Routes } {
+            let image = app.get("/binder-image/OP01-001").raw
+            assert image.status == 200
+            assert image.header("content-type") == .Some("image/avif")
+            assert !image.body.is_empty()
+            assert app.get("/binder-image/OP99-999").status == 404
+            assert app.get("/binder-image/entries").status == 404
+            assert app.get("/binder-image/..%2Fentries").status == 400
+        }
+    }
+}
+
+test "relays no stored card image larger than 2 MiB" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        mount(200, "image/avif", Vec.filled(2 * MIB, 0u8))
+        mount(200, "image/avif", Vec.filled(2 * MIB + 1, 0u8))
+        assert app.get("/binder-image/OP01-001").status == 200
+        assert app.get("/binder-image/OP01-001").status == 503
+    }
+}
+
+test "wish pictures are relayed as bounded image bytes without upstream headers" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        let path = "/wish-image/$OWNER/$LIST/$ITEM?v=1"
+        mount(200, "image/png", [1, 2, 3])
+        let image = app.get(path).raw
+        assert image.status == 200
+        assert dashboard.tests.sent() == ["GET /api/household-users/$OWNER/wishlists/$LIST/items/$ITEM/image"]
+        assert image.header("content-type") == .Some("image/png")
+        assert image.header("cache-control") == .Some("private, max-age=3600")
+        assert image.header("x-content-type-options") == .Some("nosniff")
+        assert (image.header("content-security-policy") ?? "").contains("sandbox")
+        assert image.header("x-provider-key") == .None
+        assert image.header("location") == .None
+        assert image.body == [1, 2, 3]
+
+        assert app.get("/wish-image/not-an-id/$LIST/$ITEM").status == 404
+        assert dashboard.tests.sent().len() == 1
+
+        mount(200, "text/html", [1, 2, 3])
+        let shop = app.get(path).raw
+        assert shop.status == 503
+        assert shop.body.is_empty()
+
+        mount(404, "application/json", std.bytes.of_str("synthetic-private-key"))
+        let missing = app.get(path).raw
+        assert missing.status == 404
+        assert missing.header("cache-control") == .Some("no-store")
+        assert missing.body.is_empty()
+    }
+}
+
+test "photo and meal pictures are relayed only at the sizes the API stores" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        mount(200, "image/webp", [1, 2, 3])
+        mount(200, "image/avif", [1, 2, 3])
+        mount(200, "image/avif", [1, 2, 3])
+        let photo = app.get("/photo-media/$LIST/$ITEM/thumbnail").raw
+        assert (photo.status, photo.header("cache-control") ?? "") == (200, "no-store")
+        for size in ["photo", "thumbnail"] {
+            let meal = app.get("/meal-photo/$ITEM/$size").raw
+            assert (meal.status, meal.header("cache-control") ?? "") == (200, "private, max-age=31536000, immutable")
+        }
+        for path in ["/photo-media/$LIST/$ITEM/original", "/photo-media/not-an-id/$ITEM/thumbnail", "/meal-photo/$ITEM/original", "/meal-photo/not-an-id/photo"] {
+            assert app.get(path).status == 404
+        }
+        assert dashboard.tests.sent() == [
+            "GET /api/photos/albums/$LIST/assets/$ITEM/thumbnail"
+            "GET /api/nutrition/meal-photos/$ITEM"
+            "GET /api/nutrition/meal-photos/$ITEM/thumbnail"
+        ]
+    }
+}

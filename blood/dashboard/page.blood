@@ -1,0 +1,24 @@
+namespace dashboard
+
+priv const HEAD: str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/assets/">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+"#
+
+priv const NAVIGATION: str = r#"<nav aria-label="Pages"><a href="/server">Server</a><a href="/connection">Connection</a></nav>
+<main>
+"#
+
+pub fn page(title: str, move content: http.SafeHtml) -> http.Response {
+    let out = http.HtmlBuf.new()
+    out.raw(HEAD)
+    out.elem("title", [], "$title · OpenHome")
+    out.raw(NAVIGATION)
+    out.safe(content)
+    out.raw("</main>\n")
+    http.Response.html(200, out.finish()).with_header("cache-control", "no-store")
+}

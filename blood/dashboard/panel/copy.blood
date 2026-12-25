@@ -64,12 +64,34 @@ priv fn needs_setup(reason: dashboard.adguard.AdguardFailure) -> bool {
     reason is .Connection(.MissingConfiguration | .InvalidConfiguration | .RejectedCredential)
 }
 
+priv fn failed_change(action: dashboard.adguard.AdguardAction, reason: dashboard.adguard.AdguardFailure) -> str {
+    "Could not ${action_name(action)}. ${explained(reason).detail}"
+}
+
+priv fn staleness(last: dashboard.adguard.Snapshot, reason: dashboard.adguard.AdguardFailure) -> str {
+    "Last confirmed at ${clock(last.checked_at)}. ${explained(reason).detail}"
+}
+
+priv fn doubt(reason: dashboard.adguard.AdguardFailure) -> str {
+    let why = explained(reason)
+    "${why.tag}. ${why.detail} The dashboard does not guess whether ads are being blocked."
+}
+
 pub fn Panel.announcement(panel: Panel) -> str {
     if panel.operation is .Changing(action) { return "Asking AdGuard to ${action_name(action)}…" }
     match panel.outcome {
         .None => ""
         .Some(.Done(protection)) => confirmation(protection)
-        .Some(.Failed { action, reason }) => "Could not ${action_name(action)}. ${explained(reason).detail}"
+        .Some(.Failed { action, reason }) => failed_change(action, reason)
+    }
+}
+
+pub fn Panel.summary(panel: Panel) -> str {
+    match panel.known {
+        .Nothing => panel.freshness()
+        .Unknown { reason } => "Ad blocking: unknown. ${doubt(reason)}"
+        .Confirmed(last) => "Ad blocking: ${headline(last.protection)}. ${meaning(last.protection, panel.is_expired())} ${panel.freshness()}."
+        .Stale { last, reason } => "Ad blocking: ${headline(last.protection)}. ${staleness(last, reason)}"
     }
 }
 

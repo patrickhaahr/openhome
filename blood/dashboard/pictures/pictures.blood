@@ -1,0 +1,82 @@
+namespace dashboard.pictures
+
+priv const MIB: u64 = 1024 * 1024
+priv const PATIENCE_MS: u64 = 12_000
+
+priv struct Stored { path: str, types: Vec<str>, limit: u64, cache_control: str }
+
+priv fn id(req: http.Request, index: u64) -> Option<str> { .Some((std.Uuid.parse(req.param(index)?) ?? return .None).text()) }
+
+priv fn card(req: http.Request) -> Option<Stored> {
+    let id = cards.Id.parse(req.param(0)?) ?? return .None
+    .Some(Stored { path: "/api/binder/cards/${id.text()}/image", types: ["image/avif"], limit: 2 * MIB, cache_control: "private, max-age=86400" })
+}
+
+priv fn meal(req: http.Request) -> Option<Stored> {
+    let suffix = match req.param(1)? {
+        "photo" => ""
+        "thumbnail" => "/thumbnail"
+        _ => return .None
+    }
+    .Some(Stored { path: "/api/nutrition/meal-photos/${id(req, 0)?}$suffix", types: ["image/avif"], limit: 5 * MIB, cache_control: "private, max-age=31536000, immutable" })
+}
+
+priv fn photo(req: http.Request) -> Option<Stored> {
+    let size = req.param(2)?
+    let limit = match size {
+        "thumbnail" => 2 * MIB
+        "preview" => 12 * MIB
+        _ => return .None
+    }
+    .Some(Stored { path: "/api/photos/albums/${id(req, 0)?}/assets/${id(req, 1)?}/$size", types: ["image/jpeg", "image/webp", "image/png"], limit, cache_control: "no-store" })
+}
+
+priv fn wish(req: http.Request) -> Option<Stored> {
+    .Some(Stored {
+        path: "/api/household-users/${id(req, 0)?}/wishlists/${id(req, 1)?}/items/${id(req, 2)?}/image"
+        types: ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/svg+xml"]
+        limit: 5 * MIB
+        cache_control: "private, max-age=3600"
+    })
+}
+
+priv fn hardened(move response: http.Response, cache_control: str) -> http.Response {
+    response.with_header("cache-control", cache_control)
+        .with_header("x-content-type-options", "nosniff")
+        .with_header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+}
+
+priv fn none(status: u16) -> http.Response { hardened(http.Response.empty(status), "no-store") }
+
+priv fn relayed(stored: Stored) -> http.Response needs { dashboard.OpenHome } {
+    let response = dashboard.OpenHome.send(dashboard.Call { path: stored.path.clone(), timeout_ms: PATIENCE_MS, max_bytes: stored.limit }) ?? return none(503)
+    let media = (response.headers.get("content-type") ?? "").clone()
+    if !response.is_ok() || !stored.types.contains(media) { return none(if response.status == 404 { 404 } else { 503 }) }
+    hardened(http.Response.bytes(200, response.body.clone()).with_content_type(media), stored.cache_control)
+}
+
+pub layer Routes: http.App needs { http.App, dashboard.OpenHome } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [
+            (.Get, "/binder-image/{card}")
+            (.Get, "/meal-photo/{photo}/{size}")
+            (.Get, "/photo-media/{album}/{asset}/{size}")
+            (.Get, "/wish-image/{owner}/{list}/{item}")
+        ])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let stored = match req.route_pattern() ?? "" {
+            "/binder-image/{card}" => card(req)
+            "/meal-photo/{photo}/{size}" => meal(req)
+            "/photo-media/{album}/{asset}/{size}" => photo(req)
+            "/wish-image/{owner}/{list}/{item}" => wish(req)
+            _ => return http.App.handle(mut req)
+        }
+        match stored {
+            .Some(picture) => relayed(picture)
+            .None => none(404)
+        }
+    }
+}

@@ -1,6 +1,7 @@
 Package {
     name: "openhome-dashboard"
     version: "0.2.15"
+    entry: "dashboard.main"
     deps: [
         Dep { name: "openhome-api", source: .Workspace, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
     ]

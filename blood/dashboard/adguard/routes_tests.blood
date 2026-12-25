@@ -1,0 +1,18 @@
+namespace dashboard.adguard.routes_tests
+
+priv const ON: str = r#"{"protection_enabled":true,"protection_disabled_duration":0,"protection_disabled_until":null,"version":"v0.107.0","running":true}"#
+
+test "the browser reads and changes protection as typed JSON, never by a form" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), dashboard.adguard.Routes } {
+        app.Upstream.mount(app.Mock { body: ON })
+        let read = app.get("/adguard")
+        assert read.raw.header("cache-control") == .Some("no-store")
+        assert std.json.decode<dashboard.adguard.AdguardRead>(read.raw.body_text() ?? "")? is .Available(_)
+
+        let pause = std.json.encode(dashboard.adguard.AdguardAction.Pause(.OneHour))
+        assert app.post("/adguard", pause).status == 200
+        assert app.send(http.TestReq.post("/adguard").body_text(pause)).status == 415
+        assert app.post("/adguard", "{}").status == 422
+        assert dashboard.tests.sent() == ["GET /api/adguard/status", "POST /api/adguard/pause"]
+    }
+}

@@ -3,6 +3,7 @@
 A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.22. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed.
 
 - `just blood-test [PATH|-k TEXT]` runs tests, `just blood-check` is the gate, `just blood-parity [PATH]` lists source tests without a Blood counterpart.
+- `just blood-dashboard` builds the Dashboard server and what its panel needs into `build/dashboard`. Start `openhome-dashboard` there with `OPENHOME_API_URL` and `API_KEY`; `DASHBOARD_BIND_ADDR` moves it from `0.0.0.0:3000`.
 - Look up APIs instead of guessing: `blood map --sig 'std.text.*'`, `blood show --docs NAME`, `blood guide TOPIC`.
 - Refresh embedded files with `just blood-embed` after changing `api/*migrations/` or the Dashboard's demo snapshot.
 
@@ -12,17 +13,18 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 
 | Namespace | Holds |
 |---|---|
-| `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `add_routes` and `add_route`, `Handoff`, `RequireKey`, `Gzip`, `Unrouted` |
+| `web` | `Failure`, `USER_AGENT`, request parsing (`body`, `strict_query`, `param`, `text`, `day`, `supplied`), `add_routes` and `add_route`, `RequireKey`, `Gzip`, `Unrouted`, and the server that every binary shares: `with_workers` forks a reactor and its workers, `serve` runs one of them, `Handoff` passes the requests on, `stop_on_signal` ends them |
 | `db` | query wrappers that fail with `web.Failure`, `write` transactions, `Noop` and `Food` databases, migrations |
 | `calendar` | `Day` and `Moment` (JSON, order, Copenhagen day and wall clock), `today()` |
 | `photo` (its own package) | `Encoder`: JPEG and PNG to upright sRGB AVIF, scaled to one or more long sides, one at a time; links libavif through `native.c` |
 | `sockets` (its own package) | `Lan` (UDP to a broadcast address) and `Local` (Unix sockets), which `std.sys.Net` cannot open; native symbols `connect`, `setsockopt`, `socket` |
 | `bluez` | Bluetooth LE through the BlueZ D-Bus service: `Bus`, `Peripheral`, `Channel`; tests play a device with `bluez.Radio.Fake` |
 | `html` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send |
-| `openhome` | the server: `Settings`, `DotEnv`, the reactor and its 32 workers, `Jobs` |
+| `openhome` | the API server: `Settings`, `DotEnv`, its layers and 32 workers, `Jobs` |
 | `cli` (its own package) | the `openhome` command: `Command` parses, `request` maps it to one API call, `main` prints |
 | `mcp` (its own package) | the MCP adapter: one `Tool` table per area, `Tool.call` turns a tool into one API request, `check` refuses arguments in the Rust adapter's words, `Session` and `Refusal` hold the protocol; `Adapter` keeps connections and streams on the reactor, `Answers` calls the API on workers. Ported tests need the API, so they live in `api/adapter` |
-| `dashboard` (its own package) | what the Dashboard works out and asks the API for, one `dashboard.<area>` namespace each, on the API's own types (`backlight.Selection`, `calendar.Day`) |
+| `dashboard` (its own package) | what the Dashboard works out and asks the API for, one `dashboard.<area>` namespace each, on the API's own types (`backlight.Selection`, `calendar.Day`). Its server has two pages, `site` (the panel at `/server`) and `connection`, and relays `pictures`, `adguard` and `integrations`; every other page exists only in React |
+| `panel` (its own package, in `dashboard/`) | the AdGuard panel, compiled to `surface.wasm`: `on` is its one transition function, `view` draws, `copy` words, `surface` exports it to `dashboard/web/page.js` |
 | `gates` (its own package) | the repository checks `comments`, `doc-links` and `file-size`; `host` holds the checkout's files and `git` |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
 
@@ -47,6 +49,7 @@ test "removed dates are gone" {
 - `app.Upstream.mount(app.Mock { path: .Some("/x"), json: .Some(".."), body: "..", times: .Some(1) })`: the first match wins, unmatched requests get 404, `times` is verified when the test ends.
 - `reply.json("a/0/b")` is canonical JSON to compare with `app.json(..)`; `text`, `int`, `num`, `flag` fail the test on another type; `len` counts.
 - A test that touches the NOOP database wraps an outer `provide { app.Machine, sql.sqlite.Open(app.NOOP, trusted: true), db.Noop.Current }` around the main one, and seeds it with `provide { db.OnNoop } { .. }`.
+- Dashboard tests provide `dashboard.tests.Upstreamed` with `OpenHome.Live(dashboard.tests.openhome())` to mock the API's answers, or `dashboard.tests.InProcess` over the API's own `Routes` layers to ask the real one.
 - A test may fail, so `option.get()?` and `call()?` unwrap in tests.
 - Write a signature with a typed hole (`?0: ReturnType`) for code that is not ported yet: only tests that reach the hole are refused.
 
@@ -64,6 +67,16 @@ test "removed dates are gone" {
 - An enum stored as text gets `sql.Param`, `sql.ToVal` and `sql.FromVal` in one line each through `db.word` and `db.from_word`.
 - Time, randomness, files, processes and sockets come only from `std.sys.*` services, so tests can replace them.
 
+## Browser panel
+
+- The panel touches neither the network nor the page. Its `Outbox` names the errand to run, the words to speak and the page to visit; `page.js` acts on it and answers with a `Msg` as JSON, so no type or schema exists twice.
+- Test it as `panel_tests` does, through `ui.web.Surface`: press what the page shows, deliver answers with `ui.dispatch_with`, read the outbox.
+- Painted text is invisible to screen readers, only buttons are mirrored into the page: `Panel.summary` has to say everything the panel shows.
+- The browser paints a text node on one line, squeezed into its box, and measures it with fixed-width metrics: split text with `paragraph` and leave room.
+- `ui.kit.button` with `disabled: true` is no control in the browser; use `v.button_box` with `v.describe(ui.DISABLED, note)`.
+- `cmds.after` cannot be cancelled: put the request number in the message and ignore an old one.
+- `ui` compiles C sources, which find headers only in the compiler's own prefix: `compiler.nix` builds that prefix for `BLOOD_CC`. The release archive lacks the scripts that host a panel, so `browser-host.nix` takes them from Blood's Git tag.
+
 ## Traps in Blood 0.0.22
 
 - Arithmetic, indexing and narrowing trap, and a trap ends the server: bound request data first, use `get_view` and checked operations.
@@ -71,17 +84,18 @@ test "removed dates are gone" {
 - `catch` takes a bare binder only when one error type is left, and its arms name the type (`web.Failure.NotFound(_)`).
 - Closures cannot be stored, cannot name a failure type and use the services visible where they are written, so `provide` goes inside `db.write`'s closure.
 - `try` wraps one failure type unless its target is an `Option`; `(try f()) is .Ok(x)` tests a failing call in a condition; a bare `.None` in an `if`/`else` needs a typed `let`.
-- A closure that crosses into a worker cannot capture `sql.Db`. A function with `needs { sql.Db }` may run in a `fork`; a helper that takes the closure needs `@inline`.
+- A closure that crosses into a worker cannot capture `sql.Db`. A function with `needs { sql.Db }` may run in a `fork`; a helper that takes the closure needs `@inline` and exactly one call site, and cannot pass the closure on. `?` cannot leave a `fork`: keep the `Result` in a `std.tasks.Task<_, std.tasks.NoError>` and read it with `join_ok` (`web.with_workers` is the example).
 - A long `needs` list is a `pub bundle Name = { .. }` of services, which `needs { Name }` accepts.
 - A layer operation cannot return a view of layer state; clone it. A `bundle` cannot pass arguments to its members.
 - `all { .. }` can fail to compile (`UseUninit`) with three or more arms or large arguments; use `scope` with one `fork` per task. A recursive function that forks itself fails to link (`bad_callback`).
 - `all { .. }` does not guarantee which arm starts first. Linear values (tasks, watchers) are consumed on every path; a `for` loop cannot consume them.
-- One `provide` cannot hold two independent layers of the same service (`ambiguous_provider`); nest a second `provide`. The inner layer wins without a warning: `http.Client.Live` inside `http.ClientFetch(HOME_NETWORK)` refuses `http://` again.
+- One `provide` cannot hold two independent layers of the same service (`ambiguous_provider`); nest a second `provide`. The inner layer wins without a warning: `http.Client.Live` inside `http.ClientFetch(HOME_NETWORK)` refuses `http://` again. `app.Machine` counts as an unrouted `http.App`, so a stack over `web.Unrouted` goes in the inner `provide`.
+- Only `main` and a `test` may provide a layer that holds state, such as `app.Upstream.Mock`; helpers ask for it with `needs`.
 - A package that provides a layer over an `extern service` needs `ffi` itself, except in `main` and tests; that is why `photo` and `sockets` own their layers.
 - `blood build` makes a release build; `--dev` makes the fast one.
 - A route conflict answers every test request with 500 and no log line. Three causes: a `Routes` layer stacked on an app that already has those routes (start inner stacks from `web.Unrouted`), two names for one position (`{id}` beside `{list_id}/items/{id}`), and two routes with one id in `add_with_plan` (use `b.len().to_u32()`).
 - `blood check` can say `ok` while the test build refuses code: only a test run with `refused=0` proves an area.
-- A slice `text[a..b]` passed to a function whose result is kept fails with `view_escapes`; pass a `.clone()`.
+- A slice `text[a..b]` passed to a function whose result is kept fails with `view_escapes`, and a struct literal of borrowed parameters with `moved_read_param`; pass a `.clone()`.
 - `priv fn Type.method` and methods of a `priv struct` resolve only in their file; a free `priv fn` is visible in its namespace.
 - Calls take no labelled arguments and parameter defaults cannot call functions: pass a struct with default fields.
 - A layer operation or a layer's `defer` cannot call a generic function (`layer_step`); wrap it in a non-generic one.
@@ -89,6 +103,7 @@ test "removed dates are gone" {
 - Bind `"$error"` and other interpolated strings to a local before passing them to `std.Log`.
 - `INSERT .. VALUES ((SELECT ..), ..)` fails at run time: write `INSERT .. SELECT`. bsqlite never uses an index for `IN (..)`: on a large table join `WITH k (key) AS MATERIALIZED (SELECT value FROM json_each($list))` instead, and write `CROSS JOIN` to keep the join order (`meal_logs.load` is the example).
 - A missing `std.FieldPatch` member fails to decode unless the field has `= .Unchanged`.
+- `match` has no range patterns, `()` no `Eq`, `std.Uuid` no `std.Json`, `str` no `.bytes()` (`std.bytes.of_str`), and `std.url.push_query` adds no `&`.
 - `namespace` is a keyword; string constants cannot be match patterns (use guards); `"""` strings process escapes.
 - A slice (`[T]`) has `any`, `all` and `find_index` but no `map`; take `Vec<T>` when you need `map`.
 - Tuples compare with `==` but have no `.cmp`; chain `a.x.cmp(b.x).then(a.y.cmp(b.y))`.
@@ -97,7 +112,7 @@ test "removed dates are gone" {
 - `DROP COLUMN` fails while a trigger names the table; `ON CONFLICT DO UPDATE SET rowid = (SELECT ..)` fails at run time.
 - `@std.Json(flatten)` refuses enums and `Option`. A tuple variant that holds a struct encodes as `{"V":{"0":..}}`: use a struct variant. Tuples have no `std.Json`.
 - `http.ParamValue` accepts `movie` and `Movie` unless each variant has a `rename`; `http.Query` reads `1` and `0` as booleans.
-- `{param}` never matches an empty segment, `%2F`, a control character or a trailing dot or space, so such a request is answered before the area sees it; `http.RoutePolicy { encoding: .Encoded }` hands the segment over undecoded. `RoutePolicy { max_body: .. }` lifts the server's body limit for one route.
+- `/assets/*file` takes the rest of a path, still percent-encoded, as `http.serve_file` expects it. `{param}` never matches an empty segment, `%2F`, a control character or a trailing dot or space, so such a request is answered before the area sees it; `http.RoutePolicy { encoding: .Encoded }` hands the segment over undecoded. `RoutePolicy { max_body: .. }` lifts the server's body limit for one route.
 - `..base` moves the fields it takes: write `..base.clone()` to keep `base`. `a ?? b` on borrowed fields fails with `view_escapes`.
 - A `priv layer` cannot be provided from another file, a shareable layer cannot need a service that is not shareable (so `http.WorkerPool` cannot serve handlers that need `sql.Db`), and a parameter named like a function hides it.
 - A closure over a field inside a `fork`'s closure is refused; give the task its own method. A closure called from several branches can fail with `UseUninit`; return a list instead.

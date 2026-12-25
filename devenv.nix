@@ -1,5 +1,8 @@
 { pkgs, lib, ... }:
 
+let
+  blood = pkgs.callPackage ./blood/toolchain.nix { };
+in
 {
   # https://devenv.sh/languages/
   languages.rust = {
@@ -26,7 +29,7 @@
     platformio
 
     # Blood port: links with clang, and wasm-ld builds the Dashboard target.
-    (callPackage ./blood/toolchain.nix { })
+    blood
     clang
     lld
 
@@ -64,6 +67,7 @@
   # Blood port: only its links see libavif, so the Rust builds in this shell keep their flags.
   # Blood compiles a package's C sources only with headers from the compiler's own prefix.
   env.BLOOD_CC = lib.getExe (pkgs.callPackage ./blood/compiler.nix { });
+  env.BLOOD_BROWSER_HOST = pkgs.callPackage ./blood/browser-host.nix { inherit blood; };
 
   enterShell = ''
     repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)

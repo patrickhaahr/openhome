@@ -1,0 +1,17 @@
+namespace dashboard
+
+pub struct Settings {
+    pub connection: Connection
+    pub origin: Option<dashboard.integrations.Origin>
+    pub address: std.sys.SocketAddr
+    pub assets: std.path.OsPath
+}
+
+pub fn Settings.read() -> Settings needs { std.sys.Env } fails { StartFailure } {
+    Settings {
+        connection: Connection.parse(std.sys.Env.var("OPENHOME_API_URL"), std.sys.Env.var("API_KEY"))
+        origin: dashboard.integrations.Origin.parse(std.sys.Env.var("DASHBOARD_ORIGIN") ?? "")
+        address: std.sys.SocketAddr.parse(std.sys.Env.var("DASHBOARD_BIND_ADDR") ?? "0.0.0.0:3000") ?? fail .Invalid("DASHBOARD_BIND_ADDR")
+        assets: std.path.OsPath.from_str(std.sys.Env.var("DASHBOARD_ASSETS") ?? "assets")
+    }
+}

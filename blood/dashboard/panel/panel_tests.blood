@@ -108,7 +108,13 @@ test "missing setup shows an unknown state with recovery, never a guessed status
     assert !screen.shows("Ads and trackers")
     assert screen.shows("Unknown")
     assert screen.shows("AdGuard is not configured")
-    assert !screen.button("Open Connection")?.disabled
+    assert screen.panel.summary().contains("The dashboard does not guess")
+    screen.press("Open Connection")?
+    assert screen.panel.outbox().visit == .Some("/connection")
+    screen.tell(.Hidden)
+    assert screen.panel.outbox().visit == .None
+    screen.tell(.Shown)
+    screen.answer(failed(.NotConfigured)?)
 
     screen.press("Check again")?
     screen.answer(seen(.Off)?)
@@ -122,6 +128,7 @@ test "a lost read keeps the last confirmed state as stale and pauses actions" {
     assert screen.shows("Ads and trackers are blocked")
     assert screen.shows("Last confirmed")
     assert screen.shows("OpenHome is unreachable")
+    assert screen.panel.summary().contains("Ad blocking: On. Last confirmed at 12:00. OpenHome is unreachable.")
     assert screen.button("Turn off")?.disabled
 
     assert screen.wait(20, seen(.On)?) == 1
@@ -192,4 +199,9 @@ test "a request that is never answered counts as lost, and its late answer is ig
 
     screen.tell(.Answer { request: asked, read: seen(.Off)? })
     assert screen.shows("Ads and trackers are blocked")
+}
+
+test "a paragraph breaks between words and keeps an overlong word whole" {
+    assert lines("AdGuard turns protection back on at 10:45.", 20) == ["AdGuard turns", "protection back on", "at 10:45."]
+    assert lines("a protection", 5) == ["a", "protection"]
 }

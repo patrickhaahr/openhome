@@ -20,7 +20,7 @@ priv fn compressed(move response: http.Response) -> http.Response {
         .Bytes(bytes) => bytes.clone()
         _ => return response
     }
-    if plain.len() <= SMALLEST { return response }
+    if plain.len() <= SMALLEST || response.header("content-range").is_some() { return response }
     response.body = .Bytes(std.compress.gzip.compress_level(plain, 1))
     (move response).with_header("content-encoding", "gzip").with_added_header("vary", "accept-encoding")
 }

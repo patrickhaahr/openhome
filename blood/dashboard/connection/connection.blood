@@ -1,0 +1,78 @@
+namespace dashboard.connection
+
+priv const PATIENCE_MS: u64 = 4_000
+
+priv const CHECK_AGAIN: str = r#"<p><a class="plate" href="/connection">Check again</a></p>
+<p class="muted">The API key stays on the dashboard server. It is never saved on this iPad.</p>
+"#
+
+priv const SETUP: str = r#"<section aria-labelledby="setup">
+<h2 id="setup">For the installer</h2>
+<p>Set these private environment variables on the dashboard server, then restart it and check again.</p>
+<dl><dt><code>OPENHOME_API_URL</code><dd>API base URL<dt><code>API_KEY</code><dd>The key configured on the API</dl>
+</section>
+"#
+
+@derive(std.Json)
+priv struct Reported { status: str }
+
+priv struct Outcome { label: str, title: str, detail: str }
+
+priv fn check() needs { dashboard.OpenHome } fails { dashboard.ConnectionFailure } {
+    let response = dashboard.OpenHome.send(dashboard.Call { path: "/api/health", timeout_ms: PATIENCE_MS })?
+    let reported = response.json<Reported>() ?? fail .Unavailable
+    if !response.is_ok() || reported.status != "ok" { fail .Unavailable }
+}
+
+priv fn explained(failure: Option<dashboard.ConnectionFailure>) -> Outcome {
+    match failure {
+        .None => Outcome { label: "Connected", title: "Your home is connected.", detail: "OpenHome accepted the API key and returned a healthy response." }
+        .Some(.MissingConfiguration) => Outcome {
+            label: "Setup needed", title: "Connect your home."
+            detail: "The dashboard needs a private server connection before it can reach OpenHome."
+        }
+        .Some(.InvalidConfiguration) => Outcome {
+            label: "Check setup", title: "The connection needs a correction."
+            detail: "Ask the installer to check the server’s base URL and API key, then restart the dashboard."
+        }
+        .Some(.RejectedCredential) => Outcome {
+            label: "API key rejected", title: "OpenHome rejected the API key."
+            detail: "Ask the installer to update the dashboard’s API key to match OpenHome, then restart the dashboard."
+        }
+        .Some(.Unreachable) => Outcome {
+            label: "Unreachable", title: "We couldn’t reach your home."
+            detail: "Check that OpenHome is running and the dashboard server has network access, then try again."
+        }
+        .Some(.Unavailable) => Outcome {
+            label: "Unavailable", title: "OpenHome couldn’t confirm its health."
+            detail: "The server responded, but a healthy response wasn’t available. Check OpenHome and try again."
+        }
+    }
+}
+
+priv fn draw(failure: Option<dashboard.ConnectionFailure>, checked_at: calendar.Moment) -> http.SafeHtml {
+    let outcome = explained(failure)
+    let out = http.HtmlBuf.new()
+    out.elem("h1", [], outcome.title)
+    out.elem("p", [], outcome.detail)
+    out.elem("p", [("role", "status"), ("class", if failure is .None { "signal connected" } else { "signal" })], outcome.label)
+    out.raw("<p class=\"muted\">Last checked ")
+    out.elem("time", [("datetime", checked_at.text())], std.time.format_civil(checked_at.local(), "%e %b %Y, %T"))
+    out.raw("</p>\n")
+    out.raw(CHECK_AGAIN)
+    if failure == .Some(.MissingConfiguration) { out.raw(SETUP) }
+    out.finish()
+}
+
+pub layer Routes: http.App needs { http.App, dashboard.OpenHome, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Get, "/connection")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_pattern() != .Some("/connection") { return http.App.handle(mut req) }
+        let failure: Option<dashboard.ConnectionFailure> = match try check() { .Ok(_) => .None, .Err(failure) => .Some(failure) }
+        dashboard.page("Connection", draw(failure, calendar.Moment.now()))
+    }
+}

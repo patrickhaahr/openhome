@@ -1,0 +1,94 @@
+namespace dashboard.connection
+
+priv const SECRET: str = "synthetic-private-error-with-key"
+
+priv fn shown() -> str needs { http.App } {
+    let page = app.get("/connection").raw
+    assert page.status == 200
+    assert page.header("cache-control") == .Some("no-store")
+    let html = page.body_text() ?? ""
+    for private in [app.KEY, app.UPSTREAM, dashboard.tests.KEY, SECRET] { assert !html.contains(private) }
+    html
+}
+
+priv fn shown_for(connection: dashboard.Connection) -> str needs { http.Call, std.sys.Clock } {
+    provide { dashboard.OpenHome.Live(connection.clone()) } {
+        provide { web.Unrouted, Routes } { shown() }
+    }
+}
+
+priv fn configured(base_url: str, api_key: str) -> dashboard.Connection { dashboard.Connection.parse(.Some(base_url.clone()), .Some(api_key.clone())) }
+
+test "an installer is told which private settings are missing" {
+    provide { dashboard.tests.Upstreamed } {
+        let html = shown_for(configured("", ""))
+        for text in ["Connect your home.", "Setup needed", "OPENHOME_API_URL", "API_KEY"] { assert html.contains(text) }
+        assert dashboard.tests.sent().is_empty()
+    }
+}
+
+test "renders authenticated health from the real Axum route without exposing configuration" {
+    provide { app.Machine, web.Health.Routes, web.RequireKey(app.KEY), http.Call.Loopback } {
+        let html = shown_for(configured("http://openhome.test", app.KEY))
+        for text in ["Your home is connected.", "Connected", "Check again"] { assert html.contains(text) }
+    }
+}
+
+test "renders a rejected credential from Axum authentication" {
+    provide { app.Machine, web.Health.Routes, web.RequireKey(app.KEY), http.Call.Loopback } {
+        let html = shown_for(configured("http://openhome.test", "synthetic-rejected-key"))
+        assert html.contains("API key rejected")
+        assert !html.contains("synthetic-rejected-key")
+    }
+}
+
+test "reports invalid configuration without reflecting it: %s" {
+    provide { dashboard.tests.Upstreamed } {
+        for url in [
+            "http://synthetic-private-host.invalid/?token=synthetic-secret"
+            "http://synthetic-user:synthetic-password@synthetic-private-host.invalid"
+            "file:///synthetic-private-path"
+        ] {
+            let html = shown_for(configured(url, dashboard.tests.KEY))
+            assert html.contains("Check setup")
+            for private in ["synthetic-private", "synthetic-secret", "synthetic-password"] { assert !html.contains(private) }
+        }
+        assert dashboard.tests.sent().is_empty()
+    }
+}
+
+test "reports network failure distinctly and recovers when Axum returns" {
+    provide { dashboard.tests.Upstreamed } {
+        app.Upstream.mount(app.Mock { refuses: .Some(.Connect { detail: "refused" }), limit: 1 })
+        app.Upstream.mount(app.Mock { body: r#"{"status":"ok"}"# })
+        assert shown_for(dashboard.tests.openhome()).contains("Unreachable")
+        assert shown_for(dashboard.tests.openhome()).contains("Your home is connected.")
+        assert dashboard.tests.sent() == ["GET /api/health", "GET /api/health"]
+    }
+}
+
+test "classifies backend responses without reflecting private fields ($status, $body)" {
+    let cases: Vec<(u16, str, str)> = [
+        (503, SECRET, "Unavailable")
+        (200, "not JSON: $SECRET", "Unavailable")
+        (200, r#"{"status":"down","detail":"synthetic-private-error-with-key"}"#, "Unavailable")
+        (200, r#"{"status":"ok","detail":"synthetic-private-error-with-key"}"#, "Your home is connected.")
+    ]
+    for (status, body, expected) in cases {
+        provide { dashboard.tests.Upstreamed } {
+            app.Upstream.mount(app.Mock { status, body: body.clone() })
+            assert shown_for(dashboard.tests.openhome()).contains(expected)
+        }
+    }
+}
+
+test "bounds a stalled health check so the connection screen remains usable" {
+    provide { dashboard.tests.Upstreamed } {
+        app.Upstream.mount(app.Mock { delay_ms: 60_000 })
+        let started = calendar.Moment.now()
+        let html = shown_for(dashboard.tests.openhome())
+        assert html.contains("Unreachable")
+        assert html.contains("Check again")
+        assert started.until(calendar.Moment.now()) < 10
+    }
+}
