@@ -43,7 +43,7 @@ import com.patrickhaahr.openhome.ui.theme.Type
 private val TopKeys = listOf(Power, Input, Mute, RemoteButton("settings", "Settings", Glyph.Sliders))
 private val NavigationKeys = listOf(
     RemoteButton("back", "Back", Glyph.Back),
-    RemoteButton("home", "TV Home", Glyph.House),
+    RemoteButton("home", "Home", Glyph.House),
     RemoteButton("guide", "Guide", Glyph.Guide),
     RemoteButton("info", "Info", Glyph.Info),
 )
