@@ -220,7 +220,7 @@ whether the calling `WishAdd`, `WishDetail`, `DateAdd`, `DateDetail`, `WatchAdd`
 `WatchDetail` is still mounted, and only a completion that finds it mounted calls `done`.
 The save itself and its durable effects still happen: a late saved addition clears its
 retry record, and the board's re-read and feedback proceed. An unmounted sheet's own
-state updates are no-ops, so nothing else is guarded. Behavior on a physical iPad is untested.
+state updates are no-ops, so nothing else is guarded.
 
 ## Acceptance evidence
 

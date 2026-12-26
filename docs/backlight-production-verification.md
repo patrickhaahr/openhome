@@ -135,4 +135,4 @@ Visual LED/camera confirmation was explicitly waived by the user; no human
 observation or camera-image responsiveness is claimed. Readable settings are not
 a geometric camera-calibration backup. Edge brightness is unsupported. These were
 short real windows and a bounded outage, not overnight stability evidence.
-Physical iPad/Safari and live internet-isolation acceptance were not performed.
+Safari and live internet-isolation acceptance were not performed.

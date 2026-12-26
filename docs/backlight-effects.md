@@ -70,5 +70,4 @@ synthetic Dashboard shell, without household settings or device identifiers.
 
 Production Docker/Pi acceptance is recorded in
 [production verification](backlight-production-verification.md) for #211. This
-local ticket did not deploy an intermediate slice or establish physical
-iPad/Safari behavior.
+local ticket did not deploy an intermediate slice or establish Safari behavior.

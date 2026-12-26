@@ -1,13 +1,13 @@
 # Dashboard browser and styling constraints
 
-The Dashboard runs on an older wall iPad and on the photo frame's Chrome 106
-WebView. It is server-rendered and styled with Tailwind utilities. These
+The Dashboard runs on the photo frame's Chrome 106 WebView and in ordinary
+browsers. It is server-rendered and styled with Tailwind utilities. These
 platform limits explain choices that look unnecessary in a modern desktop
 browser.
 
 - **Cookies through `document.cookie`.** The server reads the currency, layout
   and label cookies before first paint. They are therefore written with
-  `document.cookie`, because older iPad Safari lacks the Cookie Store API.
+  `document.cookie`, because older Safari lacks the Cookie Store API.
 - **Server and browser renders must match.** Backlight dial coordinates are
   rounded to two decimals in `dashboard/src/lib/backlight-light.ts`, so both
   renders produce identical SVG attribute strings. Hydration first renders the
@@ -35,9 +35,9 @@ browser.
 - **The turning leaf belongs to JavaScript.** JavaScript writes the turning
   Binder leaf's inline transform while it is lifted. No transform or transition
   utility may be applied to it.
-- **Scrollbars never show on the wall screen.** On the wall screen and the
-  iPad, scrolling stays but scrollbars are hidden, so no layout narrows when
-  one would appear.
+- **Scrollbars never show on the wall screen.** On the wall screen,
+  scrolling stays but scrollbars are hidden, so no layout narrows when one
+  would appear.
 - **Reduced motion stops the theme turn.** When the sun changes the theme, the
   room's colours cross-fade over 1.2 s, never under reduced motion. The daylight
   provider toggles the `theme-turning` class on the `html` element.

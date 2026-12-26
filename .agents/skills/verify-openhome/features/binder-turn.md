@@ -1,6 +1,6 @@
 # Binder page turn
 
-The household turns Binder pages on the iPad the way a real binder turns, by dragging a page sideways from anywhere on the spread or tapping its edge. This recipe extends [binder.md](./binder.md): same stack, same invented `OP99` cards, same seeded owners. Start from its **Dashboard paging** step, which gives Alex several spreads.
+The household turns Binder pages on a touch screen the way a real binder turns, by dragging a page sideways from anywhere on the spread or tapping its edge. This recipe extends [binder.md](./binder.md): same stack, same invented `OP99` cards, same seeded owners. Start from its **Dashboard paging** step, which gives Alex several spreads.
 
 ## Sub-features
 

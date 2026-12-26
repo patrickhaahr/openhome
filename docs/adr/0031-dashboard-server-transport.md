@@ -32,7 +32,7 @@ These rules keep that hop private and honest; the code alone cannot show them.
   Loop requests leave room for Axum's 20 s attempt window, with 10 s per
   attempt. The backlight change gets 65 s. In the browser,
   `use-single-command.ts` allows 15 s, which covers the server's 12 s and
-  also bounds a dropped iPad connection.
+  also bounds a dropped connection.
 - **Axum owns computation and validation.** Axum computes nutrition targets,
   micronutrient panels and summaries, Important Date figures and Recovery Day
   scores. The dashboard only formats them and never recomputes those figures.

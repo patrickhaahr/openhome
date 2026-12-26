@@ -105,8 +105,7 @@ demonstrated: the browser's call to the `updateBacklight` server function (the p
 passes it no abort signal) and the `router.invalidate` the page awaits afterwards. If
 either never settles, `sending` keeps the page busy and later selections queue behind
 it until the page is reloaded. No Dashboard timeout or retry is added without a
-source-backed requirement. Behavior against a real Backlight and a physical iPad is
-untested.
+source-backed requirement. Behavior against a real Backlight is untested.
 
 Bedtime Mode starts disabled, retaining 23:00–00:00 Europe/Copenhagen and its own
 20% red brightness. `PATCH /api/backlight/bedtime {"enabled":true}` clears manual

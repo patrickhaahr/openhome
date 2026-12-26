@@ -134,8 +134,8 @@ function ConnectionPage() {
           />
           <span aria-hidden="true">Key stays on the server</span>
           <span className="sr-only">
-            The API key stays on the dashboard server. It is never saved on this
-            iPad.
+            The API key stays on the dashboard server. It is never saved in this
+            browser.
           </span>
         </p>
       </div>

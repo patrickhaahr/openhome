@@ -2,9 +2,10 @@
 
 ## Brief
 
-A private, always-on household iPad in a Copenhagen home. It is read from across the room
-far more often than it is touched. The job: know the time, the weather and the state of the
-household lists at a glance, then reach any control in one tap. English copy and formats (en-GB dates and times).
+A private, always-on digital photo frame in a Copenhagen home, and any ordinary browser. The
+frame is read from across the room far more often than it is touched. The job: know the
+time, the weather and the state of the household lists at a glance, then reach any control
+in one tap. English copy and formats (en-GB dates and times).
 
 ## Concepts considered
 
