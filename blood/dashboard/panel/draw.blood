@@ -3,6 +3,7 @@ namespace panel
 priv const SCENERY_MARKS: u64 = 6000
 priv const ROUND_MS: u64 = 14_400_000
 priv const SUN_REACH: f32 = 40.0
+priv const SIGNPOST: f32 = 450.0
 priv const LAPSE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 1.8, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.8, bounce: 0.0 } }
 
 @derive(Copy, Eq)
@@ -53,19 +54,26 @@ priv fn draw_doors(mut v: ui.View<Msg>, home: Home, camera: Camera, view: ui.Rec
         let place = camera.placed(room.walls())
         let (left, top) = (std.num.max(place.x, 0.0), std.num.max(place.y, 0.0))
         let (right, bottom) = (std.num.min(place.x + place.w, view.w), std.num.min(place.y + place.h, view.h))
-        if right - left < 12.0 || bottom - top < 12.0 { continue }
+        if right - left < place.w * 0.25 || bottom - top < place.h * 0.25 { continue }
         v.stack_at("door", index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-            panel.kit.glass(mut v, "open", room.title(), right - left, bottom - top, 10.0, panel.pen.rgb(0xffffff), .Enter(room))
+            panel.kit.swipe_glass(mut v, "open", room.title(), right - left, bottom - top, 10.0, panel.pen.rgb(0xffffff), Msg.Enter(room), { stroke => .Stroll(stroke) })
             v.describe(0, home.sign(room))
         }
     }
 }
 
-priv fn Home.draw_sun(home: Home, mut v: ui.View<Msg>, light: panel.heaven.Light, stage: Stage) {
+priv fn draw_signpost(mut v: ui.View<Msg>, stage: Stage, dusk: f32, is_out: bool) {
+    let left = if is_out { stage.w - panel.kit.TOUCH - 8.0 } else { 8.0 }
+    v.stack("signpost", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: stage.ground - SIGNPOST * stage.scale, right: 0.0, bottom: 0.0 } }) { mut v =>
+        panel.kit.icon_button(mut v, "way", if is_out { "To the house" } else { "To the garden" }, if is_out { .House } else { .Tree }, panel.kit.Theme.of(.Weather, dusk), .Wander(!is_out))
+    }
+}
+
+priv fn Home.draw_sun(home: Home, mut v: ui.View<Msg>, light: panel.heaven.Light, stage: Stage, camera: Camera) {
     let is_sun = light.sun.altitude > -3.0
     if !is_sun && light.moon.altitude < 0.0 { return }
     let at = stage.sun_path().at(if is_sun { light.sun } else { light.moon })
-    if at.x > stage.sky_until(at.y) { return }
+    if at.x > camera.sky_until(at.y) { return }
     let next = home.daylight.touched(light.is_bright)
     let label = match next { .Sun => "Follow the sun again", .Day => "Let it be day", .Night => "Let it be night" }
     v.stack("sun", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(at.x - SUN_REACH, 0.0), top: std.num.max(at.y - SUN_REACH, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -157,8 +165,11 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
     let is_covered = dark > 0.998 || (slides > 0.998 && home.rest.is_photo_up(now_ms))
     let is_inside = home.place != .Outside && (is_covered || cover != .Some(.Slides))
     let room = home.last_room
-    let camera = Camera.gliding(mut v, if is_inside { Camera.facing(room, stage) } else { stage.camera() })
     let focus = std.num.clamp(v.spring("focus", if is_inside { 1.0 } else { 0.0 }, ui.motion.DRIFT), 0.0, 1.0)
+    let depth = stage.garden_depth()
+    let stroll = v.spring("stroll", home.stroll.way(depth), home.stroll.swipe.hand())
+    let camera = Camera.gliding(mut v, if is_inside { Camera.facing(room, stage) } else { stage.camera() })
+    camera.x += stroll * (1.0 - focus)
     let air = home.air(mut v)
     let light = panel.heaven.light_at(home.sky_second(mut v), air.cover)
     let flag = v.spring("flag", if home.post.line.halt().is_some() { 1.0 } else { 0.0 }, ui.motion.MORPH)
@@ -175,12 +186,18 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
                 }
                 let view = if is_inside { Stand.of(room, stage).view } else { ui.Rect.new(0.0, 0.0, stage.w, stage.h) }
                 if cover.is_none() {
-                    if is_inside { draw_way_back(mut v, view) }
+                    if is_inside { draw_way_back(mut v, view) } else {
+                        panel.kit.drag_area(mut v)
+                        v.on_drag({ event => .Some(.Stroll(panel.kit.stroke_of(event))) })
+                    }
                     draw_doors(mut v, home, camera, view, true)
-                    if !is_inside { home.draw_sun(mut v, light, stage) }
+                    if !is_inside { home.draw_sun(mut v, light, stage, camera) }
                 }
                 home.draw_glance(mut v, stage, dusk, focus, cover.is_none())
-                if cover.is_none() { draw_doors(mut v, home, camera, view, false) }
+                if cover.is_none() {
+                    draw_doors(mut v, home, camera, view, false)
+                    if !is_inside && depth > 0.0 { draw_signpost(mut v, stage, dusk, home.stroll.is_out) }
+                }
                 if focus > 0.01 { home.draw_sheet(mut v, room, theme, stage, focus) }
             }
             if cover.is_some() || home.front().is_some() { v.decorative() }

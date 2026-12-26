@@ -30,7 +30,8 @@ test "a touch on the sun or the moon turns the light wherever it stands in the o
                 assert screen.covered().filter({ name => !name.starts_with("Let it be") }).is_empty()
                 let light = panel.heaven.light_at(screen.home.now().unix().to_f64(), 0.0)
                 let at = stage.sun_path().at(if light.sun.altitude > -3.0 { light.sun } else { light.moon })
-                if at.x > stage.sky_until(at.y) || at.y > stage.ground - 120.0 * stage.scale { continue }
+                let is_behind_signpost = at.x < 62.0 && stage.garden_depth() > 0.0
+                if at.x > stage.sky_until(at.y) || at.y > stage.ground - 120.0 * stage.scale || is_behind_signpost { continue }
                 screen.stroke(at.x, at.y, 0.0)
                 assert screen.home.daylight != .Sun
                 screen.tell(.Light(.Sun))
@@ -39,6 +40,26 @@ test "a touch on the sun or the moon turns the light wherever it stands in the o
         }
     }
     assert turns > 60
+}
+
+test "on a narrow screen the garden is a swipe or a touch away, and its doors open" {
+    let screen = panel.tests.Screen.open(.Weather, ui.Size { w: 390.0, h: 844.0 })?
+    screen.tell(.Leave)
+    assert !screen.names().contains("Chess") && !screen.names().contains("To the house")
+    screen.pull("Kitchen", 120.0)?
+    assert screen.home.place == .Outside && screen.home.stroll.is_out
+    for name in ["Chess", "Travel", "Settings"] { let _ = screen.button(name)? }
+    screen.press("Chess")?
+    screen.tell(.Leave)
+    screen.press("To the house")?
+    assert !screen.names().contains("Travel")
+    screen.press("To the garden")?
+    screen.press("Settings")?
+    assert screen.home.place == .Inside(.Mailbox)
+
+    let wide = panel.tests.Screen.open(.Weather, ui.Size { w: 1024.0, h: 768.0 })?
+    wide.tell(.Leave)
+    assert !wide.names().contains("To the garden") && wide.names().contains("Travel")
 }
 
 test "a touch on a neighbour walks there, and a touch on the lit room leads back to the house" {

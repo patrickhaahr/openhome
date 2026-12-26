@@ -14,6 +14,8 @@ pub enum Msg {
     Touched(panel.rest.Touch)
     Enter(Room)
     Leave
+    Stroll(panel.kit.Stroke)
+    Wander(bool)
     Light(Daylight)
     Weather(panel.weather.Msg)
     Travel(panel.travel.Msg)
@@ -41,6 +43,7 @@ pub struct Home {
     pub place: Place = .Outside
     pub shown_place: Option<Place> = .Some(.Outside)
     pub last_room: Room = .Weather
+    pub stroll: Stroll = Stroll {}
     pub told: str = ""
     pub daylight: Daylight = .Sun
     pub kept: Keepsake = Keepsake {}
@@ -168,6 +171,7 @@ pub fn Home.feel(mut home: Home, touch: panel.rest.Touch) -> Option<Msg> {
 
 priv fn Home.enter(mut home: Home, place: Place) {
     home.place = place
+    home.stroll.swipe = panel.kit.Swipe {}
     if place is .Inside(room) { home.last_room = room }
 }
 
@@ -218,6 +222,8 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         }
         .Enter(room) => home.enter(.Inside(room))
         .Leave => home.place = .Outside
+        .Stroll(stroke) => if home.place == .Outside { home.stroll.follow(stroke) }
+        .Wander(is_out) => home.stroll.is_out = is_out
         .Light(daylight) => home.daylight = daylight
         .Weather(msg) => home.outlook.on(msg)
         .Travel(msg) => home.travel.on(msg, home.map(), mut home.mail, mut home.frames)

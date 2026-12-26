@@ -1,7 +1,7 @@
 namespace panel.kit
 
 @derive(Copy, Eq, Show)
-pub enum Icon { Close, Back, Forward, Up, Down, Plus, Minus, Check, Play, Pause, Power, Search, Bin, Pencil, Warning, Shield, Moon, Sun, Bus, Walk, Wind, Drop, Heart, Bed, Flame, Book, Film, Gift, Calendar, Bulb, Speaker, Screen, Star, Restart, Dumbbell, Bolt, Target }
+pub enum Icon { Close, Back, Forward, Up, Down, Plus, Minus, Check, Play, Pause, Power, Search, Bin, Pencil, Warning, Shield, Moon, Sun, Bus, Walk, Wind, Drop, Heart, Bed, Flame, Book, Film, Gift, Calendar, Bulb, Speaker, Screen, Star, Restart, Dumbbell, Bolt, Target, Tree, House }
 
 priv const HALF_TURN: f32 = 3.1415927
 
@@ -37,6 +37,15 @@ pub fn draw_icon(mut pen: panel.pen.Pen, icon: Icon, ink: ui.Color) {
             pen.arc(12.0, 12.0, 5.6, 0.0, 2.0 * HALF_TURN, 2.0, ink)
             pen.disc(12.0, 12.0, 1.9, 1.9, ink)
             for (dx, dy) in [(0.0f32, -1.0f32), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] { pen.line(12.0 + dx * 6.4, 12.0 + dy * 6.4, 12.0 + dx * 9.4, 12.0 + dy * 9.4, 2.0, ink) }
+        }
+        .Tree => {
+            for (x, y) in [(8.2f32, 10.6f32), (15.8, 10.6), (12.0, 7.4)] { pen.disc(x, y, 4.6, 4.6, ink) }
+            pen.line(12.0, 12.0, 12.0, 20.4, 2.6, ink)
+            pen.line(7.6, 20.4, 16.4, 20.4, 1.9, ink)
+        }
+        .House => {
+            pen.zigzag([3.8, 12.0, 12.0, 4.6, 20.2, 12.0], 2.2, ink)
+            pen.zigzag([6.4, 11.0, 6.4, 19.6, 17.6, 19.6, 17.6, 11.0], 2.0, ink)
         }
         .Check => pen.zigzag([5.4, 12.6, 10.0, 17.0, 18.6, 7.4], 2.3, ink)
         .Play => pen.polygon([8.0, 5.4, 19.0, 12.0, 8.0, 18.6], ink)

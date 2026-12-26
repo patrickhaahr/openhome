@@ -1,6 +1,6 @@
 namespace panel.kit
 
-priv const STILL: f32 = 7.0
+priv const STILL: f32 = 10.0
 
 @derive(Copy, Eq, Show)
 pub struct Stroke { pub dx: f32, pub dy: f32, pub hold: Hold }

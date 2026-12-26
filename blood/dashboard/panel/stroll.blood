@@ -1,0 +1,11 @@
+namespace panel
+
+@derive(Copy, Eq, Show)
+pub struct Stroll { pub is_out: bool = false, pub swipe: panel.kit.Swipe = panel.kit.Swipe {} }
+
+pub fn Stroll.follow(mut stroll: Stroll, stroke: panel.kit.Stroke) {
+    let step = stroll.swipe.follow(stroke)
+    if step != 0 { stroll.is_out = step < 0 }
+}
+
+pub fn Stroll.way(stroll: Stroll, depth: f32) -> f32 { std.num.clamp((if stroll.is_out { depth } else { 0.0 }) + stroll.swipe.dx, 0.0, depth) }

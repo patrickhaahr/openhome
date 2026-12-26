@@ -4,6 +4,7 @@ pub const HOUSE_WIDTH: f32 = 560.0
 pub const HOUSE_HEIGHT: f32 = 604.0
 priv const CELLAR: f32 = 164.0
 priv const HEDGE: f32 = 44.0
+priv const GARDEN: f32 = 424.0
 
 @derive(Copy)
 pub struct Stage { pub w: f32, pub h: f32, pub scale: f32, pub x: f32, pub ground: f32, pub is_tall: bool }
@@ -18,10 +19,14 @@ pub fn Stage.fitting(w: f32, h: f32) -> Stage {
     Stage { w, h, scale, x, ground: h - CELLAR * scale, is_tall }
 }
 
-pub fn Stage.sky_until(stage: Stage, y: f32) -> f32 {
-    let above = (y - stage.ground) / stage.scale
-    if above > -HEDGE { 0.0 } else { stage.x + stage.scale * panel.house.sky_until(above) }
+pub fn Stage.garden_depth(stage: Stage) -> f32 { std.num.max(GARDEN * stage.scale - stage.x, 0.0) }
+
+pub fn Camera.sky_until(camera: Camera, y: f32) -> f32 {
+    let above = (y - camera.ground) / camera.scale
+    if above > -HEDGE { 0.0 } else { camera.x + camera.scale * panel.house.sky_until(above) }
 }
+
+pub fn Stage.sky_until(stage: Stage, y: f32) -> f32 { stage.camera().sky_until(y) }
 
 pub fn Stage.sun_path(stage: Stage) -> panel.heaven.SunPath {
     let zenith = if stage.is_tall { ui.canvas.Pt { x: stage.w * 0.8, y: stage.h * 0.1 } } else { ui.canvas.Pt { x: stage.x + 34.0 * stage.scale, y: 96.0 * stage.scale } }
