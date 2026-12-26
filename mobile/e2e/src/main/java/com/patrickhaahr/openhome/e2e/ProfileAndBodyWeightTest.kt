@@ -185,6 +185,22 @@ class ProfileAndBodyWeightTest {
     }
 
     @Test
+    fun aLostBodyWeightAnswerIsSentAgainAfterTheAppIsLeft() {
+        api.loseBodyWeightResponses()
+        openProfile()
+        recordWeight("82.4")
+        app.assertEventuallyVisible(CANT_REACH)
+
+        app.leave()
+        val deliveriesWhenLeft = api.bodyWeightDeliveries().size
+        api.healthy()
+
+        waitUntil("The change should be sent again without opening the app") {
+            api.bodyWeightDeliveries().size > deliveriesWhenLeft
+        }
+    }
+
+    @Test
     fun aLostProfileAnswerRetriesItsRevisionAndANewerEditStaysOnTop() {
         api.loseProfileResponses()
         openProfile()
