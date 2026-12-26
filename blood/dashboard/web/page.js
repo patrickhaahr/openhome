@@ -56,8 +56,8 @@ WebAssembly.instantiate = async (bytes, imports) => {
 
   const exports = {
     ...wasm,
-    open_surface(...size) {
-      const handle = wasm.open_surface(...size)
+    open_surface(width, height, isReduced) {
+      const handle = wasm.open_surface(width, height, isReduced || isWeak())
       house = { wasm, handle, letterbox: letterboxOf(wasm, LETTERBOX_BYTES) }
 
       return handle
@@ -70,6 +70,13 @@ WebAssembly.instantiate = async (bytes, imports) => {
   }
 
   return { module, instance: { exports } }
+}
+
+function isWeak() {
+  const graphics = document.createElement("canvas").getContext("webgl2")
+  graphics?.getExtension("WEBGL_lose_context")?.loseContext()
+
+  return graphics === null
 }
 
 function letterboxOf(wasm, size) {
