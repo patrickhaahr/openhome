@@ -1,0 +1,8 @@
+namespace panel
+
+test "a reader hears the open room once: its title, its texts and what its buttons do not say" {
+    let screen = panel.tests.Screen.open(.Living)?
+    let lines = story(screen.surface.win.a11y)
+    assert lines[0] == Line { text: "Living room", is_heading: true }
+    assert !screen.story().contains("Back to the house")
+}

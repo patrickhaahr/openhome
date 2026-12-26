@@ -70,8 +70,10 @@ test "a pull across turns the photo over and a pull down puts it back on the wal
     assert screen.home.loft.viewer.index == 1
     screen.tell(.Photos(.Pull(panel.kit.Stroke { dx: -140.0, dy: 4.0, hold: .End })))
     assert screen.home.loft.viewer.index == 2
+    assert !screen.names().contains("Photo 2 of 5") && !screen.story().contains("Photos")
     screen.tell(.Photos(.Pull(panel.kit.Stroke { dx: 10.0, dy: 200.0, hold: .End })))
     assert !screen.home.loft.viewer.is_open
+    assert screen.story().contains("Photos")
 }
 
 test "playing turns a photo every six seconds and stops at the last one" {

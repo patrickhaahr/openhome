@@ -78,6 +78,6 @@ pub fn draw_viewer(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Fra
         v.on_drag({ event => .Some(.Photos(.Pull(panel.kit.stroke_of(event)))) })
         if roll.item(viewer.index) is .Some(item) { draw_caption(mut v, item, today, stage, openness) }
         draw_controls(mut v, loft, stage)
-        v.describe_dialog()
     }
+    v.describe_dialog()
 }

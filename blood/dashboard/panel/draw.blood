@@ -5,6 +5,30 @@ priv const ROUND_MS: u64 = 14_400_000
 priv const SUN_REACH: f32 = 40.0
 priv const LAPSE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 1.8, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.8, bounce: 0.0 } }
 
+@derive(Copy, Eq)
+priv enum Front { Photo, Card }
+
+priv fn Home.front(home: Home) -> Option<Front> {
+    if home.is_in(.Photos) && home.loft.viewer.is_open { return .Some(.Photo) }
+    if home.is_in(.Binder) && home.cabinet.lifted.is_up { .Some(.Card) } else { .None }
+}
+
+priv fn Home.sign(home: Home, room: Room) -> str {
+    let today = home.now().day()
+    match room {
+        .Weather => home.outlook.sign()
+        .Photos => home.loft.sign()
+        .Recovery => home.bedroom.sign(today)
+        .Lists => home.study.dates.sign()
+        .Binder => home.cabinet.sign()
+        .Kitchen => home.kitchen.sign(today)
+        .Living => home.den.sign()
+        .Gym => home.gym.sign(today)
+        .Server => home.rack.shield.sign()
+        .Chess | .Travel | .Mailbox => ""
+    }
+}
+
 priv fn Home.facts(home: Home, air: panel.heaven.Air, flag: f32, slumber: f32, seconds: f32) -> Facts {
     Facts {
         air
@@ -18,7 +42,7 @@ priv fn Home.facts(home: Home, air: panel.heaven.Air, flag: f32, slumber: f32, s
         sleep: home.bedroom.sleep(home.now().day())
         training: home.gym.training(home.now().day())
         screen: panel.house.Screen { glow: home.den.glow(seconds), is_december: home.now().day().month() == 12 }
-        notes: [(.Weather, home.outlook.sign()), (.Server, home.rack.shield.sign()), (.Living, home.den.sign()), (.Lists, home.study.dates.sign()), (.Photos, home.loft.sign()), (.Binder, home.cabinet.sign()), (.Kitchen, home.kitchen.sign(home.now().day())), (.Recovery, home.bedroom.sign(home.now().day())), (.Gym, home.gym.sign(home.now().day()))]
+        notes: [(room, home.sign(room)) for room in ROOMS]
     }
 }
 
@@ -32,6 +56,7 @@ priv fn draw_doors(mut v: ui.View<Msg>, home: Home, camera: Camera, stage: Stage
         if right - left < 12.0 || bottom - top < 12.0 { continue }
         v.stack_at("door", index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
             panel.kit.glass(mut v, "open", room.title(), right - left, bottom - top, 10.0, panel.pen.rgb(0xffffff), .Enter(room))
+            v.describe(0, home.sign(room))
         }
     }
 }
@@ -101,20 +126,23 @@ priv fn Camera.gliding(mut v: ui.View<Msg>, to: Camera) -> Camera {
 }
 
 priv fn Home.draw_keys(home: Home, mut v: ui.View<Msg>) {
-    if home.is_in(.Photos) && home.loft.viewer.is_open {
-        v.key(.Escape, ui.Mods {}, .Photos(.Shut))
+    let front = home.front()
+    v.key(.Escape, ui.Mods {}, match front { .Some(.Photo) => .Photos(.Shut), .Some(.Card) => .Binder(.PutBack), .None => .Leave })
+    if front == .Some(.Photo) {
         v.key(.Left, ui.Mods {}, .Photos(.Step(-1)))
         v.key(.Right, ui.Mods {}, .Photos(.Step(1)))
-        return
     }
-    v.key(.Escape, ui.Mods {}, if home.is_in(.Binder) && home.cabinet.lifted.is_up { .Binder(.PutBack) } else { .Leave })
 }
 
-priv fn Home.draw_room_open(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel.kit.Theme, stage: Stage, focus: f32) {
+priv fn Home.draw_sheet(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel.kit.Theme, stage: Stage, focus: f32) {
     let stand = Stand.of(room, stage)
     let content = panel.kit.content_of(stand.sheet)
     let slide = if stage.is_tall { ui.canvas.Pt { x: 0.0, y: stage.h - stand.sheet.y } } else { ui.canvas.Pt { x: stage.w - stand.sheet.x, y: 0.0 } }
     panel.kit.sheet(mut v, room.title(), home.note(room), theme, stand.sheet, focus, slide, Msg.Leave, { mut v, _ => home.draw_room(mut v, room, theme, content) })
+}
+
+priv fn Home.draw_front(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel.kit.Theme, stage: Stage) {
+    let content = panel.kit.content_of(Stand.of(room, stage).sheet)
     if room == .Photos { panel.loft.draw_viewer(mut v, home.loft, home.frames, home.now().day(), stage, content) }
     if room == .Binder { panel.cabinet.draw_lifted(mut v, home.cabinet, home.people, home.frames, theme, stage, content) }
 }
@@ -137,18 +165,23 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
     let dusk = std.num.clamp(v.spring("dusk", if light.is_bright { 0.0 } else { 1.0 }, ui.motion.DRIFT), 0.0, 1.0)
     v.stack("home", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if !is_covered {
-            if !v.is_probe {
-                let pen = panel.pen.Pen.new(ui.Size { w: stage.w, h: stage.h }, SCENERY_MARKS)
-                Scene { stage, camera, facts: home.facts(air, flag, dark, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: glance_place(stage) }.draw(mut pen)
-                pen.put("picture", mut v)
+            let theme = panel.kit.Theme.of(room, dusk, seconds)
+            v.stack("house", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if !v.is_probe {
+                    let pen = panel.pen.Pen.new(ui.Size { w: stage.w, h: stage.h }, SCENERY_MARKS)
+                    Scene { stage, camera, facts: home.facts(air, flag, dark, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: glance_place(stage) }.draw(mut pen)
+                    pen.put("picture", mut v)
+                }
+                if cover.is_none() && !is_inside { home.draw_sun(mut v, light, stage) }
+                home.draw_glance(mut v, stage, dusk, focus, cover.is_none())
+                if cover.is_none() {
+                    draw_doors(mut v, home, camera, stage)
+                    if is_inside { draw_way_back(mut v, Stand.of(room, stage).view) }
+                }
+                if focus > 0.01 { home.draw_sheet(mut v, room, theme, stage, focus) }
             }
-            if cover.is_none() && !is_inside { home.draw_sun(mut v, light, stage) }
-            home.draw_glance(mut v, stage, dusk, focus, cover.is_none())
-            if cover.is_none() {
-                draw_doors(mut v, home, camera, stage)
-                if is_inside { draw_way_back(mut v, Stand.of(room, stage).view) }
-            }
-            if focus > 0.01 { home.draw_room_open(mut v, room, panel.kit.Theme.of(room, dusk, seconds), stage, focus) }
+            if cover.is_some() || home.front().is_some() { v.decorative() }
+            if focus > 0.01 { home.draw_front(mut v, room, theme, stage) }
         }
         if cover.is_some() || slides + dark > 0.004 {
             let glass = panel.rest.Glass { stage, light, air, seconds, now: home.now(), slides, dark, is_calm: home.is_calm }

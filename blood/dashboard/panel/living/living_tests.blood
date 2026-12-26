@@ -40,6 +40,7 @@ test "sends one command for queued and pending taps and announces acceptance wit
     assert screen.count("POST", "/api/lights/on") == 1
     screen.answer("POST", "/api/lights/on", 200, ACCEPTED)?
     assert screen.announced == "OpenHome accepted “on”. The lights do not report back."
+    assert screen.button("Lights on")?.is_pressed.is_none()
 }
 
 test "recovers from failed commands and keeps private RPC errors out of the page" {

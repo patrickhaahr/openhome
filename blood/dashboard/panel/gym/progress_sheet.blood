@@ -73,7 +73,7 @@ priv fn draw_climber(mut v: ui.View<panel.Msg>, index: u64, climb: Climb, is_lit
             }
         }
         panel.kit.glass(mut v, "press", "${climb.exercise.name}, $words", w, LEGEND, 16.0, theme.ink, .Gym(.Trace(climb.exercise.id)))
-        v.describe(if is_lit { ui.SELECTED } else { 0 }, if is_lit { "shown" } else { "hidden" })
+        v.describe(panel.kit.chosen_flags(is_lit), "")
     }
 }
 

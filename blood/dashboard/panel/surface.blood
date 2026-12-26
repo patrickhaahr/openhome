@@ -80,6 +80,16 @@ pub fn read_surface_outbox(handle: u64, mut out: [u8]) -> u32 {
     })
 }
 
+@export("read_surface_story")
+pub fn read_surface_story(handle: u64, mut out: [u8]) -> u32 {
+    on_state(handle, 0, { mut state =>
+        let lines = std.bytes.of_str(std.json.encode(story(state.surface.win.a11y)))
+        if lines.len() > out.len() { return 0 }
+        for index in 0..lines.len() { out[index] = lines[index] }
+        lines.len().to_u32()
+    })
+}
+
 @export("read_surface_text")
 pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 { on_state(handle, 0, { mut state => state.surface.copy_text(mut out) }) }
 

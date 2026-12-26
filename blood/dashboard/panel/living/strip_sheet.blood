@@ -89,7 +89,7 @@ priv fn draw_modes(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.The
                     let mode = modes[row * 4 + column]
                     let is_chosen = if chosen is .Some(selection) { is_same_mode(selection, mode) } else { false }
                     let ability: panel.kit.Ability = if strip.is_ready() || (mode == .Off && strip.status().is_some()) { .Ready } else { .Off }
-                    panel.kit.tile(mut v, column, selection_name(mode), is_chosen, theme, each, 74.0, .Living(.Choose(mode)), { mut v => draw_swatch(mut v, mode, theme) }, ability)
+                    panel.kit.tile(mut v, column, selection_name(mode), .Some(is_chosen), theme, each, 74.0, .Living(.Choose(mode)), { mut v => draw_swatch(mut v, mode, theme) }, ability)
                 }
             }
         }
@@ -138,7 +138,7 @@ priv fn draw_presets(mut v: ui.View<panel.Msg>, rgb: backlight.Rgb, brightness: 
                     let style = v.style(ui.Style { bg: .Some(ink_of(preset)), radius: 14.0, border_w: if preset == rgb { 3.0 } else { 1.0 }, border: .Some(if preset == rgb { theme.ink } else { theme.line }) })
                     v.stack_ix(column, ui.Box { w: .Fixed { pt: each }, h: .Fixed { pt: panel.kit.TOUCH }, style }) { mut v =>
                         panel.kit.glass(mut v, "press", name, each, panel.kit.TOUCH, 14.0, panel.pen.rgb(0x0b1020), .Living(.Choose(.Color { rgb: preset, brightness })))
-                        v.describe(if preset == rgb { ui.SELECTED } else { 0 }, "")
+                        v.describe(panel.kit.chosen_flags(preset == rgb), "")
                     }
                 }
             }

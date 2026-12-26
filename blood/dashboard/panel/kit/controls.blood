@@ -122,7 +122,7 @@ pub fn segments<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, choices: [Choice<
                     radius: 19.0
                 })
                 v.button_box(choice.label, choice.label, .Fixed { pt: each }, .Fill, words, choice.msg.clone())
-                v.describe(if choice.is_chosen { ui.SELECTED } else { 0 }, "")
+                v.describe(chosen_flags(choice.is_chosen), "")
             }
         }
     }
@@ -144,6 +144,8 @@ pub fn notice<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, text: str, theme: 
 pub enum Hold { Start, Move, End }
 
 pub fn hold_of(kind: ui.DragKind) -> Hold { match kind { .Start => .Start, .Move => .Move, .End | .Cancel => .End } }
+
+pub fn chosen_flags(is_chosen: bool) -> u8 { ui.SELECTABLE | (if is_chosen { ui.SELECTED } else { 0 }) }
 
 pub fn drag_area<Msg>(mut v: ui.View<Msg>) {
     v.rect("drag", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
@@ -189,7 +191,8 @@ pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, is_on: bool, theme
     }
 }
 
-pub fn tile<Msg>(mut v: ui.View<Msg>, index: u64, label: str, is_chosen: bool, theme: Theme, w: f32, h: f32, move msg: Msg, mark: |mut ui.View<Msg>| -> (), ability: Ability = .Ready) {
+pub fn tile<Msg>(mut v: ui.View<Msg>, index: u64, label: str, choice: Option<bool>, theme: Theme, w: f32, h: f32, move msg: Msg, mark: |mut ui.View<Msg>| -> (), ability: Ability = .Ready) {
+    let is_chosen = choice ?? false
     let style = v.style(ui.Style {
         bg: .Some(if is_chosen { theme.pressed } else { theme.raised })
         border_w: if is_chosen { 2.0 } else { 1.0 }
@@ -204,6 +207,6 @@ pub fn tile<Msg>(mut v: ui.View<Msg>, index: u64, label: str, is_chosen: bool, t
         }
         v.decorative()
         glass(mut v, "press", label, w, h, 18.0, theme.ink, move msg)
-        v.describe((if is_chosen { ui.SELECTED } else { 0 }) | (if ability == .Off { ui.DISABLED } else { 0 }), "")
+        v.describe((if choice is .Some(is_chosen) { chosen_flags(is_chosen) } else { 0 }) | (if ability == .Off { ui.DISABLED } else { 0 }), "")
     }
 }

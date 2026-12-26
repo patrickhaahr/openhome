@@ -94,6 +94,6 @@ pub fn draw(mut v: ui.View<panel.Msg>, rest: Rest, outlook: panel.weather.Outloo
             let name = match cover { .Slides => "Photo slideshow. Touch the screen or press any key to return.", .Night => "Night screen. Touch the screen or press any key to return." }
             panel.kit.glass(mut v, "wake", name, stage.w, stage.h, 0.0, ui.Color.clear(), .Touched(.Trail))
         }
-        v.describe_dialog()
     }
+    v.describe_dialog()
 }

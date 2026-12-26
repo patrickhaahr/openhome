@@ -17,6 +17,7 @@ priv fn house(idle: dashboard.idle.IdleSettings) -> http.Response {
         <title>OpenHome</title>
         <p id="error" role="alert" hidden></p>
         <noscript>The house needs JavaScript.</noscript>
+        <section id="story" aria-label="On screen"></section>
         <template>
         <div id="surface" role="group" aria-label="The house">
         <canvas id="back" aria-hidden="true"></canvas>

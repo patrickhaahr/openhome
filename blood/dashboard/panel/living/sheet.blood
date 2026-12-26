@@ -18,7 +18,7 @@ priv fn draw_lamps(mut v: ui.View<panel.Msg>, den: Den, theme: panel.kit.Theme, 
         v.row("commands", ui.Box { gap: 12.0 }) { mut v =>
             for index in 0..commands.len() {
                 let (command, label) = commands[index]
-                panel.kit.tile(mut v, index, label, false, theme, (room - 12.0) * 0.5, 92.0, .Living(.Lamps(command)), { mut v => draw_bulb(mut v, command, den.lamps.is_doing_this(command), theme) })
+                panel.kit.tile(mut v, index, label, .None, theme, (room - 12.0) * 0.5, 92.0, .Living(.Lamps(command)), { mut v => draw_bulb(mut v, command, den.lamps.is_doing_this(command), theme) })
             }
         }
         panel.kit.paragraph(mut v, "words", den.lamp_words(), panel.kit.NOTE, if den.lamps is .Failed { .. } { theme.alarm } else { theme.soft }, room)

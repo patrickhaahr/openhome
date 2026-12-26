@@ -75,7 +75,7 @@ priv fn draw_presses(mut v: ui.View<panel.Msg>, game: Game, ground: Ground) {
             let cell = ground.cell(square)
             v.stack_ix(square, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: cell.x, top: cell.y, right: 0.0, bottom: 0.0 } }) { mut v =>
                 panel.kit.glass(mut v, "square", game.shown.square_words(square), cell.w, cell.h, 4.0, ui.Color.clear(), .Chess(.Tap(square)))
-                v.describe(if game.hand is .Some(hand) && hand.from == square { ui.SELECTED } else { if game.is_open() { 0 } else { ui.DISABLED } }, "")
+                v.describe(panel.kit.chosen_flags(game.hand is .Some(hand) && hand.from == square) | (if game.is_open() { 0 } else { ui.DISABLED }), "")
             }
         }
     }

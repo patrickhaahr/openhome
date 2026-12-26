@@ -1,0 +1,26 @@
+namespace panel
+
+@derive(Eq, std.Json, Show)
+pub struct Line { pub text: str, pub is_heading: bool }
+
+priv fn spoken(bytes: [u8], at: u32, len: u32) -> str { std.text.from_utf8_slice(bytes[at.to_u64()..(at + len).to_u64()]) ?? "" }
+
+pub fn story(access: ui.engine.Access) -> Vec<Line> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = access.pack_full(mut nodes, mut removed, mut bytes)
+    let controls = [ui.engine.Role.Button.raw(), ui.engine.Role.TextField.raw(), ui.engine.Role.Switch.raw()]
+    let named: Vec<u64> = []
+    let lines: Vec<Line> = []
+    for node in nodes {
+        if named.contains(node.parent) || controls.any({ role => role == node.role }) {
+            named.push(node.id)
+            continue
+        }
+        for (at, len) in [(node.label_at, node.label_len), (node.value_at, node.value_len)] {
+            if len > 0 { lines.push(Line { text: spoken(bytes, at, len), is_heading: node.role == ui.engine.Role.Heading.raw() }) }
+        }
+    }
+    lines
+}

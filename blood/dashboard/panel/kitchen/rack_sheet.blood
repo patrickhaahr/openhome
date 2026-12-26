@@ -34,7 +34,7 @@ priv fn draw_rack(mut v: ui.View<panel.Msg>, kitchen: Kitchen, nutrients: Vec<mi
             v.stack_ix(index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: each * (index % SHELVES).to_f32(), top: SHELF * (index / SHELVES).to_f32(), right: 0.0, bottom: 0.0 } }) { mut v =>
                 let share = if nutrient.percent_of_recommended is .Some(percent) { "${panel.kit.decimal(percent.floor(), 0)} %" } else { "unknown" }
                 panel.kit.glass(mut v, "bottle", "${nutrient.name} $share", each, SHELF - 6.0, 10.0, theme.ink, .Kitchen(.Bottle(nutrient.key.clone())))
-                v.describe(if nutrient.key == kitchen.nutrient { ui.SELECTED } else { 0 }, "")
+                v.describe(panel.kit.chosen_flags(nutrient.key == kitchen.nutrient), "")
             }
         }
     }

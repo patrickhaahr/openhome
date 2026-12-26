@@ -56,6 +56,14 @@ body {
   touch-action: none;
 }
 
+#story {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 #error {
   position: fixed;
   inset: 0;

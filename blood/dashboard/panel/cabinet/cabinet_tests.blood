@@ -47,6 +47,7 @@ test "a lifted card shows its price in the chosen currency and its history once"
     screen.press("€")?
     screen.press("Card 0")?
     assert screen.shows("€164.68") && screen.shows("Market price of 31 May")
+    assert !screen.names().contains("Card 1") && screen.story().contains("€164.68")
     screen.answer("GET", "/api/binder/cards/OP01-000/prices", 200, r#"{"card_id":"OP01-000","prices":[{"observed_on":"2026-05-01","usd":1.0,"eur":0.9,"dkk":7.0,"rate_date":"2026-05-01"},{"observed_on":"2026-05-31","usd":2.0,"eur":1.8,"dkk":14.0,"rate_date":"2026-05-31"}]}"#)?
     screen.press("Put the card back")?
     screen.pass(1)

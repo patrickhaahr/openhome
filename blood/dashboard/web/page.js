@@ -5,6 +5,7 @@ import { showPictures, whenShown } from "./pictures.js"
 const LETTERBOX_BYTES = 65536
 const PATIENCE_MS = 45_000
 const CLOCK_MS = 60_000
+const READING_MS = 1000
 const KEPT = "openhome"
 const OUTSIDE = { clientX: -1, clientY: -1, pointerId: 0 }
 const SECRET = /(code|token)$/
@@ -31,6 +32,7 @@ template.replaceWith(template.content)
 const surface = document.querySelector("#surface")
 const access = document.querySelector("#access")
 const error = document.querySelector("#error")
+const story = document.querySelector("#story")
 
 let house
 let pointer = OUTSIDE
@@ -118,6 +120,23 @@ function deliver() {
   if (visit?.Here) location.assign(visit.Here.url)
   if (visit?.Aside)
     window.open(visit.Aside.url, "_blank", "noopener,noreferrer")
+}
+
+function readAloud() {
+  const { wasm, handle, letterbox } = house
+  const length = wasm.read_surface_story(handle, letterbox, LETTERBOX_BYTES)
+  if (length === 0) return
+  const lines = JSON.parse(
+    decoder.decode(new Uint8Array(wasm.memory.buffer, letterbox, length))
+  )
+  for (const [index, { text, is_heading }] of lines.entries()) {
+    const old = story.children[index]
+    const tag = is_heading ? "H2" : "P"
+    const line = old?.tagName === tag ? old : document.createElement(tag)
+    if (line.textContent !== text) line.textContent = text
+    if (line !== old) old ? old.replaceWith(line) : story.append(line)
+  }
+  while (story.children.length > lines.length) story.lastChild.remove()
 }
 
 function showAddress({ path, title }) {
@@ -213,5 +232,6 @@ start({ captureScroll: true }).then((host) => {
   arrive()
   document.addEventListener("visibilitychange", followVisibility)
   setInterval(tellTime, CLOCK_MS)
+  setInterval(readAloud, READING_MS)
   followVisibility()
 }, giveUp)

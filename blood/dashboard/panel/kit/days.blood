@@ -51,7 +51,7 @@ pub fn week_strip<Msg>(mut v: ui.View<Msg>, chosen: calendar.Day, today: calenda
                 if today.until(day) > 0 { break }
                 v.stack_ix(index, ui.Box { w: .Fixed { pt: each }, h: .Fill }) { mut v =>
                     glass(mut v, "day", long_date(day), each, STRIP, 20.0, theme.ink, go(day))
-                    v.describe(if day == chosen { ui.SELECTED } else { 0 }, "")
+                    v.describe(chosen_flags(day == chosen), "")
                 }
             }
         }

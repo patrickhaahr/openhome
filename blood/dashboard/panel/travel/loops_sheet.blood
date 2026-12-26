@@ -21,7 +21,7 @@ priv fn draw_loop(mut v: ui.View<panel.Msg>, index: u64, route: route_loop.Gener
         }
         v.decorative()
         panel.kit.glass(mut v, "look", "Loop ${letter(index)}, ${kilometers(route.distance_meters)}, ${deviation_words(route, plan)}", width, height, 18.0, theme.ink, .Travel(.Loops(.Look(index))))
-        v.describe((if is_chosen { ui.SELECTED } else { 0 }) | (if is_busy { ui.DISABLED } else { 0 }), "")
+        v.describe(panel.kit.chosen_flags(is_chosen) | (if is_busy { ui.DISABLED } else { 0 }), "")
     }
 }
 

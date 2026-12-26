@@ -20,7 +20,7 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, index: u64, label: str, is_chosen: bool, t
     })
     v.stack_ix(index, ui.Box { w: .Hug, h: .Fixed { pt: CHIP } }) { mut v =>
         v.button_box("chip", label, .Fixed { pt: chip_width(label) }, .Fixed { pt: CHIP }, style, move msg)
-        v.describe(if is_chosen { ui.SELECTED } else { 0 }, "")
+        v.describe(chosen_flags(is_chosen), "")
     }
 }
 

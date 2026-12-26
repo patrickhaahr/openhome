@@ -102,6 +102,8 @@ test "the first touch only wakes, and returns to the page exactly as it was" {
     let before = screen.names()
     let sent = screen.asked.filter({ errand => errand.method == "POST" }).len()
     screen.pass(11)
+    assert screen.names() == ["Photo slideshow. Touch the screen or press any key to return."]
+    assert !screen.story().contains(screen.names()[0])
     for touch in [Touch.Press, .Lift, .Trail] { assert screen.feel(touch) }
     screen.pass(1)
     assert screen.home.rest.phase is .Awake { .. }

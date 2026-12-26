@@ -137,11 +137,11 @@ test "indexes bodyweight reps and holds to their baselines, keeps declines, and 
         line(2, "Planche Hold", .HoldSeconds, [("2026-05-10", 20.0, 100.0), ("2026-05-29", 75.0, 375.0)], [])?
     ])?)?
     for words in ["Best set reps: 8 reps on 10 May, 6 reps on 30 May", "Sunday 10 May, the start"] { assert screen.shows(words) }
-    assert screen.button("Planche Hold, 1:15 · 375")?.progress == "shown"
+    assert screen.button("Planche Hold, 1:15 · 375")?.is_pressed == .Some(true)
     screen.press("Planche Hold, 1:15 · 375")?
     assert screen.shows("Longest hold: 20 s on 10 May, 1:15 on 29 May")
     screen.press("Planche Hold, 1:15 · 375")?
-    assert screen.button("Planche Hold, 1:15 · 375")?.progress == "hidden" && screen.button("Pull-up, 6 reps · 75")?.progress == "shown"
+    assert screen.button("Planche Hold, 1:15 · 375")?.is_pressed == .Some(false) && screen.button("Pull-up, 6 reps · 75")?.is_pressed == .Some(true)
 }
 
 test "weighted lines expose decimal estimates and omitted days while retaining toggles" {
@@ -152,7 +152,7 @@ test "weighted lines expose decimal estimates and omitted days while retaining t
     screen.press("Converging Chest Press, 60 kg · 73")?
     screen.press("3 months")?
     screen.answer("GET", QUARTER, 200, std.json.encode(progress("2026-03-03", [press.clone(), hold.clone()])?))?
-    assert screen.button("Converging Chest Press, 60 kg · 73")?.progress == "hidden"
+    assert screen.button("Converging Chest Press, 60 kg · 73")?.is_pressed == .Some(false)
 }
 
 test "a line is broken over an omitted day and over a long pause" {

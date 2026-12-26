@@ -72,7 +72,7 @@ priv fn draw_finds(mut v: ui.View<panel.Msg>, finds: [cards.Card], chosen: str, 
                     draw_card(mut pen, card, frames, 0.0, 0.0, each, high)
                 })
                 panel.kit.glass(mut v, "take", "${card.printing.name} ${card.printing.id}", each, high, 7.0, theme.ink, .Binder(.Take(card.printing.id.clone())))
-                v.describe(if is_chosen { ui.SELECTED } else { 0 }, "")
+                v.describe(panel.kit.chosen_flags(is_chosen), "")
             }
         }
     }

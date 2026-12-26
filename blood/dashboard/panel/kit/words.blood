@@ -28,6 +28,8 @@ pub fn paragraph<Msg>(mut v: ui.View<Msg>, key: str, text: str, letters: Letters
     v.col(key, ui.Box { w: .Fixed { pt: room } }) { mut v =>
         for index in 0..lines.len() {
             v.stack_ix(index, ui.Box { w: .Fill, h: .Hug }) { mut v => say(mut v, "line", lines[index], letters, ink) }
+            v.decorative()
         }
     }
+    v.describe(0, text)
 }

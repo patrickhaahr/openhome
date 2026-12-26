@@ -20,7 +20,8 @@ The Dashboard is a house in cross-section under the real sky of Copenhagen; each
 - Text gets its size from `panel.type`, because the browser measures every letter as 7 points ([anomalyco/blood#2814](https://github.com/anomalyco/blood/issues/2814)): write with `kit.say` and `kit.paragraph`.
 - Every View function is compiled again for each message type, so all rooms draw a `ui.View<panel.Msg>`.
 - Texts of a node are painted before its triangles; words that belong on top stand in a nested `stack`.
-- Only a button's label names it for screen readers. A picture that can be pressed gets `kit.glass` over it.
+- Only a button's label names it for screen readers. A picture that can be pressed gets `kit.glass` over it, and a choice gets `kit.chosen_flags`.
+- Blood's browser host shows screen readers the controls and nothing else. `story.blood` hands `page.js` every text and every described picture (`v.describe`); mark a layer that something covers with `v.decorative()`, and both leave it out.
 - Draw a bent line with one `pen.zigzag`, `curve` or `arc`: separate lines leave beads where their round ends meet. `pen.comet` is an arc whose ink changes on the way.
 - Rows do not wrap by themselves: `kit.keys` and `kit.chips` do, for buttons and for choices.
 - A press goes only to the topmost control. What is dragged gets `kit.drag_area` on top, followed by `v.on_drag`; the area is no control for screen readers, so buttons beneath it or beside it do the same (`kit.slider` is the example).
