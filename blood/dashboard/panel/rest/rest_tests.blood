@@ -1,0 +1,327 @@
+namespace panel.rest
+
+priv const ALBUM: str = "5eed0000-0000-4000-8001-000000000001"
+priv const ALBUMS: str = "/api/photos/albums"
+priv const TODAY: str = "/api/photos/on-this-day?page=0&slideshow=true"
+priv const PAGE: str = "/api/photos/albums/5eed0000-0000-4000-8001-000000000001?page=0&slideshow=true"
+priv const NOTHING_TODAY: str = r#"{"state":"ready","photos":{"date":"06-01","photo_count":0,"items":[],"page":0,"next_page":null}}"#
+priv const UNAVAILABLE: str = r#"{"state":"unavailable","reason":"provider-unavailable"}"#
+priv const SLIDESHOW: str = "Photo slideshow. Touch the screen or press any key to return."
+priv const NIGHT: str = "Night screen. Touch the screen or press any key to return."
+
+priv fn id(text: str) -> photos.Id fails { NotFound } {
+    let id: Option<photos.Id> = try photos.Id.parse(text)
+    id.get()?
+}
+
+priv fn asset(number: u64) -> str { "5eed0000-0000-4000-8000-00000000000$number" }
+
+priv fn address(number: u64) -> str { "/photo-media/$ALBUM/${asset(number)}/preview" }
+
+priv fn albums(count: u64) -> str fails { NotFound } {
+    std.json.encode(panel.loft.Shelf { albums: [photos.AlbumSummary { id: id(ALBUM)?, name: "Coast", photo_count: count, cover_id: .None, first_month: .None, last_month: .None, missing: false }] })
+}
+
+priv fn page(count: u64) -> str fails { NotFound } {
+    let shelf = panel.loft.Shelf { albums: [photos.AlbumSummary { id: id(ALBUM)?, name: "Coast", photo_count: count, cover_id: .None, first_month: .None, last_month: .None, missing: false }] }
+    let assets = [id(asset(number))? for number in 1u64..count + 1]
+    std.json.encode(photos.Ready<photos.AlbumPage> { state: "ready", photos: photos.AlbumPage { album: shelf.albums[0].clone(), assets, metadata: Map.new(), page: 0, next_page: .None } })
+}
+
+priv fn memories(items: str, count: u64) -> str { "{\"state\":\"ready\",\"photos\":{\"date\":\"06-01\",\"photo_count\":$count,\"items\":[$items],\"page\":0,\"next_page\":null}}" }
+
+priv fn memory(number: u64, year: i32, details: str) -> str { "{\"album\":\"$ALBUM\",\"asset\":\"${asset(number)}\",\"year\":$year,\"years_ago\":${2026 - year}$details}" }
+
+priv fn open(room: panel.Room, timeout_ms: Option<u64>) -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(room)?
+    screen.tell(.Page(.Settings { idle: dashboard.idle.IdleSettings { timeout_ms, preview: true } }))
+    let _ = screen.feel(.Stir)
+    screen
+}
+
+priv fn rested(remembered: str, count: u64) -> panel.tests.Screen fails { NotFound } {
+    let screen = open(.Living, .Some(10_000))?
+    screen.pass(10)
+    screen.answer("GET", TODAY, 200, remembered)?
+    screen.answer("GET", ALBUMS, 200, albums(count)?)?
+    screen.pass(2)
+    screen
+}
+
+priv fn showing(screen: panel.tests.Screen) -> str { if screen.home.rest.show.front is .Some(front) { preview(front.item) } else { "" } }
+
+priv fn waiting(screen: panel.tests.Screen) -> Vec<str> {
+    let shown = showing(screen)
+    screen.home.rest.wants().filter({ url => url != shown })
+}
+
+priv fn turn(mut screen: panel.tests.Screen) -> str fails { NotFound } {
+    let next = waiting(screen)
+    assert next.len() == 1
+    screen.hang(next[0], .Some(1.5))?
+    screen.pass(1)
+    next[0].clone()
+}
+
+test "enters after the inactivity timeout, and activity restarts the countdown" {
+    let screen = open(.Living, .Some(10_000))?
+    screen.pass(8)
+    assert !screen.feel(.Stir)
+    screen.pass(9)
+    assert screen.home.rest.cover() == .None
+    screen.pass(1)
+    assert screen.home.rest.cover() == .Some(.Slides)
+    assert screen.names() == [SLIDESHOW]
+}
+
+test "a timeout of zero never enters by day, and a link starts it only where previews are allowed" {
+    let screen = open(.Living, .None)?
+    screen.pass(400)
+    assert screen.home.rest.cover() == .None
+    screen.tell(.Page(.Arrived { path: "/chess", query: "idle=now", cookies: "" }))
+    assert screen.home.rest.cover() == .Some(.Slides)
+    screen.pass(3)
+    assert screen.home.rest.cover() == .Some(.Slides)
+}
+
+test "a declared block holds the slideshow off; releasing it starts a full countdown" {
+    let screen = open(.Mailbox, .Some(10_000))?
+    screen.tell(.Post(.Names(.Open { what: .NewPerson, name: "" })))
+    screen.pass(30)
+    assert screen.home.rest.cover() == .None
+    screen.tell(.Post(.Names(.Drop)))
+    screen.pass(9)
+    assert screen.home.rest.cover() == .None
+    screen.pass(2)
+    assert screen.home.rest.cover() == .Some(.Slides)
+}
+
+test "the first touch only wakes, and returns to the page exactly as it was" {
+    let screen = open(.Living, .Some(10_000))?
+    screen.press("TV")?
+    let before = screen.names()
+    let sent = screen.asked.filter({ errand => errand.method == "POST" }).len()
+    screen.pass(11)
+    for touch in [Touch.Press, .Lift, .Trail] { assert screen.feel(touch) }
+    screen.pass(1)
+    assert screen.home.rest.phase is .Awake { .. }
+    assert screen.names() == before
+    assert screen.path == "/controls"
+    assert screen.asked.filter({ errand => errand.method == "POST" }).len() == sent
+    assert !screen.feel(.Press) && !screen.feel(.Lift)
+}
+
+test "a held touch keeps swallowing until its release, and a lost release still wakes at the limit" {
+    let screen = open(.Living, .Some(10_000))?
+    screen.pass(11)
+    for touch in [Touch.Press, .Press, .Lift] { assert screen.feel(touch) }
+    screen.pass(2)
+    assert screen.home.rest.phase is .Waking { .. }
+    screen.pass(1)
+    assert screen.home.rest.phase is .Released { .. }
+    assert screen.feel(.Lift) && screen.feel(.Trail)
+    screen.pass(1)
+    assert screen.home.rest.phase is .Awake { .. }
+
+    screen.pass(11)
+    assert screen.feel(.Press)
+    screen.pass(3)
+    assert !screen.feel(.Press)
+    assert screen.home.rest.phase is .Awake { .. }
+}
+
+test "crossfades between two pictures, preloading only the next photo, and drops yesterday's" {
+    let screen = rested(NOTHING_TODAY, 3)?
+    assert showing(screen) == "" && screen.shows("12:00")
+    screen.answer("GET", PAGE, 200, page(3)?)?
+    screen.pass(1)
+    assert screen.count("GET", PAGE) == 0
+    let first = turn(mut screen)?
+    assert showing(screen) == first && screen.home.rest.wants() == [first.clone()]
+    screen.pass(4)
+    let second = turn(mut screen)?
+    assert showing(screen) == first
+    screen.pass(7)
+    assert showing(screen) == second && screen.home.rest.wants() == [second.clone(), first.clone()]
+    screen.pass(3)
+    assert !screen.home.rest.wants().contains(first)
+}
+
+test "reduced motion keeps the crossfade and drops the drift" {
+    let slide = Slide { item: dashboard.photos.WallItem { album: id(ALBUM)?, asset: id(asset(1))? }, since_ms: 0 }
+    assert slide.showing(0) == 0.0 && slide.showing(FADE_MS / 2) == 0.5 && slide.showing(FADE_MS) == 1.0
+    assert slide.journey(0, true) == slide.journey(DWELL_MS, true)
+    assert slide.journey(0, false) != slide.journey(DWELL_MS, false)
+}
+
+test "an unavailable library rests on the plain house with the clock, then quietly tries again" {
+    let screen = open(.Living, .Some(10_000))?
+    screen.pass(10)
+    screen.answer("GET", TODAY, 503, UNAVAILABLE)?
+    screen.answer("GET", ALBUMS, 503, UNAVAILABLE)?
+    screen.pass(3)
+    assert screen.home.rest.show.step is .Pausing { .. }
+    assert screen.shows("12:00") && !screen.shows("503")
+    screen.pass(8)
+    screen.answer("GET", ALBUMS, 200, albums(2)?)?
+    screen.pass(60)
+    assert screen.count("GET", PAGE) == 1
+}
+
+test "a run of broken photos rests instead of showing an error" {
+    let screen = rested(NOTHING_TODAY, 5)?
+    screen.answer("GET", PAGE, 200, page(5)?)?
+    for tries in 1u64..5 {
+        screen.pass(1)
+        let next = waiting(screen)
+        assert next.len() == 1
+        screen.hang(next[0], .None)?
+        screen.pass(1)
+        assert screen.home.rest.show.step is .Pausing { .. } == (tries == 4)
+    }
+    assert screen.names() == [SLIDESHOW] && screen.shows("Monday 1 June")
+}
+
+test "favours on-this-day photos first, labels only the shown photo, then keeps the normal rotation" {
+    let screen = rested(memories(memory(8, 2025, r#","taken_at":"2025-06-01T14:05:00","location":"Skagen""#), 1), 1)?
+    assert turn(mut screen)? == address(8)
+    screen.pass(1)
+    assert screen.shows("1 year ago today") && screen.shows("Skagen") && screen.shows("1 June 2025 · 14:05")
+    screen.pass(4)
+    screen.answer("GET", PAGE, 200, page(1)?)?
+    screen.pass(1)
+    let _ = turn(mut screen)?
+    screen.pass(12)
+    assert showing(screen) == address(1)
+    assert !screen.shows("ago today") && !screen.shows("Skagen")
+}
+
+test "waking during the dwell stops the rotation and the next spell carries on with the unseen photo" {
+    let screen = rested(NOTHING_TODAY, 3)?
+    screen.answer("GET", PAGE, 200, page(3)?)?
+    screen.pass(1)
+    let first = turn(mut screen)?
+    screen.pass(4)
+    let unseen = waiting(screen)[0].clone()
+    assert screen.feel(.Press) && screen.feel(.Lift)
+    screen.pass(1)
+    assert screen.home.rest.wants().is_empty()
+    screen.pass(12)
+    screen.answer("GET", PAGE, 200, page(3)?)?
+    screen.pass(1)
+    assert waiting(screen) == [unseen.clone()] && unseen != first
+}
+
+test "midnight replaces yesterday's photo queue before loading today's memory" {
+    let screen = rested(memories(memory(8, 2025, ""), 1), 1)?
+    assert waiting(screen) == [address(8)]
+    screen.set_clock("2026-06-02T10:00:00Z")?
+    screen.pass(1)
+    assert screen.home.loft.memories.item(0) == .None
+    screen.answer("GET", TODAY, 200, memories(memory(9, 2024, ""), 1))?
+    assert screen.home.loft.memories.item(0).get()?.year == .Some(2024)
+}
+
+test "nightfall turns a running slideshow black, a night screen reads nothing, and daybreak brings the slideshow back" {
+    let screen = rested(NOTHING_TODAY, 3)?
+    screen.set_clock("2026-06-01T20:59:58Z")?
+    screen.pass(1)
+    assert screen.home.rest.cover() == .Some(.Slides)
+    screen.asked.clear()
+    screen.set_clock("2026-06-01T21:00:00Z")?
+    screen.pass(5)
+    assert screen.home.rest.cover() == .Some(.Night)
+    assert screen.names() == [NIGHT] && !screen.shows("23:00") && !screen.shows("Monday")
+    screen.asked.clear()
+    screen.pass(120)
+    assert screen.asked.is_empty()
+    screen.set_clock("2026-06-02T06:29:58Z")?
+    screen.pass(1)
+    assert screen.home.rest.cover() == .Some(.Night)
+    screen.pass(2)
+    assert screen.home.rest.cover() == .Some(.Slides) && screen.shows("08:30")
+    assert screen.asked.len() > 4
+}
+
+test "a Dashboard in use at nightfall goes black only after the inactivity timeout, and wakes for a touch" {
+    let screen = open(.Living, .Some(10_000))?
+    screen.set_clock("2026-06-01T21:00:00Z")?
+    let _ = screen.feel(.Stir)
+    screen.pass(9)
+    assert screen.home.rest.cover() == .None
+    screen.pass(1)
+    assert screen.home.rest.cover() == .Some(.Night)
+    assert screen.feel(.Trail)
+    screen.pass(1)
+    assert screen.shows("Living room")
+    screen.pass(11)
+    assert screen.home.rest.cover() == .Some(.Night)
+}
+
+test "with the slideshow off, a Dashboard goes black after the default timeout at night and returns at daybreak" {
+    let screen = open(.Living, .None)?
+    screen.set_clock("2026-06-01T21:00:00Z")?
+    let _ = screen.feel(.Stir)
+    screen.pass(299)
+    assert screen.home.rest.cover() == .None
+    screen.pass(1)
+    assert screen.home.rest.cover() == .Some(.Night)
+    screen.set_clock("2026-06-02T06:30:00Z")?
+    screen.pass(1)
+    assert screen.home.rest.cover() == .None && screen.shows("Living room")
+}
+
+test "an open draft takes a black screen back" {
+    let night = Phase.Awake { stirred_ms: 0 }.after(.Called { is_night: true }, 5)
+    let passed = Event.Passed { patience_ms: .Some(10_000), is_night: true, is_occupied: true }
+    assert night.after(passed, 9) == .Awake { stirred_ms: 9 }
+    let waking = night.after(.Touched(.Press), 20)
+    assert waking.after(passed, 30) == .Released { hand: .Down { contacts: 1, since_ms: 20 } }
+}
+
+priv fn date(title: str, kind: dates.Kind, total_days: i64, days_until: i64, milestone: Option<dates.Milestone>) -> dates.ImportantDate fails { NotFound } {
+    let day = calendar.Day.parse("2019-02-14").get()?
+    let elapsed: Option<dates.Elapsed> = if kind == .Since { .Some(dates.Elapsed { years: 7, months: 3, days: 1, total_days }) } else { .None }
+    dates.ImportantDate { id: title.clone(), title: title.clone(), date: day, kind, person_ids: [], show_when_idle: true, elapsed, next: dates.Next { date: day, days_until, years: 8 }, milestone }
+}
+
+priv fn told(found: [dates.ImportantDate], turn: u64) -> Vec<str> {
+    let texts: Vec<str> = []
+    for block in date_blocks(found, turn) {
+        for line in block { texts.push(line.text.clone()) }
+    }
+    texts
+}
+
+priv fn block(lines: u64, text: str) -> Vec<Line> { [Line { text: text.clone(), letters: panel.kit.BODY.sized(20.0) } for _ in 0..lines] }
+
+priv fn heights(columns: [Column]) -> Vec<u64> { [column.lines.len() for column in columns] }
+
+test "the plate fills a column, starts the next beside it and leaves out what does not fit" {
+    let blocks = [block(3, "clock"), block(1, "first"), block(2, "second"), block(5, "too tall"), block(1, "third")]
+    assert heights(columns_of(blocks, ui.Rect.new(0.0, 0.0, 676.0, 100.0))) == [3, 3, 1]
+    assert heights(columns_of(blocks, ui.Rect.new(0.0, 0.0, 90.0, 100.0))) == [3]
+    assert heights(columns_of(blocks, ui.Rect.new(0.0, 0.0, 90.0, 400.0))) == [12]
+    let squeezed = columns_of([block(1, "7 years · 10 months · 12 days")], ui.Rect.new(0.0, 0.0, 120.0, 100.0))
+    assert squeezed[0].width < 120.5 && squeezed[0].lines[0].letters.size < 20.0
+}
+
+test "shows elapsed figures and total days with a lead first, and one yearly date at a time" {
+    let together = date("Together", .Since, 2664, 257, .None)?
+    let moved = date("Moved in", .Since, 1000, 90, .Some(.DayCount { days: 1000 }))?
+    let robin = date("Robin's birthday", .Yearly, 0, 1, .None)?
+    let alex = date("Alex's birthday", .Yearly, 0, 0, .Some(.Yearly { years: 1 }))?
+    let found: [dates.ImportantDate; 4] = [together, moved.clone(), alex.clone(), robin]
+    assert told(found, 0) == ["1,000 days today", "Moved in", "Together", "7 years · 3 months · 1 day", "2,664 days", "Moved in", "7 years · 3 months · 1 day", "1,000 days", "Alex's birthday today"]
+    assert told(found, 1).contains("Robin's birthday tomorrow")
+    assert told([], 3).is_empty()
+    assert milestone_lines(alex) == ("Alex's birthday today", "1 year since 14 February 2019")
+    assert milestone_lines(date("Together", .Since, 2664, 0, .Some(.Anniversary { years: 1 }))?) == ("1 year today", "Together")
+}
+
+test "reads optional capture metadata without requiring it" {
+    let item = dashboard.photos.WallItem { album: id(ALBUM)?, asset: id(asset(1))? }
+    assert taken_words(item) == ""
+    assert taken_words(dashboard.photos.WallItem { taken_at: .Some("2024-12-24T18:30:00"), ..item.clone() }) == "24 December 2024 · 18:30"
+    assert taken_words(dashboard.photos.WallItem { taken_at: .Some("someday"), ..item }) == ""
+}

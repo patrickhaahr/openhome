@@ -43,6 +43,8 @@ pub fn Strip.status(strip: Strip) -> Option<view backlight.Status> { strip.read.
 
 pub fn Strip.is_busy(strip: Strip) -> bool { !(strip.delivery.state() is .Idle) }
 
+pub fn Strip.is_handled(strip: Strip) -> bool { strip.is_busy() || strip.bedtime_draft.is_some() }
+
 pub fn Strip.is_ready(strip: Strip) -> bool { if strip.status() is .Some(status) { status.setup == .Ready } else { false } }
 
 pub fn Strip.selection(strip: Strip) -> Option<backlight.Selection> {

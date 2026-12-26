@@ -1,0 +1,50 @@
+namespace panel.rest
+
+pub const DUSK_MS: i64 = 3_000
+
+pub struct Rest {
+    pub settings: dashboard.idle.IdleSettings = dashboard.idle.IdleSettings { timeout_ms: .Some(300_000), preview: false }
+    pub phase: Phase = .Awake { stirred_ms: 0 }
+    pub show: Slideshow = Slideshow {}
+}
+
+pub fn Rest.cover(rest: Rest) -> Option<Cover> { if rest.phase is .Covered { cover, .. } { .Some(cover) } else { .None } }
+
+pub fn Rest.darkness(rest: Rest, now_ms: i64, is_calm: bool) -> f32 {
+    let .Covered { cover: .Night, since_ms } = rest.phase else { return 0.0 }
+    if is_calm { 1.0 } else { std.num.clamp((now_ms - since_ms).to_f32() / DUSK_MS.to_f32(), 0.0, 1.0) }
+}
+
+pub fn Rest.is_photo_up(rest: Rest, now_ms: i64) -> bool {
+    let front = rest.show.front ?? return false
+    rest.show.behind().is_some() || now_ms - front.since_ms >= FADE_MS
+}
+
+pub fn Rest.is_still(rest: Rest, now_ms: i64, is_calm: bool) -> bool {
+    match rest.phase {
+        .Covered { cover: .Night, since_ms } => now_ms - since_ms > DUSK_MS
+        .Covered { cover: .Slides, .. } => is_calm && !rest.show.is_turning()
+        .Awake { .. } | .Waking { .. } | .Released { .. } => is_calm
+    }
+}
+
+pub fn Rest.arrive(mut rest: Rest, query: str, now: calendar.Moment) {
+    if rest.settings.wants_now(query) { rest.phase = rest.phase.after(.Called { is_night: is_night(now) }, now.unix_ms()) }
+}
+
+pub fn Rest.feel(mut rest: Rest, touch: Touch, now_ms: i64) { rest.phase = rest.phase.after(.Touched(touch), now_ms) }
+
+pub fn Rest.beat(mut rest: Rest, is_occupied: bool, loft: panel.loft.Loft, frames: panel.mail.Frames, now: calendar.Moment) {
+    let now_ms = now.unix_ms()
+    let patience_ms: Option<i64> = if rest.settings.timeout_ms is .Some(timeout) { .Some(timeout.to_i64()) } else { .None }
+    rest.phase = rest.phase.after(.Passed { patience_ms, is_night: is_night(now), is_occupied }, now_ms)
+    match rest.phase {
+        .Covered { cover: .Slides, .. } => rest.show.beat(loft, frames, now.day(), now_ms)
+        .Waking { cover: .Slides, .. } => ()
+        _ => rest.show.close()
+    }
+}
+
+pub fn Rest.needs(rest: Rest) -> Vec<panel.mail.Need> { if rest.cover() == .Some(.Slides) { rest.show.needs() } else { [] } }
+
+pub fn Rest.wants(rest: Rest) -> Vec<str> { if rest.cover() == .Some(.Night) { [] } else { rest.show.wants() } }

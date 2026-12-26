@@ -1,0 +1,126 @@
+namespace panel.rest
+
+pub const DWELL_MS: i64 = 12_000
+pub const FADE_MS: i64 = 2_400
+priv const PAUSE_MS: i64 = 60_000
+priv const MISSES: u64 = 4
+
+@derive(Copy, Eq, Show)
+priv struct Seen { day: calendar.Day, position: dashboard.idle.DeckPosition }
+
+@derive(Eq, Show)
+pub struct Slide { pub item: dashboard.photos.WallItem, pub since_ms: i64 }
+
+@derive(Eq, Show)
+pub enum Step { Pausing { until_ms: i64 }, Choosing, Loading(dashboard.photos.WallItem), Turning { behind: Option<Slide> } }
+
+pub struct Slideshow {
+    pub front: Option<Slide> = .None
+    pub step: Step = .Pausing { until_ms: 0 }
+    priv deck: Option<dashboard.idle.Deck> = .None
+    priv seen: Option<Seen> = .None
+    priv memories: u64 = 0
+    priv misses: u64 = 0
+}
+
+pub fn preview(item: dashboard.photos.WallItem) -> str { panel.loft.picture_url(item, "preview") }
+
+priv fn page_ask(page: dashboard.idle.DeckPage) -> panel.loft.Ask { .Page { view: .Album(page.album), page: page.page } }
+
+pub fn Slide.showing(slide: Slide, now_ms: i64) -> f32 { panel.heaven.eased(0.0, 1.0, (now_ms - slide.since_ms).to_f32() / FADE_MS.to_f32()) }
+
+pub fn Slideshow.is_turning(show: Slideshow) -> bool { show.step is .Turning { .. } }
+
+pub fn Slideshow.behind(show: Slideshow) -> Option<Slide> { if show.step is .Turning { behind } { behind.clone() } else { .None } }
+
+priv fn Slideshow.pause(mut show: Slideshow, now_ms: i64) {
+    show.step = .Pausing { until_ms: now_ms + PAUSE_MS }
+    show.deck = .None
+    show.memories = 0
+    show.misses = 0
+}
+
+pub fn Slideshow.close(mut show: Slideshow) {
+    show.pause(-PAUSE_MS)
+    show.front = .None
+}
+
+priv fn Slideshow.deal(mut show: Slideshow, shelf: panel.loft.Shelf, today: calendar.Day) -> dashboard.idle.Dealt {
+    let seed = dashboard.idle.seed_of(today.text())
+    let start = if show.seen is .Some(seen) && seen.day == today { seen.position } else { dashboard.idle.DeckPosition {} }
+    let held = std.mem.replace(mut show.deck, Option<dashboard.idle.Deck>.None)
+    let deck = (move held) ?? dashboard.idle.Deck.new(dashboard.idle.deal_pages(shelf.albums, seed), seed, start)
+    let dealt = deck.deal()
+    show.deck = .Some(move deck)
+    dealt
+}
+
+priv fn Slideshow.choose(mut show: Slideshow, loft: panel.loft.Loft, today: calendar.Day, now_ms: i64) {
+    if loft.albums is .Nothing || !loft.memories.is_settled() { return }
+    if loft.memories.item(show.memories) is .Some(memory) {
+        show.memories += 1
+        show.step = .Loading(move memory)
+        return
+    }
+    let shelf = loft.albums.value() ?? return show.pause(now_ms)
+    match show.deal(shelf, today) {
+        .Photo(item) => show.step = .Loading(item.clone())
+        .Unread(_) => ()
+        .Nothing => show.pause(now_ms)
+    }
+}
+
+priv fn Slideshow.turn(mut show: Slideshow, item: dashboard.photos.WallItem, today: calendar.Day, now_ms: i64) {
+    show.misses = 0
+    if show.deck is .Some(deck) { show.seen = .Some(Seen { day: today, position: deck.position() }) }
+    show.step = .Turning { behind: std.mem.replace(mut show.front, Option<Slide>.None) }
+    show.front = .Some(Slide { item: item.clone(), since_ms: now_ms })
+}
+
+priv fn Slideshow.miss(mut show: Slideshow, now_ms: i64) {
+    show.misses += 1
+    if show.misses < MISSES { show.step = .Choosing } else { show.pause(now_ms) }
+}
+
+pub fn Slideshow.beat(mut show: Slideshow, loft: panel.loft.Loft, frames: panel.mail.Frames, today: calendar.Day, now_ms: i64) {
+    let front_ms = if show.front is .Some(front) { now_ms - front.since_ms } else { i64.MAX }
+    match show.step.clone() {
+        .Pausing { until_ms } => if now_ms >= until_ms { show.step = .Choosing }
+        .Choosing => show.choose(loft, today, now_ms)
+        .Loading(item) => {
+            if frames.is_lost(preview(item)) { return show.miss(now_ms) }
+            if frames.at(preview(item)).is_some() && front_ms >= DWELL_MS { show.turn(item, today, now_ms) }
+        }
+        .Turning { .. } => if front_ms >= FADE_MS { show.step = .Choosing }
+    }
+}
+
+pub fn Slideshow.needs(show: Slideshow) -> Vec<panel.mail.Need> {
+    let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Photos(.Albums), every_s: 3600 }]
+    let deck = show.deck ?? return needs
+    if show.step is .Choosing && deck.unread() is .Some(page) { needs.push(panel.mail.Need { ask: .Photos(page_ask(page)), every_s: 0 }) }
+    needs
+}
+
+pub fn Slideshow.wants(show: Slideshow) -> Vec<str> {
+    let wanted: Vec<str> = []
+    if show.front is .Some(front) { wanted.push(preview(front.item)) }
+    match show.step {
+        .Loading(item) => wanted.push(preview(item))
+        .Turning { behind: .Some(slide) } => wanted.push(preview(slide.item))
+        .Turning { behind: .None } | .Pausing { .. } | .Choosing => ()
+    }
+    wanted
+}
+
+pub fn Slideshow.hear(mut show: Slideshow, ask: panel.loft.Ask, answer: panel.mail.Answer, now_ms: i64) {
+    let deck = std.mem.replace(mut show.deck, Option<dashboard.idle.Deck>.None) ?? return
+    if deck.unread() is .Some(page) && page_ask(page) == ask {
+        match try answer.read<photos.Ready<photos.AlbumPage>>() {
+            .Ok(ready) => deck.fill(dashboard.photos.Wall.of_album(page.album, ready.photos).items)
+            .Err(.Refused { status, .. }) if status < 500 => deck.fill([])
+            .Err(_) => return show.pause(now_ms)
+        }
+    }
+    show.deck = .Some(move deck)
+}

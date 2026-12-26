@@ -116,6 +116,8 @@ pub fn Cabinet.needs(cabinet: Cabinet, is_near: bool) -> Vec<panel.mail.Need> {
     needs
 }
 
+pub fn Cabinet.is_handled(cabinet: Cabinet) -> bool { cabinet.form.is_open() || cabinet.lifted.is_up }
+
 pub fn Cabinet.wants(cabinet: Cabinet, owner: str) -> Vec<str> {
     let read = cabinet.read.value() ?? return []
     let owned = cabinet.owned(owner)

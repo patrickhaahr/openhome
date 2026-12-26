@@ -136,12 +136,14 @@ pub fn draw_weather(mut pen: panel.pen.Pen, view: Outlook, light: Light, air: Ai
         let fall = std.f32.rem_euclid(dice(index * 5 + 2) * (view.h + 60.0) + seconds * speed, view.h + 60.0) - 30.0
         let x = std.f32.rem_euclid(dice(index * 7 + 3) * (view.w + 200.0) + fall * lean, view.w + 200.0) - 100.0
         let length = 9.0 + 12.0 * dice(index + 77)
+        if fall + length > view.horizon { continue }
         pen.line(x, fall, x + length * lean, fall + length, 1.1, ui.Color { a: 0.18 + 0.3 * dice(index + 9), ..drop_ink })
     }
     let flakes = (air.snow * 190.0).to_u32()
     for index in 0..flakes {
         let speed = 22.0 + 34.0 * dice(index * 3 + 1)
         let fall = std.f32.rem_euclid(dice(index * 5 + 2) * (view.h + 40.0) + seconds * speed, view.h + 40.0) - 20.0
+        if fall > view.horizon { continue }
         let sway = std.f32.sin(seconds * (0.5 + dice(index + 5)) + index.to_f32()) * 9.0
         let x = std.f32.rem_euclid(dice(index * 7 + 3) * (view.w + 80.0) + sway + seconds * air.wind * 2.0, view.w + 80.0) - 40.0
         let size = 0.9 + 2.0 * dice(index * 11 + 4)

@@ -56,6 +56,22 @@ pub fn Screen.tell(mut screen: Screen, move msg: panel.Msg) {
     screen.step()
 }
 
+pub fn Screen.set_clock(mut screen: Screen, text: str) fails { NotFound } {
+    screen.tell(.Page(.Clock { unix_ms: moment(text)?.unix_ms(), at_ms: (screen.clock_ns / 1_000_000).to_i64() }))
+}
+
+pub fn Screen.feel(mut screen: Screen, touch: panel.rest.Touch) -> bool {
+    screen.home.now_ns = screen.clock_ns
+    let msg = screen.home.feel(touch) ?? return false
+    screen.tell(msg)
+    true
+}
+
+pub fn Screen.hang(mut screen: Screen, url: str, aspect: Option<f32>) fails { NotFound } {
+    let hanging = screen.home.frames.hangings().find({ hanging => hanging.url == url }).get()?
+    screen.tell(.Page(.Hung { slot: hanging.slot, url: url.clone(), aspect }))
+}
+
 pub fn Screen.open_errand(screen: Screen, method: str, path: str) -> Option<panel.mail.Errand> {
     let found = screen.asked.filter({ errand => errand.method == method && errand.path == path })
     if found.is_empty() { .None } else { .Some(found[found.len() - 1].clone()) }

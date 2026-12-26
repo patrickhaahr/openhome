@@ -4,7 +4,7 @@ priv const EDGE: f32 = 40.0
 priv const ROW: f32 = 50.0
 
 @derive(Copy)
-priv struct Look { ink: ui.Color, soft: ui.Color, theme: panel.kit.Theme, width: f32, clock: f32 }
+priv struct Look { ink: ui.Color, soft: ui.Color, theme: panel.kit.Theme, width: f32, clock: f32, is_open: bool }
 
 priv fn draw_row(mut v: ui.View<Msg>, key: str, room: Room, look: Look, mark: |mut ui.View<Msg>|, title: str, note: str) {
     let glass = v.style(ui.Style { radius: 16.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(look.ink.with_alpha(0.07)), pressed_bg: .Some(look.ink.with_alpha(0.14)) })
@@ -16,7 +16,7 @@ priv fn draw_row(mut v: ui.View<Msg>, key: str, room: Room, look: Look, mark: |m
             if note != "" { panel.kit.say(mut v, "note", note, panel.kit.NOTE, look.soft, look.width - 80.0) }
         }
     }
-    v.on_click(.Enter(room))
+    if look.is_open { v.on_click(.Enter(room)) }
 }
 
 priv fn draw_trouble_row(home: Home, mut v: ui.View<Msg>, look: Look) {
@@ -51,14 +51,14 @@ priv fn draw_date_row(home: Home, mut v: ui.View<Msg>, look: Look) {
 
 pub fn glance_place(stage: Stage) -> ui.Rect { ui.Rect.new(0.0, 0.0, if stage.is_tall { stage.w } else { stage.x - 34.0 }, 330.0) }
 
-pub fn Home.draw_glance(home: Home, mut v: ui.View<Msg>, stage: Stage, dusk: f32, focus: f32) {
+pub fn Home.draw_glance(home: Home, mut v: ui.View<Msg>, stage: Stage, dusk: f32, focus: f32, is_open: bool) {
     if focus > 0.98 { return }
     let theme = panel.kit.Theme.of(.Weather, dusk)
     let edge = if stage.w < 560.0 { 20.0 } else { EDGE }
     let room = if stage.is_tall { stage.w - edge * 2.0 } else { stage.x - edge - 34.0 }
     let clock = std.num.min(132.0, room / 2.5)
     let ink = panel.heaven.ink_over_sky(dusk)
-    let look = Look { ink, soft: ink.with_alpha(0.82), theme, width: std.num.min(room, 380.0), clock }
+    let look = Look { ink, soft: ink.with_alpha(0.82), theme, width: std.num.min(room, 380.0), clock, is_open }
     let local = home.now().local()
     let fade = v.style(ui.Style { opacity: 1.0 - focus })
     let rise = 24.0 * focus

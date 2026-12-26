@@ -1,0 +1,172 @@
+namespace panel.rest
+
+priv const WIDEST: f32 = 470.0
+priv const NARROWEST: f32 = 290.0
+priv const BETWEEN: f32 = 36.0
+
+@derive(Copy)
+priv struct Mark { sky: panel.kit.Sky, is_night: bool }
+
+struct Line { text: str, tail: str = "", letters: panel.kit.Letters, alpha: f32 = 1.0, above: f32 = 0.0, mark: Option<Mark> = .None }
+
+struct Column { lines: Vec<Line> = [], width: f32 = 0.0, height: f32 = 0.0 }
+
+fn edge_of(stage: panel.Stage) -> f32 { if stage.w < 560.0 { 24.0 } else { 46.0 } }
+
+fn side_plate(stage: panel.Stage) -> ui.Rect {
+    let edge = edge_of(stage)
+    ui.Rect.new(edge, edge, std.num.min(WIDEST, stage.w - 2.0 * edge), stage.h - 2.0 * edge)
+}
+
+fn foot_plate(stage: panel.Stage) -> ui.Rect {
+    let edge = edge_of(stage)
+    let height = stage.h * if stage.w < 560.0 { 0.425f32 } else if stage.is_tall { 0.28 } else { 0.25 }
+    ui.Rect.new(edge, stage.h - edge - height, stage.w - 2.0 * edge, height)
+}
+
+priv fn Line.height(line: Line) -> f32 { line.above + if line.letters.face == panel.type.NUMERAL { line.letters.size * 1.12 } else { line.letters.height() } }
+
+priv fn Line.width(line: Line) -> f32 {
+    let mark = if line.mark.is_some() { 42.0f32 } else { 0.0 }
+    let tail = if line.tail == "" { 0.0 } else { 14.0 + panel.kit.BODY.sized(19.0).width(line.tail) }
+    mark + line.letters.width(line.text) + tail
+}
+
+priv fn Line.within(line: Line, room: f32) -> Line {
+    let width = line.width()
+    if width <= room { line.clone() } else { Line { letters: line.letters.sized(line.letters.size * room / width), ..line.clone() } }
+}
+
+fn columns_of(blocks: [Vec<Line>], area: ui.Rect) -> Vec<Column> {
+    let widest = if area.w >= 2.0 * NARROWEST + BETWEEN { (area.w - BETWEEN) * 0.5 } else { area.w }
+    let filled: Vec<Column> = []
+    let column = Column {}
+    let left = area.w
+    for block in blocks {
+        let lines = [line.within(widest) for line in block]
+        let (width, height): (f32, f32) = (0.0, 0.0)
+        for line in lines {
+            width = std.num.max(width, line.width())
+            height += line.height()
+        }
+        if height > area.h { continue }
+        if column.height + height > area.h {
+            if left - column.width - BETWEEN < width { continue }
+            left -= column.width + BETWEEN
+            filled.push(std.mem.replace(mut column, Column {}))
+        }
+        column.width = std.num.max(column.width, width)
+        column.height += height
+        column.lines.append_move(move lines)
+    }
+    filled.push(move column)
+    filled
+}
+
+fn plate_columns(outlook: panel.weather.Outlook, found: [dates.ImportantDate], front: Slide, now: calendar.Moment, stage: panel.Stage, area: ui.Rect) -> Vec<Column> {
+    let blocks: Vec<Vec<Line>> = [today_block(outlook, front, now, stage, area)]
+    blocks.append_move(date_blocks(found, (now.unix_ms() / DWELL_MS).to_u64()))
+    columns_of(blocks, area)
+}
+
+fn milestone_of(found: [dates.ImportantDate]) -> Option<dates.ImportantDate> {
+    let lead: Option<(u32, dates.ImportantDate)> = .None
+    for date in found {
+        let rank: u32 = match date.milestone ?? continue { .Anniversary { .. } => 0, .DayCount { .. } => 1, .Yearly { .. } => 2 }
+        if lead is .Some((best, _)) && best <= rank { continue }
+        lead = .Some((rank, date.clone()))
+    }
+    let (_, date) = lead?
+    .Some(date.clone())
+}
+
+fn milestone_lines(date: dates.ImportantDate) -> (str, str) {
+    match date.milestone {
+        .Some(.Yearly { years }) => {
+            let day = "${date.date.day_of_month()} ${panel.kit.month(date.date)} ${date.date.year()}"
+            ("${date.title} today", if years > 0 { "${panel.kit.counted(years.to_u64(), "year")} since $day" } else { day })
+        }
+        .Some(milestone) => (panel.study.milestone_words(milestone), date.title.clone())
+        .None => ("", "")
+    }
+}
+
+priv fn weather_line(outlook: panel.weather.Outlook, now: calendar.Moment) -> Option<Line> {
+    let forecast = outlook.forecast()?
+    let current = forecast.current?
+    let range = if forecast.days.is_empty() { "" } else { "${panel.weather.known(forecast.days[0].high_c)} / ${panel.weather.known(forecast.days[0].low_c)}" }
+    let mark = Mark { sky: panel.kit.Sky.of_code(current.weather_code ?? 3), is_night: panel.weather.is_night(now) }
+    .Some(Line { text: panel.weather.known(current.temperature_c), tail: range, letters: panel.kit.STRONG.sized(26.0), above: 6.0, mark: .Some(mark) })
+}
+
+priv fn date_blocks(found: [dates.ImportantDate], turn: u64) -> Vec<Vec<Line>> {
+    let blocks: Vec<Vec<Line>> = []
+    if milestone_of(found) is .Some(date) {
+        let (figure, title) = milestone_lines(date)
+        blocks.push([Line { text: figure, letters: panel.kit.HEADING.sized(34.0), above: 14.0 }, Line { text: title, letters: panel.kit.BODY.sized(19.0), alpha: 0.86 }])
+    }
+    for date in found {
+        if date.kind == .Yearly { continue }
+        let lines: Vec<Line> = [
+            Line { text: date.title.clone(), letters: panel.kit.NOTE.sized(17.0), alpha: 0.84, above: 12.0 }
+            Line { text: dashboard.dates.lead_figure(date), letters: panel.kit.HEADING.sized(26.0) }
+        ]
+        if date.elapsed is .Some(elapsed) { lines.push(Line { text: "${panel.kit.grouped(elapsed.total_days)} ${if elapsed.total_days == 1 { "day" } else { "days" }}", letters: panel.kit.NOTE.sized(16.0), alpha: 0.84 }) }
+        blocks.push(move lines)
+    }
+    let yearly = [date.clone() for date in found if date.kind == .Yearly]
+    if !yearly.is_empty() {
+        let next = yearly[turn % yearly.len()].clone()
+        blocks.push([Line { text: "${next.title} ${panel.kit.lowered_first(dashboard.dates.countdown(next.next.days_until))}", letters: panel.kit.BODY.sized(18.0), alpha: 0.92, above: 12.0 }])
+    }
+    blocks
+}
+
+priv fn today_block(outlook: panel.weather.Outlook, front: Slide, now: calendar.Moment, stage: panel.Stage, area: ui.Rect) -> Vec<Line> {
+    let today = now.day()
+    let clock = std.num.clamp(std.num.min(std.num.min(stage.w / 6.6, stage.h / 5.4), area.h / 2.6), 56.0, 128.0)
+    let lines: Vec<Line> = [
+        Line { text: panel.kit.clock(now), letters: panel.kit.FIGURE.sized(clock) }
+        Line { text: panel.kit.long_date(today), letters: panel.kit.HEADING.sized(27.0) }
+    ]
+    if weather_line(outlook, now) is .Some(line) { lines.push(line) }
+    if front.item.year.is_some() { lines.push(Line { text: "${panel.loft.age_words(front.item, today)} today", letters: panel.kit.BODY.sized(18.0), alpha: 0.86, above: 4.0 }) }
+    lines
+}
+
+fn draw_cloud(mut pen: panel.pen.Pen, spot: ui.Rect) {
+    pen.box(spot.x - 60.0, spot.y - 50.0, spot.w + 130.0, spot.h + 110.0, panel.pen.rgb(0x05070d, 0.46), panel.pen.Look { radius: 120.0, blur: 130.0 })
+    pen.box(spot.x - 26.0, spot.y - 20.0, spot.w + 52.0, spot.h + 40.0, panel.pen.rgb(0x05070d, 0.36), panel.pen.Look { radius: 60.0, blur: 62.0 })
+}
+
+priv fn draw_line(mut v: ui.View<panel.Msg>, line: Line) {
+    let white = panel.pen.rgb(0xffffff)
+    if line.mark is .Some(mark) { panel.kit.sky_symbol(mut v, "sky", mark.sky, mark.is_night, 34.0, panel.kit.Theme.of(.Weather, 1.0)) }
+    panel.kit.say(mut v, "text", line.text, line.letters, white.with_alpha(line.alpha))
+    if line.tail != "" { panel.kit.say(mut v, "tail", line.tail, panel.kit.BODY.sized(19.0), white.with_alpha(0.86)) }
+}
+
+fn draw_plate(mut v: ui.View<panel.Msg>, key: str, columns: [Column], area: ui.Rect, stage: panel.Stage, shade: f32, alpha: f32) {
+    if alpha < 0.01 { return }
+    let (width, height) = (-BETWEEN, 0.0f32)
+    for column in columns {
+        width += column.width + BETWEEN
+        height = std.num.max(height, column.height)
+    }
+    let top = area.y + area.h - height
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: alpha }) }) { mut v =>
+        panel.kit.sketch(mut v, "cloud", stage.w, stage.h, { mut pen => pen.faded(shade) { mut pen => draw_cloud(mut pen, ui.Rect.new(area.x, top, width, height)) } })
+        v.stack("place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: area.x, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("columns", ui.Box { w: .Hug, gap: BETWEEN, align: .End }) { mut v =>
+                for column in 0..columns.len() {
+                    v.col_ix(column, ui.Box { w: .Fixed { pt: columns[column].width + 2.0 } }) { mut v =>
+                        for index in 0..columns[column].lines.len() {
+                            let line = columns[column].lines[index].clone()
+                            v.row_ix(index, ui.Box { h: .Fixed { pt: line.height() }, align: .Center, gap: 14.0, pad: ui.Insets { left: 0.0, top: line.above, right: 0.0, bottom: 0.0 } }) { mut v => draw_line(mut v, line) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

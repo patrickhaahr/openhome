@@ -2,6 +2,7 @@ namespace panel.weather
 
 priv const CHART_HEIGHT: f32 = 178.0
 priv const HOURS_SHOWN: u64 = 24
+priv const WARMEST_SNOW: f64 = 1.0
 
 pub fn known(value: Option<f64>) -> str { if value is .Some(celsius) { degrees(celsius) } else { "–" } }
 
@@ -127,18 +128,24 @@ priv fn draw_days(mut v: ui.View<panel.Msg>, forecast: weather.Forecast, today: 
     }
 }
 
+@derive(Copy, Eq)
+priv enum Falling { Nothing, Rain, Snow }
+
+priv fn falling(hour: weather.ForecastHour) -> Falling {
+    let is_wet = (hour.precipitation_mm ?? 0.0) >= 0.1 || (hour.precipitation_probability_percent ?? 0.0) >= 60.0
+    if !is_wet { .Nothing } else if (hour.temperature_c ?? WARMEST_SNOW + 1.0) <= WARMEST_SNOW { .Snow } else { .Rain }
+}
+
 pub fn advice(forecast: weather.Forecast, now: calendar.Moment) -> str {
-    let is_wet = false
-    let hours = forecast.hourly.view_of()[0..std.num.min(forecast.hourly.len(), 12)]
-    for index in 0..hours.len() {
-        let rains = (hours[index].precipitation_mm ?? 0.0) >= 0.1 || (hours[index].precipitation_probability_percent ?? 0.0) >= 60.0
-        if index == 0 {
-            is_wet = rains
-            continue
-        }
-        if rains != is_wet { return "${if is_wet { "Dry from" } else { "Rain from" }} ${std.time.format_civil(hours[index].starts_at.local(), "%H:%M")}" }
+    let ahead = [hour.clone() for hour in forecast.hourly if hour.starts_at.plus(3600) > now]
+    let first = if ahead.is_empty() { Falling.Nothing } else { falling(ahead[0]) }
+    for hour in ahead.view_of()[0..std.num.min(ahead.len(), 12)] {
+        let next = falling(hour)
+        if (next == .Nothing) == (first == .Nothing) { continue }
+        let start = match next { .Nothing => "Dry", .Rain => "Rain", .Snow => "Snow" }
+        return "$start from ${std.time.format_civil(hour.starts_at.local(), "%H:%M")}"
     }
-    if is_wet { "Rain all day" } else { "No rain in the next hours" }
+    match first { .Nothing => "No rain in the next hours", .Rain => "Rain all day", .Snow => "Snow all day" }
 }
 
 pub fn draw(mut v: ui.View<panel.Msg>, outlook: Outlook, today: calendar.Day, theme: panel.kit.Theme, width: f32) {

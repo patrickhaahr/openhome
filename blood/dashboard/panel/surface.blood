@@ -53,6 +53,18 @@ pub fn answer_surface(handle: u64, request: u32, status: u32, body: [u8]) -> boo
     })
 }
 
+@export("feel_surface")
+pub fn feel_surface(handle: u64, now_ns: u64, touch: u32) -> bool {
+    let touches: [panel.rest.Touch; 4] = [.Stir, .Press, .Lift, .Trail]
+    let touch = touches[(touch % 4).to_u64()]
+    on_state(handle, false, { mut state =>
+        state.home.now_ns = now_ns
+        let msg = state.home.feel(touch) ?? return false
+        state.hear(move msg)
+        true
+    })
+}
+
 @export("grips_surface")
 pub fn grips_surface(handle: u64) -> bool { on_state(handle, false, { mut state => state.surface.win.is_dragging() }) }
 

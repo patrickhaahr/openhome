@@ -103,7 +103,7 @@ pub fn Diary.sign(diary: Diary) -> str { if diary.next() is .Some(next) { "${nex
 
 pub fn milestone_words(milestone: dates.Milestone) -> str {
     match milestone {
-        .Anniversary { years } | .Yearly { years } => "$years years today"
+        .Anniversary { years } | .Yearly { years } => "${panel.kit.counted(years.to_u64(), "year")} today"
         .DayCount { days } => "${panel.kit.grouped(days)} days today"
     }
 }

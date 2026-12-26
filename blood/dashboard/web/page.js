@@ -8,6 +8,19 @@ const CLOCK_MS = 60_000
 const KEPT = "openhome"
 const OUTSIDE = { clientX: -1, clientY: -1, pointerId: 0 }
 const SECRET = /(code|token)$/
+const TOUCHES = {
+  pointermove: 0,
+  wheel: 0,
+  pointerdown: 1,
+  keydown: 1,
+  pointerup: 2,
+  pointercancel: 2,
+  keyup: 2,
+  mousedown: 3,
+  click: 3,
+  contextmenu: 3,
+}
+const REPEATED = 3
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -68,6 +81,17 @@ function withBytes(bytes, use) {
   wasm.blood_free(at, room)
 
   return result
+}
+
+function feel(event) {
+  if (!event.isTrusted) return
+  const { wasm, handle } = house
+  const touch = event.repeat ? REPEATED : TOUCHES[event.type]
+  const now = BigInt(Math.round(performance.now() * 1e6))
+  if (!wasm.feel_surface(handle, now, touch)) return
+  if (event.cancelable) event.preventDefault()
+  event.stopImmediatePropagation()
+  wake()
 }
 
 function tell(message) {
@@ -177,6 +201,12 @@ start({ captureScroll: true }).then((host) => {
     attributeFilter: ["aria-label"],
     childList: true,
     subtree: true,
+  })
+  for (const type of Object.keys(TOUCHES))
+    window.addEventListener(type, feel, { capture: true, passive: false })
+  tellTime()
+  tell({
+    Settings: { idle: JSON.parse(document.documentElement.dataset.idle) },
   })
   tell({ Kept: { text: localStorage.getItem(KEPT) ?? "" } })
   window.addEventListener("popstate", arrive)

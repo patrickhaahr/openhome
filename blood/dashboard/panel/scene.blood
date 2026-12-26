@@ -14,6 +14,7 @@ pub struct Facts {
     pub rack: panel.house.Rack = panel.house.Rack { hosts: [.Dark; 4], count: 4, shield: .Dark }
     pub traffic: panel.garden.Traffic = panel.garden.Traffic { minutes: .None }
     pub flag: f32 = 0.0
+    pub slumber: f32 = 0.0
     pub notes: Vec<(Room, str)> = []
 }
 
@@ -34,21 +35,33 @@ pub struct Scene {
     pub words: ui.Rect
 }
 
-priv fn draw_room(mut pen: panel.pen.Pen, room: Room, draw: |mut panel.pen.Pen| -> ()) {
+priv const BEDTIME: [Room; 8] = [.Gym, .Kitchen, .Binder, .Living, .Lists, .Server, .Weather, .Recovery]
+
+priv fn Facts.wakefulness(facts: Facts, room: Room) -> f32 {
+    let turn = BEDTIME.find_index({ other => other == room }) ?? 0
+    1.0 - panel.heaven.eased(0.0, 0.05, facts.slumber - 0.06 - 0.06 * turn.to_f32())
+}
+
+priv fn Facts.light_up(facts: Facts, mut pen: panel.pen.Pen, room: Room, mood: panel.house.Mood, draw: |mut panel.pen.Pen, panel.house.Mood| -> ()) {
+    let awake = facts.wakefulness(room)
+    pen.lit(panel.pen.mixed(mood.light.outside, mood.light.inside, awake)) { mut pen => draw(mut pen, panel.house.Mood { lamps: mood.lamps * awake, ..mood }) }
+}
+
+priv fn Facts.draw_room(facts: Facts, mut pen: panel.pen.Pen, room: Room, mood: panel.house.Mood, draw: |mut panel.pen.Pen, panel.house.Mood| -> ()) {
     let walls = room.walls()
-    pen.within(pen.frame.moved(walls.x, walls.y + walls.h)) { mut pen => pen.through_window(0.0, -walls.h, walls.w, walls.h, draw) }
+    pen.within(pen.frame.moved(walls.x, walls.y + walls.h)) { mut pen => pen.through_window(0.0, -walls.h, walls.w, walls.h, { mut pen => facts.light_up(mut pen, room, mood, draw) }) }
 }
 
 priv fn Scene.draw_rooms(scene: Scene, mut pen: panel.pen.Pen, mood: panel.house.Mood) {
     let facts = scene.facts
-    panel.house.draw_attic(mut pen, mood, facts.photos, facts.note(.Weather), facts.note(.Photos))
-    draw_room(mut pen, .Recovery, { mut pen => panel.house.draw_bedroom(mut pen, mood, facts.sleep, facts.note(.Recovery)) })
-    draw_room(mut pen, .Lists, { mut pen => panel.house.draw_study(mut pen, mood, facts.shelf, facts.note(.Lists)) })
-    draw_room(mut pen, .Binder, { mut pen => panel.house.draw_cabinet(mut pen, mood, facts.note(.Binder)) })
-    draw_room(mut pen, .Kitchen, { mut pen => panel.house.draw_kitchen(mut pen, mood, facts.meals, facts.note(.Kitchen)) })
-    draw_room(mut pen, .Living, { mut pen => panel.house.draw_living_room(mut pen, mood, facts.screen, facts.note(.Living)) })
-    draw_room(mut pen, .Gym, { mut pen => panel.house.draw_gym(mut pen, mood, facts.training, facts.note(.Gym)) })
-    draw_room(mut pen, .Server, { mut pen => panel.house.draw_server_room(mut pen, mood, facts.rack, facts.note(.Server)) })
+    facts.light_up(mut pen, .Weather, mood, { mut pen, mood => panel.house.draw_attic(mut pen, mood, facts.photos, facts.note(.Weather), facts.note(.Photos)) })
+    facts.draw_room(mut pen, .Recovery, mood, { mut pen, mood => panel.house.draw_bedroom(mut pen, mood, facts.sleep, facts.note(.Recovery)) })
+    facts.draw_room(mut pen, .Lists, mood, { mut pen, mood => panel.house.draw_study(mut pen, mood, facts.shelf, facts.note(.Lists)) })
+    facts.draw_room(mut pen, .Binder, mood, { mut pen, mood => panel.house.draw_cabinet(mut pen, mood, facts.note(.Binder)) })
+    facts.draw_room(mut pen, .Kitchen, mood, { mut pen, mood => panel.house.draw_kitchen(mut pen, mood, facts.meals, facts.note(.Kitchen)) })
+    facts.draw_room(mut pen, .Living, mood, { mut pen, mood => panel.house.draw_living_room(mut pen, mood, facts.screen, facts.note(.Living)) })
+    facts.draw_room(mut pen, .Gym, mood, { mut pen, mood => panel.house.draw_gym(mut pen, mood, facts.training, facts.note(.Gym)) })
+    facts.draw_room(mut pen, .Server, mood, { mut pen, mood => panel.house.draw_server_room(mut pen, mood, facts.rack, facts.note(.Server)) })
 }
 
 priv const GABLE: f32 = 459.0
@@ -95,7 +108,7 @@ pub fn Scene.draw(scene: Scene, mut pen: panel.pen.Pen) {
     panel.heaven.draw_weather(mut pen, view, light, air, seconds)
     pen.within(world) { mut pen =>
         panel.house.draw_back(mut pen, mood)
-        pen.lit(light.inside) { mut pen => scene.draw_rooms(mut pen, mood) }
+        scene.draw_rooms(mut pen, mood)
         panel.house.draw_front(mut pen, mood, scene.day.month() == 12)
     }
     scene.draw_shade(mut pen)

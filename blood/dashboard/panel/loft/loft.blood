@@ -34,6 +34,7 @@ pub struct Viewer {
 }
 
 pub struct Loft {
+    pub day: Option<calendar.Day> = .None
     pub albums: panel.mail.Feed<Shelf> = .Nothing
     pub memories: Roll = Roll { view: .OnThisDay }
     pub wall: Roll = Roll { view: .AllPhotos }
@@ -59,6 +60,17 @@ pub fn Loft.album(loft: Loft, view: dashboard.photos.View) -> Option<photos.Albu
     let shelf = loft.albums.value()?
     let album = shelf.albums.find({ album => album.id == id })?
     .Some(album.clone())
+}
+
+pub fn Loft.keep_day(mut loft: Loft, today: calendar.Day, mut mail: panel.mail.Mail) {
+    if loft.day == .Some(today) { return }
+    if loft.day.is_some() {
+        let ask: panel.Ask = .Photos(.Page { view: .OnThisDay, page: 0 })
+        loft.memories = Roll { view: .OnThisDay }
+        mail.forget(ask)
+        mail.renew(ask)
+    }
+    loft.day = .Some(today)
 }
 
 pub fn Loft.needs(loft: Loft, is_near: bool) -> Vec<panel.mail.Need> {

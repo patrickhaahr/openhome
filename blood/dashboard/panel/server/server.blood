@@ -52,6 +52,8 @@ pub fn Rack.hear(mut rack: Rack, ask: Ask, answer: panel.mail.Answer, now_ms: i6
     }
 }
 
+pub fn Rack.is_ordering(rack: Rack) -> bool { rack.machines.any({ machine => machine.order is .Considered(_) | .Sent(_) }) }
+
 pub fn Rack.on(mut rack: Rack, msg: Msg, now_ms: i64, mut mail: panel.mail.Mail) {
     match msg {
         .Check => {

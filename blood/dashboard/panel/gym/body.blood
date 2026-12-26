@@ -64,6 +64,8 @@ pub fn Reach.from(reach: Reach, today: calendar.Day) -> Option<calendar.Day> {
     match reach { .Month => .Some(today.plus(-30)), .Quarter => .Some(today.plus(-91)), .Year => .Some(today.plus(-365)), .All => .None }
 }
 
+pub fn Body.is_writing(body: Body) -> bool { body.weighing.is_open() || body.person.is_open() }
+
 pub fn Body.history(body: Body, today: calendar.Day) -> Vec<Weighing> {
     let weights = body.weights.at(body.reach.from(today)) ?? return []
     [weighing.clone() for weighing in weights.view_of()]

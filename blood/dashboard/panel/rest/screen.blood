@@ -1,0 +1,99 @@
+namespace panel.rest
+
+priv const BESIDE: f32 = 44.0
+
+@derive(Copy)
+pub struct Glass { pub stage: panel.Stage, pub light: panel.heaven.Light, pub air: panel.heaven.Air, pub seconds: f32, pub now: calendar.Moment, pub slides: f32, pub dark: f32, pub is_calm: bool }
+
+pub fn taken_words(item: dashboard.photos.WallItem) -> str {
+    let date = panel.loft.date_words(item)
+    let taken = item.taken_at ?? return ""
+    if date == "" || taken.len() < 16 { date } else { "$date · ${taken[11..16]}" }
+}
+
+priv fn draw_falling(mut pen: panel.pen.Pen, glass: Glass) {
+    let (stage, air) = (glass.stage, glass.air)
+    if glass.seconds == 0.0 || air.rain + air.snow < 0.05 { return }
+    let view = panel.heaven.Outlook { w: stage.w, h: stage.h, horizon: stage.h, drift: 0.0, path: stage.sun_path(), words: ui.Rect.new(0.0, 0.0, 0.0, 0.0), hush: 0.0 }
+    pen.faded(0.6) { mut pen => panel.heaven.draw_weather(mut pen, view, glass.light, panel.heaven.Air { fog: 0.0, ..air }, glass.seconds) }
+}
+
+@derive(Copy)
+priv struct Turn { showing: f32, leaving: f32, entering: f32 }
+
+priv fn Rest.turn(rest: Rest, front: Slide, now_ms: i64) -> Turn {
+    let showing = if rest.phase.is_covering() { front.showing(now_ms) } else { 1.0 }
+    Turn { showing, leaving: 1.0 - 2.0 * showing, entering: if rest.show.behind().is_some() { 2.0 * showing - 1.0 } else { 1.0 } }
+}
+
+priv fn draw_photos(mut v: ui.View<panel.Msg>, rest: Rest, front: Slide, turn: Turn, frames: panel.mail.Frames, glass: Glass) {
+    let (stage, now_ms) = (glass.stage, glass.now.unix_ms())
+    panel.kit.sketch(mut v, "photos", stage.w, stage.h, { mut pen =>
+        if rest.show.behind() is .Some(behind) { draw_slide(mut pen, behind, frames, stage, now_ms, glass.is_calm, turn.leaving) }
+        pen.faded(turn.showing) { mut pen => draw_slide(mut pen, front, frames, stage, now_ms, glass.is_calm, turn.entering) }
+        draw_falling(mut pen, glass)
+    })
+}
+
+priv fn draw_caption(mut v: ui.View<panel.Msg>, key: str, slide: Slide, frames: panel.mail.Frames, stage: panel.Stage, alpha: f32) {
+    let place = slide.item.location.clone() ?? ""
+    let taken = taken_words(slide.item)
+    let hanging = slide.hanging(frames, stage) ?? return
+    if alpha < 0.01 || hanging.is_print || (place == "" && taken == "") { return }
+    let (head, note) = (panel.kit.HEADING, panel.kit.BODY.sized(16.0))
+    let room = std.num.min(stage.w * 0.5, 440.0)
+    let width = std.num.min(std.num.max(head.width(place), note.width(taken)), room).ceil() + 2.0
+    let height = (if place == "" { 0.0 } else { head.height() }) + if taken == "" { 0.0 } else { note.height() }
+    let (left, top) = (stage.w - width - BESIDE, if stage.is_tall { BESIDE } else { stage.h - height - BESIDE })
+    let white = panel.pen.rgb(0xffffff)
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: alpha }) }) { mut v =>
+        panel.kit.sketch(mut v, "shade", stage.w, stage.h, { mut pen => draw_cloud(mut pen, ui.Rect.new(left, top, width, height)) })
+        v.stack("spot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("caption", ui.Box { w: .Fixed { pt: width } }) { mut v =>
+                if place != "" { panel.kit.say(mut v, "place", place, head, white, width, .Right) }
+                if taken != "" { panel.kit.say(mut v, "taken", taken, note, white.with_alpha(0.88), width, .Right) }
+            }
+        }
+    }
+}
+
+priv fn plate_of(slide: Slide, frames: panel.mail.Frames, stage: panel.Stage) -> (ui.Rect, f32) {
+    let hanging = slide.hanging(frames, stage) ?? return (side_plate(stage), 1.0)
+    (hanging.plate, if hanging.is_print { 0.0 } else { 1.0 })
+}
+
+priv fn draw_words(mut v: ui.View<panel.Msg>, rest: Rest, front: Slide, turn: Turn, outlook: panel.weather.Outlook, found: [dates.ImportantDate], frames: panel.mail.Frames, glass: Glass) {
+    let stage = glass.stage
+    let (area, shade) = plate_of(front, frames, stage)
+    let columns = plate_columns(outlook, found, front, glass.now, stage, area)
+    if rest.show.behind() is .Some(behind) {
+        let (old, old_shade) = plate_of(behind, frames, stage)
+        if old.y == area.y {
+            draw_plate(mut v, "plate", columns, area, stage, panel.heaven.between(old_shade, shade, turn.showing), 1.0)
+        } else {
+            draw_plate(mut v, "plate-before", plate_columns(outlook, found, behind, glass.now, stage, old), old, stage, old_shade, turn.leaving)
+            draw_plate(mut v, "plate", columns, area, stage, shade, turn.entering)
+        }
+        draw_caption(mut v, "caption-before", behind, frames, stage, turn.leaving)
+    } else { draw_plate(mut v, "plate", columns, area, stage, shade, turn.showing) }
+    draw_caption(mut v, "caption", front, frames, stage, std.num.min(turn.entering, turn.showing))
+}
+
+pub fn draw(mut v: ui.View<panel.Msg>, rest: Rest, outlook: panel.weather.Outlook, found: [dates.ImportantDate], frames: panel.mail.Frames, glass: Glass) {
+    let stage = glass.stage
+    v.stack("rest", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: true }) }) { mut v =>
+        if rest.show.front is .Some(front) && glass.slides > 0.004 {
+            let turn = rest.turn(front, glass.now.unix_ms())
+            v.stack("slides", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: glass.slides }) }) { mut v =>
+                draw_photos(mut v, rest, front, turn, frames, glass)
+                draw_words(mut v, rest, front, turn, outlook, found, frames, glass)
+            }
+        }
+        if glass.dark > 0.004 { panel.kit.sketch(mut v, "dark", stage.w, stage.h, { mut pen => pen.box(0.0, 0.0, stage.w, stage.h, panel.pen.rgb(0x000000, panel.heaven.eased(0.5, 0.98, glass.dark))) }) }
+        if rest.cover() is .Some(cover) {
+            let name = match cover { .Slides => "Photo slideshow. Touch the screen or press any key to return.", .Night => "Night screen. Touch the screen or press any key to return." }
+            panel.kit.glass(mut v, "wake", name, stage.w, stage.h, 0.0, ui.Color.clear(), .Touched(.Trail))
+        }
+        v.describe_dialog()
+    }
+}

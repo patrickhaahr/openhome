@@ -1,0 +1,100 @@
+namespace panel.rest
+
+priv const GRACE_MS: i64 = 450
+priv const LONGEST_HOLD_MS: i64 = 3_000
+priv const NIGHT_PATIENCE_MS: i64 = 300_000
+priv const NIGHT_STARTS: u32 = 23 * 60
+priv const NIGHT_ENDS: u32 = 8 * 60 + 30
+
+@derive(Copy, Eq, Show)
+pub enum Cover { Slides, Night }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Touch { Stir, Press, Lift, Trail }
+
+@derive(Copy, Eq, Show)
+pub enum Hand { Down { contacts: u32, since_ms: i64 }, Lifted { at_ms: i64 } }
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    Awake { stirred_ms: i64 }
+    Covered { cover: Cover, since_ms: i64 }
+    Waking { cover: Cover, hand: Hand }
+    Released { hand: Hand }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event { Touched(Touch), Called { is_night: bool }, Passed { patience_ms: Option<i64>, is_night: bool, is_occupied: bool } }
+
+pub fn is_night(now: calendar.Moment) -> bool {
+    let local = now.local()
+    let minutes = local.time.hour.to_u32() * 60 + local.time.minute.to_u32()
+    minutes >= NIGHT_STARTS || minutes < NIGHT_ENDS
+}
+
+priv fn cover_at(is_night: bool) -> Cover { if is_night { .Night } else { .Slides } }
+
+priv fn Hand.felt(hand: Hand, touch: Touch, now_ms: i64) -> Hand {
+    match (touch, hand) {
+        (.Press, .Down { contacts, since_ms }) => .Down { contacts: contacts + 1, since_ms }
+        (.Press, .Lifted { .. }) => .Down { contacts: 1, since_ms: now_ms }
+        (.Lift, .Down { contacts, since_ms }) if contacts > 1 => .Down { contacts: contacts - 1, since_ms }
+        (.Lift, _) => .Lifted { at_ms: now_ms }
+        (.Trail, .Lifted { .. }) => .Lifted { at_ms: now_ms }
+        (.Trail, .Down { .. }) | (.Stir, _) => hand
+    }
+}
+
+priv fn Hand.is_done(hand: Hand, now_ms: i64) -> bool { if hand is .Lifted { at_ms } { now_ms - at_ms >= GRACE_MS } else { false } }
+
+priv fn Hand.is_overdue(hand: Hand, now_ms: i64) -> bool { if hand is .Down { since_ms, .. } { now_ms - since_ms >= LONGEST_HOLD_MS } else { false } }
+
+pub fn Phase.is_covering(phase: Phase) -> bool { phase is .Covered { .. } }
+
+pub fn Phase.keeps(phase: Phase, touch: Touch) -> bool {
+    match phase {
+        .Awake { .. } => false
+        .Covered { .. } | .Waking { .. } => true
+        .Released { .. } => touch is .Lift | .Trail
+    }
+}
+
+priv fn Phase.touched(phase: Phase, touch: Touch, now_ms: i64) -> Phase {
+    match phase {
+        .Awake { .. } => .Awake { stirred_ms: now_ms }
+        .Covered { cover, .. } => match touch {
+            .Press => .Waking { cover, hand: .Down { contacts: 1, since_ms: now_ms } }
+            .Lift | .Trail => .Waking { cover, hand: .Lifted { at_ms: now_ms } }
+            .Stir => phase
+        }
+        .Waking { cover, hand } => .Waking { cover, hand: hand.felt(touch, now_ms) }
+        .Released { hand } => if touch is .Press { .Awake { stirred_ms: now_ms } } else { .Released { hand: hand.felt(touch, now_ms) } }
+    }
+}
+
+priv fn Phase.passed(phase: Phase, patience_ms: Option<i64>, is_night: bool, is_occupied: bool, now_ms: i64) -> Phase {
+    match phase {
+        .Awake { stirred_ms } => {
+            if is_occupied { return .Awake { stirred_ms: now_ms } }
+            let patience = patience_ms ?? if is_night { NIGHT_PATIENCE_MS } else { return phase }
+            if now_ms - stirred_ms < patience { phase } else { .Covered { cover: cover_at(is_night), since_ms: now_ms } }
+        }
+        .Covered { cover, .. } => {
+            if is_occupied || (cover == .Night && !is_night && patience_ms.is_none()) { return .Awake { stirred_ms: now_ms } }
+            if cover == cover_at(is_night) { phase } else { .Covered { cover: cover_at(is_night), since_ms: now_ms } }
+        }
+        .Waking { hand, .. } => {
+            if hand.is_done(now_ms) { return .Awake { stirred_ms: now_ms } }
+            if is_occupied || hand.is_overdue(now_ms) { .Released { hand } } else { phase }
+        }
+        .Released { hand } => if hand.is_done(now_ms) { .Awake { stirred_ms: now_ms } } else { phase }
+    }
+}
+
+pub fn Phase.after(phase: Phase, event: Event, now_ms: i64) -> Phase {
+    match event {
+        .Touched(touch) => phase.touched(touch, now_ms)
+        .Called { is_night } => .Covered { cover: cover_at(is_night), since_ms: now_ms }
+        .Passed { patience_ms, is_night, is_occupied } => phase.passed(patience_ms, is_night, is_occupied, now_ms)
+    }
+}

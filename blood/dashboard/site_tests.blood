@@ -1,13 +1,14 @@
 namespace dashboard
 
 priv const ASSETS: str = "/srv/assets"
+priv const IDLE: dashboard.idle.IdleSettings = dashboard.idle.IdleSettings { timeout_ms: .Some(90_000), preview: true }
 
 priv fn asset(name: str, header: str, value: str) -> http.TestRes needs { http.App } {
     app.send(http.TestReq.get("/assets/$name").header("accept-encoding", "gzip").header(header, value)).raw
 }
 
 test "the browser gets a panel's files compressed, once, and only from their folder" {
-    provide { app.Machine, Site.Routes(std.path.OsPath.from_str(ASSETS)), web.Gzip.Large } {
+    provide { app.Machine, Site.Routes(std.path.OsPath.from_str(ASSETS), IDLE), web.Gzip.Large } {
         std.sys.Fs.make_dir_all(ASSETS)?
         std.sys.Fs.write("$ASSETS/surface.wasm", Vec.filled(4000, 7u8))?
         std.sys.Fs.write("/srv/secret", std.bytes.of_str("synthetic-private-file"))?
@@ -24,11 +25,12 @@ test "the browser gets a panel's files compressed, once, and only from their fol
 
         for name in ["", "missing.js", "../secret", "%2e%2e/secret"] { assert asset(name, "accept", "*/*").status >= 400 }
         for place in PLACES { assert (app.get(place).raw.body_text() ?? "").contains("page.js") }
+        assert (app.get("/").raw.body_text() ?? "").contains("data-idle=\"{&quot;timeout_ms&quot;:90000,&quot;preview&quot;:true}\"")
     }
 }
 
 test "a link chooses between live and demo data and leaves the rest of the address alone" {
-    provide { app.Machine, Site.Routes(std.path.OsPath.from_str(ASSETS)) } {
+    provide { app.Machine, Site.Routes(std.path.OsPath.from_str(ASSETS), IDLE) } {
         for (link, location, mode) in [("/workout?demo=on", "/workout", dashboard.demo.DataMode.Demo), ("/recovery?day=2026-06-01&demo=off", "/recovery?day=2026-06-01", .Live)] {
             let switched = app.get(link).raw
             assert (switched.status, switched.header("location"), switched.header("set-cookie")) == (303, .Some(location.clone()), .Some(mode.cookie()))

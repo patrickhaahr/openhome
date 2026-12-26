@@ -11,6 +11,8 @@ pub struct Roll {
 
 pub fn Roll.is_read(roll: Roll) -> bool { !roll.pages.is_empty() }
 
+pub fn Roll.is_settled(roll: Roll) -> bool { roll.is_read() || roll.failure.is_some() }
+
 pub fn Roll.item(roll: Roll, index: u64) -> Option<dashboard.photos.WallItem> {
     let page = roll.pages.find({ page => page.page == index / PAGE })?
     if index % PAGE < page.items.len() { .Some(page.items[index % PAGE].clone()) } else { .None }

@@ -83,8 +83,9 @@ test "pause expiry asks AdGuard instead of assuming protection resumed" {
     let screen = open(200, still_paused)?
     assert screen.shows("turns protection back on at 12:05")
 
-    screen.pass(301)
-    let _ = screen.home.now_ms()
+    screen.pass(200)
+    let _ = screen.feel(.Stir)
+    screen.pass(101)
     assert screen.shows("Paused until 12:05")
     screen.pass(3)
     assert screen.shows("Waiting for AdGuard to confirm")

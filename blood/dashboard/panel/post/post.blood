@@ -93,6 +93,8 @@ pub fn Post.on(mut post: Post, msg: Msg, mut mail: panel.mail.Mail) {
     }
 }
 
+pub fn Post.is_writing(post: Post) -> bool { post.plates.form.is_open() || post.counter.desk != .Clear }
+
 pub fn Post.note(post: Post) -> str {
     if post.tab != .Line { return "" }
     let outcome = post.line.outcome() ?? return "Asking OpenHome…"

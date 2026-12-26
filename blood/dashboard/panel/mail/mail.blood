@@ -13,7 +13,7 @@ pub enum Visit { Aside { url: str }, Here { url: str } }
 
 pub struct Need { pub ask: panel.Ask, pub every_s: i64 }
 
-priv struct Ticket { request: u32, ask: panel.Ask }
+priv struct Ticket { request: u32, ask: panel.Ask, is_change: bool }
 
 priv struct Settled { ask: panel.Ask, at_ms: i64, is_ok: bool }
 
@@ -37,12 +37,14 @@ pub fn identity(stamp: str, body: str) -> str { "$stamp-${std.hash.fnv1a32(std.b
 
 pub fn Mail.is_open(mail: Mail, ask: panel.Ask) -> bool { mail.open.any({ ticket => ticket.ask == ask }) }
 
+pub fn Mail.is_changing(mail: Mail) -> bool { mail.open.any({ ticket => ticket.is_change }) }
+
 pub fn Mail.send(mut mail: Mail, ask: panel.Ask) -> bool {
     if mail.is_open(ask) { return false }
     let letter = ask.letter()
     mail.last += 1
     mail.outbox.push(Errand { request: mail.last, method: letter.method.clone(), path: letter.path.clone(), body: letter.body.clone() })
-    mail.open.push(Ticket { request: mail.last, ask: ask.clone() })
+    mail.open.push(Ticket { request: mail.last, ask: ask.clone(), is_change: letter.method != "GET" })
     true
 }
 

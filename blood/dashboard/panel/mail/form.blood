@@ -9,6 +9,8 @@ pub fn Form.draft<T>(form: Form<T>) -> Option<view T> {
     }
 }
 
+pub fn Form.is_open<T>(form: Form<T>) -> bool { !(form is .Closed) }
+
 pub fn Form.is_saving<T>(form: Form<T>) -> bool { form is .Saving(_) }
 
 pub fn Form.failure<T>(form: Form<T>) -> Option<Failure> { if form is .Open { failure, .. } { failure.clone() } else { .None } }

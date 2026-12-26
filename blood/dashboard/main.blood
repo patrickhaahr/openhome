@@ -17,7 +17,7 @@ priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, stop: std.
         http.Call.FromClient
         OpenHome.Live(settings.connection.clone())
         web.Unrouted
-        Site.Routes(settings.assets.clone())
+        Site.Routes(settings.assets.clone(), settings.idle)
         web.Gzip.Large
         dashboard.gateway.Routes
         dashboard.connection.Routes

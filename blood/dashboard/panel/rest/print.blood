@@ -1,0 +1,106 @@
+namespace panel.rest
+
+priv const LARGEST_CROP: f32 = 1.25
+priv const JOURNEY_MS: f32 = 17_000.0
+priv const MAT: f32 = 20.0
+priv const FOOT: f32 = 60.0
+priv const FRAME: f32 = 13.0
+priv const LAMP: f32 = 66.0
+priv const APART: f32 = 24.0
+priv const WOODS: [(u32, u32); 3] = [(0x3b2c24, 0x211712), (0xcdb18a, 0xa5865e), (0x24262e, 0x101117)]
+
+@derive(Copy)
+pub struct Hanging { pub hung: panel.mail.Hung, pub spot: ui.Rect, pub is_print: bool, pub plate: ui.Rect }
+
+priv fn fitted(aspect: f32, room: ui.Rect) -> ui.Rect {
+    let h = std.num.min(room.w / aspect, room.h)
+    ui.Rect.new(room.x + (room.w - h * aspect) * 0.5, room.y + (room.h - h) * 0.5, h * aspect, h)
+}
+
+priv fn beside_plate(aspect: f32, stage: panel.Stage) -> ui.Rect {
+    let top = std.num.max(stage.h * 0.115, LAMP)
+    fitted(aspect, ui.Rect.new(stage.w * 0.43, top, stage.w * 0.5, stage.h * 0.9 - top - FOOT - FRAME))
+}
+
+priv fn above_plate(aspect: f32, stage: panel.Stage, plate: ui.Rect) -> ui.Rect {
+    let top = std.num.max(stage.h * 0.085, LAMP)
+    let side = std.num.max(stage.w * 0.1, MAT + FRAME + 16.0)
+    fitted(aspect, ui.Rect.new(side, top, stage.w - 2.0 * side, plate.y - top - FOOT - FRAME - APART))
+}
+
+pub fn Slide.hanging(slide: Slide, frames: panel.mail.Frames, stage: panel.Stage) -> Option<Hanging> {
+    let hung = frames.at(preview(slide.item))?
+    let shape = hung.aspect * stage.h / stage.w
+    let is_beside = !stage.is_tall && shape < LARGEST_CROP
+    let plate = if is_beside { side_plate(stage) } else { foot_plate(stage) }
+    if std.num.max(shape, 1.0 / shape) < LARGEST_CROP {
+        let w = std.num.max(stage.w, stage.h * hung.aspect)
+        return .Some(Hanging { hung, spot: ui.Rect.new((stage.w - w) * 0.5, (stage.h - w / hung.aspect) * 0.5, w, w / hung.aspect), is_print: false, plate })
+    }
+    if !is_beside { return .Some(Hanging { hung, spot: above_plate(hung.aspect, stage, plate), is_print: true, plate }) }
+    let spot = beside_plate(hung.aspect, stage)
+    .Some(Hanging { hung, spot, is_print: true, plate: ui.Rect.new(plate.x, plate.y, std.num.min(plate.w, spot.x - MAT - FRAME - APART - plate.x), plate.h) })
+}
+
+fn Slide.journey(slide: Slide, now_ms: i64, is_calm: bool) -> (f32, f32) {
+    let along = if is_calm { 0.5 } else { std.num.min((now_ms - slide.since_ms).to_f32() / JOURNEY_MS, 1.5) }
+    let side = if panel.heaven.dice(dashboard.idle.seed_of(slide.item.asset.text())) < 0.5 { -1.0f32 } else { 1.0 }
+    (along, side)
+}
+
+priv fn draw_whole(mut pen: panel.pen.Pen, hanging: Hanging, stage: panel.Stage, along: f32, side: f32) {
+    let spot = hanging.spot
+    let scale = 1.035 + 0.045 * if side > 0.0 { along } else { 1.5 - along }
+    let lean = (along - 0.5) * 0.02 * side
+    let (w, h) = (spot.w * scale, spot.h * scale)
+    pen.picture(hanging.hung.slot, (stage.w - w) * 0.5 + lean * stage.w, (stage.h - h) * 0.5 - lean * 0.6 * stage.h, w, h, panel.pen.rgb(0xffffff))
+}
+
+priv fn draw_wall(mut pen: panel.pen.Pen, stage: panel.Stage, spot: ui.Rect) {
+    let (middle, top) = (spot.x + spot.w * 0.5, spot.y - MAT - FRAME)
+    pen.box(0.0, 0.0, stage.w, stage.h, panel.pen.rgb(0x2b3440), panel.pen.Look { end: .Some(panel.pen.rgb(0x171c25)), finish: .Grain })
+    pen.haze(middle, spot.y + spot.h * 0.32, spot.w * 0.95 + 190.0, spot.h * 0.8 + 150.0, panel.pen.rgb(0xffd9a0, 0.3), .Light)
+    pen.box(0.0, stage.h - 26.0, stage.w, 26.0, panel.pen.rgb(0x12161d), panel.pen.Look { end: .Some(panel.pen.rgb(0x0c0f14)) })
+    pen.box(0.0, stage.h - 27.5, stage.w, 1.5, panel.pen.rgb(0xffe7c0, 0.1))
+    pen.line(middle, top - 2.0, middle, top - 20.0, 2.4, panel.pen.rgb(0xa9843f))
+    pen.box(middle - 44.0, top - 27.0, 88.0, 9.0, panel.pen.rgb(0xe0bd72), panel.pen.Look { end: .Some(panel.pen.rgb(0x8f6a2c)), radius: 4.5 })
+    pen.box(middle - 38.0, top - 18.6, 76.0, 2.2, panel.pen.rgb(0xfff3d0), panel.pen.Look { radius: 1.1, finish: .Light })
+}
+
+priv fn draw_title(mut pen: panel.pen.Pen, w: f32, top: f32, place: str, taken: str) {
+    let (head, note, ink) = (panel.kit.HEADING.sized(18.0), panel.kit.LABEL, panel.pen.rgb(0x40362b))
+    let middle = top + (FOOT - 4.0) * 0.5
+    let apart = if place == "" || taken == "" { 0.0f32 } else { 10.5 }
+    if place != "" { pen.write(panel.type.fitted(place, head.face, head.size, w + MAT), w * 0.5, middle - apart, head.size, head.face, ink, .Center) }
+    if taken != "" { pen.write(panel.type.fitted(taken, note.face, note.size, w + MAT), w * 0.5, middle + apart, note.size, note.face, ink, .Center) }
+}
+
+priv fn draw_print(mut pen: panel.pen.Pen, hanging: Hanging, stage: panel.Stage, item: dashboard.photos.WallItem, along: f32, lettering: f32) {
+    let spot = hanging.spot
+    let (w, h) = (spot.w, spot.h)
+    let wood = WOODS[(dashboard.idle.seed_of(item.asset.text()) % 3).to_u64()]
+    let (place, taken) = (item.location.clone() ?? "", taken_words(item))
+    let foot = if place == "" && taken == "" { MAT } else { FOOT }
+    let tall = h + MAT + foot
+    pen.within(pen.frame.moved(stage.w * 0.5, stage.h * 0.5).scaled(1.0 + 0.025 * along).moved(-stage.w * 0.5, -stage.h * 0.5)) { mut pen =>
+        draw_wall(mut pen, stage, spot)
+        pen.within(pen.frame.moved(spot.x, spot.y)) { mut pen =>
+            let edge = MAT + FRAME
+            pen.box(-edge - 4.0, -edge + 16.0, w + 2.0 * edge + 8.0, tall + 2.0 * FRAME, panel.pen.rgb(0x05070b, 0.6), panel.pen.Look { radius: 8.0, blur: 26.0 })
+            pen.box(-edge, -edge, w + 2.0 * edge, tall + 2.0 * FRAME, panel.pen.rgb(wood.0), panel.pen.Look { end: .Some(panel.pen.rgb(wood.1)), radius: 2.5, finish: .Grain })
+            pen.box(-edge, -edge, w + 2.0 * edge, 1.4, panel.pen.rgb(0xffffff, 0.28))
+            pen.box(-MAT - 2.0, -MAT - 2.0, w + 2.0 * MAT + 4.0, tall + 4.0, panel.pen.rgb(0x0b0b0d, 0.45))
+            pen.box(-MAT, -MAT, w + 2.0 * MAT, tall, panel.pen.rgb(0xf8f3e8), panel.pen.Look { end: .Some(panel.pen.rgb(0xdfd7c8)) })
+            pen.box(-MAT, -MAT, w + 2.0 * MAT, 9.0, panel.pen.rgb(0x1b1512, 0.28), panel.pen.Look { end: .Some(panel.pen.rgb(0x1b1512, 0.0)) })
+            pen.box(-1.6, -1.6, w + 3.2, h + 3.2, panel.pen.rgb(0xb7ad9c))
+            pen.picture(hanging.hung.slot, 0.0, 0.0, w, h, panel.pen.rgb(0xffffff))
+            pen.faded(lettering) { mut pen => draw_title(mut pen, w, h, place, taken) }
+        }
+    }
+}
+
+pub fn draw_slide(mut pen: panel.pen.Pen, slide: Slide, frames: panel.mail.Frames, stage: panel.Stage, now_ms: i64, is_calm: bool, lettering: f32) {
+    let hanging = slide.hanging(frames, stage) ?? return
+    let (along, side) = slide.journey(now_ms, is_calm)
+    if hanging.is_print { draw_print(mut pen, hanging, stage, slide.item, along, lettering) } else { draw_whole(mut pen, hanging, stage, along, side) }
+}

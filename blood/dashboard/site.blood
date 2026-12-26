@@ -2,10 +2,11 @@ namespace dashboard
 
 pub const PLACES: [str; 13] = ["/", "/weather", "/photos", "/recovery", "/lists", "/binder", "/food", "/controls", "/workout", "/server", "/chess", "/travel", "/settings/integrations"]
 
-priv fn house() -> http.Response {
+priv fn house(idle: dashboard.idle.IdleSettings) -> http.Response {
+    let resting = std.json.encode(idle)
     http.Response.html(200, html"""
         <!doctype html>
-        <html lang="en">
+        <html lang="en" data-idle="$resting">
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
         <meta name="apple-mobile-web-app-capable" content="yes">
@@ -30,15 +31,15 @@ priv fn house() -> http.Response {
         """).with_header("cache-control", "no-store")
 }
 
-priv fn arrival(req: http.Request) -> http.Response {
+priv fn arrival(req: http.Request, idle: dashboard.idle.IdleSettings) -> http.Response {
     let target = "${std.text.from_utf8_slice(req.path()) ?? "/"}?${std.text.from_utf8_slice(req.query()) ?? ""}"
-    let switched = dashboard.demo.mode_switch(target) ?? return house()
+    let switched = dashboard.demo.mode_switch(target) ?? return house(idle)
     http.Response.empty(303).with_header("location", switched.location).with_header("set-cookie", switched.mode.cookie())
 }
 
 pub service Site {}
 
-pub layer Site.Routes(assets: std.path.OsPath): http.App needs { http.App, std.sys.Fs } {
+pub layer Site.Routes(assets: std.path.OsPath, idle: dashboard.idle.IdleSettings): http.App needs { http.App, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         web.add_routes(mut b, [(.Get, "/assets/*file")])?
@@ -47,7 +48,7 @@ pub layer Site.Routes(assets: std.path.OsPath): http.App needs { http.App, std.s
 
     fn handle(mut req: http.Request) -> http.Response {
         let pattern = req.route_pattern() ?? ""
-        if PLACES.any({ place => place == pattern }) { return arrival(req) }
+        if PLACES.any({ place => place == pattern }) { return arrival(req, idle) }
         match pattern {
             "/assets/*file" => http.serve_file(assets, req.param(0) ?? "", req, http.FileOptions { index: .None, cache_control: .Some("no-cache") })
             _ => http.App.handle(mut req)

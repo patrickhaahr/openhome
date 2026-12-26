@@ -4,7 +4,7 @@ priv const DEFAULT_SECONDS: u64 = 300
 priv const MIN_SECONDS: u64 = 10
 priv const MAX_SECONDS: u64 = 86_400
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct IdleSettings { pub timeout_ms: Option<u64>, pub preview: bool }
 
 pub fn IdleSettings.parse(timeout: Option<str>, preview: Option<str>) -> IdleSettings {
