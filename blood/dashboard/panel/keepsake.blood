@@ -1,0 +1,34 @@
+namespace panel
+
+priv const NOON: f64 = 12.2
+priv const DEEP_NIGHT: f64 = 1.2
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Daylight { Sun, Day, Night }
+
+@derive(Eq, Show, std.Json)
+pub struct Keepsake { pub person: str = "", pub currency: panel.cabinet.Currency = .Dkk, pub daylight: Daylight = .Sun }
+
+pub fn Daylight.hours_ahead(daylight: Daylight, now: calendar.Moment) -> f32 {
+    let hour = (now.unix() - now.day().start().unix()).to_f64() / 3600.0
+    let ahead = match daylight {
+        .Sun => 0.0f64
+        .Day => NOON - hour
+        .Night => DEEP_NIGHT - hour + if hour > DEEP_NIGHT { 24.0 } else { 0.0 }
+    }
+    ((ahead * 60.0).round() / 60.0).to_f32()
+}
+
+pub fn Daylight.touched(daylight: Daylight, is_bright: bool) -> Daylight {
+    match daylight { .Sun => if is_bright { .Night } else { .Day }, .Day | .Night => .Sun }
+}
+
+pub fn Home.keepsake(home: Home) -> Keepsake { Keepsake { person: home.people.chosen.clone(), currency: home.cabinet.currency, daylight: home.daylight } }
+
+fn Home.recall(mut home: Home, text: str) {
+    let kept = std.json.decode<Keepsake>(text) ?? return
+    home.people.chosen = kept.person.clone()
+    home.cabinet.currency = kept.currency
+    home.daylight = kept.daylight
+    home.kept = move kept
+}

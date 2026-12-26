@@ -1,0 +1,36 @@
+namespace panel
+
+test "what somebody chose on this screen comes back after a reload" {
+    let screen = panel.tests.Screen.open(.Binder)?
+    assert screen.kept == ""
+    screen.tell(.Person("mia"))
+    screen.tell(.Binder(.Count(.Eur)))
+    screen.tell(.Light(.Night))
+    assert screen.kept == "{\"person\":\"mia\",\"currency\":\"Eur\",\"daylight\":\"Night\"}"
+
+    let later = panel.tests.Screen.open(.Binder)?
+    later.tell(.Page(.Kept { text: screen.kept.clone() }))
+    assert later.home.keepsake() == screen.home.keepsake()
+    assert later.kept == ""
+    for text in ["", "{", "{\"daylight\":\"Dusk\"}"] { later.tell(.Page(.Kept { text: text.clone() })) }
+    assert later.home.keepsake() == screen.home.keepsake()
+}
+
+test "a link to somebody's page wins over the person kept on this screen" {
+    let screen = panel.tests.Screen.open(.Lists)?
+    screen.tell(.Page(.Kept { text: "{\"person\":\"mia\"}" }))
+    screen.tell(.Page(.Arrived { path: "/lists", query: "owner=jon", cookies: "" }))
+    assert screen.home.keepsake() == Keepsake { person: "jon" }
+}
+
+test "a fixed light holds the same hour of the sky all day" {
+    for (clock, day, night) in [("2026-06-01T10:00:00Z", 0.2f32, 13.2f32), ("2026-06-01T21:00:00Z", -10.8, 2.2), ("2026-06-01T22:30:00Z", 11.7, 0.7)] {
+        let now = panel.tests.moment(clock)?
+        for (daylight, hours) in [(Daylight.Sun, 0.0f32), (.Day, day), (.Night, night)] { assert std.f32.abs(daylight.hours_ahead(now) - hours) < 0.01 }
+    }
+}
+
+test "touching the sun turns day into night, and the next touch lets the sky go on" {
+    assert Daylight.Sun.touched(true) == .Night && Daylight.Sun.touched(false) == .Day
+    assert Daylight.Night.touched(false) == .Sun && Daylight.Day.touched(true) == .Sun
+}

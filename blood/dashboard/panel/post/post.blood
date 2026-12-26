@@ -103,7 +103,7 @@ pub fn Post.note(post: Post) -> str {
 
 pub fn Post.news(post: Post) -> str { match post.tab { .Line => post.note(), .Services => post.counter.news(), .Household => "" } }
 
-pub fn draw(mut v: ui.View<panel.Msg>, post: Post, people: panel.People, study: panel.study.Study, is_checking: bool, theme: panel.kit.Theme, width: f32) {
+pub fn draw(mut v: ui.View<panel.Msg>, post: Post, people: panel.People, study: panel.study.Study, is_checking: bool, daylight: panel.Daylight, theme: panel.kit.Theme, width: f32) {
     let tabs: [panel.kit.Choice<panel.Msg>; 3] = [
         panel.kit.choice("Connection", post.tab == .Line, .Post(.Show(.Line)))
         panel.kit.choice("Services", post.tab == .Services, .Post(.Show(.Services)))
@@ -111,7 +111,7 @@ pub fn draw(mut v: ui.View<panel.Msg>, post: Post, people: panel.People, study: 
     ]
     panel.kit.segments(mut v, "tabs", tabs, theme, width)
     match post.tab {
-        .Line => draw_line(mut v, post.line, post.data, is_checking, theme, width)
+        .Line => draw_line(mut v, post.line, post.data, is_checking, daylight, theme, width)
         .Services => draw_services(mut v, post, people, study, theme, width)
         .Household => draw_household(mut v, post.plates, people, study.wishes, theme, width)
     }

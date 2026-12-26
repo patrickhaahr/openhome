@@ -1,0 +1,17 @@
+namespace panel
+
+priv const EAVES: f32 = 345.0
+
+test "the sun crosses the open sky beside the house in every season" {
+    let stage = Stage.fitting(1024.0, 768.0)
+    for day in ["2026-12-25", "2026-03-20", "2026-06-21"] {
+        let start = panel.tests.moment("${day}T00:00:00Z")?
+        for hour in 0..24i64 {
+            let sun = panel.heaven.sun_at(start.plus(hour * 3600).unix().to_f64())
+            if sun.altitude < 0.0 { continue }
+            let at = stage.sun_path().at(sun)
+            assert at.x > 20.0 && at.y > 60.0 && at.y < stage.ground
+            assert at.x < stage.x || at.y < stage.ground - EAVES
+        }
+    }
+}

@@ -13,6 +13,7 @@ pub struct Screen {
     clock_ns: u64
     pub asked: Vec<panel.mail.Errand>
     pub announced: str
+    pub kept: str
     pub path: str
     pub visit: Option<panel.mail.Visit>
 }
@@ -20,7 +21,7 @@ pub struct Screen {
 pub fn moment(text: str) -> calendar.Moment fails { NotFound } { calendar.Moment.parse(text).get()? }
 
 pub fn Screen.open(room: panel.Room) -> Screen fails { NotFound } {
-    let screen = Screen { home: panel.Home {}, surface: ui.web.Surface.open<panel.Msg>(WALL_W, WALL_H, true), clock_ns: 0, asked: [], announced: "", path: "", visit: .None }
+    let screen = Screen { home: panel.Home {}, surface: ui.web.Surface.open<panel.Msg>(WALL_W, WALL_H, true), clock_ns: 0, asked: [], announced: "", kept: "", path: "", visit: .None }
     screen.pass(1)
     screen.tell(.Page(.Clock { unix_ms: moment(NOON)?.unix_ms(), at_ms: 1000 }))
     screen.tell(.Page(.Shown))
@@ -33,6 +34,7 @@ priv fn Screen.collect(mut screen: Screen) {
     screen.asked.append_move(outbox.errands.clone())
     if outbox.announcement is .Some(text) { screen.announced = text }
     if outbox.address is .Some(address) { screen.path = address.path }
+    if outbox.kept is .Some(text) { screen.kept = text }
     if outbox.visit.is_some() { screen.visit = outbox.visit.clone() }
     screen.home.posted()
 }

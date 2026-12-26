@@ -10,20 +10,19 @@ priv const SUN_LOW: u32 = 0xff9a56
 pub struct Outlook { pub w: f32, pub h: f32, pub horizon: f32, pub drift: f32, pub path: SunPath, pub words: ui.Rect, pub hush: f32 }
 
 @derive(Copy)
-pub struct SunPath { pub rise: ui.canvas.Pt, pub noon: ui.canvas.Pt, pub set: ui.canvas.Pt }
+pub struct SunPath { pub left: f32, pub right: f32, pub ground: f32, pub zenith: ui.canvas.Pt }
 
 pub fn SunPath.at(path: SunPath, body: Body) -> ui.canvas.Pt {
     let day = std.num.clamp((body.azimuth - 40.0) / 280.0, 0.0, 1.0)
-    let height = eased(-6.0, 26.0, body.altitude)
-    let (low, side) = if day < 0.5 { (path.rise, (0.5 - day) * 2.0) } else { (path.set, (day - 0.5) * 2.0) }
-    ui.canvas.Pt { x: between(path.noon.x, low.x, side), y: between(low.y, path.noon.y, height * (1.0 - side * side * 0.35)) }
+    let height = eased(-6.0, 40.0, body.altitude)
+    ui.canvas.Pt { x: between(between(path.left, path.right, day), path.zenith.x, eased(0.3, 0.9, height)), y: between(path.ground, path.zenith.y, height) }
 }
 
 priv fn Outlook.clearness(view: Outlook, at: ui.canvas.Pt) -> f32 {
     let words = view.words
     let beside = std.num.max(std.num.max(words.x - at.x, at.x - words.x - words.w), 0.0)
     let below = std.num.max(std.num.max(words.y - at.y, at.y - words.y - words.h), 0.0)
-    1.0 - view.hush * (1.0 - eased(10.0, 90.0, std.f32.hypot(beside, below))) * 0.86
+    1.0 - view.hush * (1.0 - eased(0.0, 60.0, std.f32.hypot(beside, below))) * 0.86
 }
 
 priv fn draw_stars(mut pen: panel.pen.Pen, view: Outlook, light: Light, seconds: f32) {

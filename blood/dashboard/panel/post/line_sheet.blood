@@ -200,7 +200,20 @@ priv fn draw_data(mut v: ui.View<panel.Msg>, data: dashboard.demo.DataMode, them
     })
 }
 
-fn draw_line(mut v: ui.View<panel.Msg>, line: Line, data: dashboard.demo.DataMode, is_checking: bool, theme: panel.kit.Theme, width: f32) {
+priv fn draw_light(mut v: ui.View<panel.Msg>, daylight: panel.Daylight, theme: panel.kit.Theme, width: f32) {
+    panel.kit.card(mut v, "light", theme, width, { mut v, room =>
+        panel.kit.heading(mut v, "title", "Light in the house", theme, room)
+        let choices: [panel.kit.Choice<panel.Msg>; 3] = [
+            panel.kit.choice("The real sun", daylight == .Sun, .Light(.Sun))
+            panel.kit.choice("Day", daylight == .Day, .Light(.Day))
+            panel.kit.choice("Night", daylight == .Night, .Light(.Night))
+        ]
+        panel.kit.segments(mut v, "choice", choices, theme, room)
+        panel.kit.paragraph(mut v, "about", "Sky and rooms follow the sun over Copenhagen. Touching the sun or the moon beside the house changes this too.", panel.kit.NOTE, theme.soft, room)
+    })
+}
+
+fn draw_line(mut v: ui.View<panel.Msg>, line: Line, data: dashboard.demo.DataMode, is_checking: bool, daylight: panel.Daylight, theme: panel.kit.Theme, width: f32) {
     draw_picture(mut v, line, theme, width)
     v.col("outcome", ui.Box { gap: 6.0 }) { mut v =>
         if line.outcome() is .Some(outcome) {
@@ -212,6 +225,7 @@ fn draw_line(mut v: ui.View<panel.Msg>, line: Line, data: dashboard.demo.DataMod
     }
     panel.kit.button(mut v, "check", if is_checking { "Checking…" } else { "Check again" }, .Strong, theme, .Post(.CheckLine), if is_checking { .Busy } else { .Ready }, 150.0)
     if line.halt() == .Some(.House) { draw_setup(mut v, theme, width) }
+    draw_light(mut v, daylight, theme, width)
     draw_data(mut v, data, theme, width)
     panel.kit.paragraph(mut v, "key", "The API key stays on the Dashboard server. It is never saved on this screen.", panel.kit.NOTE, theme.soft, width)
 }

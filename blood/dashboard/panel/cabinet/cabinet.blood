@@ -2,7 +2,7 @@ namespace panel.cabinet
 
 pub const POCKETS: u64 = 9
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Currency { Dkk, Eur, Usd }
 
 @derive(Eq)

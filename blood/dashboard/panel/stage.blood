@@ -18,8 +18,6 @@ pub fn Stage.fitting(w: f32, h: f32) -> Stage {
 }
 
 pub fn Stage.sun_path(stage: Stage) -> panel.heaven.SunPath {
-    if stage.is_tall {
-        return panel.heaven.SunPath { rise: ui.canvas.Pt { x: stage.w * 0.04, y: stage.ground }, noon: ui.canvas.Pt { x: stage.w * 0.76, y: stage.h * 0.1 }, set: ui.canvas.Pt { x: stage.w * 0.98, y: stage.ground } }
-    }
-    panel.heaven.SunPath { rise: ui.canvas.Pt { x: stage.w * 0.05, y: stage.ground }, noon: ui.canvas.Pt { x: stage.x + 24.0 * stage.scale, y: 96.0 * stage.scale }, set: ui.canvas.Pt { x: stage.w - 16.0 * stage.scale, y: stage.ground } }
+    let zenith = if stage.is_tall { ui.canvas.Pt { x: stage.w * 0.8, y: stage.h * 0.1 } } else { ui.canvas.Pt { x: stage.x + 34.0 * stage.scale, y: 96.0 * stage.scale } }
+    panel.heaven.SunPath { left: stage.w * 0.04, right: std.num.max(stage.x - 24.0 * stage.scale, stage.w * 0.04), ground: stage.ground, zenith }
 }

@@ -2,6 +2,8 @@ namespace panel
 
 priv const SCENERY_MARKS: u64 = 6000
 priv const ROUND_MS: u64 = 14_400_000
+priv const SUN_REACH: f32 = 40.0
+priv const LAPSE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 1.8, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.8, bounce: 0.0 } }
 
 priv fn Home.facts(home: Home, air: panel.heaven.Air, flag: f32, slumber: f32, seconds: f32) -> Facts {
     Facts {
@@ -34,6 +36,17 @@ priv fn draw_doors(mut v: ui.View<Msg>, home: Home, camera: Camera, stage: Stage
     }
 }
 
+priv fn Home.draw_sun(home: Home, mut v: ui.View<Msg>, light: panel.heaven.Light, stage: Stage) {
+    let is_sun = light.sun.altitude > -3.0
+    if !is_sun && light.moon.altitude < 0.0 { return }
+    let at = stage.sun_path().at(if is_sun { light.sun } else { light.moon })
+    let next = home.daylight.touched(light.is_bright)
+    let label = match next { .Sun => "Follow the sun again", .Day => "Let it be day", .Night => "Let it be night" }
+    v.stack("sun", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(at.x - SUN_REACH, 0.0), top: std.num.max(at.y - SUN_REACH, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+        panel.kit.glass(mut v, "touch", label, SUN_REACH * 2.0, SUN_REACH * 2.0, SUN_REACH, panel.pen.rgb(0xffffff), .Light(next))
+    }
+}
+
 priv fn draw_way_back(mut v: ui.View<Msg>, view: ui.Rect) {
     panel.kit.glass(mut v, "way-back", "Back to the house", view.w, view.h, 0.0, ui.Color.clear(), .Leave)
 }
@@ -53,7 +66,7 @@ priv fn Home.draw_room(home: Home, mut v: ui.View<Msg>, room: Room, theme: panel
         .Gym => panel.gym.draw(mut v, home.gym, now.day(), theme, width)
         .Binder => panel.cabinet.draw(mut v, home.cabinet, home.people, home.frames, theme, ui.Size { w: content.w, h: content.h })
         .Chess => panel.chess.draw(mut v, home.chess, theme, ui.Size { w: content.w, h: content.h })
-        .Mailbox => panel.post.draw(mut v, home.post, home.people, home.study, home.mail.is_open(.Post(.Health)), theme, width)
+        .Mailbox => panel.post.draw(mut v, home.post, home.people, home.study, home.mail.is_open(.Post(.Health)), home.daylight, theme, width)
     }
 }
 
@@ -79,8 +92,8 @@ priv fn Home.air(home: Home, mut v: ui.View<Msg>) -> panel.heaven.Air {
 
 priv fn Home.sky_second(home: Home, mut v: ui.View<Msg>) -> f64 {
     let now = home.now_ms().to_f64() / 1000.0
-    let ahead = if home.outlook.preview() is .Some(hour) { (hour.starts_at.unix().to_f64() - now).to_f32() } else { 0.0 }
-    now + v.spring("ahead", ahead, ui.motion.DRIFT).to_f64()
+    let (ahead, pace) = if home.outlook.preview() is .Some(hour) { (((hour.starts_at.unix().to_f64() - now) / 3600.0).to_f32(), ui.motion.DRIFT) } else { (home.daylight.hours_ahead(home.now()), LAPSE) }
+    now + v.spring("hours-ahead", ahead, pace).to_f64() * 3600.0
 }
 
 priv fn Camera.gliding(mut v: ui.View<Msg>, to: Camera) -> Camera {
@@ -129,6 +142,7 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
                 Scene { stage, camera, facts: home.facts(air, flag, dark, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: glance_place(stage) }.draw(mut pen)
                 pen.put("picture", mut v)
             }
+            if cover.is_none() && !is_inside { home.draw_sun(mut v, light, stage) }
             home.draw_glance(mut v, stage, dusk, focus, cover.is_none())
             if cover.is_none() {
                 draw_doors(mut v, home, camera, stage)
