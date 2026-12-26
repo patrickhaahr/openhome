@@ -166,8 +166,10 @@ pub fn draw_lifted(mut v: ui.View<panel.Msg>, cabinet: Cabinet, people: panel.Pe
         })
         if !lifted.is_up { return }
         v.stack("hold-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: table.card.x, top: table.card.y, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.rect("hold", ui.Box { w: .Fixed { pt: table.card.w }, h: .Fixed { pt: table.card.h } })
-            v.on_drag({ event => .Some(.Binder(.Tilt(panel.kit.stroke_of(event)))) })
+            v.stack("hold", ui.Box { w: .Fixed { pt: table.card.w }, h: .Fixed { pt: table.card.h } }) { mut v =>
+                panel.kit.drag_area(mut v)
+                v.on_drag({ event => .Some(.Binder(.Tilt(panel.kit.stroke_of(event)))) })
+            }
         }
         v.stack("plate-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: table.plate.x + (1.0 - openness) * 60.0, top: table.plate.y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: openness }) }) { mut v => draw_plate(mut v, cabinet, entry, people, theme, table.plate) }
         v.describe_dialog()

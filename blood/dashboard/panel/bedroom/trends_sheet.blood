@@ -83,9 +83,10 @@ priv fn draw_bedtimes(mut v: ui.View<panel.Msg>, bedroom: Bedroom, nights: recov
                     pen.write(panel.kit.weekday(row.day)[0..1].clone(), x, BEDTIMES - 10.0, 12.5, panel.type.STRONG_FACE, theme.soft, .Center)
                 }
             })
+            panel.kit.drag_area(mut v)
+            v.on_drag({ event => .Some(.Recovery(.Point { chart: .Bedtimes, index: std.num.clamp((event.x - event.rect.x) / each, 0.0, rows.len().to_f32() - 1.0).to_u64(), hold: panel.kit.hold_of(event.kind) })) })
         }
         v.describe(0, "Asleep around ${evening_clock(asleep)}, awake around ${evening_clock(awake)}")
-        v.on_drag({ event => .Some(.Recovery(.Point { chart: .Bedtimes, index: std.num.clamp((event.x - event.rect.x) / each, 0.0, rows.len().to_f32() - 1.0).to_u64(), hold: panel.kit.hold_of(event.kind) })) })
     }, 10.0)
 }
 

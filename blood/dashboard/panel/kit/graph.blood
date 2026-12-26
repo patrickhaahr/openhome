@@ -79,20 +79,23 @@ pub fn graph<Msg>(mut v: ui.View<Msg>, key: str, label: str, rows: [Row], ends: 
     let around = Plot.around(0.0, 8.0, width - GUTTER, height - FOOT - 8.0, values)
     let plot = Plot { low: if from_zero { 0.0 } else { around.low }, ..around }
     let step = plot.w / count.to_f32()
-    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v => sketch(mut v, "ink", width, height, { mut pen =>
-        if picked is .Some(index) { pen.box(step * index.to_f32() - 1.0, plot.y - 6.0, step + 2.0, plot.h + 6.0, theme.pressed, panel.pen.Look { radius: 6.0 }) }
-        for level in levels(plot.low, plot.high) {
-            let y = plot.level(level)
-            pen.box(0.0, y - 0.5, plot.w, 1.0, theme.line)
-            pen.write(write(level.to_f64()), width, y, 12.5, panel.type.BODY, theme.soft, .Right)
-        }
-        for row in rows { draw_row(mut pen, plot, row, step, theme) }
-        pen.write(ends.0.clone(), 0.0, height - 8.0, 12.5, panel.type.BODY, theme.soft)
-        pen.write(ends.1.clone(), plot.w, height - 8.0, 12.5, panel.type.BODY, theme.soft, .Right)
-    }) }
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
+        sketch(mut v, "ink", width, height, { mut pen =>
+            if picked is .Some(index) { pen.box(step * index.to_f32() - 1.0, plot.y - 6.0, step + 2.0, plot.h + 6.0, theme.pressed, panel.pen.Look { radius: 6.0 }) }
+            for level in levels(plot.low, plot.high) {
+                let y = plot.level(level)
+                pen.box(0.0, y - 0.5, plot.w, 1.0, theme.line)
+                pen.write(write(level.to_f64()), width, y, 12.5, panel.type.BODY, theme.soft, .Right)
+            }
+            for row in rows { draw_row(mut pen, plot, row, step, theme) }
+            pen.write(ends.0.clone(), 0.0, height - 8.0, 12.5, panel.type.BODY, theme.soft)
+            pen.write(ends.1.clone(), plot.w, height - 8.0, 12.5, panel.type.BODY, theme.soft, .Right)
+        })
+        drag_area(mut v)
+        v.on_drag({ event =>
+            let place = std.num.clamp((event.x - event.rect.x) / step, 0.0, count.to_f32() - 1.0)
+            .Some(send(place.to_u64(), hold_of(event.kind)))
+        })
+    }
     v.describe(0, label)
-    v.on_drag({ event =>
-        let place = std.num.clamp((event.x - event.rect.x) / step, 0.0, count.to_f32() - 1.0)
-        .Some(send(place.to_u64(), hold_of(event.kind)))
-    })
 }

@@ -60,6 +60,8 @@ priv fn draw_board(mut v: ui.View<panel.Msg>, gym: Gym, sessions: [Session], wor
                 draw_plate(mut pen, each * ((place % 7).to_f32() + 0.5) + pull * 0.12 + 11.0 * nth, BOARD_HEAD + PEG * ((place / 7).to_f32() + 0.55) + 1.5 - 5.0 * nth, kind_of(straps, session), strain(straps, session), roll, nth == 0.0)
             }
         })
+        panel.kit.drag_area(mut v)
+        v.on_drag({ event => .Some(.Gym(.Sweep(panel.kit.stroke_of(event)))) })
         v.stack("press", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             for index in 0..28i64 {
                 let day = board.from.plus(index)
@@ -67,12 +69,12 @@ priv fn draw_board(mut v: ui.View<panel.Msg>, gym: Gym, sessions: [Session], wor
                 let names: Vec<str> = [title_of(workouts, straps, session) for session in sessions if session.day == day]
                 v.stack_ix(index.to_u64(), ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: each * (index % 7).to_f32(), top: BOARD_HEAD + PEG * (index / 7).to_f32(), right: 0.0, bottom: 0.0 } }) { mut v =>
                     panel.kit.glass(mut v, "day", "${panel.kit.long_date(day)}, ${if names.is_empty() { "nothing recorded" } else { std.text.join(names, " and ") }}", each, PEG, 14.0, ink(0xffffff), .Gym(.Go(day)))
+                    v.on_drag({ event => .Some(.Gym(.Sweep(panel.kit.stroke_of(event)))) })
                     v.describe(if day == shown { ui.SELECTED } else { 0 }, "")
                 }
             }
         }
     }
-    v.on_drag({ event => .Some(.Gym(.Sweep(panel.kit.stroke_of(event)))) })
 }
 
 priv fn draw_board_bar(mut v: ui.View<panel.Msg>, gym: Gym, today: calendar.Day, theme: panel.kit.Theme, width: f32) {

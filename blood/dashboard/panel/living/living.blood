@@ -19,6 +19,7 @@ pub enum Msg {
     Press(Key)
     Choose(backlight.Selection)
     Adjust(backlight.Selection)
+    Mix { rgb: backlight.Rgb, hold: panel.kit.Hold }
     Perform(dashboard.backlight.Action)
     Turn { minute: u16, hold: panel.kit.Hold }
     Dim { percent: u8, hold: panel.kit.Hold }
@@ -76,6 +77,7 @@ pub fn Den.on(mut den: Den, msg: Msg, now_ms: i64, mut mail: panel.mail.Mail) {
         }
         .Choose(selection) => den.strip.perform(.Select(selection), now_ms, mut mail)
         .Adjust(selection) => den.strip.edit(selection, now_ms, mut mail)
+        .Mix { rgb, hold } => den.strip.mix(rgb, hold, now_ms, mut mail)
         .Perform(action) => den.strip.perform(action, now_ms, mut mail)
         .Turn { minute, hold } => den.strip.turn(minute, hold, now_ms, mut mail)
         .Dim { percent, hold } => den.strip.dim(percent, hold, now_ms, mut mail)

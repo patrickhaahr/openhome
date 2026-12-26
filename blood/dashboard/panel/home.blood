@@ -156,6 +156,10 @@ priv fn Home.is_occupied(home: Home) -> bool {
         || home.post.is_writing() || home.rack.is_ordering() || home.den.strip.is_handled() || home.travel.planner.is_busy()
 }
 
+pub fn Home.is_grasping(home: Home) -> bool {
+    home.loft.viewer.is_open || home.cabinet.lifted.is_held || home.den.strip.held.is_some() || home.chess.is_carrying() || home.travel.planner.grip.is_some()
+}
+
 pub fn Home.feel(mut home: Home, touch: panel.rest.Touch) -> Option<Msg> {
     if home.rest.phase.keeps(touch) { return .Some(.Touched(touch)) }
     home.rest.feel(touch, home.now_ms())

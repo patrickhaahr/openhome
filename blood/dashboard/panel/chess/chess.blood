@@ -26,6 +26,11 @@ pub struct Chess {
     pub round: u64 = 0
 }
 
+pub fn Chess.is_carrying(chess: Chess) -> bool {
+    let game = chess.game ?? return false
+    if game.hand is .Some(hand) { hand.grip != .Set } else { false }
+}
+
 @derive(std.Json)
 priv struct Moves { moves: Vec<str> }
 

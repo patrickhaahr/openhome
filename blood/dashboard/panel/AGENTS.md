@@ -23,7 +23,8 @@ The Dashboard is a house in cross-section under the real sky of Copenhagen; each
 - Only a button's label names it for screen readers. A picture that can be pressed gets `kit.glass` over it.
 - Draw a bent line with one `pen.zigzag`, `curve` or `arc`: separate lines leave beads where their round ends meet. `pen.comet` is an arc whose ink changes on the way.
 - Rows do not wrap by themselves: `kit.keys` and `kit.chips` do, for buttons and for choices.
-- A press goes only to the topmost control. Something that is dragged gets a clear `rect` with `on_drag` on top, and `v.decorative()` when buttons beneath it already do the same (`panel.chess` is the example).
+- A press goes only to the topmost control. What is dragged gets `kit.drag_area` on top, followed by `v.on_drag`; the area is no control for screen readers, so buttons beneath it or beside it do the same (`kit.slider` is the example).
+- A finger that starts on a drag area scrolls the sheet when it moves up or down (`glide.js`). Name what must follow the finger in every direction in `Home.is_grasping`.
 - A named spring that needs more than 4 s to settle, which 0 to 1 does with a `duration` above 2.7, silently runs in 0.25 s.
 - Test a room through `panel.tests.Screen`: open the room, answer its requests, press what the page shows. Nodes that fade in become controls after the first frame, and controls outside the visible part of a sheet do not exist.
 - `cmds.after` cannot be cancelled, so the house has a single chain of `Tick` and works out what is due from the time. A chain that starts early, to answer a touch, gets the next pulse number, and the old chain ends at its next `Tick`.

@@ -40,17 +40,18 @@ priv fn draw_dial(mut v: ui.View<panel.Msg>, strip: Strip, bedtime: backlight.Be
     let minute = local.hour.to_f32() * 60.0 + local.minute.to_f32()
     v.stack("dial", ui.Box { w: .Fixed { pt: DIAL }, h: .Fixed { pt: DIAL } }) { mut v =>
         panel.kit.sketch(mut v, "face", DIAL, DIAL, { mut pen => draw_face(mut pen, strip, bedtime, minute, theme) })
-        v.describe(0, "Bedtime from ${bedtime.start.text()} to ${bedtime.end.text()}")
-        v.on_drag({ event =>
-            let turn = std.f32.rem_euclid(std.f32.atan2(event.x - event.rect.x - event.rect.w * 0.5, event.rect.y + event.rect.h * 0.5 - event.y) / std.f32.TAU, 1.0)
-            .Some(.Living(.Turn { minute: (turn * 1439.0).to_u16(), hold: panel.kit.hold_of(event.kind) }))
-        })
         v.col("times", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
             panel.kit.say(mut v, "start", bedtime.start.text(), panel.kit.FIGURE.sized(30.0), theme.ink)
             panel.kit.say(mut v, "end", bedtime.end.text(), panel.kit.FIGURE.sized(30.0), theme.soft)
         }
         v.decorative()
+        panel.kit.drag_area(mut v)
+        v.on_drag({ event =>
+            let turn = std.f32.rem_euclid(std.f32.atan2(event.x - event.rect.x - event.rect.w * 0.5, event.rect.y + event.rect.h * 0.5 - event.y) / std.f32.TAU, 1.0)
+            .Some(.Living(.Turn { minute: (turn * 1439.0).to_u16(), hold: panel.kit.hold_of(event.kind) }))
+        })
     }
+    v.describe(0, "Bedtime from ${bedtime.start.text()} to ${bedtime.end.text()}")
 }
 
 priv fn draw_step(mut v: ui.View<panel.Msg>, key: str, label: str, icon: panel.kit.Icon, start: backlight.ClockTime, end: backlight.ClockTime, theme: panel.kit.Theme) {

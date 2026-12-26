@@ -7,13 +7,13 @@ pub const DIAL_STEP: u16 = 15
 priv struct Due { id: u64, at_ms: i64 }
 
 @derive(Copy, Eq, Show)
-pub enum Side { Start, End }
+pub enum Grip { Start, End, Colour }
 
 pub struct Strip {
     pub read: panel.mail.Feed<backlight.Status> = .Nothing
     pub draft: Option<backlight.Selection> = .None
     pub bedtime_draft: Option<backlight.Bedtime> = .None
-    pub held: Option<Side> = .None
+    pub held: Option<Grip> = .None
     pub failure: Option<panel.mail.Failure> = .None
     delivery: dashboard.backlight.Delivery = dashboard.backlight.Delivery.new()
     due: Option<Due> = .None
@@ -153,9 +153,10 @@ priv fn Strip.save_bedtime(mut strip: Strip, now_ms: i64, mut mail: panel.mail.M
 fn Strip.turn(mut strip: Strip, minute: u16, hold: panel.kit.Hold, now_ms: i64, mut mail: panel.mail.Mail) {
     let .Some(bedtime) = strip.bedtime() else { return }
     if hold == .Start { strip.held = .Some(if distance(minute, bedtime.start.minutes()) <= distance(minute, bedtime.end.minutes()) { .Start } else { .End }) }
-    let .Some(side) = strip.held else { return }
+    let grip = strip.held ?? return
     let time = backlight.ClockTime.at((minute + DIAL_STEP / 2) / DIAL_STEP * DIAL_STEP)
-    let turned = match side {
+    let turned = match grip {
+        .Colour => return
         .Start => backlight.Bedtime { start: time, end: bedtime.end, enabled: bedtime.enabled, brightness: bedtime.brightness }
         .End => backlight.Bedtime { start: bedtime.start, end: time, enabled: bedtime.enabled, brightness: bedtime.brightness }
     }
@@ -164,6 +165,11 @@ fn Strip.turn(mut strip: Strip, minute: u16, hold: panel.kit.Hold, now_ms: i64, 
         strip.held = .None
         strip.save_bedtime(now_ms, mut mail)
     }
+}
+
+fn Strip.mix(mut strip: Strip, rgb: backlight.Rgb, hold: panel.kit.Hold, now_ms: i64, mut mail: panel.mail.Mail) {
+    strip.held = if hold == .End { .None } else { .Some(.Colour) }
+    strip.edit(.Color { rgb, brightness: strip.brightness() }, now_ms, mut mail)
 }
 
 fn Strip.dim(mut strip: Strip, percent: u8, hold: panel.kit.Hold, now_ms: i64, mut mail: panel.mail.Mail) {

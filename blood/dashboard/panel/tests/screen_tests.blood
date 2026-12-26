@@ -43,6 +43,7 @@ fn Screen.step(mut screen: Screen, event: u32 = ui.engine.EV_TICK, action: u32 =
     screen.home.now_ns = screen.clock_ns
     let (low, high) = (control.to_u32().to_i32(), (control >> 32).to_u32().to_i32())
     let _ = screen.surface.step_with(mut screen.home, screen.clock_ns, event, action, low, high, panel.draw, panel.on)
+    assert !screen.names().contains("")
     screen.collect()
 }
 

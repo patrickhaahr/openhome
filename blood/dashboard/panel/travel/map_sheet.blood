@@ -153,9 +153,9 @@ pub fn draw_map(mut v: ui.View<panel.Msg>, planner: Planner, frames: panel.mail.
             if planner.trails.is_empty() { if planner.ground.is_some() { sheet.draw_home(mut pen) } } else { planner.draw_trails(mut pen, sheet, grown) }
             if planner.ground.is_some() { sheet.draw_measure(mut pen) }
         })
-        v.rect("pull", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(theme.line), radius: 22.0 }) })
+        v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { border_w: 1.0, border: .Some(theme.line), radius: 22.0 }) })
+        panel.kit.drag_area(mut v)
         v.on_drag({ event => .Some(.Travel(.Loops(.Pull(panel.kit.stroke_of(event))))) })
-        v.decorative()
         draw_map_buttons(mut v, planner, theme, size)
         if tiles.any({ tile => frames.at(tile.url()).is_some() }) { draw_credit(mut v, theme, size) }
     }

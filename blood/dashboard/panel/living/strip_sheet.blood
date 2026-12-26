@@ -105,24 +105,26 @@ priv fn with_brightness(selection: backlight.Selection, brightness: backlight.Br
     }
 }
 
-priv fn draw_wheel(mut v: ui.View<panel.Msg>, rgb: backlight.Rgb, brightness: backlight.Brightness, theme: panel.kit.Theme) {
+priv fn draw_wheel(mut v: ui.View<panel.Msg>, rgb: backlight.Rgb, theme: panel.kit.Theme) {
     let (hue, saturation) = hue_of(rgb)
     let (middle, radius) = (WHEEL * 0.5, WHEEL * 0.5 - 8.0)
-    panel.kit.sketch(mut v, "wheel", WHEEL, WHEEL, { mut pen =>
-        pen.fan(middle, middle, radius, 72, panel.pen.rgb(0xffffff), { share => tint(share * 360.0) })
-        pen.arc(middle, middle, radius, 0.0, std.f32.TAU, 2.0, theme.line)
-        let (sin, cos) = std.f32.sin_cos(hue * std.f32.PI / 180.0)
-        let (x, y) = (middle + radius * saturation * sin, middle - radius * saturation * cos)
-        pen.disc(x, y, 17.0, 17.0, panel.pen.rgb(0x0b1020, 0.35), panel.pen.Look { blur: 4.0 })
-        pen.disc(x, y, 15.0, 15.0, panel.pen.rgb(0xffffff))
-        pen.disc(x, y, 11.5, 11.5, ink_of(rgb))
-    })
-    v.describe(0, "Colour wheel")
-    v.on_drag({ event =>
-        let (dx, dy) = (event.x - event.rect.x - event.rect.w * 0.5, event.y - event.rect.y - event.rect.h * 0.5)
-        let picked = rgb_of(std.f32.rem_euclid(std.f32.atan2(dx, -dy) * 180.0 / std.f32.PI, 360.0), std.num.clamp(std.f32.hypot(dx, dy) / radius, 0.0, 1.0))
-        .Some(.Living(.Adjust(.Color { rgb: picked, brightness })))
-    })
+    v.stack("wheel", ui.Box { w: .Fixed { pt: WHEEL }, h: .Fixed { pt: WHEEL } }) { mut v =>
+        panel.kit.sketch(mut v, "colours", WHEEL, WHEEL, { mut pen =>
+            pen.fan(middle, middle, radius, 72, panel.pen.rgb(0xffffff), { share => tint(share * 360.0) })
+            pen.arc(middle, middle, radius, 0.0, std.f32.TAU, 2.0, theme.line)
+            let (sin, cos) = std.f32.sin_cos(hue * std.f32.PI / 180.0)
+            let (x, y) = (middle + radius * saturation * sin, middle - radius * saturation * cos)
+            pen.disc(x, y, 17.0, 17.0, panel.pen.rgb(0x0b1020, 0.35), panel.pen.Look { blur: 4.0 })
+            pen.disc(x, y, 15.0, 15.0, panel.pen.rgb(0xffffff))
+            pen.disc(x, y, 11.5, 11.5, ink_of(rgb))
+        })
+        panel.kit.drag_area(mut v)
+        v.on_drag({ event =>
+            let (dx, dy) = (event.x - event.rect.x - event.rect.w * 0.5, event.y - event.rect.y - event.rect.h * 0.5)
+            let picked = rgb_of(std.f32.rem_euclid(std.f32.atan2(dx, -dy) * 180.0 / std.f32.PI, 360.0), std.num.clamp(std.f32.hypot(dx, dy) / radius, 0.0, 1.0))
+            .Some(.Living(.Mix { rgb: picked, hold: panel.kit.hold_of(event.kind) }))
+        })
+    }
 }
 
 priv fn draw_presets(mut v: ui.View<panel.Msg>, rgb: backlight.Rgb, brightness: backlight.Brightness, theme: panel.kit.Theme, width: f32) {
@@ -164,7 +166,7 @@ fn draw_strip(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.Theme, w
         if strip.status() is .Some(status) && status.setup == .Incomplete { draw_setup(mut v, theme) }
         draw_modes(mut v, strip, theme, room)
         if selection is .Some(.Color { rgb, brightness }) {
-            v.row("wheel-place", ui.Box { justify: .Center }) { mut v => draw_wheel(mut v, rgb, brightness, theme) }
+            v.row("wheel-place", ui.Box { justify: .Center }) { mut v => draw_wheel(mut v, rgb, theme) }
             draw_presets(mut v, rgb, brightness, theme, room)
         }
         if selection is .Some(chosen) && chosen != .Off {

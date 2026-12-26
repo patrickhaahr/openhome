@@ -13,12 +13,13 @@ priv fn draw_table(mut v: ui.View<panel.Msg>, kitchen: Kitchen, today: calendar.
                 if kitchen.days.at(today.plus(offset)) is .Some(day) { draw_plate(mut pen, x, day, theme) } else { draw_empty_plate(mut pen, x) }
             }
         })
+        panel.kit.drag_area(mut v)
+        v.on_drag({ event => .Some(.Kitchen(.Sweep(panel.kit.stroke_of(event)))) })
     }
     if kitchen.days.at(shown) is .Some(day) {
         let (figure, words) = plate_words(day)
         v.describe(0, "$figure $words")
     }
-    v.on_drag({ event => .Some(.Kitchen(.Sweep(panel.kit.stroke_of(event)))) })
 }
 
 priv fn draw_macro(mut v: ui.View<panel.Msg>, index: u64, name: str, eaten: f64, target: f64, note: str, hue: u32, theme: panel.kit.Theme, w: f32) {

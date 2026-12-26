@@ -85,13 +85,16 @@ priv fn draw_hours(mut v: ui.View<panel.Msg>, outlook: Outlook, forecast: weathe
     let hours = forecast.hourly.view_of()[0..std.num.min(forecast.hourly.len(), HOURS_SHOWN)]
     if hours.is_empty() { return }
     let count = hours.len()
-    panel.kit.sketch(mut v, "hours", width, CHART_HEIGHT, { mut pen => draw_hours_chart(mut pen, hours, outlook.scrubbed, theme, width) })
+    v.stack("hours", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: CHART_HEIGHT } }) { mut v =>
+        panel.kit.sketch(mut v, "chart", width, CHART_HEIGHT, { mut pen => draw_hours_chart(mut pen, hours, outlook.scrubbed, theme, width) })
+        panel.kit.drag_area(mut v)
+        v.on_drag({ event =>
+            if event.kind is .End | .Cancel { return .Some(.Weather(.Release)) }
+            let share = std.num.clamp((event.x - event.rect.x) / std.num.max(event.rect.w, 1.0), 0.0, 0.999)
+            .Some(.Weather(.Scrub { hour: (share * count.to_f32()).to_u32() }))
+        })
+    }
     v.describe(0, "Temperature for the next $count hours")
-    v.on_drag({ event =>
-        if event.kind is .End | .Cancel { return .Some(.Weather(.Release)) }
-        let share = std.num.clamp((event.x - event.rect.x) / std.num.max(event.rect.w, 1.0), 0.0, 0.999)
-        .Some(.Weather(.Scrub { hour: (share * count.to_f32()).to_u32() }))
-    })
     let chosen = (outlook.scrubbed ?? 0).to_u64()
     if chosen < count { panel.kit.say(mut v, "hour", hour_words(hours[chosen]), panel.kit.NOTE, theme.soft, width) }
 }

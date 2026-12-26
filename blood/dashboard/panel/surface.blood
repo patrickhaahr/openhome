@@ -66,7 +66,7 @@ pub fn feel_surface(handle: u64, now_ns: u64, touch: u32) -> bool {
 }
 
 @export("grips_surface")
-pub fn grips_surface(handle: u64) -> bool { on_state(handle, false, { mut state => state.surface.win.is_dragging() }) }
+pub fn grips_surface(handle: u64) -> u32 { on_state(handle, 0, { mut state => if !state.surface.win.is_dragging() { 0 } else if state.home.is_grasping() { 2 } else { 1 } }) }
 
 @export("read_surface_outbox")
 pub fn read_surface_outbox(handle: u64, mut out: [u8]) -> u32 {

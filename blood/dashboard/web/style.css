@@ -53,6 +53,7 @@ body {
   font: 17px "Text", sans-serif;
   color: #1d2433;
   caret-color: #c8553d;
+  touch-action: none;
 }
 
 #error {

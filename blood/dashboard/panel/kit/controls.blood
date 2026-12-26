@@ -2,6 +2,7 @@ namespace panel.kit
 
 pub const TOUCH: f32 = 46.0
 priv const BUTTON_PAD: f32 = 20.0
+priv const SLIDER_STEP: f32 = 0.1
 
 @derive(Copy, Eq, Show)
 pub enum Tone { Strong, Soft, Alarm }
@@ -144,6 +145,11 @@ pub enum Hold { Start, Move, End }
 
 pub fn hold_of(kind: ui.DragKind) -> Hold { match kind { .Start => .Start, .Move => .Move, .End | .Cancel => .End } }
 
+pub fn drag_area<Msg>(mut v: ui.View<Msg>) {
+    v.rect("drag", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+    v.decorative()
+}
+
 pub fn slider<Msg>(mut v: ui.View<Msg>, key: str, label: str, share: f32, ink: ui.Color, theme: Theme, width: f32, send: |f32, Hold| -> Msg) {
     let place = std.num.clamp(share, 0.0, 1.0)
     let track = v.style(ui.Style { bg: .Some(theme.pressed), radius: 23.0, clip_children: true })
@@ -156,10 +162,19 @@ pub fn slider<Msg>(mut v: ui.View<Msg>, key: str, label: str, share: f32, ink: u
             let round = v.style(ui.Style { bg: .Some(ink), corners: .Circle })
             v.rect("knob", ui.Box { w: .Fixed { pt: knob }, h: .Fixed { pt: knob }, style: round })
         }
-        v.decorative()
+        v.row("steps", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for (side, step) in [("lower", -SLIDER_STEP), ("higher", SLIDER_STEP)] {
+                glass(mut v, side, "$label $side", width * 0.5, TOUCH, 23.0, ui.Color.clear(), send(std.num.clamp(place + step, 0.0, 1.0), .End))
+                v.describe(0, "${(place * 100.0).round().to_i64()}%")
+            }
+        }
+        drag_area(mut v)
+        v.on_drag({ event =>
+            let is_resting = event.dx == 0.0 && event.dy == 0.0
+            if event.kind == .Start || (event.kind == .Cancel && is_resting) { return .None }
+            .Some(send(std.num.clamp((event.x - event.rect.x - 4.0 - knob * 0.5) / (width - knob - 8.0), 0.0, 1.0), hold_of(event.kind)))
+        })
     }
-    v.describe(0, "$label ${(place * 100.0).round().to_i64()}%")
-    v.on_drag({ event => .Some(send(std.num.clamp((event.x - event.rect.x - 4.0 - knob * 0.5) / (width - knob - 8.0), 0.0, 1.0), hold_of(event.kind))) })
 }
 
 pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, is_on: bool, theme: Theme, move msg: Msg, ability: Ability = .Ready) {

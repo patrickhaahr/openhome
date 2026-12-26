@@ -2,17 +2,32 @@ const SLACK = 9
 const KEPT_PER_MS = 0.996
 const SLOWEST = 0.02
 const LONGEST_REST_MS = 60
+const SIDEWAYS = 1
+const WHOLE = 2
 
-export function openGlide(surface, isGripped) {
-  let finger = null
+function courseOf({ x, y }, { clientX, clientY }, grip) {
+  const across = Math.abs(clientX - x)
+  const along = Math.abs(clientY - y)
+  switch (grip) {
+    case WHOLE:
+      return "held"
+    case SIDEWAYS:
+      if (Math.hypot(across, along) < SLACK) return "waiting"
+      return along > across ? "panning" : "held"
+    default:
+      return along < SLACK ? "passing" : "panning"
+  }
+}
+
+export function openGlide(surface, gripOf) {
+  let stroke = null
   let gliding = 0
 
-  function scroll({ x, y }, deltaX, deltaY) {
+  function scroll({ x, y }, deltaY) {
     surface.dispatchEvent(
       new WheelEvent("wheel", {
         clientX: x,
         clientY: y,
-        deltaX,
         deltaY,
         cancelable: true,
       })
@@ -24,52 +39,64 @@ export function openGlide(surface, isGripped) {
       const passed = Math.min(now - before, 40)
       const slower = speed * KEPT_PER_MS ** passed
       if (Math.abs(slower) < SLOWEST) return
-      scroll(from, 0, slower * passed)
+      scroll(from, slower * passed)
       glide(from, slower, now)
     })
   }
 
-  surface.addEventListener("pointerdown", (event) => {
+  function letGo() {
+    surface.dispatchEvent(
+      new PointerEvent("pointercancel", {
+        pointerId: stroke.id,
+        isPrimary: true,
+      })
+    )
+  }
+
+  function pan({ clientY, timeStamp }) {
+    const moved = stroke.level - clientY
+    const passed = Math.max(timeStamp - stroke.at, 1)
+    stroke.speed = stroke.speed * 0.4 + (moved / passed) * 0.6
+    stroke.level = clientY
+    stroke.at = timeStamp
+    scroll(stroke, moved)
+  }
+
+  function begin(event) {
     cancelAnimationFrame(gliding)
     if (event.pointerType !== "touch" || !event.isPrimary) return
-    finger = {
+    stroke = {
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
+      level: event.clientY,
       at: event.timeStamp,
       speed: 0,
-      isPanning: false,
+      course: "passing",
     }
-  })
+  }
 
-  surface.addEventListener("pointermove", (event) => {
-    if (finger === null || !event.isTrusted || event.pointerId !== finger.id)
-      return
-    const moved = finger.y - event.clientY
-    if (!finger.isPanning) {
-      if (Math.abs(moved) < SLACK || isGripped()) return
-      finger.isPanning = true
-      surface.dispatchEvent(
-        new PointerEvent("pointercancel", {
-          pointerId: finger.id,
-          isPrimary: true,
-        })
-      )
+  function follow(event) {
+    if (event.pointerId !== stroke?.id || !event.isTrusted) return
+    if (stroke.course === "passing" || stroke.course === "waiting") {
+      stroke.course = courseOf(stroke, event, gripOf())
+      if (stroke.course === "panning") letGo()
     }
-    const passed = Math.max(event.timeStamp - finger.at, 1)
-    finger.speed = finger.speed * 0.4 + (moved / passed) * 0.6
-    finger.x = event.clientX
-    finger.y = event.clientY
-    finger.at = event.timeStamp
-    scroll(finger, 0, moved)
-  })
+    if (stroke.course === "panning") pan(event)
+    if (stroke.course === "panning" || stroke.course === "waiting")
+      event.stopImmediatePropagation()
+  }
 
-  for (const ending of ["pointerup", "pointercancel"])
-    surface.addEventListener(ending, (event) => {
-      if (finger === null || !event.isTrusted) return
-      const { isPanning, speed, at } = finger
-      if (isPanning && event.timeStamp - at < LONGEST_REST_MS)
-        glide(finger, speed, performance.now())
-      finger = null
-    })
+  function end(event) {
+    if (event.pointerId !== stroke?.id || !event.isTrusted) return
+    const { course, speed, at } = stroke
+    if (course === "panning" && event.timeStamp - at < LONGEST_REST_MS)
+      glide(stroke, speed, performance.now())
+    stroke = null
+  }
+
+  surface.addEventListener("pointerdown", begin)
+  surface.addEventListener("pointermove", follow, { capture: true })
+  surface.addEventListener("pointerup", end)
+  surface.addEventListener("pointercancel", end)
 }

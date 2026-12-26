@@ -74,6 +74,7 @@ pub fn draw_viewer(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Fra
             pen.box(0.0, stage.h - 190.0, stage.w, 190.0, panel.pen.rgb(0x07080c, 0.0), panel.pen.Look { end: .Some(panel.pen.rgb(0x07080c, 0.72 * openness)) })
         })
         if !viewer.is_open { return }
+        panel.kit.drag_area(mut v)
         v.on_drag({ event => .Some(.Photos(.Pull(panel.kit.stroke_of(event)))) })
         if roll.item(viewer.index) is .Some(item) { draw_caption(mut v, item, today, stage, openness) }
         draw_controls(mut v, loft, stage)

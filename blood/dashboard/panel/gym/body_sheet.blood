@@ -55,8 +55,11 @@ priv fn change_words(history: [Weighing]) -> str {
 priv fn draw_weighing(mut v: ui.View<panel.Msg>, body: Body, draft: WeightDraft, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
     let ability: panel.kit.Ability = if body.weighing.is_saving() { .Busy } else { .Ready }
     panel.kit.day_bar(mut v, draft.day, today, theme, width, { day => .Gym(.Weigh(.Go(day))) })
-    draw_scale(mut v, draft.weight(), "Drag to set your weight", "", draft.held.is_some(), theme, width)
-    v.on_drag({ event => .Some(.Gym(.Weigh(.Turn(panel.kit.stroke_of(event))))) })
+    v.stack("hand", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: DIAL } }) { mut v =>
+        draw_scale(mut v, draft.weight(), "Drag to set your weight", "", draft.held.is_some(), theme, width)
+        panel.kit.drag_area(mut v)
+        v.on_drag({ event => .Some(.Gym(.Weigh(.Turn(panel.kit.stroke_of(event))))) })
+    }
     v.row("exact", ui.Box { gap: 12.0, align: .End }) { mut v =>
         panel.kit.icon_button(mut v, "less", "0.1 kg less", .Minus, theme, .Gym(.Weigh(.Nudge(-0.1))), ability)
         panel.kit.field(mut v, "kg", "Weight in kg", draft.kg, theme, width - 2.0 * panel.kit.TOUCH - 24.0, { move text => .Gym(.Weigh(.Text(move text))) })

@@ -82,7 +82,7 @@ priv fn draw_presses(mut v: ui.View<panel.Msg>, game: Game, ground: Ground) {
 }
 
 priv fn draw_reach(mut v: ui.View<panel.Msg>, ground: Ground) {
-    v.rect("reach", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+    panel.kit.drag_area(mut v)
     v.on_drag({ event =>
         let at = ui.canvas.Pt { x: event.x - event.rect.x, y: event.y - event.rect.y }
         let touch: Option<Touch> = match event.kind {
@@ -93,7 +93,6 @@ priv fn draw_reach(mut v: ui.View<panel.Msg>, ground: Ground) {
         }
         if touch is .Some(touch) { .Some(.Chess(.Touch(touch))) } else { .None }
     })
-    v.decorative()
 }
 
 priv fn draw_promotion(mut v: ui.View<panel.Msg>, game: Game, ground: Ground, theme: panel.kit.Theme) {

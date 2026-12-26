@@ -8,9 +8,10 @@ priv fn draw_orrery(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar
     let turn = v.spring("turn", shown.until(today).to_f32() * 70.0, ui.motion.DRIFT)
     v.stack("sky", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: SKY }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
         panel.kit.sketch(mut v, "orrery", width, SKY, { mut pen => draw_sky(mut pen, width, orbits, shares, turn + pull, pull, theme.seconds) })
+        panel.kit.drag_area(mut v)
+        v.on_drag({ event => .Some(.Recovery(.Sweep(panel.kit.stroke_of(event)))) })
     }
     v.describe(0, orbit_words(orbits))
-    v.on_drag({ event => .Some(.Recovery(.Sweep(panel.kit.stroke_of(event)))) })
 }
 
 priv fn night_words(night: Night, sleep: recovery.Sleep) -> str {
@@ -25,9 +26,10 @@ priv fn draw_dive(mut v: ui.View<panel.Msg>, bedroom: Bedroom, night: Night, sle
     let share = v.spring("dream", bedroom.dive ?? std.f32.rem_euclid(theme.seconds / 60.0, 1.0), if is_held { ui.motion.INSTANT } else { ui.motion.GLIDE })
     v.stack("dive", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: SEA }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
         panel.kit.sketch(mut v, "sea", width, SEA, { mut pen => draw_sea(mut pen, width, night, sleep, share, is_held, theme.seconds) })
+        panel.kit.drag_area(mut v)
+        v.on_drag({ event => .Some(.Recovery(.Dive { share: share_at(event.x - event.rect.x, width), hold: panel.kit.hold_of(event.kind) })) })
     }
     v.describe(0, night_words(night, sleep))
-    v.on_drag({ event => .Some(.Recovery(.Dive { share: share_at(event.x - event.rect.x, width), hold: panel.kit.hold_of(event.kind) })) })
 }
 
 priv fn clock_of(text: str) -> str { if calendar.Moment.parse(text) is .Some(at) { panel.kit.clock(at) } else { "–" } }

@@ -38,6 +38,7 @@ priv fn draw_pages(mut v: ui.View<panel.Msg>, cabinet: Cabinet, owner: str, fram
     let away = if cabinet.lifted.is_up { cabinet.lifted.entry.clone() } else { NOWHERE.clone() }
     v.stack("book", ui.Box { w: .Fixed { pt: book.w }, h: .Fixed { pt: book.h } }) { mut v =>
         panel.kit.sketch(mut v, "pages", book.w, book.h, { mut pen => draw_book(mut pen, book, turn, read.entries, owned, away, frames) })
+        panel.kit.drag_area(mut v)
         v.on_drag({ event => .Some(.Binder(.Leaf(panel.kit.stroke_of(event)))) })
         let touched = if cabinet.swipe.dx == 0.0 { panel.pen.rgb(0xffffff) } else { ui.Color.clear() }
         for place in 0..2 * POCKETS {

@@ -64,9 +64,12 @@ priv fn draw_pulse(mut v: ui.View<panel.Msg>, place: u64, scan: Option<f32>, sum
         panel.kit.say(mut v, "bpm", if scan.is_some() && held.is_none() { "–" } else { panel.kit.decimal(bpm, 0) }, panel.kit.HEADING.sized(28.0), theme.ink)
         panel.kit.say(mut v, "words", "beats a minute $words", panel.kit.NOTE, theme.soft, width - 110.0)
     }
-    v.stack("pulse", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: PULSE } }) { mut v => panel.kit.sketch(mut v, "skyline", width, PULSE, { mut pen => draw_skyline(mut pen, width, detail, series, seconds, scan, theme) }) }
+    v.stack("pulse", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: PULSE } }) { mut v =>
+        panel.kit.sketch(mut v, "skyline", width, PULSE, { mut pen => draw_skyline(mut pen, width, detail, series, seconds, scan, theme) })
+        panel.kit.drag_area(mut v)
+        v.on_drag({ event => .Some(.Gym(.Scan { at: Scan { place, share: std.num.clamp((event.x - event.rect.x) / room, 0.0, 1.0) }, hold: panel.kit.hold_of(event.kind) })) })
+    }
     v.describe(0, "Heart rate over the workout, highest ${panel.kit.decimal(detail.hr.max_bpm ?? bpm, 0)}")
-    v.on_drag({ event => .Some(.Gym(.Scan { at: Scan { place, share: std.num.clamp((event.x - event.rect.x) / room, 0.0, 1.0) }, hold: panel.kit.hold_of(event.kind) })) })
 }
 
 priv fn draw_strap(mut v: ui.View<panel.Msg>, gym: Gym, place: u64, entry: workout_detail.NoopLogEntry, is_alone: bool, theme: panel.kit.Theme, width: f32) {
