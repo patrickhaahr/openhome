@@ -1,4 +1,6 @@
 const NAMES_ITS_VISITORS = "https://tile.openstreetmap.org/"
+const SHOWN_SMALL = ["/cover-image", "/wish-image"]
+const SMALL = 512
 
 const slots = new Map()
 let paper = null
@@ -54,6 +56,19 @@ function upload(image) {
   return texture
 }
 
+async function shrunk(image, url) {
+  const share = SMALL / Math.max(image.naturalWidth, image.naturalHeight)
+  if (share >= 1 || !SHOWN_SMALL.some((place) => url.startsWith(place)))
+    return image
+
+  return createImageBitmap(image, {
+    resizeWidth: Math.round(image.naturalWidth * share),
+    resizeHeight: Math.round(image.naturalHeight * share),
+    resizeQuality: "high",
+    premultiplyAlpha: "none",
+  }).catch(() => image)
+}
+
 function ownFrame() {
   lastTurn = lastTurn.then(() => new Promise(requestAnimationFrame))
 
@@ -69,17 +84,18 @@ async function hang(slot, url) {
     ? "strict-origin-when-cross-origin"
     : "no-referrer"
   image.src = url
-  const isDecoded = await image.decode().then(
-    () => true,
-    () => false
+  const picture = await image.decode().then(
+    () => shrunk(image, url),
+    () => null
   )
   if (slots.get(slot) === held) await ownFrame()
   if (slots.get(slot) !== held) return
-  if (isDecoded) {
+  if (picture) {
     held.aspect = image.naturalWidth / image.naturalHeight
-    held.texture = upload(image)
+    held.texture = upload(picture)
+    picture.close?.()
   }
-  onShown(slot, url, isDecoded ? held.aspect : null)
+  onShown(slot, url, picture ? held.aspect : null)
 }
 
 export function showPictures(wanted) {

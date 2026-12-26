@@ -17,9 +17,9 @@ priv fn draw_book(mut v: ui.View<panel.Msg>, index: u64, reader: Reader, entry: 
     let ability: panel.kit.Ability = if reader.deed.is_doing() { .Busy } else { .Ready }
     v.col_ix(index, ui.Box { w: .Fixed { pt: width }, gap: 10.0, style: panel.kit.card_style(mut v, theme, 16.0) }) { mut v =>
         v.row("book", ui.Box { gap: 14.0, align: .Center }) { mut v =>
-            let cover = dashboard.reading.safe_image(entry.detail("cover_url"))
-            panel.kit.picture(mut v, "spine", if cover is .Some(url) { frames.at(url) } else { .None }, 52.0, 70.0, 5.0, { mut pen => draw_spine(mut pen, entry.title, 52.0, 70.0) })
-            let words = room - 66.0
+            let cover = dashboard.reading.cover_address(entry.detail("cover_url"))
+            panel.kit.picture(mut v, "spine", if cover is .Some(url) { frames.at(url) } else { .None }, 50.0, 75.0, 5.0, { mut pen => draw_spine(mut pen, entry.title, 50.0, 75.0) })
+            let words = room - 64.0
             v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 3.0 }) { mut v =>
                 panel.kit.paragraph(mut v, "title", title, panel.kit.STRONG, theme.ink, words)
                 panel.kit.paragraph(mut v, "place", place_words(entry), panel.kit.NOTE, theme.soft, words)

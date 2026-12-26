@@ -24,7 +24,7 @@ test "relays a stored card image through Start and rejects anything else" {
     } {
         binder.fixtures.mount_catalogue()
         assert binder.fixtures.add(app.owner("Alex"), "OP01-001", "first").status == 201
-        provide { web.Unrouted, Routes } {
+        provide { http.Call.FromClient, web.Unrouted, Routes } {
             let image = app.get("/binder-image/OP01-001").raw
             assert image.status == 200
             assert image.header("content-type") == .Some("image/avif")
@@ -95,5 +95,28 @@ test "photo and meal pictures are relayed only at the sizes the API stores" {
             "GET /api/nutrition/meal-photos/$ITEM"
             "GET /api/nutrition/meal-photos/$ITEM/thumbnail"
         ]
+    }
+}
+
+test "covers of books come from their publishers without the key of the home" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        let path = "/cover-image?url=https%3A%2F%2Fassets.hardcover.app%2Fbooks%2Fcover.jpg"
+        mount(200, "image/jpeg", [1, 2, 3])
+        let cover = app.get(path).raw
+        assert (cover.status, cover.header("content-type"), cover.header("cache-control")) == (200, .Some("image/jpeg"), .Some("private, max-age=86400"))
+        assert cover.body == [1, 2, 3]
+        let asked = app.Upstream.received()
+        assert asked.len() == 1 && asked[0].url == "https://assets.hardcover.app/books/cover.jpg"
+        assert asked[0].headers.get("Authorization") == .None
+
+        for (status, media) in [(200u16, "text/html"), (302, "image/jpeg"), (404, "image/jpeg")] {
+            mount(status, media, [1])
+            assert app.get(path).status == if status == 404 { 404 } else { 503 }
+        }
+        for url in ["", "http%3A%2F%2Fassets.hardcover.app%2Fa.jpg", "https%3A%2F%2Fassets.hardcover.app.evil.com%2Fa.jpg", "https%3A%2F%2F127.0.0.1%2Fa.jpg", "%2Freading-art%2Fa.svg"] {
+            assert app.get("/cover-image?url=$url").status == 404
+        }
+        assert app.get("/cover-image").status == 404
+        assert app.Upstream.received().len() == 4
     }
 }

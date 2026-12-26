@@ -76,6 +76,10 @@ pub fn safe_image(url: Option<str>) -> Option<str> {
     if url is .Some(text) && reading_catalog.is_allowed_image(text, true) { url.clone() } else { .None }
 }
 
+pub fn cover_address(url: Option<str>) -> Option<str> {
+    if url is .Some(text) && reading_catalog.is_allowed_image(text, false) { .Some("/cover-image?${dashboard.query_text([("url", text.clone())])}") } else { .None }
+}
+
 pub fn safe(work: reading.Record) -> reading.Record {
     let shown = work.clone()
     shown.cover_url = safe_image(work.cover_url)

@@ -32,11 +32,12 @@ pub struct Call {
 
 pub service OpenHome { fn send(call: Call) -> http.ClientResponse fails { ConnectionFailure } }
 
+pub fn patience(ms: u64) -> http.ClientTimeout { http.ClientTimeout { connect_ms: ms, headers_ms: ms, idle_ms: ms, total_ms: ms } }
+
 priv fn Call.request(call: Call, base_url: str, api_key: str) -> http.ClientRequest fails { http.InvalidHeader } {
     let url = "$base_url${call.path}"
     if !call.query.is_empty() { url.push("?${query_text(call.query)}") }
-    let patience = http.ClientTimeout { connect_ms: call.timeout_ms, headers_ms: call.timeout_ms, idle_ms: call.timeout_ms, total_ms: call.timeout_ms }
-    let request = http.ClientRequest.new(call.method, url).with_bearer(api_key)?.with_timeout(patience).with_max_response_bytes(call.max_bytes)
+    let request = http.ClientRequest.new(call.method, url).with_bearer(api_key)?.with_timeout(patience(call.timeout_ms)).with_max_response_bytes(call.max_bytes)
     if call.member_session is .Some(session) { request = request.with_header("X-Member-Session", session)? }
     if call.body is .Some(json) { request = request.with_json_body(json) }
     request

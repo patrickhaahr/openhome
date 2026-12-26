@@ -85,14 +85,14 @@ fn Library.pictures(library: Library, owner: str) -> Vec<str> {
         let shown = reader.shown(read)
         let page = book_page(reader.page, shown.len())
         for i in page.from..page.to {
-            if dashboard.reading.safe_image(read.entries[shown[i]].detail("cover_url")) is .Some(url) { wanted.push(url.clone()) }
+            if dashboard.reading.cover_address(read.entries[shown[i]].detail("cover_url")) is .Some(address) { wanted.push(address) }
         }
         return wanted
     }
     if draft.step is .Details(work) {
-        if work.cover_url is .Some(url) { wanted.push(url.clone()) }
+        if dashboard.reading.cover_address(work.cover_url) is .Some(address) { wanted.push(address) }
     } else if draft.step is .Results | .Unavailable(.Details(_)) {
-        for work in draft.results.view_of() { if work.cover_url is .Some(url) { wanted.push(url.clone()) } }
+        for work in draft.results.view_of() { if dashboard.reading.cover_address(work.cover_url) is .Some(address) { wanted.push(address) } }
     }
     wanted
 }

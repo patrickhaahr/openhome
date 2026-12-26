@@ -24,10 +24,10 @@ fn credits(work: reading.Record) -> str {
 
 priv fn draw_record(mut v: ui.View<panel.Msg>, record: reading.Record, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32, large: bool) {
     let w: f32 = if large { 84.0 } else { 52.0 }
-    let h = w * 1.45
+    let h = w * 1.5
     let words = width - w - 12.0
     v.row("work", ui.Box { gap: 12.0, align: .Center, w: .Fixed { pt: width } }) { mut v =>
-        panel.kit.picture(mut v, "cover", if record.cover_url is .Some(url) { frames.at(url) } else { .None }, w, h, 6.0, { mut pen =>
+        panel.kit.picture(mut v, "cover", if dashboard.reading.cover_address(record.cover_url) is .Some(address) { frames.at(address) } else { .None }, w, h, 6.0, { mut pen =>
             if large { draw_blank_cover(mut pen, record.title, w, h, 6.0) } else { draw_spine(mut pen, record.title, w, h) }
         })
         v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 4.0 }) { mut v =>

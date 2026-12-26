@@ -3,13 +3,15 @@ namespace dashboard.pictures
 priv const MIB: u64 = 1024 * 1024
 priv const PATIENCE_MS: u64 = 12_000
 
-priv struct Stored { path: str, types: Vec<str>, limit: u64, cache_control: str }
+priv enum Keeper { OpenHome(str), Publisher(str) }
+
+priv struct Stored { keeper: Keeper, types: Vec<str>, limit: u64, cache_control: str }
 
 priv fn id(req: http.Request, index: u64) -> Option<str> { .Some((std.Uuid.parse(req.param(index)?) ?? return .None).text()) }
 
 priv fn card(req: http.Request) -> Option<Stored> {
     let id = cards.Id.parse(req.param(0)?) ?? return .None
-    .Some(Stored { path: "/api/binder/cards/${id.text()}/image", types: ["image/avif"], limit: 2 * MIB, cache_control: "private, max-age=86400" })
+    .Some(Stored { keeper: .OpenHome("/api/binder/cards/${id.text()}/image"), types: ["image/avif"], limit: 2 * MIB, cache_control: "private, max-age=86400" })
 }
 
 priv fn meal(req: http.Request) -> Option<Stored> {
@@ -18,7 +20,7 @@ priv fn meal(req: http.Request) -> Option<Stored> {
         "thumbnail" => "/thumbnail"
         _ => return .None
     }
-    .Some(Stored { path: "/api/nutrition/meal-photos/${id(req, 0)?}$suffix", types: ["image/avif"], limit: 5 * MIB, cache_control: "private, max-age=31536000, immutable" })
+    .Some(Stored { keeper: .OpenHome("/api/nutrition/meal-photos/${id(req, 0)?}$suffix"), types: ["image/avif"], limit: 5 * MIB, cache_control: "private, max-age=31536000, immutable" })
 }
 
 priv fn photo(req: http.Request) -> Option<Stored> {
@@ -28,16 +30,22 @@ priv fn photo(req: http.Request) -> Option<Stored> {
         "preview" => 12 * MIB
         _ => return .None
     }
-    .Some(Stored { path: "/api/photos/albums/${id(req, 0)?}/assets/${id(req, 1)?}/$size", types: ["image/jpeg", "image/webp", "image/png"], limit, cache_control: "no-store" })
+    .Some(Stored { keeper: .OpenHome("/api/photos/albums/${id(req, 0)?}/assets/${id(req, 1)?}/$size"), types: ["image/jpeg", "image/webp", "image/png"], limit, cache_control: "no-store" })
 }
 
 priv fn wish(req: http.Request) -> Option<Stored> {
     .Some(Stored {
-        path: "/api/household-users/${id(req, 0)?}/wishlists/${id(req, 1)?}/items/${id(req, 2)?}/image"
+        keeper: .OpenHome("/api/household-users/${id(req, 0)?}/wishlists/${id(req, 1)?}/items/${id(req, 2)?}/image")
         types: ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/svg+xml"]
         limit: 5 * MIB
         cache_control: "private, max-age=3600"
     })
+}
+
+priv fn cover(req: http.Request) -> Option<Stored> {
+    let url = std.url.query_param(std.text.from_utf8_slice(req.query()) ?? "", "url") ?? return .None
+    if !reading_catalog.is_allowed_image(url, false) { return .None }
+    .Some(Stored { keeper: .Publisher(url), types: ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"], limit: 5 * MIB, cache_control: "private, max-age=86400" })
 }
 
 priv fn hardened(move response: http.Response, cache_control: str) -> http.Response {
@@ -48,14 +56,17 @@ priv fn hardened(move response: http.Response, cache_control: str) -> http.Respo
 
 priv fn none(status: u16) -> http.Response { hardened(http.Response.empty(status), "no-store") }
 
-priv fn relayed(stored: Stored) -> http.Response needs { dashboard.OpenHome } {
-    let response = dashboard.OpenHome.send(dashboard.Call { path: stored.path.clone(), timeout_ms: PATIENCE_MS, max_bytes: stored.limit }) ?? return none(503)
+priv fn relayed(stored: Stored) -> http.Response needs { dashboard.OpenHome, http.Call } {
+    let response = match stored.keeper {
+        .OpenHome(path) => dashboard.OpenHome.send(dashboard.Call { path: path.clone(), timeout_ms: PATIENCE_MS, max_bytes: stored.limit }) ?? return none(503)
+        .Publisher(url) => http.Call.execute(http.ClientRequest.get(url).with_timeout(dashboard.patience(PATIENCE_MS)).with_max_response_bytes(stored.limit)) ?? return none(503)
+    }
     let media = (response.headers.get("content-type") ?? "").clone()
     if !response.is_ok() || !stored.types.contains(media) { return none(if response.status == 404 { 404 } else { 503 }) }
     hardened(http.Response.bytes(200, response.body.clone()).with_content_type(media), stored.cache_control)
 }
 
-pub layer Routes: http.App needs { http.App, dashboard.OpenHome } {
+pub layer Routes: http.App needs { http.App, dashboard.OpenHome, http.Call } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         web.add_routes(mut b, [
@@ -63,6 +74,7 @@ pub layer Routes: http.App needs { http.App, dashboard.OpenHome } {
             (.Get, "/meal-photo/{photo}/{size}")
             (.Get, "/photo-media/{album}/{asset}/{size}")
             (.Get, "/wish-image/{owner}/{list}/{item}")
+            (.Get, "/cover-image")
         ])?
     }
 
@@ -72,6 +84,7 @@ pub layer Routes: http.App needs { http.App, dashboard.OpenHome } {
             "/meal-photo/{photo}/{size}" => meal(req)
             "/photo-media/{album}/{asset}/{size}" => photo(req)
             "/wish-image/{owner}/{list}/{item}" => wish(req)
+            "/cover-image" => cover(req)
             _ => return http.App.handle(mut req)
         }
         match stored {

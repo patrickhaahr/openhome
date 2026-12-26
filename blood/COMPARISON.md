@@ -117,7 +117,7 @@ The port keeps the behaviour of the current programs where a test or a compariso
 
 **Repository checks.** Only ASCII spaces are trimmed. The repository root comes from git in the current folder.
 
-**Dashboard.** An answer must fit the API's types where zod was lenient. An infrared discovery that fails is one failure for both remotes. `connect` without a token is refused before the API is asked. A demo day that does not exist stays unchanged where TypeScript throws. Chess positions need all six parts, and illegal moves are refused where TypeScript plays any move. The house gives up on an unanswered request after 45 s.
+**Dashboard.** An answer must fit the API's types where zod was lenient. An infrared discovery that fails is one failure for both remotes. `connect` without a token is refused before the API is asked. A demo day that does not exist stays unchanged where TypeScript throws. Chess positions need all six parts, and illegal moves are refused where TypeScript plays any move. The house gives up on an unanswered request after 45 s. Covers of books come through its server, because Hardcover and Metron let no other site's canvas use their pictures.
 
 The house leaves out these parts of the current pages: the CSV imports from Goodreads and IMDb, correcting a title's details by hand, the choice between a flat map and 3D buildings, and photo places outside the slideshow. A draft does not survive a reload of the page. A link opens a room and its tab, but not one day, album or exercise. The themes of a chess puzzle are a hint. It needs WebGL 2 and WebAssembly SIMD.
 
@@ -131,5 +131,5 @@ The port also keeps some bugs of the original on purpose, so that both can be co
 
 - The production machine. All numbers are from x86-64; an ARM build of the port was not tried.
 - Bluetooth, the BF700 scale and D-Bus with real devices. Their code is tested against a simulated radio.
-- The house on an iPad and with a screen reader. In WebKit 17.4 and 27.2 on Linux, the engine of Safari, every room was drawn, and taps, typing, dragging and the keyboard were tried in 17.4; swipes of a finger were tried in Chromium only. Its sign-ins at AniList and Trakt, posters from TMDB and real map tiles were not reached; the tests and the synthetic API stand in for them.
+- The house on an iPad and with a screen reader. In WebKit 17.4 and 27.2 on Linux, the engine of Safari, every room was drawn, and taps, typing, dragging and the keyboard were tried in 17.4; swipes of a finger were tried in Chromium only. Posters from TMDB, map tiles from OpenStreetMap and covers from Hardcover and AniList were loaded from the real servers; a cover from Metron and the sign-ins at AniList and Trakt were not reached, and the tests and the synthetic API stand in for them.
 - `just nix-check`, and any use in production.

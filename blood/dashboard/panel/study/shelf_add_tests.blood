@@ -102,7 +102,7 @@ test "add a title from a specific edition after retrying search and mismatched d
     assert screen.shows("No matches")
     screen.press("Search Hardcover")?
     screen.answer("GET", SHELF_QUERY, 200, matches_for_tide())?
-    assert screen.home.study.wants(screen.home.people) == ["https://assets.hardcover.app/books/test.png"]
+    assert screen.home.study.wants(screen.home.people) == ["/cover-image?url=https%3A%2F%2Fassets.hardcover.app%2Fbooks%2Ftest.png"]
     screen.press("Tide")?
     screen.answer("GET", SHELF_DETAIL, 200, std.json.encode(reading.Record { edition_id: .Some("44"), ..tide() }))?
     assert !screen.shows("A seaside story.")
@@ -208,5 +208,5 @@ test "find its details uses only approved covers when the library comes back" {
     let coast = reading.Entry { metadata: std.json.encode(tide()), ..book("ada", "Coast") }
     let hills = reading.Entry { metadata: r#"{"cover_url":"https://unknown.example/test.jpg"}"#, ..book("ada", "Hills") }
     screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries: [coast, hills], lists: [] }))?
-    assert screen.home.study.wants(screen.home.people) == ["https://assets.hardcover.app/books/test.png"]
+    assert screen.home.study.wants(screen.home.people) == ["/cover-image?url=https%3A%2F%2Fassets.hardcover.app%2Fbooks%2Ftest.png"]
 }
