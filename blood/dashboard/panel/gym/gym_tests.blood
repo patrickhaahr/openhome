@@ -56,6 +56,16 @@ test "reviews reps, added weight, RPE and a bodyweight hold from history" {
     assert load_words(set(1, .Some(10), .Some(40.0), .None, .None), "gym") == "40 kg"
 }
 
+test "a tap on the board shows that day and a stroke across it turns four weeks" {
+    let screen = gym_log([pull_day(), workout(2, "2026-05-28", "Leg day", [])], [])?
+    assert screen.shows("2 exercises, 4 sets") && !screen.shows("No exercises were logged")
+    screen.press("Thursday 28 May, Leg day")?
+    assert screen.button("Thursday 28 May, Leg day")?.is_pressed == .Some(true) && !screen.shows("2 exercises, 4 sets")
+    assert screen.home.gym.swipe == panel.kit.Swipe {}
+    screen.pull("Thursday 28 May, Leg day", 200.0)?
+    assert screen.home.gym.back == 1
+}
+
 test "a logged workout and the strap's session on its day share one plate; the strap's other sessions stand alone" {
     let shared = sessions([pull_day()], [strap("Running", "08", false), strap("Calisthenics", "18", false)])
     assert shared.len() == 2

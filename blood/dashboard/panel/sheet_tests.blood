@@ -1,0 +1,50 @@
+namespace panel
+
+priv fn holds(around: ui.Rect, inner: ui.Rect) -> bool {
+    inner.x > around.x - 1.0 && inner.y > around.y - 1.0 && inner.x + inner.w < around.x + around.w + 1.0 && inner.y + inner.h < around.y + around.h + 1.0
+}
+
+test "a touch on bare paper stays in its room, and every control lies on the sheet or beside it" {
+    for size in [ui.Size { w: 1024.0, h: 768.0 }, ui.Size { w: 390.0, h: 844.0 }] {
+        for room in ROOMS {
+            let screen = panel.tests.Screen.open(room, size)?
+            let stand = Stand.of(room, Stage.fitting(size.w, size.h))
+            for place in screen.places() { assert holds(stand.sheet, place) || holds(stand.view, place) }
+            for share in [0.1f32, 0.3, 0.5, 0.7, 0.9] { screen.stroke(stand.sheet.x + stand.sheet.w * share, stand.sheet.y + 7.0, 0.0) }
+            assert screen.home.place == .Inside(room)
+        }
+    }
+}
+
+test "a touch on the sun or the moon turns the light wherever it stands in the open sky" {
+    let turns = 0u32
+    for size in [ui.Size { w: 1024.0, h: 768.0 }, ui.Size { w: 768.0, h: 1024.0 }, ui.Size { w: 390.0, h: 844.0 }, ui.Size { w: 844.0, h: 390.0 }] {
+        let stage = Stage.fitting(size.w, size.h)
+        let screen = panel.tests.Screen.open(.Weather, size)?
+        screen.tell(.Leave)
+        for day in ["2026-06-21", "2026-12-21"] {
+            for hour in 10..24u32 {
+                screen.set_clock("${day}T$hour:00:00Z")?
+                let _ = screen.feel(.Stir)
+                screen.pass(1)
+                assert screen.covered().filter({ name => !name.starts_with("Let it be") }).is_empty()
+                let light = panel.heaven.light_at(screen.home.now().unix().to_f64(), 0.0)
+                let at = stage.sun_path().at(if light.sun.altitude > -3.0 { light.sun } else { light.moon })
+                if at.x > stage.sky_until(at.y) || at.y > stage.ground - 120.0 * stage.scale { continue }
+                screen.stroke(at.x, at.y, 0.0)
+                assert screen.home.daylight != .Sun
+                screen.tell(.Light(.Sun))
+                turns += 1
+            }
+        }
+    }
+    assert turns > 60
+}
+
+test "a touch on a neighbour walks there, and a touch on the lit room leads back to the house" {
+    let screen = panel.tests.Screen.open(.Kitchen, ui.Size { w: 1024.0, h: 768.0 })?
+    screen.press("Workouts")?
+    assert screen.home.place == .Inside(.Gym)
+    screen.press("Back to the house")?
+    assert screen.home.place == .Outside
+}

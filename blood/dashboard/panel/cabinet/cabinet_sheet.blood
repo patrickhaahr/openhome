@@ -49,8 +49,7 @@ priv fn draw_pages(mut v: ui.View<panel.Msg>, cabinet: Cabinet, owner: str, fram
             let entry = read.entries[owned[index]]
             let spot = book.pocket(place)
             v.stack_ix(place, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y, right: 0.0, bottom: 0.0 } }) { mut v =>
-                panel.kit.glass(mut v, "lift", "${entry.card.printing.name}${if entry.language == .Ja { ", Japanese" } else { "" }}", spot.w, spot.h, 4.0, touched, .Binder(.Lift(entry.id.clone())))
-                v.on_drag({ event => .Some(.Binder(.Leaf(panel.kit.stroke_of(event)))) })
+                panel.kit.swipe_glass(mut v, "lift", "${entry.card.printing.name}${if entry.language == .Ja { ", Japanese" } else { "" }}", spot.w, spot.h, 4.0, touched, panel.Msg.Binder(.Lift(entry.id.clone())), { stroke => .Binder(.Leaf(stroke)) })
             }
         }
     }

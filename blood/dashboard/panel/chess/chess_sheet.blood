@@ -1,7 +1,6 @@
 namespace panel.chess
 
 priv const BELOW: f32 = 146.0
-priv const STILL: f32 = 7.0
 priv const FALL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 2.6, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 } }
 
 @derive(Copy)
@@ -87,7 +86,7 @@ priv fn draw_reach(mut v: ui.View<panel.Msg>, ground: Ground) {
         let at = ui.canvas.Pt { x: event.x - event.rect.x, y: event.y - event.rect.y }
         let touch: Option<Touch> = match event.kind {
             .Start => .Some(.Press(ground.under(at.x, at.y)))
-            .Move => if std.f32.hypot(event.dx, event.dy) > STILL { .Some(.Carry(at)) } else { .None }
+            .Move => if panel.kit.is_still(event) { .None } else { .Some(.Carry(at)) }
             .End => .Some(.Drop(ground.under(at.x, at.y)))
             .Cancel => .Some(.Lost)
         }
@@ -98,7 +97,7 @@ priv fn draw_reach(mut v: ui.View<panel.Msg>, ground: Ground) {
 priv fn draw_promotion(mut v: ui.View<panel.Msg>, game: Game, ground: Ground, theme: panel.kit.Theme) {
     let (each, high) = (78.0f32, 176.0f32)
     let wide = 4.0 * each + 60.0
-    v.stack("scrim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x140b05, 0.5)), blocks_input: true }) }) { mut v => () }
+    v.stack("scrim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x140b05, 0.5)) }) }) { mut v => () }
     v.stack("place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (ground.w - wide) * 0.5, top: (ground.h - high) * 0.5, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("choice", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, gap: 10.0, align: .Center, pad: ui.Insets.all(15.0), style: v.style(ui.Style { bg: .Some(theme.paper), radius: 24.0 }) }) { mut v =>
             v.row("men", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>

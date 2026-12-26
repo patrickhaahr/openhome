@@ -81,7 +81,7 @@ priv fn draw_words(mut v: ui.View<panel.Msg>, rest: Rest, front: Slide, turn: Tu
 
 pub fn draw(mut v: ui.View<panel.Msg>, rest: Rest, outlook: panel.weather.Outlook, found: [dates.ImportantDate], frames: panel.mail.Frames, glass: Glass) {
     let stage = glass.stage
-    v.stack("rest", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: true }) }) { mut v =>
+    v.stack("rest", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if rest.show.front is .Some(front) && glass.slides > 0.004 {
             let turn = rest.turn(front, glass.now.unix_ms())
             v.stack("slides", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: glass.slides }) }) { mut v =>

@@ -30,8 +30,7 @@ priv fn draw_tiles(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Fra
             let item = loft.wall.item(index) ?? continue
             let spot = grid.spot(index)
             v.stack_ix(index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y, right: 0.0, bottom: 0.0 } }) { mut v =>
-                panel.kit.glass(mut v, "look", "Photo ${index + 1} ${date_words(item)}", spot.w, spot.h, 12.0, touched, .Photos(.Look(index)))
-                v.on_drag({ event => .Some(.Photos(.Sweep(panel.kit.stroke_of(event)))) })
+                panel.kit.swipe_glass(mut v, "look", "Photo ${index + 1} ${date_words(item)}", spot.w, spot.h, 12.0, touched, panel.Msg.Photos(.Look(index)), { stroke => .Photos(.Sweep(stroke)) })
             }
         }
     }

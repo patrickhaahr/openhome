@@ -2,8 +2,9 @@ namespace panel.tests
 
 pub const NOON: str = "2026-06-01T10:00:00Z"
 priv const SECOND_NS: u64 = 1_000_000_000
-priv const WALL_W: f32 = 4000.0
-priv const WALL_H: f32 = 3000.0
+priv const WALL: ui.Size = ui.Size { w: 4000.0, h: 3000.0 }
+priv const STEPS_PER_POINT: f32 = 16.0
+priv const WOBBLE: f32 = 2.0
 
 pub struct Button { pub id: u64, pub progress: str, pub is_disabled: bool, pub is_pressed: Option<bool> }
 
@@ -20,8 +21,8 @@ pub struct Screen {
 
 pub fn moment(text: str) -> calendar.Moment fails { NotFound } { calendar.Moment.parse(text).get()? }
 
-pub fn Screen.open(room: panel.Room) -> Screen fails { NotFound } {
-    let screen = Screen { home: panel.Home {}, surface: ui.web.Surface.open<panel.Msg>(WALL_W, WALL_H, true), clock_ns: 0, asked: [], announced: "", kept: "", path: "", visit: .None }
+pub fn Screen.open(room: panel.Room, size: ui.Size = WALL) -> Screen fails { NotFound } {
+    let screen = Screen { home: panel.Home {}, surface: ui.web.Surface.open<panel.Msg>(size.w, size.h, true), clock_ns: 0, asked: [], announced: "", kept: "", path: "", visit: .None }
     screen.pass(1)
     screen.tell(.Page(.Clock { unix_ms: moment(NOON)?.unix_ms(), at_ms: 1000 }))
     screen.tell(.Page(.Shown))
@@ -39,12 +40,27 @@ priv fn Screen.collect(mut screen: Screen) {
     screen.home.posted()
 }
 
-fn Screen.step(mut screen: Screen, event: u32 = ui.engine.EV_TICK, action: u32 = 0, control: u64 = 0) {
+fn Screen.step(mut screen: Screen, event: u32 = ui.engine.EV_TICK, action: u32 = 0, a: i32 = 0, b: i32 = 0) {
     screen.home.now_ns = screen.clock_ns
-    let (low, high) = (control.to_u32().to_i32(), (control >> 32).to_u32().to_i32())
-    let _ = screen.surface.step_with(mut screen.home, screen.clock_ns, event, action, low, high, panel.draw, panel.on)
+    let _ = screen.surface.step_with(mut screen.home, screen.clock_ns, event, action, a, b, panel.draw, panel.on)
     assert !screen.names().contains("")
+    assert screen.home.place == .Outside || screen.covered().is_empty()
     screen.collect()
+}
+
+priv fn middle(control: ui.engine.A11yNode) -> ui.canvas.Pt { ui.canvas.Pt { x: control.x + control.w * 0.5, y: control.y + control.h * 0.5 } }
+
+pub fn Screen.covered(screen: Screen) -> Vec<str> {
+    let names = screen.surface.win.a11y.curr.name_bytes()
+    let covered: Vec<str> = []
+    for control in screen.surface.controls.view_of() {
+        if control.flags & ui.DISABLED != 0 { continue }
+        let at = middle(control)
+        let touched = if screen.surface.win.pick(.Control, at.x, at.y) is .Some(picked) { picked.target.owner.key } else { 0 }
+        let is_other = touched != control.id && screen.surface.controls.any({ other => other.id == touched })
+        if touched == 0 || is_other { covered.push(words(names, control.label_at, control.label_len)) }
+    }
+    covered
 }
 
 pub fn Screen.pass(mut screen: Screen, seconds: u64) {
@@ -94,9 +110,14 @@ pub fn Screen.answer(mut screen: Screen, method: str, path: str, status: u16, bo
 
 priv fn words(bytes: [u8], at: u32, len: u32) -> str { std.text.from_utf8_slice(bytes[at.to_u64()..(at + len).to_u64()]) ?? "" }
 
+priv fn Screen.control(screen: Screen, name: str) -> ui.engine.A11yNode fails { NotFound } {
+    let names = screen.surface.win.a11y.curr.name_bytes()
+    screen.surface.controls.find({ control => words(names, control.label_at, control.label_len) == name }).get()?
+}
+
 pub fn Screen.button(screen: Screen, name: str) -> Button fails { NotFound } {
     let names = screen.surface.win.a11y.curr.name_bytes()
-    let control = screen.surface.controls.find({ control => words(names, control.label_at, control.label_len) == name }).get()?
+    let control = screen.control(name)?
     let is_pressed: Option<bool> = if control.flags & ui.SELECTABLE != 0 { .Some(control.flags & ui.SELECTED != 0) } else { .None }
     Button { id: control.id, progress: words(names, control.value_at, control.value_len), is_disabled: control.flags & ui.DISABLED != 0, is_pressed }
 }
@@ -106,9 +127,27 @@ pub fn Screen.names(screen: Screen) -> Vec<str> {
     [words(names, control.label_at, control.label_len) for control in screen.surface.controls.view_of()]
 }
 
-pub fn Screen.press(mut screen: Screen, name: str) fails { NotFound } {
-    let button = screen.button(name)?
-    screen.step(ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS, button.id)
+pub fn Screen.places(screen: Screen) -> Vec<ui.Rect> { [ui.Rect.new(control.x, control.y, control.w, control.h) for control in screen.surface.controls.view_of()] }
+
+priv fn Screen.point(mut screen: Screen, event: u32, x: f32, y: f32) { screen.step(event, 0, (x * STEPS_PER_POINT).to_i32(), (y * STEPS_PER_POINT).to_i32()) }
+
+pub fn Screen.stroke(mut screen: Screen, x: f32, y: f32, dx: f32) {
+    screen.point(ui.engine.EV_DOWN, x, y)
+    screen.point(ui.engine.EV_MOVE, x + dx, y)
+    screen.point(ui.engine.EV_UP, x + dx, y)
+    screen.pass(1)
+}
+
+pub fn Screen.pull(mut screen: Screen, name: str, dx: f32) fails { NotFound } {
+    let at = middle(screen.control(name)?)
+    screen.stroke(at.x, at.y, dx)
+}
+
+pub fn Screen.press(mut screen: Screen, name: str) fails { NotFound } { screen.pull(name, WOBBLE)? }
+
+pub fn Screen.press_by_key(mut screen: Screen, name: str) fails { NotFound } {
+    let id = screen.control(name)?.id
+    screen.step(ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS, id.to_u32().to_i32(), (id >> 32).to_u32().to_i32())
     screen.pass(1)
 }
 

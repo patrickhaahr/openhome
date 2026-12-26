@@ -60,7 +60,7 @@ pub fn draw_viewer(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Fra
     let drop = v.spring("drop", viewer.drop, hand)
     if openness < 0.004 { return }
     let roll = loft.shown()
-    v.stack("viewer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: viewer.is_open }) }) { mut v =>
+    v.stack("viewer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         panel.kit.sketch(mut v, "reel", stage.w, stage.h, { mut pen =>
             pen.box(0.0, 0.0, stage.w, stage.h, panel.pen.rgb(0x07080c, openness * std.num.clamp(1.0 - drop / stage.h, 0.3, 1.0)))
             for index in viewer.index.saturating_sub(1)..viewer.index + 2 {

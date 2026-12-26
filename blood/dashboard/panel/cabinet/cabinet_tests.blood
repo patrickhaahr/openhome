@@ -46,6 +46,7 @@ test "a lifted card shows its price in the chosen currency and its history once"
     let screen = open(2)?
     screen.press("€")?
     screen.press("Card 0")?
+    assert screen.home.cabinet.swipe == panel.kit.Swipe {}
     assert screen.shows("€164.68") && screen.shows("Market price of 31 May")
     assert !screen.names().contains("Card 1") && screen.story().contains("€164.68")
     screen.answer("GET", "/api/binder/cards/OP01-000/prices", 200, r#"{"card_id":"OP01-000","prices":[{"observed_on":"2026-05-01","usd":1.0,"eur":0.9,"dkk":7.0,"rate_date":"2026-05-01"},{"observed_on":"2026-05-31","usd":2.0,"eur":1.8,"dkk":14.0,"rate_date":"2026-05-31"}]}"#)?
@@ -64,7 +65,7 @@ test "a day without an observation is a gap in the line, never a flat stretch" {
 
 test "the count of a card is saved once, and the card leaves only after confirmation" {
     let screen = open(2)?
-    screen.press("Card 0")?
+    screen.press_by_key("Card 0")?
     for _ in 0..2u32 { screen.press("One more")? }
     assert screen.count("PATCH", FIRST) == 1
     assert screen.open_errand("PATCH", FIRST).get()?.body == .Some(r#"{"quantity":2}"#)

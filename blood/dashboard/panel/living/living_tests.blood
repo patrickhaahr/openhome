@@ -104,8 +104,10 @@ test "the colour wheel follows the whole stroke of a finger, and brightness also
     screen.tell(.Living(.Mix { rgb: backlight.Rgb { red: 80, green: 0, blue: 0 }, hold: .End }))
     assert !screen.home.is_grasping()
     assert screen.button("Brightness higher")?.progress == "40%"
-    screen.press("Brightness higher")?
+    screen.press_by_key("Brightness higher")?
     assert screen.home.den.strip.selection() == .Some(colour(80, 50))
+    screen.press("Brightness lower")?
+    assert screen.button("Brightness lower")?.progress == "23%"
 }
 
 test "Bedtime dial never collapses the window, saves one settled edit, and springs back when refused" {

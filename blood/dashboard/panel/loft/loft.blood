@@ -169,7 +169,10 @@ pub fn Loft.on(mut loft: Loft, msg: Msg, now_ms: i64, mut mail: panel.mail.Mail)
         .Back => loft.is_on_wall = false
         .Turn(by) => loft.turn(by)
         .Sweep(stroke) => loft.turn(loft.swipe.follow(stroke))
-        .Look(index) => loft.viewer = Viewer { is_open: true, index }
+        .Look(index) => {
+            loft.viewer = Viewer { is_open: true, index }
+            loft.swipe = panel.kit.Swipe {}
+        }
         .Step(by) => {
             loft.viewer.playing_since = .None
             let _ = loft.step(by)

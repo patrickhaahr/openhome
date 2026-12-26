@@ -1,5 +1,7 @@
 namespace panel.kit
 
+priv const STILL: f32 = 7.0
+
 @derive(Copy, Eq, Show)
 pub struct Stroke { pub dx: f32, pub dy: f32, pub hold: Hold }
 
@@ -7,6 +9,8 @@ pub struct Stroke { pub dx: f32, pub dy: f32, pub hold: Hold }
 pub struct Swipe { pub dx: f32 = 0.0, pub is_held: bool = false }
 
 pub fn stroke_of(event: ui.DragEvent) -> Stroke { Stroke { dx: event.dx, dy: event.dy, hold: hold_of(event.kind) } }
+
+pub fn is_still(event: ui.DragEvent) -> bool { std.f32.hypot(event.dx, event.dy) < STILL }
 
 pub fn Stroke.is_across(stroke: Stroke) -> bool { std.f32.abs(stroke.dx) > std.f32.abs(stroke.dy) }
 
@@ -20,3 +24,9 @@ pub fn Swipe.follow(mut swipe: Swipe, stroke: Stroke) -> i64 {
 }
 
 pub fn Swipe.hand(swipe: Swipe) -> ui.motion.Token { if swipe.is_held { ui.motion.INSTANT } else { ui.motion.GLIDE } }
+
+pub fn swipe_glass<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32, radius: f32, tint: ui.Color, move msg: Msg, swipe: |Stroke| -> Msg) {
+    let tapped = msg.clone()
+    glass(mut v, key, label, w, h, radius, tint, move msg)
+    v.on_drag({ event => .Some(if event.kind == .End && is_still(event) { tapped.clone() } else { swipe(stroke_of(event)) }) })
+}

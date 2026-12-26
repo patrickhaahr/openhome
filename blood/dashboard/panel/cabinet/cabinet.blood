@@ -175,6 +175,7 @@ pub fn Cabinet.on(mut cabinet: Cabinet, msg: Msg, owner: str, stamp: str, mut ma
         .Turn(by) => cabinet.turn(by, owner)
         .Leaf(stroke) => cabinet.turn(cabinet.swipe.follow(stroke), owner)
         .Lift(id) => {
+            cabinet.swipe = panel.kit.Swipe {}
             cabinet.lifted = Lifted { entry: id.clone(), is_up: true }
             cabinet.deed = .Rest
         }

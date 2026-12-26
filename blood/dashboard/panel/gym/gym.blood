@@ -166,6 +166,7 @@ pub fn Gym.on(mut gym: Gym, msg: Msg, today: calendar.Day, stamp: str, mut mail:
         .Go(day) => {
             gym.day = .Some(day)
             gym.scan = .None
+            gym.swipe = panel.kit.Swipe {}
         }
         .Sweep(stroke) => {
             let step = gym.swipe.follow(stroke)

@@ -158,7 +158,7 @@ pub fn draw_lifted(mut v: ui.View<panel.Msg>, cabinet: Cabinet, people: panel.Pe
     let table = Table.fitting(stage)
     let from = cabinet.pocket_of(people.one(), lifted.entry, content) ?? ui.Rect.new(table.card.x + table.card.w * 0.4, table.card.y + table.card.h * 0.4, table.card.w * 0.2, table.card.h * 0.2)
     let spot = panel.kit.between(from, table.card, openness)
-    v.stack("lifted", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { blocks_input: lifted.is_up }) }) { mut v =>
+    v.stack("lifted", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         panel.kit.glass(mut v, "away", "Back to the binder", stage.w, stage.h, 0.0, ui.Color.clear(), .Binder(.PutBack))
         panel.kit.sketch(mut v, "card", stage.w, stage.h, { mut pen =>
             pen.box(0.0, 0.0, stage.w, stage.h, panel.pen.rgb(0x120a10, 0.78 * openness))
@@ -171,7 +171,10 @@ pub fn draw_lifted(mut v: ui.View<panel.Msg>, cabinet: Cabinet, people: panel.Pe
                 v.on_drag({ event => .Some(.Binder(.Tilt(panel.kit.stroke_of(event)))) })
             }
         }
-        v.stack("plate-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: table.plate.x + (1.0 - openness) * 60.0, top: table.plate.y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: openness }) }) { mut v => draw_plate(mut v, cabinet, entry, people, theme, table.plate) }
+        v.stack("plate-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: table.plate.x + (1.0 - openness) * 60.0, top: table.plate.y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: openness }) }) { mut v =>
+            panel.kit.backing(mut v, table.plate.w, table.plate.h)
+            draw_plate(mut v, cabinet, entry, people, theme, table.plate)
+        }
         v.describe_dialog()
     }
 }

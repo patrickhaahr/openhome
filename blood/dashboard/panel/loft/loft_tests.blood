@@ -66,6 +66,7 @@ test "a pull across turns the photo over and a pull down puts it back on the wal
     let screen = open([summary("Coast", 5)?])?
     screen.answer("GET", FIRST, 200, page(0, 5, 5)?)?
     screen.press("Photo 2 ")?
+    assert screen.home.loft.swipe == panel.kit.Swipe {}
     for hold in [panel.kit.Hold.Start, .Move, .End] { screen.tell(.Photos(.Pull(panel.kit.Stroke { dx: -40.0, dy: 4.0, hold }))) }
     assert screen.home.loft.viewer.index == 1
     screen.tell(.Photos(.Pull(panel.kit.Stroke { dx: -140.0, dy: 4.0, hold: .End })))

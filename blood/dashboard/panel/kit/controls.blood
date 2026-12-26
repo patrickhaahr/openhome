@@ -153,6 +153,13 @@ pub fn drag_area<Msg>(mut v: ui.View<Msg>) {
     v.decorative()
 }
 
+pub fn backing<Msg>(mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.stack("backing", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        drag_area(mut v)
+        v.on_drag({ _ => .None })
+    }
+}
+
 pub fn slider<Msg>(mut v: ui.View<Msg>, key: str, label: str, share: f32, ink: ui.Color, theme: Theme, width: f32, send: |f32, Hold| -> Msg) {
     let place = std.num.clamp(share, 0.0, 1.0)
     let track = v.style(ui.Style { bg: .Some(theme.pressed), radius: 23.0, clip_children: true })
