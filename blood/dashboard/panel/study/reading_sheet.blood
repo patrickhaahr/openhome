@@ -68,17 +68,15 @@ fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.Peopl
     }
     let list = read.lists.find({ list => list.owner_id == owner && list.id == reader.list })
     let ability: panel.kit.Ability = if reader.deed.is_doing() { .Busy } else { .Ready }
-    let lists: Vec<panel.kit.Key<panel.Msg>> = []
-    if !read.lists.is_empty() {
-        lists.push(panel.kit.key("Library", if list.is_none() { .Strong } else { .Soft }, .Study(.Reading(.Select("")))))
+    if read.lists.any({ item => item.owner_id == owner }) {
+        let lists: Vec<panel.kit.Key<panel.Msg>> = [panel.kit.key("Library", if list.is_none() { .Strong } else { .Soft }, .Study(.Reading(.Select(""))))]
         for item in read.lists.view_of() {
             if item.owner_id != owner { continue }
             let name = panel.type.fitted(item.name, panel.kit.STRONG.face, panel.kit.STRONG.size, width - 46.0)
             lists.push(panel.kit.key(name, if item.id == reader.list { .Strong } else { .Soft }, .Study(.Reading(.Select(item.id.clone())))))
         }
+        panel.kit.keys(mut v, "lists", lists, theme, width, ability)
     }
-    lists.push(panel.kit.key("New list", .Soft, .Study(.Reading(.New))))
-    panel.kit.keys(mut v, "lists", lists, theme, width, ability)
     if list is .Some(selected) {
         panel.kit.card(mut v, "selected", theme, width, { mut v, room =>
             panel.kit.paragraph(mut v, "name", selected.name, panel.kit.HEADING, theme.ink, room)
@@ -91,8 +89,9 @@ fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.Peopl
             panel.kit.button(mut v, "order", "Edit order", .Soft, theme, .Study(.Reading(.Order)), ability)
         })
     }
-    let add = if list is .Some(selected) { "Add to ${selected.name}" } else { "Add a title" }
-    panel.kit.button(mut v, "add", panel.type.fitted(add, panel.kit.STRONG.face, panel.kit.STRONG.size, width - 46.0), .Strong, theme, .Study(.Title(.Add)), ability)
+    let add = panel.type.fitted(if list is .Some(selected) { "Add to ${selected.name}" } else { "Add a title" }, panel.kit.STRONG.face, panel.kit.STRONG.size, width - 46.0)
+    let additions: Vec<panel.kit.Key<panel.Msg>> = [panel.kit.key(add, .Strong, .Study(.Title(.Add))), panel.kit.key("New list", .Soft, .Study(.Reading(.New)))]
+    panel.kit.keys(mut v, "additions", additions, theme, width, ability)
     if read.entries.is_empty() {
         panel.kit.paragraph(mut v, "none", "${people.name(people.one())} has no books here yet.", panel.kit.BODY, theme.soft, width)
         return

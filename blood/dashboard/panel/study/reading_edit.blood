@@ -8,6 +8,13 @@ fn ordered_indices(read: reading.Library, owner: str, ids: [str]) -> Vec<u64> {
     ordered
 }
 
+priv fn draw_saving(mut v: ui.View<panel.Msg>, label: str, saving: panel.kit.Ability, ability: panel.kit.Ability, theme: panel.kit.Theme) {
+    v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
+        panel.kit.button(mut v, "save", label, .Strong, theme, .Study(.Reading(.Save)), saving)
+        panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Study(.Reading(.Cancel)), ability)
+    }
+}
+
 fn draw_reading_edit(mut v: ui.View<panel.Msg>, reader: Reader, draft: ReadingDraft, read: reading.Library, theme: panel.kit.Theme, width: f32) {
     let ability: panel.kit.Ability = if reader.form.is_saving() || reader.chapters is .Saving { .. } { .Busy } else { .Ready }
     panel.kit.card(mut v, "edit", theme, width, { mut v, room =>
@@ -35,14 +42,13 @@ fn draw_reading_edit(mut v: ui.View<panel.Msg>, reader: Reader, draft: ReadingDr
                 let name = std.text.trim(draft.text)
                 let saving = ability.when(name != "" && name.char_count() <= 500)
                 panel.kit.field(mut v, "name", "List name", draft.text, theme, room, { move text => .Study(.Reading(.Text(move text))) }, saving.lets(.Study(.Reading(.Save))))
-                panel.kit.button(mut v, "save", "Create list", .Strong, theme, .Study(.Reading(.Save)), saving)
+                draw_saving(mut v, "Create list", saving, ability, theme)
             }
             .Order(list) => {
                 panel.kit.paragraph(mut v, "title", list.name, panel.kit.HEADING, theme.ink, room)
-                panel.kit.button(mut v, "save", "Save order", .Strong, theme, .Study(.Reading(.Save)), ability)
+                draw_saving(mut v, "Save order", ability, ability, theme)
             }
         }
-        if !(draft.edit is .Progress(_)) { panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Study(.Reading(.Cancel)), ability) }
     }, if draft.edit is .Progress(_) && panel.kit.is_slim(width) { 8.0 } else { 14.0 })
     if draft.edit is .Order(_) { draw_order(mut v, reader.owner, draft, read, ability, theme, width) }
 }

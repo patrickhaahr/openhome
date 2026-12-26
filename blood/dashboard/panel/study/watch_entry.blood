@@ -48,8 +48,10 @@ fn draw_entry(mut v: ui.View<panel.Msg>, programme: Programme, draft: WatchDraft
                     panel.kit.field(mut v, "completed", "Finished (YYYY-MM-DD)", draft.completed, theme, room, { move text => .Study(.Watch(.Completed(move text))) }, saving.lets(.Study(.Watch(.Save))))
                 }
                 if !draft.valid_dates(entry) { panel.kit.paragraph(mut v, "hint", "Check the dates. The finish can’t come before the start.", panel.kit.NOTE, theme.alarm, room) }
-                panel.kit.button(mut v, "save", "Save dates", .Strong, theme, .Study(.Watch(.Save)), saving)
-                panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Study(.Watch(.View(.Details))), ability)
+                v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
+                    panel.kit.button(mut v, "save", "Save dates", .Strong, theme, .Study(.Watch(.Save)), saving)
+                    panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Study(.Watch(.View(.Details))), ability)
+                }
             }
             .Episodes | .Recording { .. } => draw_episodes(mut v, draft, programme.record(entry), theme, room)
             .Link => ()
