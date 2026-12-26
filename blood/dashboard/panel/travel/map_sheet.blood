@@ -75,7 +75,7 @@ priv fn Sheet.draw_walker(sheet: Sheet, mut pen: panel.pen.Pen, trail: Trail, ac
 }
 
 priv fn Sheet.draw_measure(sheet: Sheet, mut pen: panel.pen.Pen) {
-    let (meters, width) = sheet.chart.measure(sheet.ground)
+    let (meters, width) = sheet.chart.measure(sheet.ground, if panel.kit.is_slim(sheet.size.w) { 68.0 } else { 120.0 })
     let words = if meters >= 1000 { "${meters / 1000} km" } else { "$meters m" }
     let floor = sheet.size.h - 14.0
     let plate = std.num.max(width, panel.kit.LABEL.width(words)) + 24.0
@@ -130,10 +130,10 @@ priv fn draw_credit(mut v: ui.View<panel.Msg>, theme: panel.kit.Theme, size: ui.
     let words = "© OpenStreetMap contributors"
     let letters = panel.kit.LABEL.sized(13.0)
     let width = letters.width(words) + 18.0
-    v.stack("credit-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: size.w - width - 8.0, top: size.h - 34.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.stack("credit", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 26.0 }, pad: ui.Insets.xy(9.0, 5.0), style: v.style(ui.Style { bg: .Some(theme.paper.with_alpha(0.88)), radius: 9.0 }) }) { mut v => panel.kit.say(mut v, "words", words, letters, theme.ink) }
+    v.stack("credit-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: size.w - width - 8.0, top: size.h - panel.kit.TOUCH - 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("credit", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: panel.kit.TOUCH }, pad: ui.Insets.xy(9.0, 14.0), style: v.style(ui.Style { bg: .Some(theme.paper.with_alpha(0.88)), radius: 9.0 }) }) { mut v => panel.kit.say(mut v, "words", words, letters, theme.ink) }
         v.decorative()
-        panel.kit.glass(mut v, "open", words, width, 26.0, 9.0, theme.ink, .Travel(.Credit))
+        panel.kit.glass(mut v, "open", words, width, panel.kit.TOUCH, 9.0, theme.ink, .Travel(.Credit))
     }
 }
 

@@ -1,0 +1,63 @@
+namespace panel.weather
+
+priv const PATH: str = "/api/weather"
+
+test "a gap in the rain readings is neither dry nor the end of rain" {
+    let now = panel.tests.moment(panel.tests.NOON)?
+    let gap = forecast(0, 0)?
+    gap.hourly[0].precipitation_probability_percent = .None
+    assert advice(gap, now) == ""
+    let wet = forecast(0, 2)?
+    wet.hourly[2].precipitation_mm = .None
+    wet.hourly[2].precipitation_probability_percent = .None
+    assert advice(wet, now) == ""
+    assert advice(wet, now.plus(86400)) == ""
+}
+
+test "the house limits wet weather to the hours covered" {
+    let screen = panel.tests.Screen.open(.Weather)?
+    screen.answer("GET", PATH, 200, std.json.encode(weather.WeatherRead.Fresh { forecast: forecast(0, 12)? }))?
+    screen.tell(.Leave)
+    assert screen.shows("Rain through 23:00")
+}
+
+test "a forecast expires on the clock and then retries once a minute" {
+    let screen = panel.tests.Screen.open(.Weather)?
+    let short = forecast(0, 0)?
+    short.valid_until = short.fetched_at.plus(37)
+    let body = std.json.encode(weather.WeatherRead.Fresh { forecast: short })
+    screen.answer("GET", PATH, 200, body)?
+    screen.set_clock("2026-06-01T10:00:36Z")?
+    assert screen.count("GET", PATH) == 0 && !screen.shows("Old forecast")
+    screen.set_clock("2026-06-01T10:00:37Z")?
+    assert screen.shows("Old forecast") && screen.count("GET", PATH) == 1
+    screen.answer("GET", PATH, 200, body)?
+    screen.set_clock("2026-06-01T10:01:36Z")?
+    assert screen.count("GET", PATH) == 0
+    screen.set_clock("2026-06-01T10:01:37Z")?
+    assert screen.count("GET", PATH) == 1
+    screen.answer("GET", PATH, 200, std.json.encode(weather.WeatherRead.Fresh { forecast: forecast(0, 0)? }))?
+    assert !screen.shows("Old forecast")
+    screen.set_clock("2026-06-01T10:12:00Z")?
+    assert screen.count("GET", PATH) == 0
+}
+
+test "an unavailable or stale forecast retries every minute" {
+    for body in [r#"{"state":"unavailable","reason":"provider-unavailable"}"#, std.json.encode(weather.WeatherRead.Stale { forecast: forecast(0, 0)? })] {
+        let screen = panel.tests.Screen.open(.Weather)?
+        screen.answer("GET", PATH, 200, body)?
+        screen.set_clock("2026-06-01T10:00:59Z")?
+        assert screen.count("GET", PATH) == 0
+        screen.set_clock("2026-06-01T10:01:00Z")?
+        assert screen.count("GET", PATH) == 1
+    }
+}
+
+test "weather connection losses wait a minute before retrying" {
+    let screen = panel.tests.Screen.open(.Weather)?
+    screen.answer("GET", PATH, 503, "")?
+    screen.set_clock("2026-06-01T10:00:59Z")?
+    assert screen.count("GET", PATH) == 0
+    screen.set_clock("2026-06-01T10:01:00Z")?
+    assert screen.count("GET", PATH) == 1
+}

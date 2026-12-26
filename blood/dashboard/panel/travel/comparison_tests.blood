@@ -1,0 +1,34 @@
+namespace panel.travel
+
+test "phone loop cards show their names and distances in full" {
+    let screen = panel.tests.Screen.open(.Travel, ui.Size { w: 390.0, h: 844.0 })?
+    screen.press("Walk or run")?
+    screen.answer("GET", ACTIVE, 200, r#"{"state":"none"}"#)?
+    screen.tell(.Travel(.Loops(.Plan)))
+    screen.answer("POST", PLAN, 200, generated(five_km()))?
+    assert !screen.shows("Lo…") && !screen.shows("4.75…")
+    for words in ["Loop A", "Loop B", "Loop C", "5.10 km", "4.75 km", "5.32 km"] { assert screen.shows(words) }
+}
+
+test "the map credit has room for a fingertip on the phone" {
+    let screen = panel.tests.Screen.open(.Travel, ui.Size { w: 390.0, h: 844.0 })?
+    screen.press("Walk or run")?
+    screen.answer("GET", "/api/map", 200, r#"{"state":"configured","origin":{"latitude":55.6869,"longitude":12.5692,"source":"demo"}}"#)?
+    let pictures = screen.home.frames.hangings()
+    for picture in pictures { screen.hang(picture.url, .Some(1.0))? }
+    screen.pass(1)
+    let index = screen.names().find_index({ name => name == "© OpenStreetMap contributors" }).get()?
+    assert screen.places()[index].h >= 44.0
+}
+
+test "the whole loop fits above the map credit and scale" {
+    let size = map_size(322.0)
+    let ground = Ground.at(ORIGIN.longitude, ORIGIN.latitude)
+    let trails = [ground.trail(route.geometry.coordinates) for route in five_km().loops]
+    let chart = Chart.around(trails, size).get()?
+    for trail in trails {
+        for point in trail.points {
+            assert chart.spot(point, size).y < size.h - panel.kit.TOUCH - 6.0
+        }
+    }
+}

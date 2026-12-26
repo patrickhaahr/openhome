@@ -131,7 +131,10 @@ pub layer Routes: http.App needs { http.App, dashboard.OpenHome, std.sys.Clock }
     fn handle(mut req: http.Request) -> http.Response {
         if !(req.route_pattern() ?? "").starts_with("/api/") { return http.App.handle(mut req) }
         let path = std.text.from_utf8_slice(req.path()) ?? ""
-        let is_demo = dashboard.demo.is_demo_route(path) && dashboard.demo.DataMode.from_cookies(req.header("cookie") ?? "") == .Demo
-        (if is_demo { recorded(req, path) } else { forwarded(req) }).with_header("cache-control", "no-store")
+        let mode = dashboard.demo.DataMode.from_cookies(req.header("cookie") ?? "")
+        let response = if mode == .Demo && req.route_pattern() == .Some("/api/departures") {
+            http.Response.json(200, dashboard.departures.read(mode))
+        } else if mode == .Demo && dashboard.demo.is_demo_route(path) { recorded(req, path) } else { forwarded(req) }
+        response.with_header("cache-control", "no-store")
     }
 }

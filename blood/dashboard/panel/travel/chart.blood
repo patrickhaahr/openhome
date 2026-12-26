@@ -3,8 +3,7 @@ namespace panel.travel
 priv const LEVEL: f32 = 16.0
 priv const WORLD: f64 = 16777216.0
 priv const EQUATOR_M: f64 = 40075016.686
-priv const SPARE: f32 = 30.0
-priv const HEADROOM: f32 = 58.0
+priv const SPARE: f32 = 62.0
 priv const FARTHEST: f32 = 10.0
 priv const NEAREST: f32 = 18.0
 pub const LOCAL: f32 = 14.0
@@ -75,9 +74,8 @@ pub fn Chart.around(trails: [Trail], size: ui.Size) -> Option<Chart> {
     }
     let (left, top, right, bottom) = bounds ?? return .None
     let across = (size.w - 2.0 * SPARE) / std.num.max(right - left, 1.0)
-    let down = (size.h - SPARE - HEADROOM) / std.num.max(bottom - top, 1.0)
-    let chart = Chart { x: (left + right) * 0.5, y: (top + bottom) * 0.5, zoom: std.num.clamp(LEVEL + std.f32.log2(std.num.min(across, down)), FARTHEST, LEVEL) }
-    .Some(chart.pulled(0.0, (HEADROOM - SPARE) * 0.5))
+    let down = (size.h - 2.0 * SPARE) / std.num.max(bottom - top, 1.0)
+    .Some(Chart { x: (left + right) * 0.5, y: (top + bottom) * 0.5, zoom: std.num.clamp(LEVEL + std.f32.log2(std.num.min(across, down)), FARTHEST, LEVEL) })
 }
 
 pub fn Chart.level(chart: Chart) -> u32 { (chart.zoom + 0.35).round().to_u32() }
@@ -109,12 +107,12 @@ pub fn Chart.frame(chart: Chart, tile: Tile, ground: Ground, size: ui.Size) -> u
 
 pub fn Tile.url(tile: Tile) -> str { "https://tile.openstreetmap.org/${tile.z}/${tile.x}/${tile.y}.png" }
 
-pub fn Chart.measure(chart: Chart, ground: Ground) -> (u32, f32) {
+pub fn Chart.measure(chart: Chart, ground: Ground, limit: f32) -> (u32, f32) {
     let meters_per_point = EQUATOR_M * std.f64.cos(ground.latitude * std.f64.PI / 180.0) / (WORLD * chart.scale().to_f64())
     let lengths: [u32; 9] = [10_000, 5000, 2000, 1000, 500, 200, 100, 50, 20]
     for meters in lengths {
         let points = (meters.to_f64() / meters_per_point).to_f32()
-        if points <= 120.0 { return (meters, points) }
+        if points <= limit { return (meters, points) }
     }
     (20, (20.0 / meters_per_point).to_f32())
 }

@@ -60,6 +60,12 @@ priv fn is_sound(line: [route_loop.Point]) -> bool {
     line.len() > 1 && !line.any({ at => !(at.longitude >= -180.0 && at.longitude <= 180.0 && at.latitude >= -85.0 && at.latitude <= 85.0) })
 }
 
+priv fn read_active(answer: panel.mail.Answer) -> route_loop.ActiveRouteRead fails { panel.mail.Failure } {
+    let read = answer.read<route_loop.ActiveRouteRead>()?
+    if read is .Selected { route } && !is_sound(route.snapshot.route.geometry.coordinates) { fail .Garbled }
+    read
+}
+
 priv fn Planner.look(mut planner: Planner, chart: Chart) {
     if chart.level() != planner.chart.level() { planner.behind = .Some(planner.chart) }
     planner.chart = chart
@@ -123,15 +129,27 @@ pub fn Planner.hear(mut planner: Planner, ask: Ask, answer: panel.mail.Answer, n
         }
         .Plan(_) => planner.receive(answer, size)
         .Active => {
-            planner.active.hear(answer, now_ms)
-            if planner.choosing != .Checking { return }
-            planner.choosing = if answer.is_ok() && planner.active.failure().is_none() { .Rest } else { .Failed { is_gone: false } }
-            if planner.choosing == .Rest { planner.show_active(size) }
+            let following = planner.focus == .Active || planner.is_selected()
+            let previous = planner.active_route().map({ move active => active.snapshot.route.id.clone() })
+            let before = std.mem.replace(mut planner.active, .Nothing)
+            planner.active = (move before).after(try read_active(answer), now_ms)
+            let changed = previous != planner.active_route().map({ move active => active.snapshot.route.id.clone() })
+            let checking = planner.choosing == .Checking
+            if checking { planner.choosing = if planner.active.failure().is_none() { .Rest } else { .Failed { is_gone: false } } }
+            if changed && planner.choosing == .Saved { planner.choosing = .Rest }
+            if (checking && planner.choosing == .Rest) || (following && changed) {
+                if planner.active_route().is_some() { planner.show_active(size) }
+                else if following {
+                    planner.focus = .Active
+                    planner.redraw(size)
+                }
+            }
         }
-        .Select(_) => {
-            let is_kept = match try answer.read<route_loop.ActiveRouteRead>() { .Ok(.Selected { .. }) => true, _ => false }
-            if is_kept { planner.active.hear(answer, now_ms) }
-            planner.choosing = if is_kept { .Saved } else { .Failed { is_gone: answer.status == 409 } }
+        .Select(id) => {
+            if (try read_active(answer)) is .Ok(.Selected { route }) && route.snapshot.route.id == id {
+                planner.active = .Fresh { value: .Selected { route: route.clone() }, at_ms: now_ms }
+                planner.choosing = .Saved
+            } else { planner.choosing = .Failed { is_gone: answer.status == 409 } }
         }
     }
 }
@@ -170,7 +188,10 @@ pub fn Planner.on(mut planner: Planner, msg: PlanMsg, size: ui.Size, mut mail: p
             if was_active { planner.redraw(size) }
         }
         .ShowActive => planner.show_active(size)
-        .Choose => if planner.looked_at() is .Some(route) { if mail.send(.Travel(.Select(route.id.clone()))) { planner.choosing = .Saving } }
+        .Choose => if planner.looked_at() is .Some(route) && mail.send(.Travel(.Select(route.id.clone()))) {
+            mail.renew(.Travel(.Active))
+            planner.choosing = .Saving
+        }
         .Verify => {
             planner.choosing = .Checking
             mail.renew(.Travel(.Active))

@@ -8,14 +8,29 @@ pub enum Msg { Scrub { hour: u32 }, Release }
 
 pub struct Outlook {
     pub read: panel.mail.Feed<weather.WeatherRead> = .Nothing
+    pub checked_ms: i64 = 0
     pub scrubbed: Option<u32> = .None
 }
 
 pub fn Ask.letter(ask: Ask) -> panel.mail.Letter { match ask { .Read => panel.mail.Letter { path: "/api/weather" } } }
 
-pub fn Outlook.needs(outlook: Outlook) -> Vec<panel.mail.Need> { [panel.mail.Need { ask: .Weather(.Read), every_s: 600 }] }
+pub fn Outlook.needs(outlook: Outlook, now_ms: i64) -> Vec<panel.mail.Need> {
+    let next = match outlook.read {
+        .Fresh { value: .Fresh { forecast }, .. } if forecast.valid_until.unix_ms() > outlook.checked_ms => forecast.valid_until.unix_ms()
+        _ => outlook.checked_ms + 60_000
+    }
+    if outlook.read is .Nothing || now_ms < outlook.checked_ms || now_ms >= next { [panel.mail.Need { ask: .Weather(.Read), every_s: 0 }] } else { [] }
+}
+
+pub fn Outlook.is_old(outlook: Outlook, now: calendar.Moment) -> bool {
+    match outlook.read {
+        .Fresh { value: .Fresh { forecast }, .. } => forecast.valid_until <= now
+        _ => outlook.forecast().is_some()
+    }
+}
 
 pub fn Outlook.hear(mut outlook: Outlook, ask: Ask, answer: panel.mail.Answer, now_ms: i64) {
+    outlook.checked_ms = now_ms
     match ask { .Read => outlook.read.hear(answer, now_ms) }
 }
 

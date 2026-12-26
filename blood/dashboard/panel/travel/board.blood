@@ -1,12 +1,45 @@
 namespace panel.travel
 
-pub struct Board { pub read: panel.mail.Feed<departures.DeparturesRead> = .Nothing }
+pub enum Times {
+    Waiting
+    Current(departures.Board)
+    Old(departures.Board)
+    Unavailable(departures.DeparturesUnavailable)
+    Failed(panel.mail.Failure)
+}
+
+pub struct Board {
+    pub times: Times = .Waiting
+    pub minute: i64 = 0
+}
+
+pub fn Board.latest(board: Board) -> Option<view departures.Board> {
+    match board.times { .Current(value) | .Old(value) => .Some(value), _ => .None }
+}
+
+pub fn Board.hear(mut board: Board, answer: panel.mail.Answer, now_ms: i64) {
+    board.minute = now_ms.div_floor(60_000)
+    let read = try answer.read<departures.DeparturesRead>()
+    if read is .Ok(.Available { board: fresh }) {
+        board.times = .Current(fresh.clone())
+        return
+    }
+    if read is .Ok(.Unavailable { reason: .MissingConfiguration }) {
+        board.times = .Unavailable(.MissingConfiguration)
+        return
+    }
+    if board.latest() is .Some(held) && calendar.Moment.from_unix_ms(now_ms) is .Some(now) {
+        let kept = dashboard.departures.keep_upcoming(.Available { board: held.to_owned() }, .Unavailable { reason: .ProviderUnavailable }, now)
+        if kept is .Available { board: old } {
+            board.times = .Old(old.clone())
+            return
+        }
+    }
+    board.times = match read { .Err(failure) => .Failed(failure.clone()), _ => .Unavailable(.ProviderUnavailable) }
+}
 
 pub fn Board.upcoming(board: Board, now: calendar.Moment) -> Vec<departures.Departure> {
-    match board.read.value() {
-        .Some(.Available { board }) => dashboard.departures.upcoming(board, now)
-        _ => []
-    }
+    if board.latest() is .Some(value) { dashboard.departures.upcoming(value, now) } else { [] }
 }
 
 pub fn Board.minutes(board: Board, now: calendar.Moment) -> Option<f32> {

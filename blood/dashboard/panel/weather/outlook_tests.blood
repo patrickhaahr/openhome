@@ -17,10 +17,10 @@ test "the advice names the next hour in which rain or snow starts or stops" {
     let now = panel.tests.moment(panel.tests.NOON)?
     assert advice(forecast(3, 5)?, now) == "Rain from 15:00"
     assert advice(forecast(0, 4)?, now) == "Dry from 16:00"
-    assert advice(forecast(0, 24)?, now) == "Rain all day"
+    assert advice(forecast(0, 24)?, now) == "Rain through 23:00"
     assert advice(forecast(20, 24)?, now) == "No rain in the next hours"
     assert advice(forecast(3, 5, -2.0)?, now) == "Snow from 15:00"
-    assert advice(forecast(0, 24, -2.0)?, now) == "Snow all day"
+    assert advice(forecast(0, 24, -2.0)?, now) == "Snow through 23:00"
 }
 
 test "the advice leaves out the hours that have passed" {

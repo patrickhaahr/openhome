@@ -1,0 +1,34 @@
+namespace panel.weather
+
+test "the forecast dates the reading and each day and distinguishes missing readings from zero" {
+    let screen = panel.tests.Screen.open(.Weather)?
+    let report = forecast(0, 0)?
+    report.hourly[0].precipitation_mm = .None
+    report.hourly[0].temperature_c = .None
+    report.days.push(weather.ForecastDay { date: report.fetched_at.day().plus(1), weather_code: .None, high_c: .None, low_c: .None, precipitation_mm: .None, wind_ms: .Some(14.0) })
+    screen.answer("GET", PATH, 200, std.json.encode(weather.WeatherRead.Fresh { forecast: report }))?
+    for words in ["Read 1 Jun at 12:00", "2 Jun", "Max wind 14 m/s", "– mm", "12:00  –"] { assert screen.shows(words) }
+}
+
+test "a repeated Copenhagen hour distinguishes the two forecasts and spring skips straight to three" {
+    let screen = panel.tests.Screen.open(.Weather)?
+    let report = forecast(0, 0)?
+    report.hourly[0].starts_at = panel.tests.moment("2026-10-25T00:00:00Z")?
+    report.hourly[1].starts_at = panel.tests.moment("2026-10-25T01:00:00Z")?
+    report.hourly[2].starts_at = panel.tests.moment("2026-03-29T01:00:00Z")?
+    screen.answer("GET", PATH, 200, std.json.encode(weather.WeatherRead.Fresh { forecast: report }))?
+    assert screen.shows("02:00 CEST")
+    screen.tell(.Weather(.Scrub { hour: 1 }))
+    assert screen.shows("02:00 CET")
+    screen.tell(.Weather(.Scrub { hour: 2 }))
+    assert screen.shows("03:00")
+}
+
+test "missing conditions are not shown as overcast above the house" {
+    let report = forecast(0, 0)?
+    report.current = .Some(weather.CurrentConditions { observed_at: report.fetched_at, temperature_c: .Some(8.0), feels_like_c: .None, weather_code: .None, wind_ms: .None })
+    let screen = panel.tests.Screen.open(.Weather)?
+    screen.answer("GET", PATH, 200, std.json.encode(weather.WeatherRead.Fresh { forecast: report }))?
+    screen.tell(.Leave)
+    assert screen.shows("8°") && !screen.shows("Overcast")
+}

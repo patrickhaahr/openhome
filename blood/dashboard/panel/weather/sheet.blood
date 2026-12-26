@@ -2,7 +2,6 @@ namespace panel.weather
 
 priv const CHART_HEIGHT: f32 = 178.0
 priv const HOURS_SHOWN: u64 = 24
-priv const WARMEST_SNOW: f64 = 1.0
 
 pub fn known(value: Option<f64>) -> str { if value is .Some(celsius) { degrees(celsius) } else { "–" } }
 
@@ -13,27 +12,34 @@ priv fn draw_now(mut v: ui.View<panel.Msg>, forecast: weather.Forecast, theme: p
         panel.kit.notice(mut v, "no-current", .Warning, "The weather service sent no current conditions.", theme, width)
         return
     }
-    let code = current.weather_code ?? 3
-    v.row("now", ui.Box { gap: 18.0, align: .Center }) { mut v =>
-        panel.kit.sky_symbol(mut v, "sky", panel.kit.Sky.of_code(code), is_night(current.observed_at), 84.0, theme)
-        panel.kit.say(mut v, "degrees", known(current.temperature_c), panel.kit.FIGURE.sized(76.0), theme.ink)
+    let slim = panel.kit.is_slim(width)
+    let gap = if slim { 10.0f32 } else { 18.0 }
+    let size = if slim { 52.0f32 } else { 84.0 }
+    let value = known(current.temperature_c)
+    let figure = panel.kit.FIGURE.sized(if slim { 52.0 } else { 76.0 }).fitting(value, width * 0.32)
+    let words = width - 2.0 * gap - size - figure.width(value).ceil() - 2.0
+    v.row("now", ui.Box { gap, align: .Center }) { mut v =>
+        sky(mut v, current.weather_code, is_night(current.observed_at), size, theme)
+        panel.kit.say(mut v, "degrees", value, figure, theme.ink)
         v.col("words", ui.Box { gap: 4.0 }) { mut v =>
-            panel.kit.say(mut v, "condition", if current.weather_code is .Some(code) { condition(code) } else { "Conditions unknown" }, panel.kit.HEADING, theme.ink)
+            let text = if current.weather_code is .Some(code) { condition(code) } else { "Conditions unknown" }
+            panel.kit.paragraph(mut v, "condition", text, if slim { panel.kit.STRONG } else { panel.kit.HEADING }, theme.ink, words)
             panel.kit.say(mut v, "feels", "Feels like ${known(current.feels_like_c)}", panel.kit.NOTE, theme.soft)
-            if current.wind_ms is .Some(wind) { panel.kit.say(mut v, "wind", "Wind ${wind.round().to_i64()} m/s", panel.kit.NOTE, theme.soft) }
+            panel.kit.say(mut v, "wind", "Wind ${wind_words(current.wind_ms)}", panel.kit.NOTE, theme.soft)
         }
     }
 }
 
-priv fn hour_points(hours: [weather.ForecastHour], plot: panel.kit.Plot) -> Vec<ui.canvas.Pt> {
-    let points: Vec<ui.canvas.Pt> = []
-    for index in 0..hours.len() {
-        if hours[index].temperature_c is .Some(celsius) {
-            points.push(ui.canvas.Pt { x: plot.across((index.to_f32() + 0.5) / hours.len().to_f32()), y: plot.level(celsius.to_f32()) })
-        }
-    }
-    points
+priv fn sky(mut v: ui.View<panel.Msg>, code: Option<u8>, night: bool, size: f32, theme: panel.kit.Theme) {
+    if code is .Some(number) {
+        panel.kit.sky_symbol(mut v, "sky", panel.kit.Sky.of_code(number), night, size, theme)
+        v.describe(0, condition(number))
+    } else { panel.kit.say(mut v, "unknown", "–", panel.kit.STRONG, theme.soft, size, .Center) }
 }
+
+priv fn wind_words(speed: Option<f64>) -> str { if speed is .Some(value) { "${value.round().to_i64()} m/s" } else { "– m/s" } }
+
+priv fn rain_words(amount: Option<f64>) -> str { if amount is .Some(value) { "${panel.kit.decimal(value, 1)} mm" } else { "– mm" } }
 
 priv fn draw_hours_chart(mut pen: panel.pen.Pen, hours: [weather.ForecastHour], chosen: Option<u32>, theme: panel.kit.Theme, width: f32) {
     let warmth: Vec<f32> = []
@@ -48,7 +54,10 @@ priv fn draw_hours_chart(mut pen: panel.pen.Pen, hours: [weather.ForecastHour], 
         let fall = std.num.min((hour.precipitation_mm ?? 0.0).to_f32() / 2.5, 1.0)
         if chance > 0.04 {
             pen.box(x + 2.0, 146.0 - 30.0 * chance, each - 4.0, 30.0 * chance, water.with_alpha(0.28), panel.pen.Look { radius: 3.0 })
-            if fall > 0.0 { pen.box(x + 2.0, 146.0 - 30.0 * std.num.max(fall, 0.12), each - 4.0, 30.0 * std.num.max(fall, 0.12), water, panel.pen.Look { radius: 3.0 }) }
+        }
+        if fall > 0.0 { pen.box(x + 2.0, 146.0 - 30.0 * std.num.max(fall, 0.12), each - 4.0, 30.0 * std.num.max(fall, 0.12), water, panel.pen.Look { radius: 3.0 }) }
+        if hour.precipitation_probability_percent.is_none() && hour.precipitation_mm.is_none() {
+            pen.write("–", x + each * 0.5, 139.0, 14.0, panel.type.BODY, theme.soft, .Center)
         }
         if index % 4 == 0 { pen.write(std.time.format_civil(hour.starts_at.local(), "%H"), x + each * 0.5, 162.0, 14.0, panel.type.BODY, theme.soft, .Center) }
     }
@@ -58,32 +67,47 @@ priv fn draw_hours_chart(mut pen: panel.pen.Pen, hours: [weather.ForecastHour], 
 }
 
 priv fn draw_curve(mut pen: panel.pen.Pen, hours: [weather.ForecastHour], plot: panel.kit.Plot, theme: panel.kit.Theme) {
-    panel.kit.draw_trend(mut pen, plot, hour_points(hours, plot), theme.accent, 0.3)
+    let points: Vec<ui.canvas.Pt> = []
+    for index in 0..hours.len() {
+        let x = plot.across((index.to_f32() + 0.5) / hours.len().to_f32())
+        if hours[index].temperature_c is .Some(celsius) {
+            points.push(ui.canvas.Pt { x, y: plot.level(celsius.to_f32()) })
+        } else {
+            panel.kit.draw_trend(mut pen, plot, points, theme.accent, 0.3)
+            points.clear()
+            pen.write("–", x, 82.0, 14.0, panel.type.BODY, theme.soft, .Center)
+        }
+    }
+    panel.kit.draw_trend(mut pen, plot, points, theme.accent, 0.3)
 }
 
 priv fn draw_mark(mut pen: panel.pen.Pen, hour: weather.ForecastHour, x: f32, plot: panel.kit.Plot, theme: panel.kit.Theme, width: f32) {
-    let celsius = hour.temperature_c ?? return
-    let y = plot.level(celsius.to_f32())
     pen.line(x, 28.0, x, 146.0, 1.5, theme.accent.with_alpha(0.5))
-    pen.disc(x, y, 7.0, 7.0, theme.paper)
-    pen.disc(x, y, 5.0, 5.0, theme.accent)
-    let text = "${std.time.format_civil(hour.starts_at.local(), "%H:%M")}  ${degrees(celsius)}"
+    if hour.temperature_c is .Some(celsius) {
+        let y = plot.level(celsius.to_f32())
+        pen.disc(x, y, 7.0, 7.0, theme.paper)
+        pen.disc(x, y, 5.0, 5.0, theme.accent)
+    }
+    let text = hour_label(hour)
     let half = panel.kit.LABEL.width(text) * 0.5 + 10.0
     let middle = std.num.clamp(x, half, width - half)
     pen.box(middle - half, 0.0, half * 2.0, 26.0, theme.accent, panel.pen.Look { radius: 13.0 })
     pen.write(text, middle, 13.0, panel.kit.LABEL.size, panel.kit.LABEL.face, theme.on_accent, .Center)
 }
 
+priv fn hour_label(hour: weather.ForecastHour) -> str { "${hour_clock(hour.starts_at)}  ${known(hour.temperature_c)}" }
+
 priv fn hour_words(hour: weather.ForecastHour) -> str {
-    let chance = if hour.precipitation_probability_percent is .Some(percent) { "${percent.round().to_i64()}% chance of rain" } else { "chance of rain unknown" }
-    let fall = hour.precipitation_mm ?? 0.0
-    let wind = if hour.wind_ms is .Some(speed) { "wind ${speed.round().to_i64()} m/s" } else { "wind unknown" }
-    if fall > 0.0 { "$chance · ${panel.kit.decimal(fall, 1)} mm · $wind" } else { "$chance · $wind" }
+    let chance = if hour.precipitation_probability_percent is .Some(percent) { "${percent.round().to_i64()}% chance of rain" } else { "Chance of rain unknown" }
+    "$chance · ${rain_words(hour.precipitation_mm)} · wind ${wind_words(hour.wind_ms)}"
 }
 
 priv fn draw_hours(mut v: ui.View<panel.Msg>, outlook: Outlook, forecast: weather.Forecast, theme: panel.kit.Theme, width: f32) {
     let hours = forecast.hourly.view_of()[0..std.num.min(forecast.hourly.len(), HOURS_SHOWN)]
-    if hours.is_empty() { return }
+    if hours.is_empty() {
+        panel.kit.say(mut v, "no-hours", "No hourly readings.", panel.kit.NOTE, theme.soft)
+        return
+    }
     let count = hours.len()
     v.stack("hours", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: CHART_HEIGHT } }) { mut v =>
         panel.kit.sketch(mut v, "chart", width, CHART_HEIGHT, { mut pen => draw_hours_chart(mut pen, hours, outlook.scrubbed, theme, width) })
@@ -94,35 +118,47 @@ priv fn draw_hours(mut v: ui.View<panel.Msg>, outlook: Outlook, forecast: weathe
             .Some(.Weather(.Scrub { hour: (share * count.to_f32()).to_u32() }))
         })
     }
-    v.describe(0, "Temperature for the next $count hours")
     let chosen = (outlook.scrubbed ?? 0).to_u64()
-    if chosen < count { panel.kit.say(mut v, "hour", hour_words(hours[chosen]), panel.kit.NOTE, theme.soft, width) }
+    if chosen < count {
+        v.describe(0, "Temperature for the next $count hours. ${hour_label(hours[chosen])}")
+        panel.kit.paragraph(mut v, "hour", hour_words(hours[chosen]), panel.kit.NOTE, theme.soft, width)
+    }
 }
 
 priv fn draw_day(mut v: ui.View<panel.Msg>, index: u64, day: weather.ForecastDay, low: f32, high: f32, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
-    let is_slim = panel.kit.is_slim(width)
-    let (names, falls, degrees, gap): (f32, f32, f32, f32) = if is_slim { (48.0, 56.0, 32.0, 7.0) } else { (92.0, 62.0, 38.0, 10.0) }
-    v.row_ix(index, ui.Box { h: .Fixed { pt: 44.0 }, gap, align: .Center }) { mut v =>
-        let name = if day.date == today { "Today" } else if is_slim { panel.kit.weekday(day.date)[0..3].clone() } else { panel.kit.weekday(day.date) }
-        v.stack("name", ui.Box { w: .Fixed { pt: names } }) { mut v => panel.kit.say(mut v, "name", name, panel.kit.STRONG, theme.ink) }
-        panel.kit.sky_symbol(mut v, "sky", panel.kit.Sky.of_code(day.weather_code ?? 3), false, 30.0, theme)
-        let fall = day.precipitation_mm ?? 0.0
-        panel.kit.say(mut v, "fall", if fall > 0.0 { "${panel.kit.decimal(fall, 1)} mm" } else { "" }, panel.kit.NOTE, theme.soft, falls, .Right)
-        panel.kit.say(mut v, "low", known(day.low_c), panel.kit.BODY, theme.soft, degrees, .Right)
-        let room = width - names - 30.0 - falls - 2.0 * degrees - 5.0 * gap - 4.0
-        panel.kit.sketch(mut v, "range", room, 10.0, { mut pen =>
-            pen.box(0.0, 1.0, room, 8.0, theme.pressed, panel.pen.Look { radius: 4.0 })
-            if day.low_c is .Some(coldest) && day.high_c is .Some(warmest) {
-                let from = room * (coldest.to_f32() - low) / std.num.max(high - low, 1.0)
-                let to = room * (warmest.to_f32() - low) / std.num.max(high - low, 1.0)
-                pen.box(from, 1.0, std.num.max(to - from, 8.0), 8.0, theme.accent, panel.pen.Look { radius: 4.0 })
+    let slim = panel.kit.is_slim(width)
+    let names = if slim { 54.0f32 } else { 104.0 }
+    let gap = if slim { 8.0f32 } else { 14.0 }
+    let space = width - names - 30.0 - 2.0 * gap
+    let room = space - 2.0 * (40.0 + gap)
+    v.row_ix(index, ui.Box { gap, align: .Center, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+        let name = if day.date == today { "Today" } else if slim { panel.kit.weekday(day.date)[0..3].clone() } else { panel.kit.weekday(day.date) }
+        v.col("name", ui.Box { w: .Fixed { pt: names }, gap: 2.0 }) { mut v =>
+            panel.kit.say(mut v, "weekday", name, panel.kit.STRONG, theme.ink)
+            panel.kit.say(mut v, "date", panel.kit.short_date(day.date), panel.kit.NOTE, theme.soft)
+        }
+        sky(mut v, day.weather_code, false, 30.0, theme)
+        v.col("readings", ui.Box { gap: 2.0 }) { mut v =>
+            v.row("degrees", ui.Box { gap, align: .Center }) { mut v =>
+                panel.kit.say(mut v, "low", known(day.low_c), panel.kit.BODY, theme.soft, 40.0, .Right)
+                panel.kit.sketch(mut v, "range", room, 10.0, { mut pen =>
+                    pen.box(0.0, 1.0, room, 8.0, theme.pressed, panel.pen.Look { radius: 4.0 })
+                    if day.low_c is .Some(coldest) && day.high_c is .Some(warmest) {
+                        let from = (room - 8.0) * (coldest.to_f32() - low) / std.num.max(high - low, 1.0)
+                        let to = (room - 8.0) * (warmest.to_f32() - low) / std.num.max(high - low, 1.0)
+                        pen.box(from, 1.0, to - from + 8.0, 8.0, theme.accent, panel.pen.Look { radius: 4.0 })
+                    }
+                })
+                panel.kit.say(mut v, "high", known(day.high_c), panel.kit.STRONG, theme.ink, 40.0, .Right)
             }
-        })
-        panel.kit.say(mut v, "high", known(day.high_c), panel.kit.STRONG, theme.ink, degrees, .Right)
+            let details = "${rain_words(day.precipitation_mm)}  ·  Max wind ${wind_words(day.wind_ms)}"
+            panel.kit.say(mut v, "details", details, panel.kit.NOTE.fitting(details, space), theme.soft, space, .Right)
+        }
     }
 }
 
 priv fn draw_days(mut v: ui.View<panel.Msg>, forecast: weather.Forecast, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    if forecast.days.is_empty() { return }
     let (low, high) = (std.f32.INFINITY, -std.f32.INFINITY)
     for day in forecast.days {
         low = std.num.min(low, (day.low_c ?? 99.0).to_f32())
@@ -134,36 +170,18 @@ priv fn draw_days(mut v: ui.View<panel.Msg>, forecast: weather.Forecast, today: 
     }
 }
 
-@derive(Copy, Eq)
-priv enum Falling { Nothing, Rain, Snow }
-
-priv fn falling(hour: weather.ForecastHour) -> Falling {
-    let is_wet = (hour.precipitation_mm ?? 0.0) >= 0.1 || (hour.precipitation_probability_percent ?? 0.0) >= 60.0
-    if !is_wet { .Nothing } else if (hour.temperature_c ?? WARMEST_SNOW + 1.0) <= WARMEST_SNOW { .Snow } else { .Rain }
-}
-
-pub fn advice(forecast: weather.Forecast, now: calendar.Moment) -> str {
-    let ahead = [hour.clone() for hour in forecast.hourly if hour.starts_at.plus(3600) > now]
-    let first = if ahead.is_empty() { Falling.Nothing } else { falling(ahead[0]) }
-    for hour in ahead.view_of()[0..std.num.min(ahead.len(), 12)] {
-        let next = falling(hour)
-        if (next == .Nothing) == (first == .Nothing) { continue }
-        let start = match next { .Nothing => "Dry", .Rain => "Rain", .Snow => "Snow" }
-        return "$start from ${std.time.format_civil(hour.starts_at.local(), "%H:%M")}"
-    }
-    match first { .Nothing => "No rain in the next hours", .Rain => "Rain all day", .Snow => "Snow all day" }
-}
-
-pub fn draw(mut v: ui.View<panel.Msg>, outlook: Outlook, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+pub fn draw(mut v: ui.View<panel.Msg>, outlook: Outlook, now: calendar.Moment, theme: panel.kit.Theme, width: f32) {
     if outlook.read.failure() is .Some(failure) { panel.kit.notice(mut v, "failure", .Warning, failure.words(), theme, width) }
     if outlook.read.value() is .Some(.Unavailable { reason }) {
         let text = match reason { .MissingConfiguration => "OpenHome has no place to read the weather for.", .ProviderUnavailable => "The weather service does not answer right now." }
         panel.kit.notice(mut v, "unavailable", .Warning, text, theme, width)
     }
-    if outlook.read.value() is .Some(.Stale { .. }) { panel.kit.notice(mut v, "stale", .Warning, "The weather service is late. This is its last forecast.", theme, width) }
     if outlook.forecast() is .Some(forecast) {
+        let read = "Read ${panel.kit.short_date(forecast.fetched_at.day())} at ${hour_clock(forecast.fetched_at)}"
+        if outlook.is_old(now) { panel.kit.notice(mut v, "stale", .Warning, "Old forecast. $read.", theme, width) }
+        else { panel.kit.say(mut v, "read", read, panel.kit.NOTE, theme.soft, width) }
         draw_now(mut v, forecast, theme, width)
         draw_hours(mut v, outlook, forecast, theme, width)
-        draw_days(mut v, forecast, today, theme, width)
+        draw_days(mut v, forecast, now.day(), theme, width)
     }
 }

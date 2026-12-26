@@ -1,0 +1,37 @@
+namespace panel.weather
+
+@derive(Copy, Eq)
+priv enum Falling { Dry, Rain, Snow }
+
+priv fn falling(hour: weather.ForecastHour) -> Option<Falling> {
+    if (hour.precipitation_mm ?? 0.0) >= 0.1 || (hour.precipitation_probability_percent ?? 0.0) >= 60.0 {
+        return .Some(if (hour.temperature_c ?? 2.0) <= 1.0 { .Snow } else { .Rain })
+    }
+    if hour.precipitation_mm.is_some() && hour.precipitation_probability_percent.is_some() { .Some(.Dry) } else { .None }
+}
+
+priv fn Falling.name(fall: Falling) -> str { match fall { .Dry => "Dry", .Rain => "Rain", .Snow => "Snow" } }
+
+fn hour_clock(at: calendar.Moment) -> str {
+    let clock = panel.kit.clock(at)
+    let offset = calendar.copenhagen_offset(at.unix())
+    if calendar.copenhagen_offset(at.unix() + 3600) < offset { return "$clock CEST" }
+    if calendar.copenhagen_offset(at.unix() - 3600) > offset { return "$clock CET" }
+    clock
+}
+
+pub fn advice(forecast: weather.Forecast, now: calendar.Moment) -> str {
+    let start = forecast.hourly.find_index({ hour => hour.starts_at <= now && now < hour.starts_at.plus(3600) }) ?? return ""
+    let hours = forecast.hourly.view_of()[start..std.num.min(forecast.hourly.len(), start + 12)]
+    let first = falling(hours[0]) ?? return ""
+    let last = hours[0].starts_at
+    for hour in hours[1..hours.len()] {
+        if hour.starts_at != last.plus(3600) { return "" }
+        let next = falling(hour) ?? return ""
+        if next != first { return "${next.name()} from ${hour_clock(hour.starts_at)}" }
+        last = hour.starts_at
+    }
+    if first == .Dry && hours.len() == 12 { return "No rain in the next hours" }
+    if hours.len() == 1 { return "" }
+    "${first.name()} through ${hour_clock(last)}"
+}

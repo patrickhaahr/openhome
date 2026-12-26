@@ -10,17 +10,21 @@ priv fn draw_origin_state(mut v: ui.View<panel.Msg>, planner: Planner, theme: pa
 priv fn draw_loop(mut v: ui.View<panel.Msg>, index: u64, route: route_loop.GeneratedLoop, plan: route_loop.LoopPlan, is_chosen: bool, is_busy: bool, theme: panel.kit.Theme, width: f32) {
     let style = v.style(ui.Style { bg: .Some(if is_chosen { theme.pressed } else { theme.raised }), border_w: if is_chosen { 2.0 } else { 1.0 }, border: .Some(if is_chosen { trail_ink(index, theme) } else { theme.line }), radius: 18.0, opacity: if is_busy { 0.6 } else { 1.0 } })
     let height = 74.0f32
+    let narrow = width < 130.0
+    let pad = if narrow { 8.0f32 } else { 14.0 }
+    let distance = kilometers(route.distance_meters)
+    let room = width - 2.0 * pad
     v.stack_ix(index, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style }) { mut v =>
-        v.col("face", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(14.0, 10.0), gap: 3.0 }) { mut v =>
-            v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.col("face", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(pad, 10.0), gap: 3.0 }) { mut v =>
+            v.row("name", ui.Box { gap: if narrow { 5.0 } else { 8.0 }, align: .Center }) { mut v =>
                 panel.kit.sketch(mut v, "dot", 12.0, 12.0, { mut pen => pen.disc(6.0, 6.0, 6.0, 6.0, trail_ink(index, theme)) })
-                panel.kit.say(mut v, "letter", "Loop ${letter(index)}", panel.kit.LABEL, theme.soft, width - 74.0)
-                panel.kit.symbol(mut v, "fit", if route.within_tolerance { .Check } else { .Warning }, 18.0, if route.within_tolerance { theme.accent } else { theme.alarm })
+                panel.kit.say(mut v, "letter", "Loop ${letter(index)}", panel.kit.LABEL, theme.soft)
+                if !narrow || !route.within_tolerance { panel.kit.symbol(mut v, "fit", if route.within_tolerance { .Check } else { .Warning }, 18.0, if route.within_tolerance { theme.accent } else { theme.alarm }) }
             }
-            panel.kit.say(mut v, "length", kilometers(route.distance_meters), panel.kit.FIGURE.sized(25.0), theme.ink, width - 28.0)
+            panel.kit.say(mut v, "length", distance, panel.kit.FIGURE.sized(25.0).fitting(distance, room), theme.ink, room)
         }
         v.decorative()
-        panel.kit.glass(mut v, "look", "Loop ${letter(index)}, ${kilometers(route.distance_meters)}, ${deviation_words(route, plan)}", width, height, 18.0, theme.ink, .Travel(.Loops(.Look(index))))
+        panel.kit.glass(mut v, "look", "Loop ${letter(index)}, $distance, ${deviation_words(route, plan)}", width, height, 18.0, theme.ink, .Travel(.Loops(.Look(index))))
         v.describe(panel.kit.chosen_flags(is_chosen) | (if is_busy { ui.DISABLED } else { 0 }), "")
     }
 }

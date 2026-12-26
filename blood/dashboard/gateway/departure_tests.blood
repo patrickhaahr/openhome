@@ -1,0 +1,12 @@
+namespace dashboard.gateway
+
+test "the browser reads only Amagerhallen in demo mode and the household stop in live mode" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        app.Upstream.mount(app.Mock { body: r#"{"state":"unavailable","reason":"provider-unavailable"}"# })
+        for path in ["/api/departures", "/api/departures?stop=42"] {
+            assert app.send(http.TestReq.get(path).header("cookie", "openhome-data=demo")).status == 200
+        }
+        assert app.get("/api/departures").status == 200
+        assert dashboard.tests.sent() == ["GET /api/departures?stop=1000", "GET /api/departures?stop=1000", "GET /api/departures"]
+    }
+}

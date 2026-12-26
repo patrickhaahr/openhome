@@ -93,8 +93,8 @@ priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
     let needs = home.post.counter.duties()
     if home.rest.cover() == .Some(.Night) { return needs }
     let now_ms = home.now_ms()
-    needs.append_move(home.outlook.needs())
-    needs.append_move(home.travel.needs(home.is_near(.Travel)))
+    needs.append_move(home.outlook.needs(now_ms))
+    needs.append_move(home.travel.needs(home.is_near(.Travel), now_ms))
     needs.append_move(home.rack.needs(home.is_near(.Server), now_ms))
     needs.append_move(home.den.needs(home.is_near(.Living)))
     needs.append_move(home.study.needs(home.is_near(.Lists), home.people))

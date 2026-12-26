@@ -1,0 +1,45 @@
+namespace panel.travel
+
+priv const BUSES: str = "/api/departures"
+priv const ARRIVALS: str = r#"{"state":"available","board":{
+    "stop":{"id":1000,"name":"Amagerhallen"},"fetched_at":"2026-06-01T09:58:00Z",
+    "departures":[
+        {"line":"33","destination":"Vestamager","planned_at":"2026-06-01T10:01:00Z","expected_at":"2026-06-01T10:03:00Z"},
+        {"line":"34","destination":"Ørestad St.","planned_at":"2026-06-01T10:06:00Z","expected_at":"2026-06-01T10:05:00Z"}
+    ]}}"#
+
+test "the board reads at each minute boundary even after a late answer" {
+    let screen = panel.tests.Screen.open(.Travel)?
+    screen.set_clock("2026-06-01T10:00:02Z")?
+    screen.answer("GET", BUSES, 200, ARRIVALS)?
+    screen.set_clock("2026-06-01T10:00:59Z")?
+    assert screen.count("GET", BUSES) == 0
+    screen.set_clock("2026-06-01T10:01:00Z")?
+    assert screen.count("GET", BUSES) == 1
+    screen.set_clock("2026-06-01T10:01:57Z")?
+    screen.answer("GET", BUSES, 200, ARRIVALS)?
+    screen.set_clock("2026-06-01T10:02:00Z")?
+    assert screen.count("GET", BUSES) == 1
+}
+
+test "the board keeps only upcoming departures through an outage and marks them old" {
+    let screen = panel.tests.Screen.open(.Travel)?
+    screen.answer("GET", BUSES, 200, ARRIVALS)?
+    screen.set_clock("2026-06-01T10:04:00Z")?
+    screen.answer("GET", BUSES, 200, r#"{"state":"unavailable","reason":"provider-unavailable"}"#)?
+    assert screen.shows("Ørestad St.") && !screen.shows("Vestamager")
+    assert screen.shows("Old times") && screen.shows("11:58")
+    screen.set_clock("2026-06-01T10:06:00Z")?
+    assert !screen.shows("Ørestad St.") && screen.shows("does not answer")
+    screen.answer("GET", BUSES, 200, ARRIVALS)?
+    assert !screen.shows("Old times")
+}
+
+test "the phone board pairs expected times with the countdown and shows the last read" {
+    let screen = panel.tests.Screen.open(.Travel, ui.Size { w: 390.0, h: 844.0 })?
+    screen.answer("GET", BUSES, 200, ARRIVALS)?
+    assert screen.shows("12:03 · 2 min late") && screen.shows("3 min")
+    assert screen.shows("12:05 · 1 min early") && screen.shows("5 min")
+    assert screen.shows("Read at 11:58")
+    assert screen.story().contains("Bus 34")
+}

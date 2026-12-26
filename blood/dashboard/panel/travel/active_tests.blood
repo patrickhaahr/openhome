@@ -1,0 +1,68 @@
+namespace panel.travel
+
+test "a saved loop survives a late reply about the previous active route" {
+    let screen = panel.tests.Screen.open(.Travel)?
+    screen.press("Walk or run")?
+    let earlier = screen.open_errand("GET", ACTIVE).get()?
+    plan_with(mut screen, generated(five_km()))?
+    screen.press(LOOP_B)?
+    screen.press("Select Loop B")?
+    screen.answer("PUT", ACTIVE, 200, selected(1))?
+    screen.reply(earlier.request, 200, selected(0))
+    assert screen.home.travel.planner.is_selected()
+    assert screen.button("Active route selected")?.is_disabled
+    assert screen.shows("4.75 km walking loop")
+}
+
+test "a saved loop must match the one requested" {
+    let screen = set_out()?
+    plan_with(mut screen, generated(five_km()))?
+    screen.press("Select Loop A")?
+    screen.answer("PUT", ACTIVE, 200, selected(1))?
+    assert screen.shows("Selection could not be confirmed.")
+}
+
+test "the map follows a replaced or removed active route" {
+    let screen = open_with(200, selected(0))?
+    screen.press("Show on the map")?
+    let original = screen.home.travel.planner.trails[0].length()
+    screen.set_clock("2026-06-01T10:06:00Z")?
+    screen.answer("GET", ACTIVE, 200, selected(1))?
+    assert screen.shows("4.75 km walking loop")
+    assert screen.home.travel.planner.trails[0].length() < original
+    screen.set_clock("2026-06-01T10:12:00Z")?
+    screen.answer("GET", ACTIVE, 200, r#"{"state":"none"}"#)?
+    assert screen.shows("No route selected yet") && screen.home.travel.planner.trails.is_empty()
+}
+
+test "the map follows a saved route within the plan but leaves a different comparison alone" {
+    let screen = open_with(200, selected(0))?
+    screen.tell(.Page(.Settings { idle: dashboard.idle.IdleSettings { timeout_ms: .None, preview: false } }))
+    plan_with(mut screen, generated(five_km()))?
+    screen.press("Show on the map")?
+    screen.set_clock("2026-06-01T10:06:00Z")?
+    screen.answer("GET", ACTIVE, 200, selected(1))?
+    assert focus(screen) == .Loop(1)
+    screen.press(LOOP_A)?
+    screen.set_clock("2026-06-01T10:12:00Z")?
+    screen.answer("GET", ACTIVE, 200, selected(2))?
+    assert focus(screen) == .Loop(0)
+    screen.press("Show on the map")?
+    screen.set_clock("2026-06-01T10:18:00Z")?
+    screen.answer("GET", ACTIVE, 200, r#"{"state":"none"}"#)?
+    assert screen.home.travel.planner.trails.is_empty()
+    screen.press(LOOP_A)?
+    assert screen.home.travel.planner.trails.len() == 3
+}
+
+test "an unreadable route cannot replace the last usable line" {
+    let screen = open_with(200, selected(0))?
+    screen.press("Show on the map")?
+    let snapshot = std.json.decode<route_loop.ActiveRouteRead>(selected(1))?
+    let .Selected { route } = snapshot else { fail NotFound {} }
+    let invalid = route.clone()
+    invalid.snapshot.route.geometry.coordinates.clear()
+    screen.set_clock("2026-06-01T10:06:00Z")?
+    screen.answer("GET", ACTIVE, 200, std.json.encode(route_loop.ActiveRouteRead.Selected { route: invalid }))?
+    assert screen.shows("5.10 km walking loop") && screen.shows("Check selection")
+}

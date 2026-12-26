@@ -28,11 +28,14 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
     }
 }
 
-pub fn Travel.needs(travel: Travel, is_near: bool) -> Vec<panel.mail.Need> {
-    let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Travel(.Departures), every_s: if is_near { 20 } else { 40 } }]
+pub fn Travel.needs(travel: Travel, is_near: bool, now_ms: i64) -> Vec<panel.mail.Need> {
+    let needs: Vec<panel.mail.Need> = []
+    if travel.board.times is .Waiting || travel.board.minute != now_ms.div_floor(60_000) {
+        needs.push(panel.mail.Need { ask: .Travel(.Departures), every_s: 0 })
+    }
     if is_near && travel.tab == .Loops {
         needs.push(panel.mail.Need { ask: .Travel(.Origin), every_s: 3600 })
-        needs.push(panel.mail.Need { ask: .Travel(.Active), every_s: 300 })
+        if travel.planner.choosing != .Saving { needs.push(panel.mail.Need { ask: .Travel(.Active), every_s: 300 }) }
     }
     needs
 }
@@ -40,7 +43,7 @@ pub fn Travel.needs(travel: Travel, is_near: bool) -> Vec<panel.mail.Need> {
 pub fn Travel.wants(travel: Travel, frames: panel.mail.Frames, size: ui.Size) -> Vec<str> { if travel.tab == .Loops { travel.planner.wants(frames, size) } else { [] } }
 
 pub fn Travel.hear(mut travel: Travel, ask: Ask, answer: panel.mail.Answer, now_ms: i64, size: ui.Size) {
-    if ask == .Departures { travel.board.read.hear(answer, now_ms) } else { travel.planner.hear(ask, answer, now_ms, size) }
+    if ask == .Departures { travel.board.hear(answer, now_ms) } else { travel.planner.hear(ask, answer, now_ms, size) }
 }
 
 pub fn Travel.on(mut travel: Travel, msg: Msg, size: ui.Size, mut mail: panel.mail.Mail, mut frames: panel.mail.Frames) {
