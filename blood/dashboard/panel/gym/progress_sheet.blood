@@ -52,8 +52,9 @@ priv fn draw_wall(mut pen: panel.pen.Pen, w: f32, wall: Wall, climbs: [Climb], s
         draw_rope(mut pen, plot, climbs[index], span, line_ink(index, theme).with_alpha(1.0 - 0.5 * focus), false, index >= INKS, theme)
     }
     if traced is .Some(index) { draw_rope(mut pen, plot, climbs[index], span, line_ink(index, theme), true, index >= INKS, theme) }
-    pen.write(panel.kit.short_date(span.from), 0.0, CHART - 9.0, 12.5, panel.type.BODY, theme.soft)
-    pen.write(panel.kit.short_date(span.to), w - SIDE, CHART - 9.0, 12.5, panel.type.BODY, theme.soft, .Right)
+    let (first, last) = panel.kit.ends(span.from, span.to)
+    pen.write(first, 0.0, CHART - 9.0, 12.5, panel.type.BODY, theme.soft)
+    pen.write(last, w - SIDE, CHART - 9.0, 12.5, panel.type.BODY, theme.soft, .Right)
 }
 
 priv fn draw_climber(mut v: ui.View<panel.Msg>, index: u64, climb: Climb, is_lit: bool, is_traced: bool, theme: panel.kit.Theme, w: f32) {
@@ -135,7 +136,7 @@ fn draw_period(mut v: ui.View<panel.Msg>, wall: Wall, today: calendar.Day, theme
                 panel.kit.paragraph(mut v, "change", "${metric_name(climbs[index].metric)}: ${climbs[index].change_words()}", panel.kit.NOTE, theme.soft, room)
             } else { panel.kit.paragraph(mut v, "none", "Tap an exercise to draw its line.", panel.kit.NOTE, theme.soft, room) }
             v.stack("chart", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: CHART } }) { mut v => panel.kit.sketch(mut v, "ropes", room, CHART, { mut pen => draw_wall(mut pen, room, wall, climbs, span, traced, focus, theme) }) }
-            v.describe(0, "Progress of ${climbs.len()} exercises from ${panel.kit.short_date(span.from)} to ${panel.kit.short_date(span.to)}")
+            v.describe(0, "Progress of ${climbs.len()} exercises from ${panel.kit.date_from(span.from, span.to)} to ${panel.kit.short_date(span.to)}")
             panel.kit.paragraph(mut v, "how", "100 is the first day of each exercise in this period.", panel.kit.NOTE, theme.soft, room)
         }, 8.0)
         let each = (width - 10.0) / 2.0

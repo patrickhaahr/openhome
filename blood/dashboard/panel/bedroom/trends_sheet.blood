@@ -106,7 +106,7 @@ priv fn draw_chart(mut v: ui.View<panel.Msg>, key: str, chart: Chart, span: Span
             panel.kit.say(mut v, "figure", words.figure, panel.kit.HEADING.sized(26.0), theme.ink, room)
             if words.note != "" { panel.kit.paragraph(mut v, "note", words.note, panel.kit.NOTE, theme.soft, room) }
         }
-        panel.kit.graph(mut v, "graph", "${words.title}, ${words.figure}, ${words.note}", rows, (panel.kit.short_date(span.from), panel.kit.short_date(span.to)), from_zero, theme, room, 160.0, picked, write, { index, hold => .Recovery(.Point { chart, index, hold }) })
+        panel.kit.graph(mut v, "graph", "${words.title}, ${words.figure}, ${words.note}", rows, panel.kit.ends(span.from, span.to), from_zero, theme, room, 160.0, picked, write, { index, hold => .Recovery(.Point { chart, index, hold }) })
     }, 10.0)
 }
 

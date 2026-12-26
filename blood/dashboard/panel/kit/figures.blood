@@ -32,6 +32,10 @@ pub fn long_date(day: calendar.Day) -> str { "${weekday(day)} ${day.day_of_month
 
 pub fn short_date(day: calendar.Day) -> str { "${day.day_of_month()} ${month(day)[0..3]}" }
 
+pub fn date_from(day: calendar.Day, today: calendar.Day) -> str { if day.year() == today.year() { short_date(day) } else { "${short_date(day)} ${day.year()}" } }
+
+pub fn ends(from: calendar.Day, to: calendar.Day) -> (str, str) { (date_from(from, to), short_date(to)) }
+
 pub fn clock(moment: calendar.Moment) -> str { std.time.format_civil(moment.local(), "%H:%M") }
 
 pub fn minutes(total: i64) -> str { if total < 60 { "$total min" } else { "${total / 60} h ${total % 60}" } }

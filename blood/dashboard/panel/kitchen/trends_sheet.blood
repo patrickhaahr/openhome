@@ -73,7 +73,7 @@ priv fn draw_chart(mut v: ui.View<panel.Msg>, key: str, chart: Chart, words: Wor
             panel.kit.paragraph(mut v, "note", words.note, panel.kit.NOTE, theme.soft, room)
         }
         if periods.is_empty() { return }
-        let ends = (panel.kit.short_date(periods[0].start), panel.kit.short_date(periods[periods.len() - 1].end))
+        let ends = panel.kit.ends(periods[0].start, periods[periods.len() - 1].end)
         panel.kit.graph(mut v, "graph", "${words.title}, ${words.figure}, ${words.note}", rows, ends, chart != .Weight && chart != .Weekly, theme, room, 176.0, pointed, { level =>
             match chart {
                 .Nova => share_of(.Some(level))

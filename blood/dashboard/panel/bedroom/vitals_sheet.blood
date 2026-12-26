@@ -77,7 +77,7 @@ priv fn draw_history(mut v: ui.View<panel.Msg>, bedroom: Bedroom, vital: Vital, 
         panel.kit.say(mut v, "day", "${vital.name()}, ${panel.kit.day_name(at, today)}", panel.kit.LABEL, theme.soft, room)
         panel.kit.say(mut v, "at", figure, panel.kit.HEADING, theme.ink, room)
         let mark: panel.kit.Mark = if vital == .Steps { .Bars } else { .Line { fill: 0.16 } }
-        panel.kit.graph(mut v, "graph", "${vital.name()} over ${series.len()} days", [row_of(series, mark, theme.accent)], (panel.kit.short_date(span.from), panel.kit.short_date(span.to)), vital == .Steps, theme, room, 150.0, .Some(picked), { level => if vital == .SkinTemp { panel.kit.signed(level, 2) } else { panel.kit.decimal(level, 1) } }, { index, hold => .Recovery(.Point { chart: .Unfolded, index, hold }) })
+        panel.kit.graph(mut v, "graph", "${vital.name()} over ${series.len()} days", [row_of(series, mark, theme.accent)], panel.kit.ends(span.from, span.to), vital == .Steps, theme, room, 150.0, .Some(picked), { level => if vital == .SkinTemp { panel.kit.signed(level, 2) } else { panel.kit.decimal(level, 1) } }, { index, hold => .Recovery(.Point { chart: .Unfolded, index, hold }) })
         let words = if average is .Some(average) { "On average ${vital.words(average)} ${vital.unit()} over these ${series.len()} days." } else { "Nothing recorded in these ${series.len()} days." }
         let calibration = if vital.is_estimated(day) { " Estimated from wrist motion, calibrated from typical activity." } else { "" }
         panel.kit.paragraph(mut v, "average", "$words$calibration", panel.kit.NOTE, theme.soft, room)

@@ -53,8 +53,9 @@ priv fn draw_scale(mut v: ui.View<panel.Msg>, kg: Option<f64>, label: str, note:
 
 priv fn change_words(history: [Weighing]) -> str {
     if history.len() < 2 { return "" }
-    let change = history[history.len() - 1].weight_kg - history[0].weight_kg
-    let (words, start) = (panel.kit.decimal(std.f64.abs(change), 1), panel.kit.short_date(history[0].date))
+    let last = history.len() - 1
+    let change = history[last].weight_kg - history[0].weight_kg
+    let (words, start) = (panel.kit.decimal(std.f64.abs(change), 1), panel.kit.date_from(history[0].date, history[last].date))
     if words == "0" { "the same as on $start" } else { "$words kg ${if change > 0.0 { "more" } else { "less" }} than on $start" }
 }
 
@@ -108,7 +109,7 @@ priv fn draw_history(mut v: ui.View<panel.Msg>, body: Body, from: Option<calenda
         panel.kit.graph(mut v, "graph", "Weight over ${values.len()} days", [
             panel.kit.Row { mark: .Line { fill: 0.16 }, ink: theme.accent, values: trend }
             panel.kit.Row { mark: .Dots, ink: theme.ink.with_alpha(0.5), values: dots }
-        ], (panel.kit.short_date(start), panel.kit.short_date(today)), false, theme, room, 190.0, body.pointed, { level => panel.kit.decimal(level, 1) }, { index, hold => .Gym(.Point { index, hold }) })
+        ], panel.kit.ends(start, today), false, theme, room, 190.0, body.pointed, { level => panel.kit.decimal(level, 1) }, { index, hold => .Gym(.Point { index, hold }) })
         panel.kit.paragraph(mut v, "how", "The line averages the days around each day.", panel.kit.NOTE, theme.soft, room)
         if history.len() == MOST_WEIGHTS { panel.kit.paragraph(mut v, "limit", "Only the first $MOST_WEIGHTS weights of this period are shown. Choose a shorter period to see the later ones.", panel.kit.NOTE, theme.alarm, room) }
     }, 8.0)

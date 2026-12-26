@@ -48,7 +48,7 @@ fn draw_sources(mut v: ui.View<panel.Msg>, kitchen: Kitchen, summary: nutrition.
                 panel.kit.say(mut v, "amount", kcal(value), panel.kit.NOTE, theme.soft)
             }
         }
-        let ends = (panel.kit.short_date(periods[0].start), panel.kit.short_date(periods[periods.len() - 1].end))
+        let ends = panel.kit.ends(periods[0].start, periods[periods.len() - 1].end)
         panel.kit.graph(mut v, "macros", "Share of energy by nutrient", rows, ends, true, theme, room, 176.0, pointed, { level => "${panel.kit.decimal(level, 0)} %" }, { index, hold => .Kitchen(.Point { chart: .Macros, index, hold }) }, .Some(100.0))
     }, 8.0)
 }

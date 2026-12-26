@@ -28,7 +28,7 @@ pub fn date_bar<Msg>(mut v: ui.View<Msg>, label: str, is_today: bool, theme: The
 }
 
 pub fn day_bar<Msg>(mut v: ui.View<Msg>, day: calendar.Day, today: calendar.Day, theme: Theme, width: f32, go: |calendar.Day| -> Msg) {
-    let label = if is_slim(width) && day.until(today) > 1 { "${short_date(day)}${if day.year() == today.year() { "" } else { " ${day.year()}" }}" } else { day_name(day, today) }
+    let label = if is_slim(width) && day.until(today) > 1 { date_from(day, today) } else { day_name(day, today) }
     date_bar(mut v, label, day == today, theme, width, "Previous day", "Next day", go(day.plus(-1)), go(today), go(day.plus(1)))
 }
 
