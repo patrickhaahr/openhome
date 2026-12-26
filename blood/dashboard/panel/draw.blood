@@ -186,7 +186,7 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
             v.stack("house", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if !v.is_probe {
                     let pen = panel.pen.Pen.new(ui.Size { w: stage.w, h: stage.h }, SCENERY_MARKS)
-                    Scene { stage, camera, facts: home.facts(air, flag, dark, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: panel.heaven.Words { place: glance_place(stage), dusk, hush: 1.0 - focus } }.draw(mut pen)
+                    Scene { stage, camera, facts: home.facts(air, flag, dark, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: stage.words(dusk, 1.0 - focus) }.draw(mut pen)
                     pen.put("picture", mut v)
                 }
                 let view = if is_inside { Stand.of(room, stage).view } else { ui.Rect.new(0.0, 0.0, stage.w, stage.h) }

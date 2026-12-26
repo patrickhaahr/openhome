@@ -2,6 +2,7 @@ namespace panel.heaven
 
 const BEND: f32 = 0.56
 priv const STARS: u32 = 110
+priv const MOON: f32 = 25.0
 priv const MOONLIGHT: u32 = 0xf4efdc
 priv const MOON_SHADE: u32 = 0x3a4570
 priv const SUN_HIGH: u32 = 0xfff6d8
@@ -19,12 +20,9 @@ pub fn SunPath.at(path: SunPath, body: Body) -> ui.canvas.Pt {
     ui.canvas.Pt { x: between(between(path.left, path.right, day), path.zenith.x, eased(0.3, 0.9, height)), y: between(path.ground, path.zenith.y, height) }
 }
 
-priv fn Outlook.nearness(view: Outlook, at: ui.canvas.Pt, reach: f32) -> f32 {
+priv fn Outlook.nearness(view: Outlook, at: ui.canvas.Pt, touching: f32, clear: f32) -> f32 {
     let words = view.words ?? return 0.0
-    let place = words.place
-    let beside = std.num.max(std.num.max(place.x - at.x, at.x - place.x - place.w), 0.0)
-    let below = std.num.max(std.num.max(place.y - at.y, at.y - place.y - place.h), 0.0)
-    words.hush * (1.0 - eased(0.0, 60.0, std.f32.hypot(beside, below) - reach)) * 0.86
+    words.hush * (1.0 - eased(touching, clear, words.distance(at))) * 0.86
 }
 
 priv fn draw_stars(mut pen: panel.pen.Pen, view: Outlook, light: Light, seconds: f32) {
@@ -67,10 +65,10 @@ priv fn draw_bodies(mut pen: panel.pen.Pen, view: Outlook, light: Light) {
     let shown = 1.0 - light.cover * light.cover * 0.8
     if light.moon.altitude > -4.0 {
         let at = view.path.at(light.moon)
-        pen.faded(shown * (1.0 - light.daylight * 0.6) * (1.0 - view.nearness(at, 0.0))) { mut pen =>
+        pen.faded(shown * (1.0 - light.daylight * 0.6) * (1.0 - view.nearness(at, 0.0, MOON))) { mut pen =>
             pen.glow(at.x, at.y, 170.0, panel.pen.rgb(0x8fa6ff, 0.2 * (1.0 - light.daylight)))
             pen.glow(at.x, at.y, 64.0, panel.pen.rgb(0xdfe6ff, 0.24 * (1.0 - light.daylight)))
-            draw_moon_face(mut pen, at.x, at.y, 25.0, light.phase, panel.pen.rgb(MOONLIGHT), panel.pen.rgb(MOON_SHADE, 0.9 * (1.0 - light.daylight)))
+            draw_moon_face(mut pen, at.x, at.y, MOON, light.phase, panel.pen.rgb(MOONLIGHT), panel.pen.rgb(MOON_SHADE, 0.9 * (1.0 - light.daylight)))
         }
     }
     if light.sun.altitude > -7.0 {
@@ -108,7 +106,7 @@ priv fn draw_clouds(mut pen: panel.pen.Pen, view: Outlook, light: Light, air: Ai
         let height = 0.1 + 0.66 * dice(index * 13 + 9)
         let behind = panel.pen.mixed(light.top, light.low, height)
         let (at, size) = (ui.canvas.Pt { x: x + view.drift * 0.25 * depth, y: view.horizon * height }, 58.0 + 84.0 * depth)
-        let melted = if view.words is .Some(words) { words.dusk * view.nearness(at, size) } else { 0.0 }
+        let melted = if view.words is .Some(words) { words.dusk * view.nearness(at, size, size + 60.0) } else { 0.0 }
         let sky = view.sky_at(light, at.y)
         let crest = panel.pen.mixed(panel.pen.mixed(behind, bright, 0.35 + 0.55 * depth), sky, melted)
         let belly = panel.pen.mixed(panel.pen.mixed(behind, light.middle, 0.5), sky, melted)

@@ -42,6 +42,13 @@ test "a touch on the sun or the moon turns the light wherever it stands in the o
     assert turns > 60
 }
 
+test "the moon at its highest stands clear of the clock and the lines below it" {
+    for size in [(360.0f32, 640.0f32), (390.0, 844.0), (430.0, 932.0), (768.0, 1024.0), (844.0, 390.0), (1024.0, 768.0), (1366.0, 1024.0)] {
+        let stage = Stage.fitting(size.0, size.1)
+        assert stage.words(1.0, 1.0).distance(stage.sun_path().zenith) >= 25.0
+    }
+}
+
 test "a light that was turned by hand can be given back from the house at any hour" {
     for size in [ui.Size { w: 1024.0, h: 768.0 }, ui.Size { w: 390.0, h: 844.0 }] {
         for time in ["2026-06-21T10:00:00Z", "2026-12-21T10:00:00Z", "2026-12-26T22:40:00Z"] {

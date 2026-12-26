@@ -232,5 +232,5 @@ pub fn Gym.sign(gym: Gym, today: calendar.Day) -> str {
     let week = gym.week(today)
     if gym.logged.at(week).is_none() && gym.recorded.at(week).is_none() { return "" }
     let count = gym.sessions(week).len()
-    if count == 0 { "No workouts this week" } else { "${panel.kit.counted(count, "workout")} this week" }
+    if count == 0 { "None this week" } else { "$count this week" }
 }

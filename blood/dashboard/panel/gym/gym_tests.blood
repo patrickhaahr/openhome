@@ -107,7 +107,7 @@ test "the house shows this week's effort and counts its workouts" {
     screen.answer("GET", "/api/workouts?from=2026-06-01&to=2026-06-01&limit=500", 200, "[]")?
     screen.answer("GET", "/api/training/noop-workouts?from=2026-06-01&to=2026-06-01", 200, "[${std.json.encode(today)}]")?
     let day = panel.tests.moment(panel.tests.NOON)?.day()
-    assert screen.home.gym.sign(day) == "1 workout this week"
+    assert screen.home.gym.sign(day) == "1 this week"
     let training = screen.home.gym.training(day)
     assert training.today == 0 && training.days[0] > 0.47 && training.days[0] < 0.48 && training.days[1] == 0.0
 }

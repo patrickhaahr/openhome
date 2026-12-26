@@ -6,6 +6,7 @@ priv const ROW_GAP: f32 = 6.0
 priv const WIDEST_ROW: f32 = 380.0
 priv const NARROWEST_ROW: f32 = 190.0
 priv const MOST_ROWS: f32 = 3.0
+priv const CLOCK_WIDTH: f32 = 2.5
 priv const DATE: panel.kit.Letters = panel.kit.Letters { size: 26.0, face: panel.type.HEADING }
 
 priv enum Mark { Trouble, Light, Sky(Option<u8>), Bus(str), Date }
@@ -64,13 +65,19 @@ priv struct Layout { edge: f32, room: f32, clock: panel.kit.Letters, top: f32, g
 priv fn Layout.of(stage: Stage) -> Layout {
     let edge = if stage.is_narrow() { 20.0 } else { EDGE }
     let room = if stage.is_tall { stage.w - edge * 2.0 } else { stage.x - edge - 34.0 }
-    let clock = std.num.min(std.num.min(132.0, room / 2.5), stage.h * if stage.is_tall { 0.125f32 } else { 0.2 })
+    let clock = std.num.min(std.num.min(132.0, room / CLOCK_WIDTH), stage.h * if stage.is_tall { 0.125f32 } else { 0.2 })
     Layout { edge, room, clock: panel.kit.FIGURE.sized(clock), top: 30.0 * stage.scale, gap: 20.0 * stage.scale }
 }
 
 priv fn Layout.rows(layout: Layout) -> f32 { layout.top + layout.clock.height() + DATE.height() + layout.gap }
 
-pub fn glance_place(stage: Stage) -> ui.Rect { ui.Rect.new(0.0, 0.0, if stage.is_tall { stage.w } else { stage.x - 34.0 }, Layout.of(stage).rows() + MOST_ROWS * (ROW + ROW_GAP)) }
+pub fn Stage.words(stage: Stage, dusk: f32, hush: f32) -> panel.heaven.Words {
+    let layout = Layout.of(stage)
+    let line = layout.top + layout.clock.height()
+    let clock = ui.Rect.new(0.0, 0.0, layout.edge + layout.clock.size * CLOCK_WIDTH, line)
+    let rows = ui.Rect.new(0.0, line, if stage.is_tall { stage.w } else { stage.x - 34.0 }, layout.rows() - line + MOST_ROWS * (ROW + ROW_GAP))
+    panel.heaven.Words { clock, rows, dusk, hush }
+}
 
 pub fn Home.draw_glance(home: Home, mut v: ui.View<Msg>, stage: Stage, dusk: f32, focus: f32, is_open: bool) {
     if focus > 0.98 { return }

@@ -9,7 +9,7 @@ priv fn contrast(a: ui.Color, b: ui.Color) -> f32 {
 }
 
 priv fn least_contrast(light: Light) -> (f32, f32) {
-    let words = Words { place: ui.Rect.new(0.0, 0.0, 390.0, 430.0), dusk: if light.is_bright { 0.0 } else { 1.0 }, hush: 1.0 }
+    let words = Words { clock: ui.Rect.new(0.0, 0.0, 370.0, 175.0), rows: ui.Rect.new(0.0, 175.0, 390.0, 255.0), dusk: if light.is_bright { 0.0 } else { 1.0 }, hush: 1.0 }
     let path = SunPath { left: 40.0, right: 400.0, ground: HORIZON, zenith: ui.canvas.Pt { x: 460.0, y: 96.0 } }
     let view = Outlook { w: 1024.0, h: STAGE_H, horizon: HORIZON, drift: 0.0, path, words: .Some(words) }
     let veil = view.veil(light, words, !light.is_bright)

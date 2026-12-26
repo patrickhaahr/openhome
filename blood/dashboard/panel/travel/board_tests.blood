@@ -43,3 +43,10 @@ test "the phone board pairs expected times with the countdown and shows the last
     assert screen.shows("Read at 11:58")
     assert screen.story().contains("Bus 34")
 }
+
+test "a bus of the next morning is counted in hours" {
+    let first = std.json.decode<departures.Departure>(r#"{"line":"33","destination":"Vestamager","planned_at":"2026-06-01T03:05:00Z","expected_at":"2026-06-01T03:05:00Z"}"#)?
+    for (clock, words) in [("2026-05-31T22:40:00Z", "4 h 25 min"), ("2026-06-01T02:05:00Z", "1 h 0 min"), ("2026-06-01T02:06:00Z", "59 min"), ("2026-06-01T03:05:00Z", "now")] {
+        assert countdown(first, panel.tests.moment(clock)?) == words
+    }
+}

@@ -8,7 +8,17 @@ priv const THICKEST: f32 = 0.8
 priv const LAYER: f32 = 0.04
 
 @derive(Copy)
-pub struct Words { pub place: ui.Rect, pub dusk: f32, pub hush: f32 }
+pub struct Words { pub clock: ui.Rect, pub rows: ui.Rect, pub dusk: f32, pub hush: f32 }
+
+priv fn apart(place: ui.Rect, at: ui.canvas.Pt) -> f32 {
+    let beside = std.num.max(std.num.max(place.x - at.x, at.x - place.x - place.w), 0.0)
+    let below = std.num.max(std.num.max(place.y - at.y, at.y - place.y - place.h), 0.0)
+    std.f32.hypot(beside, below)
+}
+
+pub fn Words.distance(words: Words, at: ui.canvas.Pt) -> f32 { std.num.min(apart(words.clock, at), apart(words.rows, at)) }
+
+priv fn Words.bottom(words: Words) -> f32 { words.rows.y + words.rows.h }
 
 pub fn luminance(ink: ui.Color) -> f32 { 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b }
 
@@ -27,7 +37,7 @@ pub fn Outlook.sky_at(view: Outlook, light: Light, y: f32) -> ui.Color {
 }
 
 pub fn Outlook.veil(view: Outlook, light: Light, words: Words, is_dark: bool) -> ui.Color {
-    veil_over(view.sky_at(light, words.place.y + words.place.h * if is_dark { 1.0f32 } else { 0.55 }), is_dark)
+    veil_over(view.sky_at(light, words.bottom() * if is_dark { 1.0f32 } else { 0.55 }), is_dark)
 }
 
 fn draw_veil(mut pen: panel.pen.Pen, view: Outlook, light: Light) {
@@ -35,6 +45,6 @@ fn draw_veil(mut pen: panel.pen.Pen, view: Outlook, light: Light) {
     for (is_dark, share) in [(true, words.dusk), (false, 1.0 - words.dusk)] {
         let veil = view.veil(light, words, is_dark).scale_alpha(share * words.hush)
         if veil.a < 0.01 { continue }
-        pen.box(-160.0, words.place.y - 160.0, view.w + 320.0, words.place.h + 220.0, veil, panel.pen.Look { radius: 60.0, blur: 100.0 })
+        pen.box(-160.0, -160.0, view.w + 320.0, words.bottom() + 220.0, veil, panel.pen.Look { radius: 60.0, blur: 100.0 })
     }
 }

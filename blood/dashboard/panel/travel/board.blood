@@ -49,5 +49,5 @@ pub fn Board.minutes(board: Board, now: calendar.Moment) -> Option<f32> {
 
 pub fn countdown(departure: departures.Departure, now: calendar.Moment) -> str {
     let minutes = dashboard.departures.minutes_until(departure, now)
-    if minutes == 0 { "now" } else { "$minutes min" }
+    if minutes == 0 { "now" } else if minutes < 60 { "$minutes min" } else { "${minutes / 60} h ${minutes % 60} min" }
 }

@@ -148,7 +148,7 @@ fn draw_steam(mut pen: panel.pen.Pen, mood: Mood, x: f32, y: f32, strength: f32)
 }
 
 fn write_sign(mut pen: panel.pen.Pen, mood: Mood, x: f32, y: f32, room: f32, name: str, note: str, hue: u32, align: ui.TextAlign = .Left) {
-    let (title, small) = (panel.kit.HEADING.sized(15.0 * mood.lettering), panel.kit.LABEL.sized(11.5 * mood.lettering))
+    let (title, small) = (panel.kit.HEADING.sized(15.0 * mood.lettering), panel.kit.LABEL.sized(11.5 * mood.lettering).fitting(note, room, 0.88))
     let fact = panel.type.fitted(note, small.face, small.size, room)
     let wide = std.num.max(title.width(name), small.width(fact))
     let left = if align == .Right { x - wide } else { x }

@@ -94,7 +94,7 @@ pub fn Shield.sign(shield: Shield) -> str {
     let .Some(last) = shield.seen() else { return "" }
     if shield.read is .Stale { .. } { return "" }
     match last.protection {
-        .On => "Ads blocked"
+        .On => "No ads"
         .Off => "Ads let in"
         .Paused { .. } => "Ads let in"
         .Stopped => "Stopped"
