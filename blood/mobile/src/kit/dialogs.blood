@@ -1,0 +1,30 @@
+namespace phone.kit
+
+pub fn dialog(mut v: native.View<phone.Msg>, theme: Theme, content: |mut native.View<phone.Msg>| -> ()) {
+    let shown = v.spring_from("dialog", 0.0, 1.0, native.SNAPPY)
+    v.col("dialog", native.Style { position: .Absolute, top: 0.0, left: 0.0, right: 0.0, bottom: 0.0, justify: .End, align: .Center }) { v =>
+        v.col("scrim", native.Style { position: .Absolute, top: 0.0, left: 0.0, right: 0.0, bottom: 0.0, background: native.rgb(0x0b0e18).fade(0.55 * std.num.clamp(shown, 0.0, 1.0)) }) { v => pressable(mut v, "Close", .Back, true) }
+        v.col("card", native.Style { width_pct: 100.0, max_width: WIDEST, max_height: v.env.height - v.env.top - 24.0, padding_top: 22.0, padding_x: 20.0, padding_bottom: 20.0 + v.env.bottom, gap: 14.0, radius_top_left: 30.0, radius_top_right: 30.0, background: theme.paper, move_y: (1.0 - shown) * 220.0 }) { v => content(mut v) }
+    }
+}
+
+pub fn hide_from_screen_readers(mut v: native.View<phone.Msg>) {
+    let node = v.parent()
+    let prop = v.name("importantForAccessibility")
+    let hidden = v.name("no-hide-descendants")
+    v.set_name(node, prop, hidden)
+}
+
+pub fn question(mut v: native.View<phone.Msg>, theme: Theme, title: str, text: str) {
+    v.col("question", native.Style { gap: 6.0 }) { v =>
+        head(mut v, "title", title, HEADING, theme.ink)
+        if !text.is_empty() { say(mut v, "text", text, BODY, theme.soft) }
+    }
+}
+
+pub fn answers(mut v: native.View<phone.Msg>, theme: Theme, no: str, yes: Button, msg: phone.Msg) {
+    v.row("answers", native.Style { gap: 10.0 }) { v =>
+        button(mut v, theme, "no", Button { label: no.clone() }, .Back, native.Style { flex: 1.0 })
+        button(mut v, theme, "yes", yes, msg, native.Style { flex: 1.0 })
+    }
+}

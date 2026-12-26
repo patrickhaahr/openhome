@@ -1,0 +1,148 @@
+namespace phone.profile
+
+priv const MOST_POINTS: u64 = 60
+priv const TALL: f32 = 132.0
+priv const EDGE: f32 = 20.0
+priv const DRAWING: native.Motion = native.Motion { stiffness: 26.0, damping: 11.0, clamp: true }
+
+@derive(Copy)
+struct Dot { x: f32, y: f32, weight: phone.journal.BodyWeight }
+
+fn dots(newest_first: Vec<phone.journal.BodyWeight>, width: f32, height: f32) -> Vec<Dot> {
+    let count = std.num.min(newest_first.len(), MOST_POINTS)
+    if count == 0 { return [] }
+    let first = newest_first[count - 1].date
+    let days = std.num.max(first.until(newest_first[0].date), 1).to_f32()
+    let (low, high) = span(newest_first, count)
+    Vec.from_fn(count, { at =>
+        let weight = newest_first[count - 1 - at]
+        let share = if high == low { 0.5 } else { ((weight.weight_kg - low) / (high - low)).to_f32() }
+        Dot { x: first.until(weight.date).to_f32() / days * width, y: height * (1.0 - share), weight }
+    })
+}
+
+priv fn span(weights: Vec<phone.journal.BodyWeight>, count: u64) -> (f64, f64) {
+    let low = weights[0].weight_kg
+    let high = low
+    for at in 0..count {
+        low = std.num.min(low, weights[at].weight_kg)
+        high = std.num.max(high, weights[at].weight_kg)
+    }
+    (low, high)
+}
+
+fn nearest(dots: Vec<Dot>, x: f32) -> Dot {
+    let best = dots[0]
+    for dot in dots { if (dot.x - x).abs() < (best.x - x).abs() { best = dot } }
+    best
+}
+
+fn line_up_to(dots: Vec<Dot>, end: f32) -> str {
+    let path = "M${dots[0].x} ${dots[0].y}"
+    for at in 1..dots.len() {
+        let (from, to) = (dots[at - 1], dots[at])
+        if to.x <= end {
+            path.push("L${to.x} ${to.y}")
+            continue
+        }
+        if from.x < end { path.push("L$end ${from.y + (to.y - from.y) * (end - from.x) / (to.x - from.x)}") }
+        break
+    }
+    path
+}
+
+fn phone.State.body_weight(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let width = std.num.min(v.env.width, phone.kit.WIDEST) - 2.0 * EDGE
+    let dots = dots(s.records.weights, width, TALL - 2.0 * EDGE)
+    v.col("body-weight", native.Style { gap: 10.0 }) { v =>
+        v.row("top", native.Style { align: .Start, gap: 10.0 }) { v =>
+            v.col("title", native.Style { flex: 1.0 }) { v => phone.kit.head(mut v, "words", "Body Weight", phone.kit.HEADING, theme.ink) }
+            phone.kit.button(mut v, theme, "record", phone.kit.Button { label: "Record Body Weight", shown: "Record", icon: .Some(.Plus), look: .Main }, .Open { page: .RecordBodyWeight })
+        }
+        if dots.is_empty() {
+            phone.kit.say(mut v, "none", "No Body Weight recorded yet.", phone.kit.BODY, theme.soft)
+            return
+        }
+        let shown = s.dot_read(dots) ?? dots[dots.len() - 1]
+        reading(mut v, theme, shown, dots[0])
+        if dots.len() > 1 { trace(mut v, theme, width, dots, shown) }
+    }
+}
+
+priv fn phone.State.dot_read(s: phone.State, dots: Vec<Dot>) -> Option<Dot> {
+    let day = s.profile.read?
+    let at = dots.find_index({ dot => dot.weight.date == day })?
+    .Some(dots[at])
+}
+
+priv fn reading(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, shown: Dot, first: Dot) {
+    let kilograms = shown.weight.weight_kg
+    let rolled = v.spring("rolled", kilograms.to_f32(), native.SNAPPY)
+    v.col("reading", native.Style { margin_top: -6.0 }) { v =>
+        v.row("figure", native.Style { align: .Baseline, gap: 6.0 }) { v =>
+            v.label(phone.words.kilograms(kilograms))
+            phone.kit.say(mut v, "number", rolling(rolled, kilograms), GIANT, theme.ink)
+            phone.kit.say(mut v, "unit", "kg", phone.kit.HEADING, theme.soft)
+        }
+        phone.kit.say(mut v, "day", phone.words.long_day(shown.weight.date), phone.kit.STRONG, theme.ink)
+        if shown.weight.date != first.weight.date { phone.kit.say(mut v, "change", "${change(kilograms - first.weight.weight_kg)} since ${phone.words.short_day(first.weight.date)}", phone.kit.NOTE, theme.soft) }
+    }
+}
+
+priv const GIANT: phone.kit.Letters = phone.kit.Letters { size: 56.0, line: 62.0, face: .Display }
+
+fn rolling(rolled: f32, target: f64) -> str {
+    let words = phone.journal.plain_number(std.f64.round(target * 100.0) / 100.0)
+    if (rolled - target.to_f32()).abs() < 0.005 { return words }
+    let point = std.text.find(words, ".") catch { _ => return std.text.fmt_f32_fixed(rolled, 0) }
+    std.text.fmt_f32_fixed(rolled, words.len() - point - 1)
+}
+
+fn change(kilograms: f64) -> str {
+    let size = phone.words.kilograms(kilograms.abs())
+    if size == "0 kg" { return "No change" }
+    if kilograms > 0.0 { "+$size" } else { "−$size" }
+}
+
+priv fn trace(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, width: f32, dots: Vec<Dot>, shown: Dot) {
+    let drawn = v.spring_from("drawn", 0.0, 1.0, DRAWING) * width
+    let x = v.spring("x", shown.x, native.SNAPPY)
+    let y = v.spring("y", shown.y, native.SNAPPY)
+    let (low, high) = low_and_high(dots)
+    v.col("trace", native.Style { height: TALL, margin_x: 2.0, radius: 22.0 }) { v =>
+        v.col("drawing", native.Style { position: .Absolute, left: -EDGE, top: 0.0, width: width + 2.0 * EDGE, height: TALL }) { v =>
+            v.label("${dots.len()} measurements from ${phone.words.kilograms(low)} to ${phone.words.kilograms(high)}")
+            v.role(.Image)
+            v.svg("svg", native.Svg { width: width + 2.0 * EDGE, height: TALL, min_x: -EDGE, min_y: -EDGE }, native.Style {}) { v =>
+                let line = line_up_to(dots, drawn)
+                let bottom = TALL - EDGE
+                v.path("under", "$line V$bottom H0 Z", native.Shape { fill: .Solid(theme.accent.fade(0.1)) })
+                v.path("line", line, native.Shape { fill: .None, stroke: .Solid(theme.accent), stroke_width: 2.6, stroke_cap: .Round, stroke_join: .Round })
+                if drawn >= x {
+                    v.line("hair", x, y, x, bottom, native.Shape { stroke: .Solid(theme.accent.fade(0.45)), stroke_width: 1.5 })
+                    v.circle("rim", x, y, 8.0, native.Shape { fill: .Solid(theme.paper) })
+                    v.circle("dot", x, y, 5.5, native.Shape { fill: .Solid(theme.accent) })
+                }
+            }
+        }
+        for at in 0..dots.len() { touch_zone(mut v, dots, at, width, shown) }
+    }
+    v.row("days", native.Style { justify: .Between }) { v =>
+        phone.kit.say(mut v, "first", phone.words.short_day(dots[0].weight.date), phone.kit.FINE, theme.soft)
+        phone.kit.say(mut v, "count", "Last ${dots.len()} entries", phone.kit.FINE, theme.soft)
+        phone.kit.say(mut v, "last", phone.words.short_day(dots[dots.len() - 1].weight.date), phone.kit.FINE, theme.soft)
+    }
+}
+
+priv fn low_and_high(dots: Vec<Dot>) -> (f64, f64) { span([dot.weight for dot in dots], dots.len()) }
+
+priv fn touch_zone(mut v: native.View<phone.Msg>, dots: Vec<Dot>, at: u64, width: f32, shown: Dot) {
+    let dot = dots[at]
+    let left = if at == 0 { 0.0 - EDGE } else { (dots[at - 1].x + dot.x) / 2.0 }
+    let right = if at + 1 == dots.len() { width + EDGE } else { (dot.x + dots[at + 1].x) / 2.0 }
+    let is_shown = dot.weight.date == shown.weight.date
+    v.col("zone-$at", native.Style { position: .Absolute, top: 0.0, bottom: 0.0, left, width: right - left }) { v =>
+        phone.kit.pressable(mut v, "${phone.words.long_day(dot.weight.date)}, ${phone.words.kilograms(dot.weight.weight_kg)}", .Profile(.ReadDay { day: if is_shown { .None } else { .Some(dot.weight.date) } }), true, .Selected(is_shown))
+        v.on_drag { drag => .Profile(.ReadDay { day: if drag.held() { .Some(nearest(dots, dot.x + drag.x).weight.date) } else { .None } }) }
+    }
+}

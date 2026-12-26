@@ -1,0 +1,60 @@
+namespace phone.workout
+
+pub const TODAY: str = "Thu, 24 Dec 2026"
+
+fn phone.trial.Phone.go_to(mut p: phone.trial.Phone, exercise: str) needs { http.App } {
+    p.tap("Go to $exercise")
+    p.wait(500.0)
+}
+
+fn phone.trial.Phone.add(mut p: phone.trial.Phone, exercise: str) needs { http.App } {
+    p.tap("Add Exercise")
+    assert p.sees("Search Exercises")
+    p.tap(exercise)
+    p.wait(500.0)
+    assert p.sees("$exercise set 1 performed")
+}
+
+fn phone.trial.Phone.complete(mut p: phone.trial.Phone, next: str) needs { http.App } {
+    p.tap("Complete Exercise")
+    p.wait(500.0)
+    assert p.sees("$next set 1 performed")
+}
+
+fn phone.trial.Phone.repeat_last(mut p: phone.trial.Phone) needs { http.App } {
+    p.tap("Repeat Last Workout")
+    p.wait(500.0)
+    assert p.sees("Active Workout")
+}
+
+fn phone.trial.Phone.has_confirmed(p: phone.trial.Phone, set: str) -> bool { p.state_of("$set performed") == r#"{"disabled":false,"checked":true}"# }
+
+fn phone.trial.Phone.exercise_order(p: phone.trial.Phone) -> Vec<str> { [name["Go to ".len()..].clone() for name in p.names_from("Go to ")] }
+
+fn phone.trial.Phone.confirm(mut p: phone.trial.Phone, set: str) needs { http.App } {
+    p.tap("$set performed")
+    assert p.has_confirmed(set)
+}
+
+fn phone.trial.Phone.shows_unconfirmed(p: phone.trial.Phone, set: str, count: str, amount: str, kg: str = "", rpe: str = "") {
+    assert p.written_in("$set $count") == amount
+    assert p.written_in("$set added kg") == kg
+    assert p.written_in("$set RPE") == rpe
+    assert !p.has_confirmed(set)
+}
+
+fn deliveries(p: phone.trial.Phone) -> Vec<str> { p.bodies("POST /api/workouts") }
+
+fn added_to(known: Vec<i64>) -> fitness.Workout needs { http.App } {
+    let added = [workout.clone() for workout in phone.trial.on_the_server().workouts if !known.contains(workout.header.id)]
+    assert added.len() == 1
+    added[0].clone()
+}
+
+fn performance(workout: fitness.Workout) -> Vec<str> {
+    let lines: Vec<str> = []
+    for entry in workout.exercises {
+        for set in entry.sets { lines.push("${entry.exercise.name} ${set.set_number}: ${std.json.encode(set.reps)} reps, ${std.json.encode(set.weight_kg)} kg, ${std.json.encode(set.duration_seconds)} s, RPE ${std.json.encode(set.rpe)}") }
+    }
+    lines
+}

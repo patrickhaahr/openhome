@@ -1,0 +1,26 @@
+namespace phone.profile
+
+test "weights stand as far apart as their days and as high as their kilograms" {
+    let dots = dots([weighed("2026-03-11", 72.0), weighed("2026-03-03", 74.0), weighed("2026-03-01", 73.0)], 100.0, 40.0)
+    assert [(dot.x, dot.y) for dot in dots] == [(0.0f32, 20.0f32), (20.0, 0.0), (100.0, 40.0)]
+    assert nearest(dots, 55.0).weight.weight_kg == 74.0
+    assert nearest(dots, 900.0).weight.weight_kg == 72.0
+    assert line_up_to(dots, 60.0) == "M0.0 20.0L20.0 0.0L60.0 20.0"
+}
+
+test "one weight and equal weights stay in the middle" {
+    assert dots([weighed("2026-03-03", 74.0)], 100.0, 40.0)[0].y == 20.0
+    assert [dot.y for dot in dots([weighed("2026-03-04", 74.0), weighed("2026-03-03", 74.0)], 100.0, 40.0)] == [20.0f32, 20.0]
+}
+
+test "a rolling weight keeps the decimals of the weight it rolls to" {
+    assert rolling(73.456, 72.5) == "73.5"
+    assert rolling(73.456, 72.0) == "73"
+    assert rolling(72.25, 72.25) == "72.25"
+}
+
+test "a change in weight says its direction" {
+    assert [change(kilograms) for kilograms in [1.5f64, -1.8, 0.001]] == ["+1.5 kg", "−1.8 kg", "No change"]
+}
+
+priv fn weighed(day: str, weight_kg: f64) -> phone.journal.BodyWeight { phone.journal.BodyWeight { date: calendar.Day.parse(day) ?? calendar.Day.of(std.time.civil_from_days(0)), weight_kg } }

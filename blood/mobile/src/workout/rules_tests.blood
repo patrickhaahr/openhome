@@ -1,0 +1,40 @@
+namespace phone.workout
+
+test "a step counts on from what was entered, onto the plates there are" {
+    assert stepped("8", "", .Reps, 1) == "9"
+    assert stepped("8", "", .Reps, -3) == "5"
+    assert stepped("21", "", .AddedWeight, 1) == "22.5"
+    assert stepped("21", "", .AddedWeight, -1) == "20"
+    assert stepped("30", "", .Seconds, 2) == "40"
+    assert stepped("8", "", .Reps, 0) == "8"
+}
+
+test "a step into an empty field begins with last time" {
+    assert stepped("", "12", .Reps, 1) == "12"
+    assert stepped("", "12", .Reps, -1) == "12"
+    assert stepped("", "82.5", .AddedWeight, 1) == "82.5"
+    assert stepped("", "", .Reps, 1) == "8"
+}
+
+test "a step never leaves what can be confirmed" {
+    assert stepped("1", "", .Reps, -4) == "1"
+    assert stepped("10", "", .Rpe, 1) == "10"
+    assert stepped("2.5", "", .AddedWeight, -1) == ""
+    assert stepped("", "20", .AddedWeight, -1) == ""
+}
+
+test "a barbell carries half the weight beyond the bar on each side" {
+    assert loaded(gym_with("Barbell"), "100") == .Some(.BothEnds { plates: [25.0, 15.0], short_kg: 0.0 })
+    assert loaded(gym_with("barbell, bench"), "20") == .Some(.BothEnds { plates: [], short_kg: 0.0 })
+    assert loaded(gym_with("barbell"), "23") == .Some(.BothEnds { plates: [1.25], short_kg: 0.5 })
+}
+
+test "a belt carries all the added weight of a calisthenics exercise" { assert loaded(phone.journal.Details { name: "Dip", category: .Calisthenics, muscle_group: .None, equipment: .None }, "32.5") == .Some(.Belt { plates: [25.0, 5.0, 2.5], short_kg: 0.0 }) }
+
+test "no plates are drawn where the phone cannot know them" {
+    assert loaded(gym_with("cable machine"), "40") == .None
+    assert loaded(gym_with("barbell"), "15") == .None
+    assert loaded(gym_with("barbell"), "") == .None
+}
+
+priv fn gym_with(equipment: str) -> phone.journal.Details { phone.journal.Details { name: "Lift", category: .Gym, muscle_group: .None, equipment: .Some(equipment.clone()) } }

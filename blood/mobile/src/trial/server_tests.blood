@@ -1,0 +1,37 @@
+namespace phone.trial
+
+pub fn empty_library() needs { http.App } { for exercise in on_the_server().exercises { assert app.delete("/api/exercises/${exercise.id}").status == 204 } }
+
+pub fn seed_exercise(name: str, category: str = "calisthenics", muscle_group: Option<str> = .None, equipment: Option<str> = .None) -> i64 needs { http.App } {
+    let reply = app.post("/api/exercises", std.json.encode(fitness.NewExercise { request_id: .None, name: name.clone(), category: category.clone(), muscle_group: muscle_group.clone(), equipment: equipment.clone() }))
+    assert reply.status == 201
+    reply.int("id")
+}
+
+pub fn seed_workout(date: str, name: Option<str>, entries: Vec<fitness.NewEntry>, notes: Option<str> = .None) -> i64 needs { http.App } {
+    let reply = app.post("/api/workouts", std.json.encode(fitness.NewWorkout { request_id: .None, date: date.clone(), name: name.clone(), notes: notes.clone(), exercises: entries.clone() }))
+    assert reply.status == 201
+    reply.int("id")
+}
+
+pub fn seed_weight(date: str, weight_kg: f64) needs { http.App } { assert app.post("/api/body_weight", std.json.encode(fitness.NewBodyWeight { request_id: .None, date: date.clone(), weight_kg })).status == 201 }
+
+pub fn seed_profile(json: str) needs { http.App } { assert app.patch("/api/profile", json).status == 200 }
+
+pub fn entry(exercise: i64, order: i64, sets: Vec<fitness.NewSet>) -> fitness.NewEntry { fitness.NewEntry { exercise_id: exercise, order_index: order, notes: .None, sets: sets.clone() } }
+
+pub fn reps(number: i64, reps: i64, weight_kg: Option<f64> = .None, rpe: Option<i64> = .None) -> fitness.NewSet { fitness.NewSet { set_number: number, reps: .Some(reps), weight_kg, duration_seconds: .None, rpe, notes: .None } }
+
+pub fn hold(number: i64, seconds: i64) -> fitness.NewSet { fitness.NewSet { set_number: number, reps: .None, weight_kg: .None, duration_seconds: .Some(seconds), rpe: .None, notes: .None } }
+
+pub fn on_the_server() -> fitness.Snapshot needs { http.App } {
+    let reply = app.get("/api/fitness/snapshot")
+    assert reply.status == 200
+    std.json.decode<fitness.Snapshot>(reply.raw.body_text() ?? "") catch {
+        bad => {
+            let _ = dbg("$bad")
+            assert false
+            fitness.Snapshot { exercises: [], workouts: [], body_weight: [], profile: fitness.Profile { height_cm: .None, sex: .None, hr_max_bpm: .None, birth_date: .None, client_revision: .None } }
+        }
+    }
+}

@@ -1,0 +1,161 @@
+namespace phone.sync
+
+@derive(Copy, Eq)
+pub enum Step { Deliver, LookForTakenName, LookForExercise, LookForWeight }
+
+priv const NOT_FOUND: u32 = 404
+priv const CONFLICT: u32 = 409
+priv const REFUSING: [u32; 6] = [400, 409, 410, 413, 415, 422]
+
+@derive(std.Json)
+priv struct Created { id: i64 }
+
+priv enum Outcome {
+    Acknowledged
+    Refused { refusal: phone.journal.Refusal }
+    Interrupted { delay: Option<phone.journal.Delay> }
+    Next { step: Step }
+}
+
+fn first_step(change: phone.journal.Change) -> Step {
+    match change.what {
+        .CreateExercise { use_existing, .. } if use_existing => .LookForExercise
+        .RecordBodyWeight { use_existing, .. } if use_existing => .LookForWeight
+        _ => .Deliver
+    }
+}
+
+fn request(records: phone.journal.Journal, change: phone.journal.Change, step: Step) -> phone.lane.Ask fails { phone.journal.Delay } {
+    let api = "${records.device.base_url}/api"
+    if step is .LookForTakenName || step is .LookForExercise { return to_get("$api/exercises") }
+    match change.what {
+        .CreateWorkout { log, .. } => to_send("POST", "$api/workouts", std.json.encode(fitness.NewWorkout {
+            request_id: .Some(change.request_id.clone())
+            date: log.date.text()
+            name: log.name.clone()
+            notes: log.notes.clone()
+            exercises: resolved(records, log)?
+        }))
+        .EditWorkout { workout, revision, log } => {
+            let known = records.workout(workout) ?? fail .WorkoutNotSynced
+            let id = known.server_id ?? fail .WorkoutNotSynced
+            to_send("PATCH", "$api/workouts/$id", std.json.encode(fitness.WorkoutEdit {
+                client_revision: .Some(revision)
+                date: .Some(log.date.text())
+                name: stated(log.name.clone())
+                notes: stated(log.notes.clone())
+                exercises: .Some(resolved(records, log)?)
+            }))
+        }
+        .CreateExercise { details, .. } => to_send("POST", "$api/exercises", std.json.encode(fitness.NewExercise {
+            request_id: .Some(change.request_id.clone())
+            name: details.name.clone()
+            category: details.category.text()
+            muscle_group: details.muscle_group.clone()
+            equipment: details.equipment.clone()
+        }))
+        .RecordBodyWeight { weight, .. } => {
+            let date = weight.date.text()
+            if step is .LookForWeight { return to_get("$api/body_weight?from=$date&to=$date&limit=1") }
+            to_send("POST", "$api/body_weight", std.json.encode(fitness.NewBodyWeight { request_id: .Some(change.request_id.clone()), date, weight_kg: weight.weight_kg }))
+        }
+        .EditProfile { edited } => to_send("PATCH", "$api/profile", std.json.encode(fitness.ProfileEdit {
+            client_revision: .Some(edited.revision)
+            height_cm: stated(edited.profile.height_cm)
+            sex: stated(edited.profile.sex.map({ move sex => sex.text() }))
+            hr_max_bpm: stated(edited.profile.hr_max_bpm)
+            birth_date: stated(edited.profile.birth_date.map({ move day => day.text() }))
+        }))
+    }
+}
+
+fn judge(mut records: phone.journal.Journal, change: phone.journal.Change, step: Step, answer: phone.lane.Answer) -> Outcome {
+    match step {
+        .Deliver => delivered(mut records, change, answer) catch { failure => explained(change, failure) }
+        .LookForTakenName => looked_for_taken_name(change, answer) catch { failure => interrupted(failure) }
+        .LookForExercise => looked_for_exercise(mut records, change, answer) catch { failure => explained(change, failure) }
+        .LookForWeight => looked_for_weight(mut records, change, answer) catch { failure => explained(change, failure) }
+    }
+}
+
+priv fn delivered(mut records: phone.journal.Journal, change: phone.journal.Change, answer: phone.lane.Answer) -> Outcome fails { phone.lane.Failure } {
+    match change.what {
+        .CreateWorkout { workout, .. } => records.accept_workout(workout, answer.read<Created>()?.id)
+        .EditWorkout { .. } => { let _ = answer.read<Created>()? }
+        .CreateExercise { exercise, .. } => {
+            if !records.accept_exercise(exercise, answer.read<fitness.Exercise>()?) { fail .Unreadable }
+        }
+        .RecordBodyWeight { .. } => { let _ = answer.read<fitness.BodyWeight>()? }
+        .EditProfile { .. } => { let _ = answer.read<fitness.Profile>()? }
+    }
+    .Acknowledged
+}
+
+priv fn explained(change: phone.journal.Change, failure: phone.lane.Failure) -> Outcome {
+    if failure is .Rejected { status } {
+        if status == CONFLICT && change.what is .CreateExercise { .. } { return .Next { step: .LookForTakenName } }
+        if status == CONFLICT && change.what is .RecordBodyWeight { .. } { return .Refused { refusal: .DateTaken } }
+        if status == NOT_FOUND && change.what is .EditWorkout { .. } { return .Refused { refusal: .Refused } }
+    }
+    interrupted(failure)
+}
+
+priv fn interrupted(failure: phone.lane.Failure) -> Outcome {
+    match failure {
+        .Rejected { status } => if REFUSING.any({ other => other == status }) { .Refused { refusal: .Refused } } else { .Interrupted { delay: .Some(.ServerError) } }
+        .Unreadable => .Interrupted { delay: .Some(.ServerError) }
+        .Unreachable => .Interrupted { delay: .Some(.Unreachable) }
+        .Unauthorized => .Interrupted { delay: .Some(.Unauthorized) }
+        .NoKey => .Interrupted { delay: .Some(.KeyUnavailable) }
+        .NoWifi => .Interrupted { delay: .None }
+    }
+}
+
+priv fn looked_for_taken_name(change: phone.journal.Change, answer: phone.lane.Answer) -> Outcome fails { phone.lane.Failure } {
+    let found = same_name(change, answer.read<Vec<fitness.Exercise>>()?)
+    .Refused { refusal: if found.is_some() { .NameTaken } else { .Refused } }
+}
+
+priv fn looked_for_exercise(mut records: phone.journal.Journal, change: phone.journal.Change, answer: phone.lane.Answer) -> Outcome fails { phone.lane.Failure } {
+    let server = same_name(change, answer.read<Vec<fitness.Exercise>>()?) ?? return .Refused { refusal: .Refused }
+    if !records.accept_exercise(change.what.exercise() ?? 0, server) { fail .Unreadable }
+    .Acknowledged
+}
+
+priv fn looked_for_weight(mut records: phone.journal.Journal, change: phone.journal.Change, answer: phone.lane.Answer) -> Outcome fails { phone.lane.Failure } {
+    let found = answer.read<Vec<fitness.BodyWeight>>()?
+    if found.is_empty() { return .Next { step: .Deliver } }
+    if change.what is .RecordBodyWeight { weight, .. } { records.accept_weight(phone.journal.BodyWeight { weight_kg: found[0].weight_kg, ..weight }) }
+    .Acknowledged
+}
+
+priv fn same_name(change: phone.journal.Change, exercises: Vec<fitness.Exercise>) -> Option<fitness.Exercise> {
+    let .CreateExercise { details, .. } = change.what else { return .None }
+    exercises.get_cloned(exercises.find_index({ exercise => exercise.name == details.name }) ?? return .None)
+}
+
+priv fn resolved(records: phone.journal.Journal, log: phone.journal.Log) -> Vec<fitness.NewEntry> fails { phone.journal.Delay } {
+    let entries: Vec<fitness.NewEntry> = []
+    for at in 0..log.entries.len() {
+        let entry = log.entries[at]
+        let exercise = records.exercise(entry.exercise) ?? fail .ExerciseNotSynced
+        let sets: Vec<fitness.NewSet> = []
+        for number in 0..entry.sets.len() {
+            let set = entry.sets[number]
+            sets.push(fitness.NewSet { set_number: number.to_i64() + 1, reps: set.reps, weight_kg: set.weight_kg, duration_seconds: set.duration_seconds, rpe: set.rpe, notes: set.notes.clone() })
+        }
+        entries.push(fitness.NewEntry { exercise_id: exercise.server_id ?? fail .ExerciseNotSynced, order_index: at.to_i64(), notes: entry.notes.clone(), sets })
+    }
+    entries
+}
+
+priv fn stated<T>(move value: Option<T>) -> std.FieldPatch<T> {
+    match move value {
+        .Some(value) => .Set { value }
+        .None => .Clear
+    }
+}
+
+priv fn to_get(url: str) -> phone.lane.Ask { phone.lane.Ask { url: url.clone() } }
+
+priv fn to_send(method: str, url: str, move body: str) -> phone.lane.Ask { phone.lane.Ask { method: method.clone(), url: url.clone(), body: .Some(body) } }

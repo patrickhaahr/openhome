@@ -1,0 +1,152 @@
+namespace phone.setup
+
+test "rejected connections stay on setup" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        assert p.sees("Connect to OpenHome")
+        p.connect("not a url")
+        assert p.sees("Base URL must start with http:// or https://.")
+        p.connect("http://127.0.0.1:1")
+        assert p.sees_part("Couldn't reach OpenHome")
+        p.connect(phone.trial.BASE_URL, "wrong-key")
+        assert p.sees("OpenHome rejected that API Key.")
+        assert p.lacks("Training")
+        p.relaunch()
+        assert p.sees("Connect to OpenHome")
+    }
+}
+
+test "whole history and body weight stay available offline after relaunch" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        seed_workouts(620)
+        let first = calendar.Day.parse("2024-01-01") ?? return
+        for day in 0i64..540 { phone.trial.seed_weight(first.plus(day).text(), 80.0) }
+        phone.trial.seed_profile(r#"{"height_cm":178.5,"sex":"male","hr_max_bpm":192,"birth_date":"1994-03-17"}"#)
+        let p = phone.trial.Phone.new()
+        p.connect()
+        assert p.requests() == reads(1)
+        assert p.sees("620 Workouts on this device")
+        assert p.sees("2 Exercises in your Library")
+
+        p.is_plugged_in = false
+        p.relaunch()
+        assert p.sees("Last Workout")
+        assert p.lacks("Connect to OpenHome")
+
+        p.tap("History")
+        assert p.sees("620 Workouts on this device")
+        assert p.scroll_to("Workout 001")
+        p.tap("Workout 001")
+        for words in ["Pull-Up", "8 reps · Bodyweight", "6 reps · +12.5 kg", "RPE 9", "20 s · Bodyweight"] { assert p.sees(words) }
+
+        p.back()
+        p.back()
+        assert p.sees("Last Workout")
+        p.tap("Open Profile")
+        for words in ["178.5 cm", "Male", "192 bpm", "Saved on this device"] { assert p.sees(words) }
+        assert p.scroll_to("Mon, 1 Jan 2024")
+    }
+}
+
+test "failed download saves nothing and retry succeeds" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        seed_workouts(101)
+        phone.trial.seed_weight("2024-01-01", 80.0)
+        let p = phone.trial.Phone.new()
+        p.fail("GET /api/fitness/snapshot", .Cut)
+        p.connect()
+        assert p.sees_part("Download stopped, so nothing was saved.")
+        assert p.lacks("Last Workout")
+
+        let contradictory = phone.trial.on_the_server()
+        contradictory.body_weight.push(contradictory.body_weight[0].clone())
+        p.fail("GET /api/fitness/snapshot", .Answers { status: 200, body: std.json.encode(contradictory) })
+        p.connect()
+        assert p.sees("Couldn't save your data on this device. Nothing was saved. Try again.")
+        assert p.lacks("Last Workout")
+
+        p.relaunch()
+        assert p.sees("Connect to OpenHome")
+        assert p.sees_part("The last download didn't finish")
+
+        p.heal()
+        p.connect()
+        assert p.requests() == reads(3)
+        assert p.sees("101 Workouts on this device")
+        p.shows_retried_history(101)
+        p.back()
+        p.back()
+        assert p.sees("Last Workout")
+        p.tap("Open Profile")
+        assert p.scroll_to("80 kg")
+    }
+}
+
+test "process killed during download does not complete setup" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        seed_workouts(5)
+        let p = phone.trial.Phone.new()
+        p.fail("GET /api/fitness/snapshot", .Held)
+        p.connect()
+        assert p.sees("Downloading fitness history")
+
+        p.relaunch()
+        assert p.sees("Connect to OpenHome")
+        assert p.sees_part("The last download didn't finish")
+
+        p.heal()
+        p.connect()
+        assert p.requests() == reads(2)
+        assert p.sees("5 Workouts on this device")
+        p.shows_retried_history(5)
+    }
+}
+
+test "empty account completes setup with empty states" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        phone.trial.empty_library()
+        let p = phone.trial.Phone.new()
+        p.connect()
+        assert p.requests() == reads(1)
+        assert p.sees("No Workouts yet")
+        assert p.sees("0 Workouts on this device")
+
+        p.tap("History")
+        assert p.sees("Workouts you log will appear here.")
+        p.back()
+        assert p.sees("Last Workout")
+
+        p.tap("Open Profile")
+        assert p.sees("Not set")
+        assert p.sees("No Body Weight recorded yet.")
+    }
+}
+
+priv fn reads(times: u64) -> Vec<str> { Vec.from_fn(times * 2, { at => if at % 2 == 0 { "GET /api/health" } else { "GET /api/fitness/snapshot" } }) }
+
+priv fn seed_workouts(count: i64) needs { http.App } {
+    phone.trial.empty_library()
+    let pull_up = phone.trial.seed_exercise("Pull-Up")
+    let planche = phone.trial.seed_exercise("Planche Hold")
+    let first = calendar.Day.parse("2024-01-01") ?? return
+    for number in 1..=count {
+        let day = first.plus(std.num.max(number - 501, 0))
+        let _ = phone.trial.seed_workout(day.text(), .Some(workout_name(number)), [
+            phone.trial.entry(pull_up, 0, [phone.trial.reps(1, 8, .None, .Some(7)), phone.trial.reps(2, 6, .Some(12.5), .Some(9))])
+            phone.trial.entry(planche, 1, [phone.trial.hold(1, 20)])
+        ])
+    }
+}
+
+priv fn workout_name(number: i64) -> str { "Workout ${if number < 10 { "00" } else if number < 100 { "0" } else { "" }}$number" }
+
+priv fn phone.trial.Phone.shows_retried_history(mut p: phone.trial.Phone, count: i64) needs { http.App } {
+    p.relaunch()
+    assert p.sees("Last Workout")
+    assert p.sees("$count Workouts on this device")
+    assert p.sees("2 Exercises in your Library")
+    p.tap("History")
+    assert p.sees("$count Workouts on this device")
+    p.tap(workout_name(count))
+    for words in ["Pull-Up", "8 reps · Bodyweight", "6 reps · +12.5 kg", "20 s · Bodyweight"] { assert p.sees(words) }
+}

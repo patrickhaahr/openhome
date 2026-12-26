@@ -1,0 +1,89 @@
+namespace phone.history
+
+pub fn list(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.page(mut v, theme, "History", { _v => }) { v =>
+        if s.records.workouts.is_empty() {
+            phone.kit.empty(mut v, theme, "empty", .Rewind, "No Workouts yet", "Workouts you log will appear here.")
+            return
+        }
+        let layout = Layout.of(v.env)
+        let margin = std.f32.max(MARGIN, (v.env.width - phone.kit.WIDEST) / 2.0 + MARGIN)
+        let y = v.scroll_y("rows")
+        v.feed("rows", s.records.workouts.len() + 1, { row => layout.height(s.records, row) }, native.Style { flex: 1.0, padding_x: margin, padding_bottom: 24.0 }) { v, row =>
+            if row == 0 { board(s, mut v, theme, layout) } else {
+                let at = row - 1
+                if starts_month(s.records.workouts, at) { month_header(s.records, mut v, theme, at, native.Style { height: HEADER * layout.scale }) }
+                entry(s, mut v, theme, layout.scale, s.records.workouts[at])
+            }
+        }
+        if layout.pinned(s.records, y) is .Some(pinned) {
+            v.col("pinned", native.Style { position: .Absolute, top: 0.0, left: 0.0, right: 0.0, move_y: pinned.slid, padding_x: margin, background: theme.paper, border_bottom: 1.0, border_color: theme.line }) { v => month_header(s.records, mut v, theme, pinned.at, native.Style { height: HEADER * layout.scale - 1.0 }) }
+        }
+    }
+}
+
+priv fn month_header(records: phone.journal.Journal, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, at: u64, size: native.Style) {
+    let day = records.workouts[at].log.date
+    let end = at
+    while end < records.workouts.len() && same_month(records.workouts[end].log.date, day) { end += 1 }
+    v.row("month", native.Style { align: .Center, gap: 10.0, padding_top: 6.0, ..size }) { v =>
+        v.col("words", native.Style { flex: 1.0 }) { v => phone.kit.head(mut v, "name", phone.words.month(day), phone.kit.HEADING, theme.ink, .Auto, 1) }
+        phone.kit.say(mut v, "count", phone.words.count(end - at, "Workout"), phone.kit.NOTE, theme.soft)
+    }
+}
+
+priv fn entry(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, scale: f32, workout: phone.journal.Workout) {
+    let day = phone.words.long_day(workout.log.date)
+    let name = workout.log.name.clone() ?? day.clone()
+    let count = workout.log.set_count()
+    let sets = phone.words.count(count, "Set")
+    let exercises = phone.words.exercises(s.records, workout.log)
+    let summary = if exercises.is_empty() { sets.clone() } else { "$exercises · $sets" }
+    let is_ours = is_settled(s.records, workout.id)
+    v.row("workout", native.Style { height: (ROW + (if is_ours { 0.0 } else { STATUS })) * scale, gap: 14.0, align: .Center, margin_x: -8.0, padding_x: 8.0, radius: 20.0, press_background: theme.pressed, press_scale: 0.985 }) { v =>
+        phone.kit.pressable(mut v, "Open $day, $name, $summary", .Open { page: .Workout { id: workout.id } }, true)
+        day_tile(mut v, theme, workout.log.date, day)
+        v.col("words", native.Style { flex: 1.0, gap: 2.0 }) { v =>
+            phone.kit.say(mut v, "name", name, phone.kit.STRONG, theme.ink, .Auto, 1)
+            v.col("summary", native.Style {}) { v =>
+                v.label(summary)
+                phone.kit.say(mut v, "text", if exercises.is_empty() { sets.clone() } else { exercises.replace(" · ", "\u{a0}· ") }, phone.kit.NOTE, theme.soft, .Auto, 2)
+            }
+            if !is_ours { status(mut v, theme, s.sync_status({ what => what.workout() == .Some(workout.id) })) }
+        }
+        if !exercises.is_empty() {
+            v.col("sets", native.Style { align: .Center, width: 36.0 }) { v =>
+                phone.kit.say(mut v, "count", "$count", phone.kit.STRONG, theme.accent, .Center)
+                phone.kit.say(mut v, "unit", if count == 1 { "set" } else { "sets" }, phone.kit.FINE, theme.soft, .Center)
+            }
+        }
+    }
+}
+
+priv fn day_tile(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, date: calendar.Day, name: str) {
+    v.col("day", native.Style { width: 52.0, height: 58.0, radius: 16.0, align: .Center, justify: .Center, background: theme.raised, border_width: 1.0, border_color: theme.line }) { v =>
+        v.label(name)
+        phone.kit.say(mut v, "weekday", phone.words.weekday(date), phone.kit.FINE, theme.soft, .Center)
+        phone.kit.say(mut v, "number", "${date.day_of_month()}", phone.kit.HEADING, theme.ink, .Center)
+    }
+}
+
+priv fn status(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, status: phone.sync.Status) {
+    v.row("status", native.Style { gap: 5.0, align: .Center }) { v =>
+        let ink = if status.needs_the_user() { theme.alarm } else { theme.soft }
+        v.label(status.text())
+        phone.kit.icon(mut v, "icon", if status.needs_the_user() { .Warn } else { .CloudWait }, 14.0, ink)
+        phone.kit.say(mut v, "text", status.brief(), phone.kit.LABEL, ink, .Auto, 1)
+    }
+}
+
+priv fn phone.sync.Status.brief(status: phone.sync.Status) -> str {
+    match status {
+        .Synced => "Synced"
+        .Syncing => "Syncing"
+        .WaitingForWifi => "Waiting for Wi-Fi"
+        .Queued => "Syncing soon"
+        .Retrying { .. } => if status.needs_the_user() { "Needs the API Key" } else { "Will retry" }
+        .Refused => "Refused by OpenHome"
+    }
+}

@@ -1,0 +1,61 @@
+namespace phone.profile
+
+priv const SAVED_FIRST: str = "Saved on this device first, then synced over Wi-Fi."
+
+pub fn edit(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let form = s.profile_form()
+    let problems = s.profile_problems() ?? phone.journal.ProfileProblems { height: .None, heart_rate: .None, birth_date: .None }
+    phone.kit.page(mut v, theme, "Edit Profile", { _v => }) { v =>
+        phone.kit.body(mut v, "body") { v =>
+            phone.kit.field(mut v, theme, "height", form.height_cm, phone.kit.Entry { label: "Height in cm (optional)", shown: "Height (optional)", unit: "cm", icon: .Some(.Ruler), keyboard: .Decimal, problem: problems.height.clone() ?? "" }) { move text => .Profile(.Edit { edit: .Height { text } }) }
+            v.col("sex", native.Style { gap: 6.0 }) { v =>
+                phone.kit.say(mut v, "label", "Sex (optional)", phone.kit.LABEL, theme.soft)
+                phone.kit.segments(mut v, theme, "choices", [phone.kit.Choice { key: sex.text(), label: sex_word(sex), is_chosen: form.sex == .Some(sex), msg: .Profile(.Edit { edit: .Sex { sex } }) } for sex in [phone.journal.Sex.Male, phone.journal.Sex.Female]])
+            }
+            v.row("birth-date", native.Style { align: .End, gap: 8.0 }) { v =>
+                v.col("day", native.Style { flex: 1.0 }) { v => day_field(mut v, theme, "Birth date (optional)", form.birth_date, "Choose birth date", .BirthDate, phone.kit.Calendar.of(form.birth_date, phone.today(v.clock()), .Some(phone.journal.earliest_birth_date()))) }
+                if form.birth_date.is_some() { phone.kit.tool(mut v, theme, "clear", phone.kit.Tool { label: "Clear birth date", icon: .Close }, .Profile(.Edit { edit: .NoBirthDate }), native.Style { margin_bottom: 2.0 }) }
+            }
+            if problems.birth_date is .Some(text) { phone.kit.problem(mut v, theme, "wrong-day", text) }
+            phone.kit.field(mut v, theme, "heart-rate", form.hr_max_bpm, phone.kit.Entry { label: "Max Heart Rate in bpm (optional)", shown: "Max Heart Rate (optional)", unit: "bpm", icon: .Some(.Heart), keyboard: .Number, problem: problems.heart_rate.clone() ?? "" }) { move text => .Profile(.Edit { edit: .HeartRate { text } }) }
+            phone.kit.button(mut v, theme, "save", phone.kit.Button { label: "Save Profile", icon: .Some(.Check), look: .Main }, .Profile(.Save))
+            phone.kit.say(mut v, "saved-first", SAVED_FIRST, phone.kit.NOTE, theme.soft)
+        }
+    }
+}
+
+pub fn weigh(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let today = phone.today(v.clock())
+    let weighing = s.weighing(today)
+    let wrong = if weighing.problem is .Some(.Invalid) { "Enter a weight in kg above 0" } else { "" }
+    phone.kit.page(mut v, theme, "Record Body Weight", { _v => }) { v =>
+        phone.kit.body(mut v, "body") { v =>
+            day_field(mut v, theme, "Date", .Some(weighing.date), "", .BodyWeight, phone.kit.Calendar.of(.Some(weighing.date), today))
+            if weighing.problem is .Some(.AlreadyRecorded { weight_kg }) { phone.kit.problem(mut v, theme, "taken", "${phone.words.long_day(weighing.date)} is already recorded as ${phone.words.kilograms(weight_kg)}. Each date is recorded once, so that record stays as it is. Choose another date.") }
+            let kilograms = s.on_dial(weighing)
+            scale(mut v, theme, kilograms) { v =>
+                v.row("readout", native.Style { align: .Start, gap: 12.0 }) { v =>
+                    phone.kit.tool(mut v, theme, "less", phone.kit.Tool { label: "0.1 kg less", icon: .Minus }, .Profile(.Nudge { by: -0.1 }))
+                    v.col("typed", native.Style { width: 132.0 }) { v => phone.kit.figure(mut v, theme, "weight", weighing.text, phone.kit.Entry { label: "Weight in kg", hint: "–", keyboard: .Decimal, problem: wrong.clone(), done: .Some(.Profile(.SaveWeight)) }) { move text => .Profile(.Weigh { text }) } }
+                    phone.kit.tool(mut v, theme, "more", phone.kit.Tool { label: "0.1 kg more", icon: .Plus }, .Profile(.Nudge { by: 0.1 }))
+                }
+                if !wrong.is_empty() { phone.kit.problem(mut v, theme, "wrong", wrong) }
+            }
+            phone.kit.button(mut v, theme, "save", phone.kit.Button { label: "Save Body Weight", icon: .Some(.Check), look: .Main }, .Profile(.SaveWeight))
+            phone.kit.say(mut v, "saved-first", SAVED_FIRST, phone.kit.NOTE, theme.soft)
+        }
+    }
+}
+
+priv fn day_field(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, label: str, day: Option<calendar.Day>, unset: str, purpose: phone.DayFor, calendar: phone.kit.Calendar) {
+    let shown = if day is .Some(day) { phone.words.long_day(day) } else { unset.clone() }
+    v.col("date", native.Style { gap: 6.0 }) { v =>
+        phone.kit.say(mut v, "label", label, phone.kit.LABEL, theme.soft)
+        v.row("day", native.Style { height: 52.0, padding_x: 16.0, gap: 10.0, align: .Center, radius: 16.0, background: theme.raised, border_width: 1.0, border_color: theme.line, press_background: theme.pressed }) { v =>
+            phone.kit.pressable(mut v, shown, .Ask { dialog: .Day { purpose, calendar } }, true)
+            phone.kit.icon(mut v, "icon", .Calendar, 20.0, theme.soft)
+            v.col("words", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", shown, phone.kit.BODY, if day.is_some() { theme.ink } else { theme.soft }) }
+            phone.kit.icon(mut v, "opens", .Down, 16.0, theme.soft)
+        }
+    }
+}

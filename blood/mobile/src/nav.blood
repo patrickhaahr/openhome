@@ -1,0 +1,88 @@
+namespace phone
+
+@derive(Copy, Eq)
+pub enum Tab { Workout, Home }
+
+@derive(Copy, Eq)
+pub enum Page {
+    History
+    Workout { id: i64 }
+    Correction { workout: i64 }
+    CorrectionPicker
+    Active
+    ActivePicker
+    Library
+    NewExercise { adds_to_workout: bool }
+    FixExercise { exercise: i64 }
+    Backlight
+    Remote
+    Profile
+    EditProfile
+    RecordBodyWeight
+}
+
+pub struct Nav { pub tab: Tab = .Workout, pub workout: Vec<Page> = [], pub home: Vec<Page> = [] }
+
+pub fn Tab.key(tab: Tab) -> str { if tab is .Workout { "workout" } else { "home" } }
+
+pub fn Page.key(page: Page) -> str {
+    match page {
+        .History => "history"
+        .Workout { id } => "workout-$id"
+        .Correction { workout } => "correction-$workout"
+        .CorrectionPicker => "correction-picker"
+        .Active => "active"
+        .ActivePicker => "active-picker"
+        .Library => "library"
+        .NewExercise { .. } => "new-exercise"
+        .FixExercise { exercise } => "fix-exercise-$exercise"
+        .Backlight => "backlight"
+        .Remote => "remote"
+        .Profile => "profile"
+        .EditProfile => "edit-profile"
+        .RecordBodyWeight => "record-body-weight"
+    }
+}
+
+pub fn Page.has_tabs(page: Page) -> bool {
+    match page {
+        .Correction { .. } => false
+        .CorrectionPicker => false
+        .Profile => false
+        .EditProfile => false
+        .RecordBodyWeight => false
+        _ => true
+    }
+}
+
+pub fn Nav.pages(nav: Nav, tab: Tab) -> view Vec<Page> { if tab is .Workout { nav.workout } else { nav.home } }
+
+pub fn Nav.front(nav: Nav) -> Option<Page> {
+    let pages = nav.pages(nav.tab)
+    if pages.is_empty() { .None } else { .Some(pages[pages.len() - 1]) }
+}
+
+pub fn Nav.shows(nav: Nav, page: Page) -> bool { nav.workout.contains(page) || nav.home.contains(page) }
+
+pub fn Nav.front_path(nav: Nav) -> str {
+    let tab = nav.tab.key()
+    if nav.front() is .Some(page) { "shell/rooms/$tab/pages/${page.key()}" } else { "shell/rooms/$tab/pages/root" }
+}
+
+pub fn Nav.can_go_back(nav: Nav) -> bool { nav.front().is_some() || nav.tab is .Home }
+
+pub fn Nav.open(mut nav: Nav, page: Page) {
+    if nav.front() == .Some(page) { return }
+    if nav.tab is .Workout { nav.workout.push(page) } else { nav.home.push(page) }
+}
+
+pub fn Nav.close(mut nav: Nav) { let _ = if nav.tab is .Workout { nav.workout.try_pop() } else { nav.home.try_pop() } }
+
+pub fn Nav.go_back(mut nav: Nav) { if nav.front().is_some() { nav.close() } else { nav.tab = .Workout } }
+
+pub fn Nav.show(mut nav: Nav, tab: Tab) { if nav.tab == tab { nav.start_with(tab, []) } else { nav.tab = tab } }
+
+pub fn Nav.start_with(mut nav: Nav, tab: Tab, pages: Vec<Page>) {
+    nav.tab = tab
+    if tab is .Workout { nav.workout = pages.clone() } else { nav.home = pages.clone() }
+}

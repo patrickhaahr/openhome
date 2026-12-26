@@ -1,0 +1,72 @@
+namespace phone.scene
+
+priv const LATITUDE: f64 = 55.676
+priv const LONGITUDE: f64 = 12.568
+priv const NOON_OF_JANUARY_2000_MS: i64 = 946728000000
+priv const MS_PER_DAY: f64 = 86400000.0
+priv const MS_BETWEEN_SHADES: i64 = 300000
+priv const DEGREE: f64 = 0.017453292519943295
+
+@derive(Copy)
+pub struct Sun { pub altitude: f32, pub azimuth: f32 }
+
+@derive(Copy)
+pub struct Sky {
+    pub sun: Sun
+    pub top: native.Color
+    pub low: native.Color
+    pub inside: native.Color
+    pub daylight: f32
+    pub lamps: f32
+}
+
+@derive(Copy)
+priv struct Hour { altitude: f32, top: u32, low: u32, inside: u32, lamps: f32 }
+
+priv const HOURS: [Hour; 8] = [
+    Hour { altitude: -18.0, top: 0x060a1f, low: 0x18244e, inside: 0xf2cf9e, lamps: 1.0 }
+    Hour { altitude: -11.0, top: 0x0a1133, low: 0x353b76, inside: 0xf4d3a4, lamps: 1.0 }
+    Hour { altitude: -5.0, top: 0x182563, low: 0xa76e89, inside: 0xf8dcb4, lamps: 0.9 }
+    Hour { altitude: 0.0, top: 0x2f4c97, low: 0xd69e88, inside: 0xfbe6cb, lamps: 0.6 }
+    Hour { altitude: 4.0, top: 0x4672b6, low: 0xe1bda7, inside: 0xfcecd8, lamps: 0.35 }
+    Hour { altitude: 7.0, top: 0x6ba3dc, low: 0xe9dfcd, inside: 0xfdf3e6, lamps: 0.15 }
+    Hour { altitude: 18.0, top: 0x7ab8ec, low: 0xdfece9, inside: 0xfffaf3, lamps: 0.0 }
+    Hour { altitude: 60.0, top: 0x74b6ee, low: 0xdbedf0, inside: 0xffffff, lamps: 0.0 }
+]
+
+priv fn sin_of(degrees: f64) -> f64 { std.f64.sin(degrees * DEGREE) }
+priv fn cos_of(degrees: f64) -> f64 { std.f64.cos(degrees * DEGREE) }
+
+pub fn Sun.at(unix_ms: i64) -> Sun {
+    let days = (unix_ms - NOON_OF_JANUARY_2000_MS).to_f64() / MS_PER_DAY
+    let anomaly = 357.5291 + 0.98560028 * days
+    let longitude = anomaly + 1.9148 * sin_of(anomaly) + 0.02 * sin_of(2.0 * anomaly) + 102.9372 + 180.0
+    let tilt = 23.4393 - 0.00000036 * days
+    let ascension = std.f64.atan2(sin_of(longitude) * cos_of(tilt), cos_of(longitude))
+    let declination = std.f64.asin(sin_of(tilt) * sin_of(longitude))
+    let hour_angle = (280.46061837 + 360.98564736629 * days + LONGITUDE) * DEGREE - ascension
+    let altitude = std.f64.asin(sin_of(LATITUDE) * std.f64.sin(declination) + cos_of(LATITUDE) * std.f64.cos(declination) * std.f64.cos(hour_angle))
+    let azimuth = std.f64.atan2(std.f64.sin(hour_angle), std.f64.cos(hour_angle) * sin_of(LATITUDE) - std.f64.tan(declination) * cos_of(LATITUDE))
+    Sun { altitude: (altitude / DEGREE).to_f32(), azimuth: (azimuth / DEGREE + 180.0).to_f32() }
+}
+
+fn eased(from: f32, to: f32, value: f32) -> f32 {
+    let t = std.num.clamp((value - from) / (to - from), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn Sky.at(unix_ms: i64) -> Sky {
+    let sun = Sun.at(unix_ms - unix_ms % MS_BETWEEN_SHADES)
+    let next: u64 = 1
+    while next < HOURS.len() - 1 && HOURS[next].altitude < sun.altitude { next += 1 }
+    let (before, after) = (HOURS[next - 1], HOURS[next])
+    let share = std.num.clamp((sun.altitude - before.altitude) / (after.altitude - before.altitude), 0.0, 1.0)
+    Sky {
+        sun
+        top: native.rgb(before.top).mix(native.rgb(after.top), share)
+        low: native.rgb(before.low).mix(native.rgb(after.low), share)
+        inside: native.rgb(before.inside).mix(native.rgb(after.inside), share)
+        daylight: eased(-8.0, 6.0, sun.altitude)
+        lamps: before.lamps + (after.lamps - before.lamps) * share
+    }
+}

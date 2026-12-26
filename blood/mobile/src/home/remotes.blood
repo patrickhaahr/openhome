@@ -1,0 +1,84 @@
+namespace phone.home
+
+@derive(Copy, Eq)
+pub enum Group { Tv, Speaker, Lights }
+
+pub enum Phase {
+    Quiet
+    Listing
+    Sending { command: str }
+    Acknowledged { command: str }
+    Failed { command: str, failure: phone.lane.Failure }
+    Unlisted { failure: phone.lane.Failure }
+}
+
+pub enum RemoteEvent { List, Press { command: str }, Answered { answer: phone.lane.Answer } }
+
+pub struct Remote { pub offered: Vec<str> = [], pub phase: Phase = .Quiet, pub turns: u64 = 0 }
+
+@derive(std.Json)
+priv struct Offer { remotes: Remotes }
+
+@derive(std.Json)
+priv struct Remotes { edifier: Vec<str>, lgtv: Vec<str> }
+
+@derive(std.Json)
+priv struct Command { command: str }
+
+@derive(std.Json)
+priv struct Acknowledgement { message: str }
+
+pub fn Remote.is_busy(remote: Remote) -> bool { remote.phase is .Listing || remote.phase is .Sending { .. } }
+
+pub fn Remote.offers(remote: Remote, command: str) -> bool { remote.offered.view_of().any({ offered => offered == command }) }
+
+fn Remote.next(mut remote: Remote, group: Group, move event: RemoteEvent) {
+    match move event {
+        .List => {
+            if remote.is_busy() || group is .Lights { return }
+            remote.turns += 1
+            remote.phase = .Listing
+        }
+        .Press { command } => {
+            if remote.is_busy() || !remote.offers(command) { return }
+            remote.turns += 1
+            remote.phase = .Sending { command }
+        }
+        .Answered { answer } => match remote.phase.clone() {
+            .Listing => remote.hear_offer(group, answer)
+            .Sending { command } => remote.phase = settled(command, answer)
+            _ => {}
+        }
+    }
+}
+
+priv fn Remote.hear_offer(mut remote: Remote, group: Group, answer: phone.lane.Answer) {
+    let offer = answer.read<Offer>() catch {
+        failure => {
+            remote.offered = []
+            remote.phase = .Unlisted { failure }
+            return
+        }
+    }
+    remote.offered = if group is .Tv { offer.remotes.lgtv.clone() } else { offer.remotes.edifier.clone() }
+    remote.phase = .Quiet
+}
+
+priv fn settled(command: str, answer: phone.lane.Answer) -> Phase {
+    let _ = answer.read<Acknowledgement>() catch { failure => return .Failed { command: command.clone(), failure } }
+    .Acknowledged { command: command.clone() }
+}
+
+fn Remote.ask(remote: Remote, group: Group, base_url: str) -> Option<phone.lane.Ask> {
+    match remote.phase {
+        .Listing => .Some(asking("GET", "$base_url/api/ir"))
+        .Sending { command } => .Some(match group {
+            .Tv => asking("POST", "$base_url/api/ir/lgtv", .Some(std.json.encode(Command { command: command.clone() })))
+            .Speaker => asking("POST", "$base_url/api/ir/edifier", .Some(std.json.encode(Command { command: command.clone() })))
+            .Lights => asking("POST", "$base_url/api/lights/$command")
+        })
+        _ => .None
+    }
+}
+
+fn asking(method: str, url: str, body: Option<str> = .None) -> phone.lane.Ask { phone.lane.Ask { method: method.clone(), url: url.clone(), body: body.clone() } }

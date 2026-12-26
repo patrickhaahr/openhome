@@ -1,0 +1,30 @@
+namespace phone.library
+
+const CATEGORIES: [phone.journal.Category; 2] = [phone.journal.Category.Calisthenics, phone.journal.Category.Gym]
+const BESIDE_PAGE: f32 = 18.0
+
+priv struct Chip { key: str, label: str, shown: str, picture: Picture, is_chosen: bool, msg: Msg }
+
+priv enum Picture { Icon { icon: phone.kit.Icon }, Body { muscle: Muscle } }
+
+fn phone.State.filters(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let filter = s.library.filter
+    let chips = [Chip { key: category.text(), label: phone.words.category(category), shown: phone.words.category(category), picture: .Icon { icon: phone.kit.category_icon(category) }, is_chosen: filter.category == .Some(category), msg: .Category { category } } for category in CATEGORIES]
+    for group in s.records.muscle_groups() { chips.push(Chip { key: "group-$group", label: "Muscle group $group", shown: titled(group), picture: .Body { muscle: muscle(group) }, is_chosen: filter.muscle_group == .Some(group.clone()), msg: .MuscleGroup { group: group.clone() } }) }
+    v.strip("filters", native.Style { height: 48.0, grow: 0.0, shrink: 0.0, margin_x: -BESIDE_PAGE, padding_x: BESIDE_PAGE, gap: 8.0 }, native.ScrollOptions { bars: false, dismiss_keyboard: false }) { v =>
+        for chip in chips { chip.draw(mut v, theme) }
+    }
+}
+
+priv fn Chip.draw(chip: Chip, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let ink = if chip.is_chosen { theme.on_accent } else { theme.ink }
+    let shown = v.spring("chosen-${chip.key}", if chip.is_chosen { 1.0 } else { 0.0 }, native.SNAPPY)
+    v.row(chip.key, native.Style { height: 48.0, padding_left: 14.0, padding_right: 16.0, gap: 8.0, align: .Center, radius: 24.0, background: theme.raised.mix(theme.accent, shown), border_width: 1.0, border_color: theme.line.mix(theme.accent, shown), press_scale: 0.96 }) { v =>
+        phone.kit.pressable(mut v, chip.label, .Library(chip.msg.clone()), true, .Selected(chip.is_chosen))
+        match chip.picture {
+            .Icon { icon } => phone.kit.icon(mut v, "icon", icon, 20.0, ink)
+            .Body { muscle } => draw_body(mut v, "body", 38.0, muscle, ink.fade(0.28), if chip.is_chosen { theme.on_accent } else { theme.accent })
+        }
+        phone.kit.say(mut v, "text", chip.shown, phone.kit.SMALL_STRONG, ink, .Auto, 1)
+    }
+}

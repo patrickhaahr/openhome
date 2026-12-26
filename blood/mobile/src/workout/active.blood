@@ -1,0 +1,120 @@
+namespace phone.workout
+
+priv const TILE: f32 = 136.0
+priv const TILE_GAP: f32 = 8.0
+priv const ADD_EXERCISE: f32 = 72.0
+priv const LOW: f32 = 500.0
+priv const NARROW: f32 = 400.0
+priv const CRAMPED: f32 = 320.0
+priv const ARRIVES_FROM: f32 = 140.0
+
+pub fn active(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let .Some(workout) = s.records.active else {
+        phone.kit.page(mut v, theme, "Active Workout", { _v => }) { v => phone.kit.empty(mut v, theme, "none", .Barbell, "No Active Workout", "Start one from the Workout tab.") }
+        return
+    }
+    let is_all_done = workout.has_only_confirmed_sets()
+    phone.kit.noted_page(mut v, theme, "Active Workout", s.store.saved(), { v => phone.kit.band_button(mut v, theme, "finish", phone.kit.Button { label: "Finish Workout", shown: "Finish", icon: .Some(.Flag), look: if is_all_done { .Main } else { .Quiet } }, .Workout(.Finish)) }) { v =>
+        let current = workout.current_entry() ?? {
+            phone.kit.body(mut v, "body") { v =>
+                if s.store is .Failed { unsaved(mut v, theme) }
+                phone.kit.empty(mut v, theme, "first", .Barbell, "Choose your first exercise", "Pick from your Library or create an exercise. Your sets are saved as you go.")
+                phone.kit.button(mut v, theme, "add", phone.kit.Button { label: "Add Exercise", icon: .Some(.Plus), look: .Main }, .Open { page: .ActivePicker }, native.Style { height: 56.0, radius: 28.0 })
+                about(s, mut v, theme, workout)
+            }
+            return
+        }
+        v.after("appeared-${current.id}", 0.0, .Workout(.Appeared))
+        if v.env.height - v.env.keyboard > LOW { strip(s, mut v, theme, workout, current.id) }
+        focus(s, mut v, theme, workout, current)
+        actions(s, mut v, theme, current)
+    }
+}
+
+priv fn phone.Store.saved(store: phone.Store) -> str {
+    match store {
+        .Writing { .. } => "Saving…"
+        .Failed => "Save failed"
+        _ => "Saved on device"
+    }
+}
+
+priv fn unsaved(mut v: native.View<phone.Msg>, theme: phone.kit.Theme) { phone.kit.problem(mut v, theme, "unsaved", "Couldn't save on device. Your last change may be lost.") }
+
+priv fn strip(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, workout: phone.journal.ActiveWorkout, current: i64) {
+    let shown = v.env.width - ADD_EXERCISE
+    let all = workout.entries.len().to_f32() * (TILE + TILE_GAP) - TILE_GAP + 2.0 * TILE_GAP
+    let middle = (shown - TILE) / 2.0 - place_of_current(s.records).to_f32() * (TILE + TILE_GAP)
+    let rest = std.num.clamp(s.workout.strip_at ?? middle, std.f32.min(shown - all, 0.0), 0.0)
+    let slid = v.spring_held("slid", s.workout.strip, rest, native.SMOOTH)
+    v.row("strip", native.Style { align: .Center, padding_top: 12.0, padding_right: 14.0 }) { v =>
+        v.col("window", native.Style { flex: 1.0, overflow: .Hidden, margin_left: 10.0 }) { v =>
+            v.on_drag { drag => .Workout(.Browse { drag, from: rest }) }
+            v.row("exercises", native.Style { gap: TILE_GAP, padding_x: TILE_GAP, move_x: slid, width: all }) { v =>
+                for entry in workout.entries { tile(mut v, theme, entry, s.records.exercise_name(entry.exercise), entry.id == current) }
+            }
+        }
+        phone.kit.tool(mut v, theme, "add", phone.kit.Tool { label: "Add Exercise", icon: .Plus }, .Open { page: .ActivePicker })
+    }
+}
+
+priv fn tile(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entry: phone.journal.ActiveEntry, name: str, is_current: bool) {
+    let done = entry.confirmed()
+    let is_done = done == entry.sets.len()
+    let ink = if is_current { theme.accent } else if is_done { theme.done } else { theme.soft }
+    v.col("${entry.id}", native.Style { width: TILE, height: 56.0, justify: .Center, gap: 4.0, padding_x: 12.0, radius: 18.0, background: if is_current { theme.wash(theme.accent) } else { theme.raised }, border_width: if is_current { 2.0 } else { 1.0 }, border_color: if is_current { theme.accent } else { theme.line }, press_scale: 0.96 }) { v =>
+        phone.kit.pressable(mut v, "Go to $name", .Workout(.GoTo { entry: entry.id }), true, .Selected(is_current))
+        phone.kit.say(mut v, "name", name, phone.kit.SMALL_STRONG, if is_current { theme.ink } else { ink }, .Auto, 1)
+        v.row("progress", native.Style { gap: 6.0, align: .Center }) { v =>
+            v.label("$name $done/${entry.sets.len()}")
+            pips(mut v, theme, "sets", done, std.num.min(entry.sets.len(), 7))
+            v.space("push", native.Style { flex: 1.0 })
+            if is_done { phone.kit.icon(mut v, "done", .Check, 15.0, theme.done) } else { phone.kit.say(mut v, "count", "$done/${entry.sets.len()}", phone.kit.FINE, theme.soft) }
+        }
+    }
+}
+
+priv fn focus(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, workout: phone.journal.ActiveWorkout, entry: phone.journal.ActiveEntry) {
+    let swiped = v.spring_held("swiped", s.workout.swipe, 0.0, native.SNAPPY)
+    let start = if s.workout.arrival is .Some(arrival) { arrival.from.offset() } else { 0.0 }
+    let arriving = v.spring_from("arriving-${entry.id}", start, 0.0, native.SNAPPY)
+    v.col("focus", native.Style { flex: 1.0, move_x: swiped * 0.6 + arriving, opacity: std.num.clamp(1.0 - std.f32.abs(arriving) / ARRIVES_FROM, 0.0, 1.0) }) { v =>
+        v.on_drag { drag => .Workout(.Swipe { drag }) }
+        phone.kit.body(mut v, "${entry.id}") { v =>
+            if s.store is .Failed { unsaved(mut v, theme) }
+            sets(s, mut v, theme, entry)
+            settings(s, mut v, theme, entry)
+            about(s, mut v, theme, workout)
+        }
+    }
+}
+
+priv fn Side.offset(side: Side) -> f32 {
+    match side {
+        .Left => -ARRIVES_FROM
+        .Right => ARRIVES_FROM
+        .Nowhere => 0.0
+    }
+}
+
+priv fn actions(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entry: phone.journal.ActiveEntry) {
+    let name = s.records.exercise_name(entry.exercise)
+    let next = entry.sets.find_index({ set => !set.is_confirmed })
+    v.col("actions", native.Style { padding_x: 18.0, padding_y: 8.0, border_top: 1.0, border_color: theme.line, align: .Center }) { v =>
+        v.row("both", native.Style { width_pct: 100.0, max_width: phone.kit.WIDEST, gap: 8.0 }) { v =>
+            let tall = native.Style { height: 56.0, radius: 28.0, padding_x: 14.0 }
+            let room = if next.is_some() { v.env.width / v.env.font_scale } else { phone.kit.WIDEST }
+            let icon: Option<phone.kit.Icon> = if room < NARROW { .None } else { .Some(.CheckDouble) }
+            phone.kit.button(mut v, theme, "complete", phone.kit.Button { label: "Complete $name", shown: if room < CRAMPED { "Complete" } else { "Complete Exercise" }, icon, look: if next.is_some() { .Quiet } else { .Done }, is_small: next.is_some() }, .Workout(.Complete { entry: entry.id }), if next.is_some() { tall } else { native.Style { flex: 1.0, ..tall } })
+            if next is .Some(at) { confirm(mut v, theme, entry.sets[at].id, at + 1, "$name set ${at + 1}") }
+        }
+    }
+}
+
+priv fn confirm(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, set: i64, number: u64, label: str) {
+    v.row("confirm", native.Style { flex: 1.0, height: 56.0, radius: 28.0, gap: 8.0, align: .Center, justify: .Center, background: theme.accent, press_background: theme.done, press_scale: 0.97 }) { v =>
+        phone.kit.pressable(mut v, "$label performed", .Workout(.Confirm { set, is_confirmed: true }), true, .Checked(false))
+        phone.kit.icon(mut v, "icon", .Check, 22.0, theme.on_accent)
+        phone.kit.say(mut v, "text", "Confirm Set $number", phone.kit.STRONG, theme.on_accent, .Auto, 1)
+    }
+}

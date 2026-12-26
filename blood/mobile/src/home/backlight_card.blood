@@ -1,0 +1,89 @@
+namespace phone.home
+
+fn backlight_card(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let light = s.home.light
+    let width = card_width(v.env)
+    phone.kit.card(mut v, theme, "backlight") { v =>
+        backlight_head(s, mut v, theme, [.Effects])
+        lit_tv(s, mut v, width)
+        modes(light, mut v, theme)
+        sliders(s, mut v, theme, width)
+        exact_values(s, mut v, theme)
+        apply_buttons(s, mut v, theme)
+        phone.kit.say(mut v, "about-modes", "Automatic returns to the server routine. TV Sync restores its saved brightness.", phone.kit.FINE, theme.soft)
+    }
+}
+
+fn backlight_head(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, told_nearer: Vec<Place>) {
+    let light = s.home.light
+    let otherwise = if light.reading is .Some(reading) { if reading.trust is .Outdated { "Status may be out of date. Refresh Backlight to check." } else { "What is intended, not what is seen." } } else { "Backlight status unavailable. Refresh to try again." }
+    group_head(mut v, theme, "Backlight", .Sun, if told_nearer.contains(light.place()) { .None } else { light.notice() }, otherwise, { v => refresh_tool(mut v, theme, "Refresh Backlight status", light.is_busy(), starting(.Some(.Refresh))) })
+}
+
+fn told_here(light: Backlight, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, place: Place) {
+    if light.place() != place { return }
+    let said = light.notice() ?? return
+    if said.mark is .Failed { failure(mut v, theme, said.text) } else { notice_line(mut v, theme, "told-here", .Some(said), "") }
+}
+
+priv fn modes(light: Backlight, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let is_automatic = if light.reading is .Some(reading) { reading.status.control_source is .Automatic } else { false }
+    let choices: Vec<(str, Errand, bool)> = [
+        ("Off", Errand.Select { selection: .Off }, light.intended() == .Some(.Off))
+        ("TV Sync", Errand.Select { selection: .TvSync { brightness: .None } }, light.intended() is .Some(.TvSync { .. }))
+        ("Automatic", Errand.Automatic, is_automatic)
+    ]
+    v.row("modes", native.Style { gap: 8.0 }) { v =>
+        for (label, errand, is_chosen) in choices {
+            v.col(label, native.Style { flex: if label == "Off" { 0.7 } else { 1.0 }, height: 48.0, radius: 24.0, align: .Center, justify: .Center, background: if is_chosen { theme.accent } else { theme.raised }, border_width: 1.0, border_color: if is_chosen { theme.accent } else { theme.line }, press_scale: 0.96, opacity: light.dimming(errand) }) { v =>
+                phone.kit.pressable(mut v, "Backlight $label", starting(.Some(errand.clone())), !light.is_busy(), .Selected(is_chosen))
+                phone.kit.say(mut v, "text", label, phone.kit.SMALL_STRONG, if is_chosen { theme.on_accent } else { theme.ink }, .Center, 1)
+            }
+        }
+    }
+}
+
+fn light_color(s: phone.State) -> native.Color {
+    if s.home.drafts.color is .Some(draft) && draft.rgb() is .Some(rgb) { return ink_of(rgb) }
+    match s.home.light.intended() {
+        .Some(.Off) | .None => native.rgb(0xf3b24c)
+        .Some(selection) => selection_ray(selection, 0.35, PLAYED).color
+    }
+}
+
+priv fn sliders(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, width: f32) {
+    let is_on = !s.home.light.is_busy()
+    let lit = light_color(s)
+    let (hue, _) = s.home.color().hue_and_paleness()
+    slider(s, mut v, theme, "brightness", Slider { knob: .Brightness, label: "Adjust brightness", track: .Fill { from: lit.mix(native.BLACK, 0.45), to: lit }, width, is_on })
+    slider(s, mut v, theme, "hue", Slider { knob: .Hue, label: "Adjust hue", track: .Hues, width, is_on })
+    slider(s, mut v, theme, "paleness", Slider { knob: .Paleness, label: "Adjust paleness", track: .Blend { from: hue_color(hue), to: native.WHITE }, width, is_on })
+}
+
+priv fn exact_values(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let is_on = !s.home.light.is_busy()
+    let draft = s.home.color()
+    let level = s.home.level()
+    v.row("exact", native.Style { gap: 8.0, align: .Start }) { v =>
+        for (blank, label, text) in [(Blank.Red, "Red", draft.red.clone()), (Blank.Green, "Green", draft.green.clone()), (Blank.Blue, "Blue", draft.blue.clone())] { phone.kit.figure(mut v, theme, label, text, phone.kit.Entry { label: label.clone(), keyboard: .Number, problem: if channel_of(text) is .Some(_) { "" } else { "wrong" }, is_on }) { move text => .Home(.Write { blank, text }) } }
+        phone.kit.figure(mut v, theme, "level", level, phone.kit.Entry { label: "Backlight brightness (0–100)", shown: "Level %", keyboard: .Number, problem: if percent_of(level) is .Some(_) { "" } else { "wrong" }, is_on }) { move text => .Home(.Write { blank: .Brightness, text }) }
+    }
+    if draft.rgb().is_none() { phone.kit.problem(mut v, theme, "wrong-color", "Use a number from 0 to 255 for each channel.") }
+    if percent_of(level).is_none() { phone.kit.problem(mut v, theme, "wrong-level", "Brightness must be between 0 and 100%.") }
+}
+
+priv fn apply_buttons(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let is_free = !s.home.light.is_busy()
+    let color = s.home.color_errand()
+    let brightness = s.home.brightness_errand()
+    let rgb = s.home.color().rgb()
+    let coat = if rgb is .Some(chosen) { ink_of(chosen) } else { theme.pressed }
+    let is_bright = if rgb is .Some(chosen) { 0.3 * chosen.red.to_f32() + 0.59 * chosen.green.to_f32() + 0.11 * chosen.blue.to_f32() > 140.0 } else { !theme.is_dark }
+    v.row("apply", native.Style { gap: 10.0 }) { v =>
+        v.col("rgb", native.Style { flex: 0.75, height: 48.0, radius: 24.0, align: .Center, justify: .Center, background: coat, press_scale: 0.97, opacity: if color.is_some() && is_free { 1.0 } else { 0.5 }, shadow_y: 2.0, shadow_blur: 14.0, shadow_color: coat.fade(0.55), border_width: 1.0, border_color: theme.line }) { v =>
+            phone.kit.pressable(mut v, "Apply RGB", starting(color), color.is_some() && is_free)
+            phone.kit.say(mut v, "text", "Apply RGB", phone.kit.STRONG, if is_bright { native.rgb(0x1d2231) } else { native.WHITE }, .Center, 1)
+        }
+        phone.kit.button(mut v, theme, "brightness", phone.kit.Button { label: "Apply brightness to intended mode", shown: "Apply brightness", is_on: brightness.is_some() && is_free }, starting(brightness), native.Style { flex: 1.25 })
+    }
+}

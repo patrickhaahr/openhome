@@ -1,0 +1,104 @@
+namespace phone.history
+
+pub struct State { pub year: Option<i32> = .None, pub form: Option<Form> = .None }
+
+pub enum Msg {
+    TurnTo { year: i32 }
+    GoTo { y: f32 }
+    Repeat { workout: i64 }
+    Resume
+    Correct { workout: i64 }
+    Edit { change: Edit }
+    Order { is_on: bool }
+    Carry { entry: i64, row: f32, drag: native.Drag }
+    Save
+    Discard
+}
+
+pub fn on(mut s: phone.State, move msg: Msg, mut cmds: native.Cmds<phone.Msg>) {
+    match move msg {
+        .TurnTo { year } => s.history.year = .Some(year)
+        .GoTo { y } => {
+            cmds.haptic(.Select)
+            cmds.scroll_to("${s.nav.front_path()}/page/sheet/rows", y)
+        }
+        .Repeat { workout } => if s.records.repeat_workout(workout, phone.today(cmds.clock())) { s.nav.start_with(.Workout, [.Active]) }
+        .Resume => s.nav.start_with(.Workout, [.Active])
+        .Correct { workout } => {
+            s.history.form = Form.of(s.records, workout)
+            s.nav.open(.Correction { workout })
+        }
+        .Edit { change } => s.change_form(mut cmds, { mut form => form.edit(change) })
+        .Order { is_on } => s.change_form(mut cmds, { mut form => form.arrange(is_on) })
+        .Carry { entry, row, drag } => s.change_form(mut cmds, { mut form => form.carry(entry, row, drag) })
+        .Save => s.save_correction(mut cmds)
+        .Discard => {
+            s.dialog = .None
+            s.leave_correction()
+        }
+    }
+}
+
+pub fn has_unsaved_correction(s: phone.State) -> bool { if s.history.form is .Some(form) { form.is_changed() } else { false } }
+
+pub fn stop_ordering(mut s: phone.State) -> bool {
+    let form = s.history.form.take() ?? return false
+    let was_ordering = form.order.is_some()
+    form.order = .None
+    s.history.form = .Some(form)
+    was_ordering
+}
+
+pub fn add_exercise(mut s: phone.State, exercise: i64) {
+    let measure = s.records.last_measure(exercise)
+    let form = s.history.form.take() ?? return
+    form.draft.add_entry(exercise, measure)
+    s.history.form = .Some(form)
+}
+
+pub fn set_date(mut s: phone.State, day: calendar.Day) {
+    let form = s.history.form.take() ?? return
+    form.draft.date = day
+    s.history.form = .Some(form)
+}
+
+pub fn follow_merge(mut s: phone.State) {
+    let merge = s.records.merge.take() ?? return
+    let form = s.history.form.take() ?? return
+    form.original.follow(merge)
+    form.draft.follow(merge)
+    s.history.form = .Some(form)
+}
+
+pub fn ask_to_discard(_s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.question(mut v, theme, "Discard your changes?", "This Workout stays as it was saved.")
+    phone.kit.answers(mut v, theme, "Keep editing", phone.kit.Button { label: "Discard changes", shown: "Discard", icon: .Some(.Trash), look: .Alarm }, .History(.Discard))
+}
+
+priv fn phone.State.change_form(mut s: phone.State, mut cmds: native.Cmds<phone.Msg>, change: |mut Form| -> Option<native.Haptic>) {
+    let form = s.history.form.take() ?? return
+    if change(mut form) is .Some(tick) { cmds.haptic(tick) }
+    s.history.form = .Some(form)
+}
+
+priv fn phone.State.save_correction(mut s: phone.State, mut cmds: native.Cmds<phone.Msg>) {
+    let form = s.history.form.take() ?? return
+    cmds.blur()
+    if form.is_changed() {
+        let saved = try s.records.correct_workout(form.workout, form.draft)
+        if saved is .Err(problem) {
+            cmds.haptic(.Error)
+            form.problem = .Some(problem)
+            form.shows_missing = form.shows_missing || problem is .InvalidSets
+            s.history.form = .Some(form)
+            return
+        }
+        cmds.haptic(.Success)
+    }
+    s.leave_correction()
+}
+
+priv fn phone.State.leave_correction(mut s: phone.State) {
+    s.history.form = .None
+    s.nav.close()
+}

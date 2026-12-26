@@ -1,0 +1,23 @@
+namespace phone.words
+
+pub fn long_day(day: calendar.Day) -> str { "${weekday(day)}, ${short_day(day)} ${day.year()}" }
+
+pub fn short_day(day: calendar.Day) -> str { "${day.day_of_month()} ${std.time.month_short(std.time.Month(day.month()))}" }
+
+pub fn month(day: calendar.Day) -> str { "${std.time.month_long(std.time.Month(day.month()))} ${day.year()}" }
+
+pub fn weekday(day: calendar.Day) -> str { std.time.weekday_short(day.weekday()) }
+
+pub fn day_digits(day: calendar.Day) -> str { two_digits(day.day_of_month().to_i64()) }
+
+pub fn two_digits(value: i64) -> str { if value < 10 { "0$value" } else { "$value" } }
+
+pub fn count(count: u64, singular: str) -> str { if count == 1 { "1 $singular" } else { "$count ${singular}s" } }
+
+pub fn kilograms(value: f64) -> str { "${two_decimals(value)} kg" }
+
+pub fn centimeters(value: f64) -> str { "${two_decimals(value)} cm" }
+
+pub fn clock(seconds: i64) -> str { "${seconds / 60}:${two_digits(seconds % 60)}" }
+
+priv fn two_decimals(value: f64) -> str { phone.journal.plain_number(std.f64.round(value * 100.0) / 100.0) }

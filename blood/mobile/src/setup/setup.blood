@@ -1,0 +1,90 @@
+namespace phone.setup
+
+priv const NOTHING_SAVED: str = "Couldn't save your data on this device. Nothing was saved. Try again."
+priv const KEY_UNPROTECTED: str = "Couldn't protect your API Key on this device. Nothing was saved. Try again."
+
+pub enum Progress { Checking, Downloading, Saving { records: phone.journal.Journal, batch: phone.journal.Batch } }
+
+pub enum Step { Typing { problem: str }, Working { connection: Connection, progress: Progress } }
+
+pub struct State { pub base_url: str = "", pub api_key: str = "", pub shows_key: bool = false, pub step: Step = .Typing { problem: "" } }
+
+pub enum Msg { BaseUrl { text: str }, ApiKey { text: str }, ShowKey, Connect, Checked { answer: phone.lane.Answer }, Downloaded { answer: phone.lane.Answer }, Saved { failure: Option<str> } }
+
+@derive(std.Json)
+priv struct Health { status: str }
+
+pub fn State.is_working(state: State) -> bool { state.step is .Working { .. } }
+
+pub fn on(mut s: phone.State, move msg: Msg) {
+    match move msg {
+        .BaseUrl { text } => s.setup.base_url = text
+        .ApiKey { text } => s.setup.api_key = text
+        .ShowKey => s.setup.shows_key = !s.setup.shows_key
+        .Connect => {
+            if !s.setup.is_working() { s.setup.step = started(s.setup) }
+        }
+        .Checked { answer } => s.setup.step = s.checked(answer) catch { failure => stopped(s.setup, failure) }
+        .Downloaded { answer } => s.setup.step = s.downloaded(answer) catch { failure => stopped(s.setup, failure) }
+        .Saved { failure } => s.finish_setup(failure)
+    }
+}
+
+pub fn errands(s: phone.State, mut v: native.View<phone.Msg>) {
+    let .Working { connection, progress } = s.setup.step else { return }
+    match progress {
+        .Checking => ask(mut v, "check", connection, "health") { move answer => .Setup(.Checked { answer }) }
+        .Downloading => ask(mut v, "download", connection, "fitness/snapshot") { move answer => .Setup(.Downloaded { answer }) }
+        .Saving { batch, .. } => v.call("save", "store", "write", batch.text) { move reply => .Setup(.Saved { failure: if reply.ok { .None } else { .Some(reply.body) } }) }
+    }
+}
+
+priv fn ask(mut v: native.View<phone.Msg>, key: str, connection: Connection, path: str, send: |move phone.lane.Answer| -> phone.Msg) {
+    phone.lane.ask(mut v, key, .Setup, phone.lane.Ask { url: "${connection.base_url}/api/$path", api_key: .Some(connection.api_key.clone()) }, send)
+}
+
+priv fn started(state: State) -> Step {
+    let connection = connection(state.base_url, state.api_key) catch { mistake => return .Typing { problem: mistake.text } }
+    .Working { connection, progress: .Checking }
+}
+
+priv fn phone.State.checked(mut s: phone.State, answer: phone.lane.Answer) -> Step fails { phone.lane.Failure } {
+    let .Working { connection, progress: .Checking } = s.setup.step else { return s.setup.step.clone() }
+    let health = answer.read<Health>() catch { failure => fail if failure == (.Rejected { status: 404 }) { phone.lane.Failure.Unreadable } else { failure } }
+    if health.status != "ok" { fail .Unreadable }
+    s.records.begin_download(connection.base_url)
+    .Working { connection: connection.clone(), progress: .Downloading }
+}
+
+priv fn phone.State.downloaded(s: phone.State, answer: phone.lane.Answer) -> Step fails { phone.lane.Failure } {
+    let .Working { connection, progress: .Downloading } = s.setup.step else { return s.setup.step.clone() }
+    let read = try s.records.downloaded(answer.read<fitness.Snapshot>()?)
+    match move read {
+        .Ok(records) => {
+            let batch = records.take_batch(.Some(connection.api_key.clone())) ?? fail .Unreadable
+            .Working { connection: connection.clone(), progress: .Saving { records, batch } }
+        }
+        .Err(problem) => if problem is .Contradictory { .Typing { problem: NOTHING_SAVED } } else { fail .Unreadable }
+    }
+}
+
+priv fn phone.State.finish_setup(mut s: phone.State, failure: Option<str>) {
+    let .Working { progress: .Saving { records, .. }, .. } = s.setup.step else { return }
+    if failure is .Some(reason) {
+        s.setup.step = .Typing { problem: if reason == "no-key" { KEY_UNPROTECTED } else { NOTHING_SAVED } }
+        return
+    }
+    s.records = records.clone()
+    s.setup = State {}
+}
+
+priv fn stopped(state: State, failure: phone.lane.Failure) -> Step {
+    let .Working { connection, progress } = state.step else { return state.step.clone() }
+    let reason = match failure {
+        .Unauthorized => "OpenHome rejected that API Key."
+        .Rejected { status } => if status >= 500 { "OpenHome couldn't answer right now (HTTP $status)." } else { "OpenHome refused the request (HTTP $status)." }
+        .Unreadable => "That address didn't answer like an OpenHome API. Check the Base URL."
+        _ => "Couldn't reach OpenHome at ${connection.base_url}. Check the address and your connection."
+    }
+    .Typing { problem: if progress is .Checking { reason } else { "Download stopped, so nothing was saved. $reason" } }
+}

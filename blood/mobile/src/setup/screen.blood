@@ -1,0 +1,39 @@
+namespace phone.setup
+
+pub fn draw(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let state = s.setup
+    v.status_bar(.Light)
+    phone.behind(s, mut v, theme, .Living)
+    phone.kit.room(mut v, theme, "", { _v => }) { v =>
+        phone.kit.head(mut v, "title", "Connect to OpenHome", phone.kit.HEADING, theme.ink)
+        phone.kit.say(mut v, "text", "Your Exercises, Workouts, Profile and Body Weight download once, then stay on this device.", phone.kit.BODY, theme.soft)
+        let is_free = !state.is_working()
+        let problem = if state.step is .Typing { problem } { problem.clone() } else { "" }
+        if is_free && problem.is_empty() && s.records.device.setup is .Downloading { notice(mut v, theme, "interrupted", "The last download didn't finish, so nothing was saved. Enter your API Key to try again.", theme.accent) }
+        phone.kit.field(mut v, theme, "base-url", state.base_url, phone.kit.Entry { label: "Base URL", hint: "http://openhome.local:8000", icon: .Some(.Globe), keyboard: .Url, capitals: .None, is_on: is_free }) { move text => .Setup(.BaseUrl { text }) }
+        phone.kit.field(mut v, theme, "api-key", state.api_key, phone.kit.Entry { label: "API Key", hint: "Enter your key", icon: .Some(.Key), capitals: .None, is_secret: !state.shows_key, is_on: is_free, done: .Some(.Setup(.Connect)) }) { move text => .Setup(.ApiKey { text }) }
+        phone.kit.button(mut v, theme, "show-key", phone.kit.Button { label: if state.shows_key { "Hide" } else { "Show" }, icon: .Some(if state.shows_key { .EyeOff } else { .Eye }), look: .Bare, is_small: true }, .Setup(.ShowKey), native.Style { align_self: .End })
+        if !problem.is_empty() { notice(mut v, theme, "problem", problem, theme.alarm) }
+        if state.step is .Working { progress, .. } { working(mut v, theme, progress) }
+        let label = if problem.is_empty() { "Connect and download" } else { "Try again" }
+        phone.kit.button(mut v, theme, "connect", phone.kit.Button { label: label.clone(), shown: if is_free { label } else { "Connecting…" }, icon: .Some(.Download), look: .Main, is_on: is_free }, .Setup(.Connect))
+    }
+    phone.foot(mut v)
+}
+
+priv fn notice(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, text: str, color: native.Color) {
+    v.col(key, native.Style { padding: 14.0, radius: 16.0, background: theme.wash(color) }) { v => phone.kit.say(mut v, "text", text, phone.kit.BODY, if color.argb == theme.alarm.argb { theme.alarm } else { theme.ink }) }
+}
+
+priv fn working(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, progress: Progress) {
+    let (step, text) = match progress {
+        .Checking => (1.0f32, "Checking your Base URL and API Key")
+        .Downloading => (2.0f32, "Downloading fitness history")
+        .Saving { .. } => (3.0f32, "Saving on this device")
+    }
+    let share = v.spring("share", step / 3.0, native.SMOOTH)
+    v.col("working", native.Style { gap: 8.0 }) { v =>
+        v.col("track", native.Style { height: 8.0, radius: 4.0, background: theme.line, overflow: .Hidden }) { v => v.space("done", native.Style { height: 8.0, radius: 4.0, width_pct: share * 100.0, background: theme.accent }) }
+        phone.kit.say(mut v, "text", text, phone.kit.NOTE, theme.ink)
+    }
+}

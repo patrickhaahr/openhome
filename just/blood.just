@@ -3,6 +3,7 @@
 [working-directory: 'blood']
 [positional-arguments]
 blood-test *args:
+    python3 mobile/tools/gather.py
     blood test "$@"
 
 # Build the API server into blood/build, with the code that one recorded run uses side by side
@@ -48,4 +49,6 @@ blood-parity path="":
 [group('blood')]
 blood-check: comment-check file-size-check
     python3 blood/tools/embed.py --check
+    python3 blood/mobile/tools/gather.py
+    cd blood/mobile && blood check
     cd blood && blood check . && blood test . --all-reaching

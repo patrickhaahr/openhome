@@ -1,0 +1,327 @@
+namespace phone.profile
+
+priv const SYNCED: str = "Synced with OpenHome"
+priv const WAITING_FOR_WIFI: str = "Saved on device · Waiting for Wi-Fi"
+priv const CANT_REACH: str = "Saved on device · Can't reach OpenHome, will retry"
+priv const PENDING: str = "Saved on device ·"
+priv const REFUSED: str = "OpenHome refused this change"
+priv const DATE_TAKEN: str = "OpenHome already has a Body Weight"
+priv const ALREADY_RECORDED: str = "is already recorded as"
+priv const WEIGHTS: str = "POST /api/body_weight"
+priv const PROFILE: str = "PATCH /api/profile"
+priv const TODAY: str = "Thu, 24 Dec 2026"
+priv const LAST_MONTH: str = "Sun, 15 Nov 2026"
+priv const OTHER_DAY: str = "Mon, 16 Nov 2026"
+priv const SETTLED_MS: f32 = 4000.0
+priv const A_WHILE_MS: f32 = 90000.0
+
+@derive(std.Json)
+priv struct Delivered { client_revision: i64 }
+
+test "offline profile edit and weigh in survive a restart then reach axum once on wifi" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.set_wifi(false)
+        p.open_profile()
+        for words in ["178.5 cm", "Male", "Thu, 17 Mar 1994", "192 bpm", SYNCED] { assert p.sees(words) }
+
+        p.tap("Edit Profile")
+        assert p.written_in("Height in cm (optional)") == "178.5"
+        p.write("Height in cm (optional)", "180,5")
+        p.tap("Male")
+        p.tap("Thu, 17 Mar 1994")
+        p.tap("Sat, 19 Mar 1994")
+        p.tap("Set date")
+        assert p.sees("Sat, 19 Mar 1994")
+        p.write("Max Heart Rate in bpm (optional)", "190")
+        p.tap("Save Profile")
+        for words in ["180.5 cm", "Not set", "Sat, 19 Mar 1994", "190 bpm", WAITING_FOR_WIFI] { assert p.sees(words) }
+
+        p.record_weight("82,4")
+        assert p.shows_recorded(TODAY, "82.4 kg")
+        assert p.shows_recorded(LAST_MONTH, "80.5 kg")
+
+        p.relaunch()
+        assert p.sees("Last Workout")
+        assert p.sees(WAITING_FOR_WIFI)
+        p.open_profile()
+        for words in ["180.5 cm", "Not set", "190 bpm", WAITING_FOR_WIFI] { assert p.sees(words) }
+        assert p.shows_recorded(TODAY, "82.4 kg")
+        p.wait(SETTLED_MS)
+        assert p.bodies(PROFILE).is_empty()
+        assert p.bodies(WEIGHTS).is_empty()
+
+        p.set_wifi(true)
+        assert p.sees(SYNCED)
+        assert p.lacks_part(PENDING)
+        let stored = phone.trial.on_the_server()
+        assert stored.profile.height_cm == .Some(180.5)
+        assert stored.profile.sex == .None
+        assert stored.profile.hr_max_bpm == .Some(190)
+        assert stored.profile.birth_date == .Some("1994-03-19")
+        assert stored.profile.client_revision == .Some(5)
+        assert p.revisions() == [5]
+        assert weights_on_the_server() == ["2026-11-15 80.5", "2026-12-24 82.4"]
+        assert p.bodies(WEIGHTS).len() == 1
+    }
+}
+
+test "a lost body weight answer retries the same request and leaves one record" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.fail(WEIGHTS, .Lost)
+        p.open_profile()
+        p.record_weight("82.4")
+        assert p.scroll_to(TODAY)
+        assert p.sees(CANT_REACH)
+        assert weights_on_the_server().len() == 2
+
+        p.relaunch()
+        p.open_profile()
+        assert p.bodies(WEIGHTS).len() >= 2
+
+        p.heal()
+        assert p.sees(TODAY)
+        assert p.sees(CANT_REACH)
+        p.tap("Sync now")
+
+        assert p.sees(TODAY)
+        assert p.lacks_part(PENDING)
+        assert p.sees("82.4 kg")
+        let sent = p.bodies(WEIGHTS)
+        assert sent.view_of().all({ body => body == sent[0] })
+        assert weights_on_the_server() == ["2026-11-15 80.5", "2026-12-24 82.4"]
+    }
+}
+
+test "a lost profile answer retries its revision and a newer edit stays on top" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.fail(PROFILE, .Lost)
+        p.open_profile()
+        p.set_heart_rate("180")
+        assert p.sees(CANT_REACH)
+        assert phone.trial.on_the_server().profile.hr_max_bpm == .Some(180)
+        assert phone.trial.on_the_server().profile.client_revision == .Some(5)
+
+        p.set_heart_rate("181")
+        p.wait(A_WHILE_MS)
+        assert phone.trial.on_the_server().profile.hr_max_bpm == .Some(181)
+
+        p.relaunch()
+        p.open_profile()
+        assert p.sees("181 bpm")
+        assert [revision for revision in p.revisions() if revision == 6].len() >= 2
+        assert phone.trial.on_the_server().profile.hr_max_bpm == .Some(181)
+
+        p.heal()
+        p.tap("Sync now")
+        assert p.sees(SYNCED)
+        let sent = p.revisions()
+        assert sent[0] == 5
+        assert sent[sent.len() - 1] == 6
+        for at in 1..sent.len() { assert sent[at - 1] <= sent[at] }
+        assert phone.trial.on_the_server().profile.hr_max_bpm == .Some(181)
+        assert p.sees("181 bpm")
+    }
+}
+
+test "only the newest of several offline profile edits is delivered" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.set_wifi(false)
+        p.open_profile()
+        p.set_heart_rate("180")
+        p.relaunch()
+        p.open_profile()
+        p.set_heart_rate("181")
+
+        p.set_wifi(true)
+        assert p.sees(SYNCED)
+        assert p.revisions() == [6]
+        let stored = phone.trial.on_the_server().profile
+        assert stored.hr_max_bpm == .Some(181)
+        assert stored.height_cm == .Some(178.5)
+    }
+}
+
+test "an already recorded date is refused on the device and its record stays" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.set_wifi(false)
+        p.open_profile()
+        p.open_weight_form()
+        p.choose_day(TODAY, LAST_MONTH, 1)
+        p.save_weight("90")
+        assert p.sees_part(ALREADY_RECORDED)
+        assert p.sees("Save Body Weight")
+
+        p.tap(LAST_MONTH)
+        p.tap("Next month")
+        p.tap(TODAY)
+        p.tap("Set date")
+        assert p.lacks_part(ALREADY_RECORDED)
+        p.tap("Save Body Weight")
+        assert p.shows_recorded(TODAY, "90 kg")
+        p.record_weight("91")
+        assert p.sees_part(ALREADY_RECORDED)
+        p.back()
+
+        assert p.shows_recorded(TODAY, "90 kg")
+        assert p.shows_recorded(LAST_MONTH, "80.5 kg")
+        assert p.lacks("91 kg")
+
+        p.set_wifi(true)
+        p.wait(SETTLED_MS)
+        assert p.bodies(WEIGHTS).len() == 1
+        assert weights_on_the_server() == ["2026-11-15 80.5", "2026-12-24 90.0"]
+    }
+}
+
+test "a date axum already holds stays its own and waits for the user without holding up the queue" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.set_wifi(false)
+        p.open_profile()
+        p.record_weight("82.4")
+        p.open_weight_form()
+        p.choose_day(TODAY, OTHER_DAY, 1)
+        p.save_weight("83")
+        phone.trial.seed_weight("2026-12-24", 79.0)
+        p.back()
+        assert p.sees("Last Workout")
+
+        p.set_wifi(true)
+        assert p.sees_part(REFUSED)
+        assert weights_on_the_server().contains("2026-11-16 83.0")
+        let refused = p.bodies(WEIGHTS).len()
+
+        p.tap("Sync now")
+        assert p.bodies(WEIGHTS).len() > refused
+        assert p.sees_part(REFUSED)
+        assert weights_on_the_server().contains("2026-12-24 79.0")
+
+        p.relaunch()
+        p.open_profile()
+        assert p.shows_recorded(TODAY, "82.4 kg")
+        assert p.sees_part(DATE_TAKEN)
+        p.tap("Use OpenHome's")
+
+        assert p.shows_recorded(TODAY, "79 kg")
+        assert p.lacks_part(DATE_TAKEN)
+        assert p.lacks_part(PENDING)
+        assert p.lacks("82.4 kg")
+        assert weights_on_the_server() == ["2026-11-15 80.5", "2026-11-16 83.0", "2026-12-24 79.0"]
+        p.back()
+        assert p.sees("Last Workout")
+        assert p.lacks_part(REFUSED)
+        assert p.sees(SYNCED)
+    }
+}
+
+test "only valid values save and back returns through each nested view" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.tap("Home")
+        p.open_profile()
+        assert !p.screen.has("shell/tabs")
+
+        p.tap("Edit Profile")
+        p.tap("Save Profile")
+        assert p.sees("Record Body Weight")
+
+        p.tap("Edit Profile")
+        p.write("Height in cm (optional)", "0")
+        p.write("Max Heart Rate in bpm (optional)", "99")
+        p.tap("Save Profile")
+        assert p.sees("Enter height in cm above 0, or leave it blank")
+        assert p.sees("Enter a whole number from 100 to 240, or leave it blank")
+        p.write("Height in cm (optional)", "180")
+        p.write("Max Heart Rate in bpm (optional)", "241")
+        p.tap("Save Profile")
+        assert p.lacks_part("Enter height in cm")
+        assert p.sees("Enter a whole number from 100 to 240, or leave it blank")
+
+        p.back()
+        for words in ["Edit Profile", "178.5 cm", "192 bpm"] { assert p.sees(words) }
+
+        p.open_weight_form()
+        p.save_weight("0")
+        assert p.sees("Enter a weight in kg above 0")
+        assert !p.screen.has("shell/tabs")
+        p.back()
+        assert p.sees("Edit Profile")
+        assert p.lacks("0 kg")
+
+        p.back()
+        assert p.sees("Full TV remote")
+        p.back()
+        assert p.sees("Last Workout")
+
+        p.wait(SETTLED_MS)
+        assert p.bodies(PROFILE).is_empty()
+        assert p.bodies(WEIGHTS).is_empty()
+        let stored = phone.trial.on_the_server().profile
+        assert (stored.height_cm, stored.hr_max_bpm, stored.client_revision) == (Option.Some(178.5f64), Option.Some(192i64), Option.Some(4i64))
+    }
+}
+
+priv fn set_up() -> phone.trial.Phone needs { http.App } {
+    phone.trial.seed_weight("2026-11-15", 80.5)
+    phone.trial.seed_profile(r#"{"height_cm":178.5,"sex":"male","hr_max_bpm":192,"birth_date":"1994-03-17","client_revision":4}"#)
+    let p = phone.trial.Phone.new()
+    p.connect()
+    p
+}
+
+priv fn weights_on_the_server() -> Vec<str> needs { http.App } { sorted(["${weight.date} ${weight.weight_kg}" for weight in phone.trial.on_the_server().body_weight]) }
+
+priv fn sorted(move lines: Vec<str>) -> Vec<str> {
+    lines.sort_by({ a, b => a.cmp(b) })
+    lines
+}
+
+priv fn phone.trial.Phone.open_profile(mut p: phone.trial.Phone) needs { http.App } {
+    p.tap("Open Profile")
+    assert p.sees("Edit Profile")
+}
+
+priv fn phone.trial.Phone.set_heart_rate(mut p: phone.trial.Phone, bpm: str) needs { http.App } {
+    p.tap("Edit Profile")
+    p.write("Max Heart Rate in bpm (optional)", bpm)
+    p.tap("Save Profile")
+    assert p.sees("$bpm bpm")
+}
+
+priv fn phone.trial.Phone.open_weight_form(mut p: phone.trial.Phone) needs { http.App } {
+    p.tap("Record Body Weight")
+    assert p.sees("Save Body Weight")
+}
+
+priv fn phone.trial.Phone.record_weight(mut p: phone.trial.Phone, kilograms: str) needs { http.App } {
+    p.open_weight_form()
+    p.save_weight(kilograms)
+}
+
+priv fn phone.trial.Phone.save_weight(mut p: phone.trial.Phone, kilograms: str) needs { http.App } {
+    p.write("Weight in kg", kilograms)
+    p.tap("Save Body Weight")
+}
+
+priv fn phone.trial.Phone.choose_day(mut p: phone.trial.Phone, from: str, day: str, months_back: u64) needs { http.App } {
+    p.tap(from)
+    for _ in 0..months_back { p.tap("Previous month") }
+    p.tap(day)
+    p.tap("Set date")
+    assert p.sees(day)
+}
+
+priv fn phone.trial.Phone.shows_recorded(mut p: phone.trial.Phone, day: str, kilograms: str) -> bool { p.scroll_to(day) && p.sees(kilograms) }
+
+priv fn phone.trial.Phone.lacks_part(p: phone.trial.Phone, words: str) -> bool { !p.screen.shows_part(p.in_sight(), words) }
+
+priv fn phone.trial.Phone.revisions(p: phone.trial.Phone) -> Vec<i64> {
+    let sent: Vec<i64> = []
+    for body in p.bodies(PROFILE) { sent.push((std.json.decode<Delivered>(body) catch { _ => return [] }).client_revision) }
+    sent
+}

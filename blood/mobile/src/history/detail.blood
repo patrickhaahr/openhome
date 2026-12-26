@@ -1,0 +1,92 @@
+namespace phone.history
+
+priv const NUMBER: f32 = 26.0
+
+pub fn detail(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, workout: i64) {
+    let .Some(found) = s.records.workout(workout) else {
+        phone.kit.page(mut v, theme, "Workout", { _v => }) { v => gone(mut v, theme) }
+        return
+    }
+    let day = phone.words.long_day(found.log.date)
+    phone.kit.page(mut v, theme, found.log.name.clone() ?? day.clone(), { v => phone.kit.band_tool(mut v, "edit", "Edit Workout", .Pencil, .History(.Correct { workout })) }) { v =>
+        phone.kit.body(mut v, "body") { v =>
+            v.col("about", native.Style { gap: 8.0 }) { v =>
+                if found.log.name.is_some() { phone.kit.say(mut v, "day", day, phone.kit.STRONG, theme.ink) }
+                if found.log.notes is .Some(notes) { phone.kit.say(mut v, "notes", notes, phone.kit.BODY, theme.soft) }
+                phone.kit.sync_line(mut v, theme, "sync", s.sync_status({ what => what.workout() == .Some(workout) }), true)
+            }
+            if s.records.active.is_none() { phone.kit.button(mut v, theme, "repeat", phone.kit.Button { label: "Repeat This Workout", icon: .Some(.Repeat), look: .Main }, .History(.Repeat { workout })) } else {
+                phone.kit.button(mut v, theme, "resume", phone.kit.Button { label: "Resume Workout", icon: .Some(.Play) }, .History(.Resume))
+                phone.kit.say(mut v, "hint", "Finish or discard your Active Workout to repeat this one.", phone.kit.NOTE, theme.soft, .Center)
+            }
+            if found.log.entries.is_empty() { phone.kit.empty(mut v, theme, "empty", .Barbell, "No Exercises", "This Workout has no logged Exercises.") } else { totals(mut v, theme, found.log) }
+            for at in 0..found.log.entries.len() {
+                let entry = found.log.entries[at]
+                phone.kit.card(mut v, theme, "entry-$at") { v => entry_card(s.records, mut v, theme, entry, before(s.records, workout, entry.exercise)) }
+            }
+        }
+    }
+}
+
+pub fn gone(mut v: native.View<phone.Msg>, theme: phone.kit.Theme) { phone.kit.empty(mut v, theme, "gone", .Rewind, "Workout not found", "This Workout isn't saved on this device.") }
+
+priv fn totals(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, log: phone.journal.Log) {
+    let kilograms = std.f64.round(volume(log)).to_i64()
+    v.row("totals", native.Style { align: .Start, padding_y: 4.0 }) { v =>
+        total(mut v, theme, "exercises", "${log.entries.len()}", if log.entries.len() == 1 { "Exercise" } else { "Exercises" })
+        total(mut v, theme, "sets", "${log.set_count()}", if log.set_count() == 1 { "Set" } else { "Sets" })
+        if kilograms > 0 { total(mut v, theme, "volume", grouped(kilograms), "kg Volume") }
+    }
+}
+
+priv fn total(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, number: str, unit: str) {
+    v.col(key, native.Style { flex: 1.0, align: .Center }) { v =>
+        v.label("$number $unit")
+        phone.kit.say(mut v, "number", number, phone.kit.TIME, theme.ink, .Center)
+        phone.kit.say(mut v, "unit", unit, phone.kit.FINE, theme.soft, .Center)
+    }
+}
+
+priv fn grouped(number: i64) -> str {
+    if number < 1000 { return "$number" }
+    let rest = number % 1000
+    "${grouped(number / 1000)} ${if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }}$rest"
+}
+
+priv fn entry_card(records: phone.journal.Journal, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entry: phone.journal.Entry, before: Option<Before>) {
+    let past: Vec<phone.journal.LoggedSet> = if before is .Some(before) { before.sets.clone() } else { [] }
+    let steps = steps(entry.sets, past)
+    v.col("title", native.Style { gap: 2.0 }) { v =>
+        phone.kit.head(mut v, "name", records.exercise_name(entry.exercise), phone.kit.HEADING, theme.ink)
+        if before is .Some(before) && steps.view_of().any({ step => step.is_some() }) { phone.kit.say(mut v, "before", "Compared with ${phone.words.long_day(before.day)}", phone.kit.NOTE, theme.soft) }
+        if entry.notes is .Some(notes) { phone.kit.say(mut v, "notes", notes, phone.kit.BODY, theme.soft) }
+    }
+    let ruler = Ruler.of(std.f32.min(v.env.width, phone.kit.WIDEST) - MARGIN * 2.0 - 34.0 - NUMBER, entry.sets, past)
+    for at in 0..entry.sets.len() {
+        let then: Option<phone.journal.LoggedSet> = if at < past.len() { .Some(past[at].clone()) } else { .None }
+        set_row(mut v, theme, at + 1, entry.sets[at], then, steps[at], ruler)
+    }
+}
+
+priv fn set_row(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, number: u64, set: phone.journal.LoggedSet, then: Option<phone.journal.LoggedSet>, step: Option<Step>, ruler: Ruler) {
+    v.row("set-$number", native.Style { align: .Start, padding_top: 4.0 }) { v =>
+        v.col("number", native.Style { width: NUMBER }) { v => phone.kit.say(mut v, "text", "$number", phone.kit.STRONG, theme.accent) }
+        v.col("performed", native.Style { flex: 1.0, gap: 5.0 }) { v =>
+            v.row("words", native.Style { gap: 10.0, align: .Center }) { v =>
+                v.col("performance", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", phone.words.performance(set), phone.kit.BODY, theme.ink) }
+                if step is .Some(step) { step.draw(mut v, theme) }
+                if set.rpe is .Some(rpe) { phone.kit.say(mut v, "rpe", "RPE $rpe", phone.kit.LABEL, theme.soft) }
+            }
+            ruler.draw(mut v, theme, set, then)
+            if set.notes is .Some(notes) { phone.kit.say(mut v, "notes", notes, phone.kit.NOTE, theme.soft) }
+        }
+    }
+}
+
+priv fn Step.draw(step: Step, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    match step {
+        .Same => {}
+        .More { text } => phone.kit.say(mut v, "step", text, phone.kit.LABEL, theme.done)
+        .Less { text } => phone.kit.say(mut v, "step", text, phone.kit.LABEL, theme.soft)
+    }
+}

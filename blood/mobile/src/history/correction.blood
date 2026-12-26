@@ -1,0 +1,95 @@
+namespace phone.history
+
+pub fn correction(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, _workout: i64) {
+    phone.kit.page(mut v, theme, "Edit Workout", { _v => }) { v =>
+        let .Some(form) = s.history.form else {
+            gone(mut v, theme)
+            return
+        }
+        if form.order is .Some(order) { ordering(s.records, mut v, theme, form.draft.entries, order) } else {
+            phone.kit.body(mut v, "body") { v =>
+                about(mut v, theme, form)
+                for at in 0..form.draft.entries.len() { phone.kit.card(mut v, theme, "entry-${form.draft.entries[at].key}") { v => form.entry(s.records, mut v, theme, at) } }
+                v.row("more", native.Style { gap: 10.0 }) { v =>
+                    phone.kit.button(mut v, theme, "add", phone.kit.Button { label: "Add Exercise", icon: .Some(.Plus) }, .Open { page: .CorrectionPicker }, native.Style { flex: 1.0 })
+                    if form.draft.entries.len() > 1 { phone.kit.tool(mut v, theme, "order", phone.kit.Tool { label: "Change order", icon: .Guide }, .History(.Order { is_on: true })) }
+                }
+            }
+            v.col("end", native.Style { align: .Center, padding_x: MARGIN, padding_y: 10.0, border_top: 1.0, border_color: theme.line, background: theme.paper }) { v =>
+                v.col("column", native.Style { width_pct: 100.0, max_width: phone.kit.WIDEST, gap: 10.0 }) { v =>
+                    if form.problem is .Some(problem) { phone.kit.problem(mut v, theme, "problem", problem_text(problem)) }
+                    phone.kit.button(mut v, theme, "save", phone.kit.Button { label: "Save Changes", icon: .Some(.Check), look: .Main }, .History(.Save))
+                }
+            }
+        }
+    }
+}
+
+priv fn about(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, form: Form) {
+    let today = phone.today(v.clock())
+    let saved = form.original
+    phone.kit.say(mut v, "note", "Saves on this device first, then syncs", phone.kit.NOTE, theme.soft)
+    v.col("date", native.Style { gap: 6.0 }) { v =>
+        let is_changed = form.draft.date != saved.date
+        phone.kit.say(mut v, "label", "Date", phone.kit.LABEL, if is_changed { theme.accent } else { theme.soft })
+        let day = phone.words.long_day(form.draft.date)
+        v.row("day", native.Style { height: 52.0, padding_x: 16.0, gap: 10.0, align: .Center, radius: 16.0, background: theme.raised, border_width: 1.0, border_color: if is_changed { theme.accent } else { theme.line }, press_background: theme.pressed }) { v =>
+            phone.kit.pressable(mut v, day, .Ask { dialog: .Day { purpose: .Correction, calendar: phone.kit.Calendar.of(.Some(form.draft.date), today) } }, true)
+            phone.kit.icon(mut v, "icon", .Calendar, 20.0, theme.soft)
+            v.col("words", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", day, phone.kit.BODY, theme.ink) }
+            phone.kit.icon(mut v, "opens", .Down, 16.0, theme.soft)
+        }
+    }
+    phone.kit.field(mut v, theme, "name", form.draft.name, phone.kit.Entry { label: "Name (optional)", icon: .Some(.Pencil), is_changed: form.draft.name != saved.name }) { move text => .History(.Edit { change: .Name { text } }) }
+    phone.kit.field(mut v, theme, "notes", form.draft.notes, phone.kit.Entry { label: "Notes (optional)", icon: .Some(.Note), is_tall: true, is_changed: form.draft.notes != saved.notes }) { move text => .History(.Edit { change: .Notes { text } }) }
+}
+
+priv fn Form.entry(form: Form, records: phone.journal.Journal, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, at: u64) {
+    let entry = form.draft.entries[at]
+    let name = records.exercise_name(entry.exercise)
+    phone.kit.head(mut v, "name", name, phone.kit.HEADING, theme.ink)
+    if entry.notes is .Some(notes) { phone.kit.say(mut v, "notes", notes, phone.kit.NOTE, theme.soft) }
+    v.row("tools", native.Style { align: .Center, gap: 6.0 }) { v =>
+        v.col("measure", native.Style { flex: 1.0 }) { v => phone.kit.segments(mut v, theme, "choices", [measure(name, entry, .Reps, "Reps"), measure(name, entry, .Hold, "Hold")]) }
+        if at > 0 { phone.kit.tool(mut v, theme, "up", phone.kit.Tool { label: "Move $name up", icon: .ArrowUp }, .History(.Edit { change: .Move { entry: entry.key, by: -1 } })) }
+        if at + 1 < form.draft.entries.len() { phone.kit.tool(mut v, theme, "down", phone.kit.Tool { label: "Move $name down", icon: .ArrowDown }, .History(.Edit { change: .Move { entry: entry.key, by: 1 } })) }
+        phone.kit.tool(mut v, theme, "remove", phone.kit.Tool { label: "Remove $name", icon: .Trash }, .History(.Edit { change: .RemoveEntry { entry: entry.key } }))
+    }
+    for number in 1..=entry.sets.len() { form.set(mut v, theme, name, entry, number) }
+    phone.kit.button(mut v, theme, "add", phone.kit.Button { label: "Add set to $name", shown: "Add set", icon: .Some(.Plus), look: .Bare }, .History(.Edit { change: .AddSet { entry: entry.key } }))
+}
+
+priv fn measure(name: str, entry: phone.journal.CorrectedEntry, measure: phone.journal.Measure, text: str) -> phone.kit.Choice {
+    phone.kit.Choice { key: text.lower(), label: "Log $name as $text", shown: text.clone(), is_chosen: !entry.sets.is_empty() && entry.sets.view_of().all({ set => set.draft.measure == measure }), msg: .History(.Edit { change: .Measure { entry: entry.key, measure } }) }
+}
+
+priv fn Form.set(form: Form, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, name: str, entry: phone.journal.CorrectedEntry, number: u64) {
+    let set = entry.sets[number - 1]
+    let problem = form.problem_of(set.draft)
+    let saved = form.saved_set(set.key) ?? phone.journal.SetDraft {}
+    v.col("set-${set.key}", native.Style { gap: 6.0 }) { v =>
+        v.row("fields", native.Style { gap: 6.0, align: .Start }) { v =>
+            v.col("number", native.Style { width: 16.0, height: 50.0, justify: .Center }) { v => phone.kit.say(mut v, "text", "$number", phone.kit.STRONG, theme.accent) }
+            for field in set.draft.measure.fields() {
+                let text = set.draft.text(field)
+                let entered = phone.kit.Entry {
+                    label: "$name set $number ${phone.words.set_field(field)}"
+                    shown: phone.words.set_unit(field)
+                    hint: "–"
+                    keyboard: if field is .AddedWeight { .Decimal } else { .Number }
+                    problem: if problem is .Some(problem) && problem.field() == field { problem.text() } else { "" }
+                    is_changed: text != saved.text(field)
+                }
+                phone.kit.figure(mut v, theme, phone.words.set_field(field), text, entered) { move text => .History(.Edit { change: .Set { entry: entry.key, set: set.key, field, text } }) }
+            }
+            if entry.sets.len() > 1 { phone.kit.tool(mut v, theme, "remove", phone.kit.Tool { label: "Remove $name set $number", icon: .Close, look: .Bare }, .History(.Edit { change: .RemoveSet { entry: entry.key, set: set.key } })) }
+        }
+        if problem is .Some(problem) { phone.kit.problem(mut v, theme, "problem", problem.text()) }
+        if set.notes is .Some(notes) { phone.kit.say(mut v, "notes", notes, phone.kit.NOTE, theme.soft) }
+    }
+}
+
+priv fn Form.problem_of(form: Form, draft: phone.journal.SetDraft) -> Option<phone.journal.SetProblem> {
+    let checked = try draft.check()
+    if checked is .Err(problem) && (form.shows_missing || !(problem is .Missing { .. })) { .Some(problem.clone()) } else { .None }
+}

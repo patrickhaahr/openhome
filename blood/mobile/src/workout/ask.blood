@@ -1,0 +1,58 @@
+namespace phone.workout
+
+priv const TALLEST_LIST: f32 = 220.0
+
+pub fn ask_to_discard(_s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) { ask_to_remove(mut v, theme, "Discard this Workout?", "Its Exercises and Sets will be deleted from this device.", "Discard", "Discard", .Workout(.Discard)) }
+
+pub fn ask_to_remove_exercise(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entry: i64) {
+    let name = s.name_of(entry)
+    ask_to_remove(mut v, theme, "Remove $name?", "This removes all sets of $name from this Workout.", "Remove exercise", "Remove", .Workout(.RemoveExercise { entry }))
+}
+
+pub fn ask_to_remove_set(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entry: i64) { ask_to_remove(mut v, theme, "Remove the last set?", "You marked this set of ${s.name_of(entry)} as performed.", "Remove set", "Remove", .Workout(.RemoveSet { entry })) }
+
+pub fn ask_to_finish(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let .Some(active) = s.records.active else { return }
+    let confirmed = active.confirmed()
+    let wide = native.Style { height: 54.0, radius: 27.0 }
+    if confirmed == 0 {
+        phone.kit.question(mut v, theme, "No confirmed Sets", "Check at least one performed Set to finish this Workout.")
+        phone.kit.button(mut v, theme, "no", phone.kit.Button { label: "Return to logging", look: .Main }, .Back, wide)
+        return
+    }
+    phone.kit.head(mut v, "title", "Finish with unchecked Sets?", phone.kit.HEADING, theme.ink)
+    v.row("recorded", native.Style { gap: 14.0, align: .Center }) { v =>
+        let rolled = v.spring_from("rolled", 0.0, confirmed.to_f32(), native.SMOOTH)
+        v.label("${phone.words.count(confirmed, "confirmed Set")} will be recorded. These will be left out:")
+        phone.kit.say(mut v, "count", "${std.f32.round(rolled).to_i64()}", phone.kit.FIGURE, theme.done)
+        v.col("words", native.Style { flex: 1.0 }) { v =>
+            phone.kit.say(mut v, "will", if confirmed == 1 { "confirmed Set will be recorded." } else { "confirmed Sets will be recorded." }, phone.kit.STRONG, theme.ink)
+            phone.kit.say(mut v, "left", "These will be left out:", phone.kit.NOTE, theme.soft)
+        }
+    }
+    v.scroll("left-out", native.Style { max_height: TALLEST_LIST, grow: 0.0, gap: 10.0 }) { v =>
+        for entry in active.entries {
+            let open = entry.sets.len() - entry.confirmed()
+            if open == 0 { continue }
+            v.row("${entry.id}", native.Style { gap: 12.0, align: .Center }) { v =>
+                v.col("words", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", "${s.records.exercise_name(entry.exercise)}: ${phone.words.count(open, "unchecked Set")}", phone.kit.BODY, theme.ink) }
+                pips(mut v, theme, "sets", entry.confirmed(), entry.sets.len())
+            }
+        }
+    }
+    v.col("answers", native.Style { gap: 10.0 }) { v =>
+        phone.kit.button(mut v, theme, "no", phone.kit.Button { label: "Return to logging", look: .Main }, .Back, wide)
+        phone.kit.button(mut v, theme, "yes", phone.kit.Button { label: "Omit and finish", icon: .Some(.Flag) }, .Workout(.FinishAnyway), wide)
+    }
+}
+
+priv fn ask_to_remove(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, title: str, text: str, yes: str, shown: str, msg: phone.Msg) {
+    phone.kit.question(mut v, theme, title, text)
+    phone.kit.answers(mut v, theme, "Keep logging", phone.kit.Button { label: yes.clone(), shown: shown.clone(), icon: .Some(.Trash), look: .Alarm }, msg)
+}
+
+priv fn phone.State.name_of(s: phone.State, entry: i64) -> str {
+    let .Some(active) = s.records.active else { return "" }
+    let at = active.entries.find_index({ other => other.id == entry }) ?? return ""
+    s.records.exercise_name(active.entries[at].exercise)
+}

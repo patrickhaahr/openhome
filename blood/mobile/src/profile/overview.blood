@@ -1,0 +1,66 @@
+namespace phone.profile
+
+priv const FIRST_WEIGHT: u64 = 3
+priv const WEIGHT_ROW: f32 = 52.0
+
+pub fn overview(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.page(mut v, theme, "Profile", { v => phone.kit.button(mut v, theme, "edit", phone.kit.Button { label: "Edit Profile", shown: "Edit", icon: .Some(.Pencil), is_small: true }, .Open { page: .EditProfile }) }) { v =>
+        v.feed("records", FIRST_WEIGHT + s.records.weights.len(), { at => if at == 0 { 330.0 } else if at == 1 { 320.0 } else if at == 2 { 190.0 } else { WEIGHT_ROW } }, native.Style { flex: 1.0, padding_x: 18.0, padding_top: 16.0, padding_bottom: 36.0 }) { v, at =>
+            v.col("row", native.Style { width_pct: 100.0, max_width: phone.kit.WIDEST, align_self: .Center }) { v =>
+                if at == 0 { s.body_weight(mut v, theme) } else if at == 1 { s.facts(mut v, theme) } else if at == 2 { s.connection(mut v, theme) } else { s.weight_row(mut v, theme, s.records.weights[at - FIRST_WEIGHT]) }
+            }
+        }
+    }
+}
+
+priv fn phone.State.facts(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let profile = if s.records.profile is .Some(stored) { stored.profile } else { phone.journal.Profile {} }
+    v.col("facts", native.Style { padding_top: 22.0, gap: 10.0 }) { v =>
+        phone.kit.sync_line(mut v, theme, "sync", s.sync_status({ what => what is .EditProfile { .. } }), true)
+        v.row("measured", native.Style { align: .Center, gap: 18.0 }) { v =>
+            measured_body(mut v, theme, profile.height_cm)
+            v.col("values", native.Style { flex: 1.0, gap: 12.0 }) { v =>
+                fact(mut v, theme, "height", .Ruler, "Height", if profile.height_cm is .Some(height) { phone.words.centimeters(height) } else { "" })
+                fact(mut v, theme, "sex", .Person, "Sex", if profile.sex is .Some(sex) { sex_word(sex) } else { "" })
+                fact(mut v, theme, "birth-date", .Cake, "Birth date", if profile.birth_date is .Some(day) { phone.words.long_day(day) } else { "" })
+                fact(mut v, theme, "heart-rate", .Heart, "Max Heart Rate", if profile.hr_max_bpm is .Some(rate) { "$rate bpm" } else { "" })
+            }
+        }
+    }
+}
+
+fn sex_word(sex: phone.journal.Sex) -> str { if sex is .Male { "Male" } else { "Female" } }
+
+priv fn fact(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, picture: phone.kit.Icon, name: str, value: str) {
+    v.row(key, native.Style { gap: 12.0, align: .Center }) { v =>
+        phone.kit.icon(mut v, "icon", picture, 22.0, theme.accent)
+        v.col("words", native.Style { flex: 1.0 }) { v =>
+            phone.kit.say(mut v, "name", name, phone.kit.FINE, theme.soft)
+            if value.is_empty() { phone.kit.say(mut v, "value", "Not set", phone.kit.BODY, theme.soft) } else { phone.kit.say(mut v, "value", value, phone.kit.STRONG, theme.ink) }
+        }
+    }
+}
+
+priv fn phone.State.connection(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    v.col("connection", native.Style { padding_top: 18.0, gap: 10.0 }) { v =>
+        phone.kit.section(mut v, theme, "title", "Connection")
+        fact(mut v, theme, "address", .Globe, "Base URL", s.records.device.base_url)
+        fact(mut v, theme, "key", .Key, "API Key", if s.records.has_key { "Saved on this device" } else { "Needs to be entered again" })
+        if !s.records.weights.is_empty() { phone.kit.section(mut v, theme, "weights", "Weight history") }
+    }
+}
+
+priv fn phone.State.weight_row(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, weight: phone.journal.BodyWeight) {
+    let date = weight.date
+    let status = s.sync_status({ what => what.body_weight_date() == .Some(date) })
+    v.col("weight", native.Style { min_height: WEIGHT_ROW, justify: .Center, padding_y: 8.0, gap: 6.0, border_bottom: 1.0, border_color: theme.line }) { v =>
+        v.row("line", native.Style { align: .Center, gap: 12.0 }) { v =>
+            v.col("day", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", phone.words.long_day(date), phone.kit.BODY, theme.soft) }
+            phone.kit.say(mut v, "kilograms", phone.words.kilograms(weight.weight_kg), phone.kit.STRONG, theme.ink)
+        }
+        if s.records.refusal({ what => what.body_weight_date() == .Some(date) }) is .Some(.DateTaken) {
+            phone.kit.problem(mut v, theme, "refused", "OpenHome already has a Body Weight for this date, so this one isn't synced.")
+            phone.kit.button(mut v, theme, "use-openhomes", phone.kit.Button { label: "Use OpenHome's", icon: .Some(.Download), is_small: true }, .Profile(.UseOpenHomes { date }), native.Style { align_self: .Start, height: 48.0, radius: 24.0 })
+        } else if !(status is .Synced) { phone.kit.sync_line(mut v, theme, "sync", status, true) }
+    }
+}

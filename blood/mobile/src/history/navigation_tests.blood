@@ -1,0 +1,97 @@
+namespace phone.history
+
+test "back button from saved workout returns to history then workout then leaves app" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = on_a_saved_workout()
+
+        p.back()
+        assert p.is_on_history()
+
+        p.back()
+        assert p.is_on_workout_tab()
+
+        assert !p.screen.app.state.nav.can_go_back()
+        p.back()
+        assert p.is_on_workout_tab()
+    }
+}
+
+test "back gesture from saved workout returns to history" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = on_a_saved_workout()
+
+        p.screen.swipe_back(p.screen.app.state.nav.front_path())
+        p.catch_up()
+        assert p.is_on_history()
+    }
+}
+
+test "tabs are workout then home and back from home returns to workout" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = with_one_workout()
+        assert p.shows_tabs("Workout", "Home")
+
+        p.tap("Home")
+        assert p.sees("Full TV remote")
+        assert p.shows_tabs("Home", "Workout")
+
+        p.back()
+        assert p.is_on_workout_tab()
+    }
+}
+
+test "profile opens from avatar outside the tabs and back returns to its origin" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = with_one_workout()
+        p.tap("Home")
+        p.tap("Open Profile")
+        assert p.sees("Max Heart Rate")
+        assert !p.screen.has("shell/tabs")
+
+        p.back()
+        assert p.sees("Full TV remote")
+
+        p.back()
+        assert p.is_on_workout_tab()
+    }
+}
+
+test "switching tabs keeps history open in the workout tab" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = with_one_workout()
+        p.tap("History")
+        assert p.sees("Pull day")
+
+        p.tap("Home")
+        assert p.sees("Full TV remote")
+        p.tap("Workout")
+
+        assert p.sees("Pull day")
+    }
+}
+
+priv fn with_one_workout() -> phone.trial.Phone needs { http.App } {
+    phone.trial.empty_library()
+    let pull_up = phone.trial.seed_exercise("Pull-Up")
+    let _ = phone.trial.seed_workout("2026-03-02", .Some("Pull day"), [phone.trial.entry(pull_up, 0, [phone.trial.reps(1, 8)])])
+    let p = phone.trial.Phone.new()
+    p.connect()
+    assert p.is_on_workout_tab()
+    p
+}
+
+priv fn on_a_saved_workout() -> phone.trial.Phone needs { http.App } {
+    let p = with_one_workout()
+    p.tap("History")
+    p.tap("Pull day")
+    assert p.sees("8 reps · Bodyweight")
+    p
+}
+
+priv fn phone.trial.Phone.is_on_history(p: phone.trial.Phone) -> bool { p.sees("History") && p.sees("1 Workout on this device") && p.sees("Pull day") && p.lacks("8 reps · Bodyweight") }
+
+priv fn phone.trial.Phone.is_on_workout_tab(p: phone.trial.Phone) -> bool { p.sees("Last Workout") }
+
+priv fn phone.trial.Phone.shows_tabs(p: phone.trial.Phone, selected: str, other: str) -> bool {
+    p.screen.text("shell/tabs") == "WorkoutHome" && p.screen.state_named(["shell/tabs"], selected) == r#"{"disabled":false,"selected":true}"# && p.screen.state_named(["shell/tabs"], other) == r#"{"disabled":false,"selected":false}"#
+}

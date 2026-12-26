@@ -1,0 +1,133 @@
+namespace phone
+
+test "a change made away from home reaches the server once without a screen" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.set_wifi(false)
+        weigh(mut p, "2026-12-20")
+        p.leave()
+        assert p.screen.told("store") == [("rest", "[true]")]
+
+        p.set_wifi(true)
+        assert p.requests("POST").is_empty()
+        assert p.run_worker() == .Some(false)
+        assert p.requests("POST") == ["POST /api/body_weight"]
+        assert p.disk.count("change") == 0
+
+        p.come_back()
+        assert p.screen.app.state.records.changes.is_empty()
+        assert p.screen.app.state.records.weights.len() == 1
+        assert p.requests("POST").len() == 1
+    }
+}
+
+test "a worker that cannot reach the server asks for another run" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.set_wifi(false)
+        weigh(mut p, "2026-12-20")
+        p.leave()
+        p.set_wifi(true)
+        p.fail("POST", .Lost)
+        assert p.run_worker() == .Some(true)
+        p.rules.clear()
+        assert p.run_worker() == .Some(false)
+        assert phone.trial.on_the_server().body_weight.len() == 1
+        assert p.bodies("POST /api/body_weight")[0] == p.bodies("POST /api/body_weight")[1]
+    }
+}
+
+test "a failed write is repeated and loses nothing" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.set_wifi(false)
+        p.disk.is_broken = true
+        weigh(mut p, "2026-12-20")
+        assert p.screen.app.state.store is .Failed
+        weigh(mut p, "2026-12-21")
+        assert p.disk.count("weight") == 0
+
+        p.disk.is_broken = false
+        p.wait(5000.0)
+        assert p.disk.count("weight") == 2
+        assert p.disk.count("change") == 2
+        p.relaunch()
+        assert p.screen.app.state.records.weights.len() == 2
+    }
+}
+
+test "nothing is sent before it is on the disk" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.disk.is_broken = true
+        weigh(mut p, "2026-12-20")
+        assert p.requests("POST").is_empty()
+        p.disk.is_broken = false
+        p.wait(5000.0)
+        assert p.requests("POST").len() == 1
+        assert p.disk.count("change") == 0
+    }
+}
+
+test "a change during a write goes with the next one, and leaving waits for both" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.set_wifi(false)
+        write_down(mut p, "2026-12-20")
+        write_down(mut p, "2026-12-21")
+        p.screen.leave()
+        let (_, first) = p.screen.pending("store").get()?
+        assert first.contains("2026-12-20") && !first.contains("2026-12-21")
+        assert p.screen.told("store").is_empty()
+
+        p.screen.reply("store", 200, "")
+        let (_, second) = p.screen.pending("store").get()?
+        assert second.contains("2026-12-21") && !second.contains("2026-12-20")
+        assert p.screen.told("store").is_empty()
+
+        p.screen.reply("store", 200, "")
+        assert p.screen.told("store") == [("rest", "[true]")]
+    }
+}
+
+test "records that cannot be read stay as they are until they can" {
+    let screen = native.Test.open_in(init(), native.Env { width: 411.0, height: 891.0 }, draw, on)
+    screen.reply("store", 500, "the disk is busy")
+    assert screen.shows([""], "Couldn't read your data")
+    assert screen.pending("store").is_none()
+    assert screen.tap_on([""], "Try again")
+    screen.reply("store", 200, r#"{"install":"0d5a7c1e-93b4-4f0a-8c2d-6e1f00000000","has_key":false,"records":{}}"#)
+    assert screen.shows([""], "Connect to OpenHome")
+}
+
+test "a download goes on while the user looks at something else" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.fail("GET /api/fitness/snapshot", .Held)
+        p.connect()
+        p.leave()
+        assert p.screen.told("store").is_empty()
+        p.heal()
+        assert p.disk.api_key == .Some(app.KEY)
+        assert p.screen.told("store") == [("rest", "[false]")]
+        p.come_back()
+        assert p.sees("Training")
+    }
+}
+
+priv fn connected() -> phone.trial.Phone needs { http.App } {
+    let p = phone.trial.Phone.new()
+    p.connect()
+    p
+}
+
+priv fn write_down(mut p: phone.trial.Phone, date: str) {
+    let day = calendar.Day.parse(date) ?? return
+    assert (try p.screen.app.state.records.record_body_weight(day, "80,5")) is .Ok(_)
+    p.screen.emit("wifi", "change", "${p.is_on_wifi}")
+}
+
+priv fn weigh(mut p: phone.trial.Phone, date: str) needs { http.App } {
+    write_down(mut p, date)
+    p.catch_up()
+}

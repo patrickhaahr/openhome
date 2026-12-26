@@ -1,0 +1,77 @@
+namespace phone.scene
+
+@derive(Copy)
+struct Visit { floor: Floor, plates: u32 }
+
+@derive(Copy, Eq)
+enum Move { Downstairs, Upstairs, Confirm }
+
+priv const CHRISTMAS_NOON: i64 = 1798197000000
+priv const MIDSUMMER_NOON: i64 = 1782040320000
+priv const CHRISTMAS_SUNRISE: i64 = 1798184280000
+
+priv fn on(mut s: Visit, move msg: Move, mut _cmds: native.Cmds<Move>) {
+    match move msg {
+        .Downstairs => s.floor = .Gym
+        .Upstairs => s.floor = .Living
+        .Confirm => s.plates += 1
+    }
+}
+
+priv fn draw_visit(s: Visit, mut v: native.View<Move>) {
+    draw(mut v, "scene", Glimpse {
+        width: 411.0
+        height: 230.0
+        floor: s.floor
+        sky: Sky.at(CHRISTMAS_NOON)
+        gym: Gym { days: [0.5; 7], today: 4, plates: s.plates }
+        living: Living { glow: .Some(Glow { left: native.rgb(0x7a4bff), right: native.rgb(0x2fd6c0) }), is_lit: true, is_december: true }
+    })
+    v.button("down", "Down", .Downstairs, native.Style {})
+    v.button("up", "Up", .Upstairs, native.Style {})
+    v.button("confirm", "Confirm", .Confirm, native.Style {})
+}
+
+priv fn is_near(value: f32, wanted: f32) -> bool { std.f32.abs(value - wanted) < 0.7 }
+
+test "the sun stands over Copenhagen as in the house" {
+    assert is_near(Sun.at(CHRISTMAS_NOON).altitude, 10.9)
+    assert is_near(Sun.at(MIDSUMMER_NOON).altitude, 57.8)
+    assert is_near(Sun.at(CHRISTMAS_SUNRISE).altitude, -0.6)
+    assert Sun.at(CHRISTMAS_SUNRISE).azimuth < 180.0
+}
+
+test "every confirmed set hangs a pair of plates until the bar is full" {
+    let t = native.Test.open<Visit, Move>(Visit { floor: .Gym, plates: 0 }, draw_visit, on)
+    assert t.has("scene/house/gym/barbell/usual-0-0")
+    t.tap("confirm")
+    t.settle()
+    assert !t.has("scene/house/gym/barbell/usual-0-0")
+    assert t.has("scene/house/gym/barbell/earned-0-0") && t.has("scene/house/gym/barbell/earned-1-0")
+    assert !t.has("scene/house/gym/barbell/earned-0-1")
+    for _ in 0..12 { t.tap("confirm") }
+    t.settle()
+    assert t.has("scene/house/gym/barbell/earned-1-9")
+}
+
+priv fn changed_views(before: str, after: str) -> u64 {
+    let still = before.replace(" [", ", ").split(", ")
+    let moved = after.replace(" [", ", ").split(", ")
+    assert still.len() == moved.len()
+    let count: u64 = 0
+    for index in 0..still.len() { if still[index] != moved[index] { count += 1 } }
+    count
+}
+
+test "only the house moves while the window glides" {
+    let t = native.Test.open<Visit, Move>(Visit { floor: .Living, plates: 0 }, draw_visit, on)
+    t.settle()
+    for step in [("down", "up"), ("up", "down")] {
+        t.tap(step.0)
+        t.frame()
+        let before = t.sketch()
+        for _ in 0..12 { t.frame() }
+        assert changed_views(before, t.sketch()) == 1
+        t.settle()
+    }
+}

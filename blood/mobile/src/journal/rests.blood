@@ -1,0 +1,53 @@
+namespace phone.journal
+
+pub const REST_STEP_SECONDS: i64 = 15
+priv const SHORTEST_REST_SECONDS: i64 = 15
+priv const LONGEST_REST_SECONDS: i64 = 900
+
+@derive(Copy, Eq, std.Json)
+pub struct Rest { pub exercise: i64, pub seconds: i64 = 150, pub is_on: bool = true }
+
+@derive(Copy, Eq, std.Json)
+pub struct RestTimer { pub exercise: i64, pub ends_at: i64 }
+
+pub fn RestTimer.is_running(timer: RestTimer, now: i64) -> bool { timer.ends_at > now }
+
+pub fn RestTimer.seconds_left(timer: RestTimer, now: i64) -> i64 { std.num.max((timer.ends_at - now + 999) / 1000, 0) }
+
+pub fn Journal.rest(journal: Journal, exercise: i64) -> Rest {
+    let at = journal.rests.find_index({ rest => rest.exercise == exercise }) ?? return Rest { exercise }
+    journal.rests[at]
+}
+
+fn Journal.keep_rest(mut journal: Journal, rest: Rest) {
+    journal.rests.retain({ other => other.exercise != rest.exercise })
+    journal.rests.push(rest)
+    journal.touch(.Rest, rest.exercise)
+}
+
+fn Journal.set_timer(mut journal: Journal, timer: Option<RestTimer>) {
+    if journal.timer == timer { return }
+    journal.timer = timer
+    journal.touch(.Timer, 0)
+}
+
+fn Journal.start_rest(mut journal: Journal, exercise: i64, now: i64) {
+    let rest = journal.rest(exercise)
+    if rest.is_on { journal.set_timer(.Some(RestTimer { exercise, ends_at: now + rest.seconds * 1000 })) }
+}
+
+pub fn Journal.adjust_rest(mut journal: Journal, exercise: i64, by_seconds: i64, now: i64) {
+    let rest = journal.rest(exercise)
+    let seconds = std.num.clamp(rest.seconds + by_seconds, SHORTEST_REST_SECONDS, LONGEST_REST_SECONDS)
+    journal.keep_rest(Rest { seconds, ..rest })
+    let timer = journal.timer ?? return
+    if timer.exercise == exercise && timer.is_running(now) { journal.set_timer(.Some(RestTimer { exercise, ends_at: timer.ends_at + (seconds - rest.seconds) * 1000 })) }
+}
+
+pub fn Journal.switch_rest(mut journal: Journal, exercise: i64, is_on: bool) {
+    journal.keep_rest(Rest { is_on, ..journal.rest(exercise) })
+    let timer = journal.timer ?? return
+    if !is_on && timer.exercise == exercise { journal.end_rest() }
+}
+
+pub fn Journal.end_rest(mut journal: Journal) { journal.set_timer(.None) }

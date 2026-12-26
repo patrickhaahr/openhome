@@ -1,0 +1,8 @@
+Package {
+    name: "phone"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "native", source: .Workspace }
+        Dep { name: "openhome-api", source: .Workspace, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+}

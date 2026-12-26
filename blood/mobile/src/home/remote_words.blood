@@ -1,0 +1,91 @@
+namespace phone.home
+
+@derive(Copy, Eq)
+pub enum Mark { Unpressed, OnItsWay, Acknowledged, Failed }
+
+pub struct Notice { pub mark: Mark, pub text: str }
+
+fn Group.key(group: Group) -> str {
+    match group {
+        .Tv => "tv"
+        .Speaker => "speaker"
+        .Lights => "lights"
+    }
+}
+
+fn Group.name(group: Group) -> str {
+    match group {
+        .Tv => "TV"
+        .Speaker => "Speaker"
+        .Lights => "Lights"
+    }
+}
+
+fn Group.unobserved(group: Group) -> str {
+    match group {
+        .Tv => "TV power: unobserved"
+        .Speaker => "Speaker input and volume: unobserved"
+        .Lights => "Lights power: unobserved"
+    }
+}
+
+fn command_label(command: str) -> str {
+    match command {
+        "on" => "On"
+        "off" => "Off"
+        "power" => "Power"
+        "input" => "Input"
+        "mute" => "Mute"
+        "settings" => "Settings"
+        "volume-up" => "Volume +"
+        "volume-down" => "Volume −"
+        "channel-up" => "Channel +"
+        "channel-down" => "Channel −"
+        "bluetooth" => "Bluetooth"
+        "optical" => "Optical"
+        "up" => "Up"
+        "down" => "Down"
+        "left" => "Left"
+        "right" => "Right"
+        "ok" => "OK"
+        "back" => "Back"
+        "home" => "TV Home"
+        "guide" => "Guide"
+        "info" => "Info"
+        "exit" => "Exit"
+        "hdmi-1" => "HDMI 1"
+        "hdmi-2" => "HDMI 2"
+        "hdmi-3" => "HDMI 3"
+        _ => command.clone()
+    }
+}
+
+fn Remote.mark(remote: Remote, command: str) -> Mark {
+    match remote.phase {
+        .Sending { command: pressed } if pressed == command => .OnItsWay
+        .Acknowledged { command: pressed } if pressed == command => .Acknowledged
+        .Failed { command: pressed, .. } if pressed == command => .Failed
+        _ => .Unpressed
+    }
+}
+
+fn Remote.notice(remote: Remote, group: Group) -> Option<Notice> {
+    let name = group.name()
+    match remote.phase {
+        .Quiet => .None
+        .Listing => .Some(Notice { mark: .OnItsWay, text: "Loading $name controls…" })
+        .Sending { command } => .Some(Notice { mark: .OnItsWay, text: "Sending ${command_label(command)}…" })
+        .Acknowledged { command } => .Some(Notice { mark: .Acknowledged, text: "${command_label(command)} acknowledged by Axum. $name state is unobserved." })
+        .Failed { command, failure } => .Some(Notice { mark: .Failed, text: "${command_label(command)} failed. ${reason(failure)}. Nothing queued; $name outcome may be unknown." })
+        .Unlisted { failure } => .Some(Notice { mark: .Failed, text: "$name controls unavailable. ${reason(failure)}. Refresh to try again." })
+    }
+}
+
+fn reason(failure: phone.lane.Failure) -> str {
+    match failure {
+        .Unauthorized | .NoKey => "Axum API rejected the API Key"
+        .Rejected { status } => "Axum API answered HTTP $status"
+        .Unreadable => "Unreadable Axum API response"
+        .Unreachable | .NoWifi => "Axum API unreachable"
+    }
+}

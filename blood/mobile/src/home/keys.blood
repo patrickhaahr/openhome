@@ -1,0 +1,111 @@
+namespace phone.home
+
+const NOT_OFFERED: f32 = 0.34
+priv const RING_STARTS: f32 = 0.7
+priv const TURNS_WHILE_WAITING: f32 = 2520.0
+priv const TIRING: native.Motion = native.Motion { stiffness: 0.55, damping: 2.6 }
+priv const HEADSHAKE: native.Motion = native.Motion { stiffness: 1300.0, damping: 13.0 }
+
+pub enum Face { Picture(phone.kit.Icon), Words(str) }
+
+@derive(Copy)
+pub struct Coat { pub fill: native.Color, pub ink: native.Color }
+
+pub struct Key { pub group: Group, pub command: str, pub face: Face, pub size: f32 = 52.0, pub coat: Option<Coat> = .None }
+
+fn Key.name(key: Key) -> str {
+    let label = command_label(key.command)
+    let device = key.group.name()
+    if label.starts_with(device) { label } else { "$device $label" }
+}
+
+fn is_free(s: phone.State, group: Group, command: str) -> bool {
+    let remote = s.home.remote(group)
+    remote.offers(command) && !remote.is_busy()
+}
+
+fn Key.listen(key: Key, s: phone.State, mut v: native.View<phone.Msg>) { phone.kit.pressable(mut v, key.name(), .Home(.Remote { group: key.group, event: .Press { command: key.command.clone() } }), is_free(s, key.group, key.command)) }
+
+fn Key.strength(key: Key, s: phone.State) -> f32 { if s.home.remote(key.group).offers(key.command) { 1.0 } else { NOT_OFFERED } }
+
+fn round_key(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, place: str, key: Key) {
+    let coat = key.coat ?? Coat { fill: theme.raised, ink: theme.ink }
+    let is_plain = key.coat.is_none()
+    v.col(place, native.Style { width: key.size, height: key.size, radius: key.size / 2.0, align: .Center, justify: .Center, background: coat.fill, border_width: 1.0, border_color: if is_plain { theme.line } else { coat.fill.mix(native.WHITE, 0.15) }, press_background: if is_plain { theme.pressed } else { coat.fill.mix(native.BLACK, 0.25) }, press_scale: 0.93, opacity: key.strength(s) }) { v =>
+        key.listen(s, mut v)
+        key.draw_face(s, mut v, theme, coat.ink)
+    }
+}
+
+fn Key.draw_face(key: Key, s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, ink: native.Color) {
+    let remote = s.home.remote(key.group)
+    let mark = remote.mark(key.command)
+    let shake = if mark is .Failed { v.spring_from("shake-${remote.turns}", 7.0, 0.0, HEADSHAKE) } else { 0.0 }
+    v.col("face", native.Style { align: .Center, justify: .Center, move_x: shake }) { v =>
+        match key.face {
+            .Picture(picture) => phone.kit.icon(mut v, "icon", picture, key.size * 0.44, ink)
+            .Words(words) => phone.kit.say(mut v, "words", words, if words.len() > 2 { phone.kit.SMALL_STRONG } else { phone.kit.FIGURE_INPUT }, ink, .Center, 1)
+        }
+    }
+    ring(mut v, theme, mark, remote.turns, key.size)
+}
+
+fn ring(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, mark: Mark, turns: u64, size: f32) {
+    let ink = match mark {
+        .Unpressed => return
+        .OnItsWay => theme.ink
+        .Acknowledged => theme.done
+        .Failed => theme.alarm
+    }
+    let is_waiting = mark is .OnItsWay
+    let turned = if is_waiting { v.spring_from("turned-$turns", 0.0, TURNS_WHILE_WAITING, TIRING) } else { 0.0 }
+    let closed = if is_waiting { 1.0 } else { v.spring_from("closed-$turns", RING_STARTS, 1.0, native.BOUNCY) }
+    let middle = size / 2.0
+    let radius = middle - 3.0
+    v.svg("ring", native.Svg { width: size, height: size }, native.Style { position: .Absolute, left: -1.0, top: -1.0, rotate: turned, scale: closed }) { v =>
+        let line = native.Shape { fill: .None, stroke: .Solid(ink), stroke_width: 2.6, stroke_cap: .Round }
+        if is_waiting { v.path("arc", "M$middle ${middle - radius}A$radius $radius 0 0 1 ${middle + radius} $middle", line) } else { v.circle("whole", middle, middle, radius, line) }
+    }
+}
+
+fn captioned_key(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: Key) {
+    v.col(key.command, native.Style { flex: 1.0, align: .Center, gap: 4.0 }) { v =>
+        round_key(s, mut v, theme, "key", key)
+        phone.kit.say(mut v, "caption", command_label(key.command), phone.kit.FINE, theme.soft, .Center, 1)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Lie { Flat, Upright }
+
+pub struct Rocker { pub group: Group, pub first: str, pub second: str, pub words: str, pub faces: (phone.kit.Icon, phone.kit.Icon), pub lie: Lie }
+
+fn rocker(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, place: str, rocker: Rocker, size: native.Style) {
+    let is_flat = rocker.lie is .Flat
+    v.col(place, native.Style { dir: if is_flat { .Row } else { .Column }, align: .Stretch, radius: 26.0, overflow: .Hidden, background: theme.raised, border_width: 1.0, border_color: theme.line, ..size }) { v =>
+        for (at, command, picture) in [(0u64, rocker.first.clone(), rocker.faces.0), (1u64, rocker.second.clone(), rocker.faces.1)] {
+            if at == 1 { if rocker.words.is_empty() { v.space("rule", native.Style { width: 1.0, background: theme.line }) } else { v.col("words", native.Style { justify: .Center, align: .Center }) { v => phone.kit.say(mut v, "text", rocker.words, phone.kit.FINE, theme.soft, .Center, 1) } } }
+            let key = Key { group: rocker.group, command: command.clone(), face: .Picture(picture) }
+            v.row(command, native.Style { flex: 1.0, gap: 8.0, align: .Center, justify: .Center, press_background: theme.pressed, press_scale: 0.94, opacity: key.strength(s) }) { v =>
+                key.listen(s, mut v)
+                v.col("half", native.Style { width: 48.0, height: 48.0, align: .Center, justify: .Center }) { v => key.draw_face(s, mut v, theme, theme.ink) }
+                if rocker.words.is_empty() { phone.kit.say(mut v, "name", command_label(command), phone.kit.STRONG, theme.ink, .Auto, 1) }
+            }
+        }
+    }
+}
+
+fn volume(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, group: Group) {
+    rocker(s, mut v, theme, "volume", Rocker { group, first: "volume-down", second: "volume-up", words: "Volume", faces: (.Minus, .Plus), lie: .Flat }, native.Style { height: 52.0 })
+}
+
+fn notice_line(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, notice: Option<Notice>, otherwise: str) {
+    let (words, ink) = if notice is .Some(said) {
+        (said.text.clone(), match said.mark {
+            .Acknowledged => theme.done
+            .Failed => theme.alarm
+            _ => theme.ink
+        })
+    } else { (otherwise.clone(), theme.soft) }
+    phone.kit.say(mut v, key, words, phone.kit.NOTE, ink)
+}

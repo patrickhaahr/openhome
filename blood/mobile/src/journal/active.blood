@@ -1,0 +1,238 @@
+namespace phone.journal
+
+@derive(std.Json)
+pub struct ActiveSet { pub id: i64, pub draft: SetDraft, pub is_confirmed: bool = false }
+
+@derive(std.Json)
+pub struct ActiveEntry { pub id: i64, pub exercise: i64, pub sets: Vec<ActiveSet> }
+
+@derive(std.Json)
+pub struct ActiveWorkout {
+    pub date: calendar.Day
+    pub name: str = ""
+    pub notes: str = ""
+    pub entries: Vec<ActiveEntry> = []
+    pub current: Option<i64> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Finish { Finished, HasUncheckedSets, NothingConfirmed, NoActiveWorkout }
+
+pub fn ActiveEntry.confirmed(entry: ActiveEntry) -> u64 { entry.sets.fold(0u64, { count, set => if set.is_confirmed { count + 1 } else { count } }) }
+
+pub fn ActiveWorkout.set_count(workout: ActiveWorkout) -> u64 { workout.entries.fold(0u64, { count, entry => count + entry.sets.len() }) }
+
+pub fn ActiveWorkout.confirmed(workout: ActiveWorkout) -> u64 { workout.entries.fold(0u64, { count, entry => count + entry.confirmed() }) }
+
+pub fn ActiveWorkout.has_only_confirmed_sets(workout: ActiveWorkout) -> bool { !workout.entries.is_empty() && workout.confirmed() == workout.set_count() }
+
+pub fn ActiveWorkout.current_entry(workout: ActiveWorkout) -> Option<view ActiveEntry> {
+    let current = workout.current ?? return workout.entries.get_view(0)
+    workout.entries.get_view(workout.entries.find_index({ entry => entry.id == current }) ?? 0)
+}
+
+pub fn Journal.last_measure(journal: Journal, exercise: i64) -> Measure {
+    let (workout, entry) = journal.last_performance(exercise) ?? return .Reps
+    let sets = journal.workouts[workout].log.entries[entry].sets.view_of()
+    sets[sets.len() - 1].measure()
+}
+
+pub fn Journal.start_empty(mut journal: Journal, date: calendar.Day) {
+    if journal.active.is_none() { journal.keep_active(ActiveWorkout { date }) }
+}
+
+pub fn Journal.repeat_workout(mut journal: Journal, workout: i64, date: calendar.Day) -> bool {
+    if journal.active.is_some() { return true }
+    let source = journal.workout(workout) ?? return false
+    let name = source.log.name.clone() ?? ""
+    let performed = source.log.entries.clone()
+    let entries: Vec<ActiveEntry> = []
+    for entry in performed {
+        let sets: Vec<ActiveSet> = []
+        for set in entry.sets { sets.push(ActiveSet { id: journal.next_id(), draft: set.draft() }) }
+        if sets.is_empty() { sets.push(journal.empty_set(journal.last_measure(entry.exercise))) }
+        entries.push(ActiveEntry { id: journal.next_id(), exercise: entry.exercise, sets })
+    }
+    let current: Option<i64> = if entries.is_empty() { .None } else { .Some(entries[0].id) }
+    journal.keep_active(ActiveWorkout { date, name, entries, current })
+    true
+}
+
+pub fn Journal.set_active_date(mut journal: Journal, date: calendar.Day) { journal.change_active({ mut workout => workout.date = date }) }
+
+pub fn Journal.set_active_name(mut journal: Journal, name: str) { journal.change_active({ mut workout => workout.name = name.clone() }) }
+
+pub fn Journal.set_active_notes(mut journal: Journal, notes: str) { journal.change_active({ mut workout => workout.notes = notes.clone() }) }
+
+pub fn Journal.go_to_entry(mut journal: Journal, entry: i64) { journal.change_active({ mut workout => workout.current = .Some(entry) }) }
+
+pub fn Journal.add_active_exercise(mut journal: Journal, exercise: i64) {
+    if journal.active.is_none() { return }
+    let set = journal.empty_set(journal.last_measure(exercise))
+    let id = journal.next_id()
+    journal.change_active({ mut workout =>
+        workout.entries.push(ActiveEntry { id, exercise, sets: [set.clone()] })
+        workout.current = .Some(id)
+    })
+}
+
+pub fn Journal.remove_active_entry(mut journal: Journal, entry: i64) {
+    journal.change_active({ mut workout =>
+        if workout.entries.find_index({ other => other.id == entry }) is .Some(at) {
+            let _ = workout.entries.try_remove(at)
+            let left = workout.entries.len()
+            if workout.current == .Some(entry) { workout.current = if left == 0 { .None } else { .Some(workout.entries[std.num.min(at, left - 1)].id) } }
+        }
+    })
+}
+
+pub fn Journal.add_active_set(mut journal: Journal, entry: i64) {
+    let last = journal.last_active_set(entry) ?? return
+    let set = journal.empty_set(last.draft.measure)
+    journal.change_sets(entry, { mut sets => sets.push(set.clone()) })
+}
+
+pub fn Journal.repeat_last_set(mut journal: Journal, entry: i64) {
+    let last = journal.last_active_set(entry) ?? return
+    let set = ActiveSet { id: journal.next_id(), draft: last.draft }
+    journal.change_sets(entry, { mut sets => sets.push(set.clone()) })
+}
+
+pub fn Journal.remove_last_set(mut journal: Journal, entry: i64) {
+    journal.change_sets(entry, { mut sets =>
+        if sets.len() > 1 { let _ = sets.try_pop() }
+    })
+}
+
+pub fn Journal.set_active_measure(mut journal: Journal, entry: i64, measure: Measure) {
+    journal.change_sets(entry, { mut sets =>
+        for at in 0..sets.len() { sets[at].take_draft(SetDraft { measure, ..sets[at].draft.clone() }) }
+    })
+}
+
+pub fn Journal.edit_active_set(mut journal: Journal, set: i64, field: SetField, text: str) {
+    let (entry, at) = journal.active_set(set) ?? return
+    journal.change_sets(entry, { mut sets => sets[at].take_draft(sets[at].draft.edited(field, text.clone())) })
+}
+
+pub fn Journal.fill_active_set(mut journal: Journal, set: i64, draft: SetDraft) {
+    let (entry, at) = journal.active_set(set) ?? return
+    journal.change_sets(entry, { mut sets => sets[at].take_draft(draft.clone()) })
+}
+
+pub fn Journal.confirm_set(mut journal: Journal, set: i64, is_confirmed: bool, now: i64) -> bool {
+    let (entry, at) = journal.active_set(set) ?? return false
+    let was = journal.sets_of(entry)[at].clone()
+    if is_confirmed && !was.draft.is_valid() { return false }
+    journal.change_sets(entry, { mut sets => sets[at].is_confirmed = is_confirmed })
+    if is_confirmed && !was.is_confirmed { journal.start_rest(journal.exercise_of(entry), now) }
+    true
+}
+
+pub fn Journal.complete_exercise(mut journal: Journal, entry: i64, now: i64) -> Vec<i64> {
+    let sets = journal.sets_of(entry)
+    let refused = [set.id for set in sets if !set.draft.is_valid()]
+    let is_news = sets.view_of().any({ set => !set.is_confirmed && set.draft.is_valid() })
+    journal.change_sets(entry, { mut sets =>
+        for at in 0..sets.len() { sets[at].is_confirmed = sets[at].draft.is_valid() }
+    })
+    if is_news { journal.start_rest(journal.exercise_of(entry), now) }
+    if refused.len() < sets.len() {
+        if journal.next_unconfirmed(entry) is .Some(next) { journal.go_to_entry(next) }
+    }
+    refused
+}
+
+pub fn Journal.discard_active(mut journal: Journal) {
+    journal.active = .None
+    journal.touch(.Active, 0)
+    journal.end_rest()
+}
+
+pub fn Journal.finish_active(mut journal: Journal, omits_unchecked: bool) -> Finish {
+    let active = journal.active.clone() ?? return .NoActiveWorkout
+    let confirmed = active.confirmed()
+    if confirmed == 0 { return .NothingConfirmed }
+    if confirmed < active.set_count() && !omits_unchecked { return .HasUncheckedSets }
+    let entries: Vec<Entry> = []
+    for entry in active.entries {
+        let sets: Vec<LoggedSet> = []
+        for set in entry.sets {
+            if set.is_confirmed { sets.push(set.draft.check() catch { _ => continue }) }
+        }
+        if !sets.is_empty() { entries.push(Entry { exercise: entry.exercise, notes: .None, sets }) }
+    }
+    let log = Log { date: active.date, name: said(active.name), notes: said(active.notes), entries }
+    let id = journal.next_id()
+    journal.workouts.push(Workout { id, server_id: .None, revision: 0, log: log.clone() })
+    journal.sort_workouts()
+    journal.touch(.Workout, id)
+    journal.enqueue(.CreateWorkout { workout: id, log })
+    journal.discard_active()
+    .Finished
+}
+
+fn said(text: str) -> Option<str> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { .None } else { .Some(trimmed) }
+}
+
+priv fn Journal.keep_active(mut journal: Journal, move workout: ActiveWorkout) {
+    journal.active = .Some(workout)
+    journal.touch(.Active, 0)
+}
+
+priv fn Journal.change_active(mut journal: Journal, change: |mut ActiveWorkout| -> ()) {
+    let workout = journal.active.take() ?? return
+    change(mut workout)
+    journal.keep_active(workout)
+}
+
+priv fn Journal.change_sets(mut journal: Journal, entry: i64, change: |mut Vec<ActiveSet>| -> ()) {
+    journal.change_active({ mut workout =>
+        if workout.entries.find_index({ other => other.id == entry }) is .Some(at) { change(mut workout.entries[at].sets) }
+    })
+}
+
+priv fn Journal.sets_of(journal: Journal, entry: i64) -> Vec<ActiveSet> {
+    let .Some(active) = journal.active else { return [] }
+    let at = active.entries.find_index({ other => other.id == entry }) ?? return []
+    active.entries[at].sets.clone()
+}
+
+priv fn Journal.exercise_of(journal: Journal, entry: i64) -> i64 {
+    let .Some(active) = journal.active else { return 0 }
+    let at = active.entries.find_index({ other => other.id == entry }) ?? return 0
+    active.entries[at].exercise
+}
+
+priv fn Journal.last_active_set(journal: Journal, entry: i64) -> Option<ActiveSet> {
+    let sets = journal.sets_of(entry)
+    sets.try_pop()
+}
+
+priv fn Journal.active_set(journal: Journal, set: i64) -> Option<(i64, u64)> {
+    let .Some(active) = journal.active else { return .None }
+    for entry in active.entries {
+        if entry.sets.find_index({ other => other.id == set }) is .Some(at) { return .Some((entry.id, at)) }
+    }
+    .None
+}
+
+priv fn Journal.empty_set(mut journal: Journal, measure: Measure) -> ActiveSet { ActiveSet { id: journal.next_id(), draft: SetDraft { measure } } }
+
+priv fn Journal.next_unconfirmed(journal: Journal, entry: i64) -> Option<i64> {
+    let .Some(active) = journal.active else { return .None }
+    let count = active.entries.len()
+    let from = active.entries.find_index({ other => other.id == entry }) ?? return .None
+    for step in 1..count {
+        let other = (from + step) % count
+        if active.entries[other].confirmed() < active.entries[other].sets.len() { return .Some(active.entries[other].id) }
+    }
+    .None
+}
+
+priv fn ActiveSet.take_draft(mut set: ActiveSet, move draft: SetDraft) {
+    set.is_confirmed = set.is_confirmed && draft.is_valid()
+    set.draft = draft
+}

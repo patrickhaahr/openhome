@@ -1,0 +1,121 @@
+namespace phone.scene
+
+priv const BRICKS: str = "M130 -229.2h26M159 -229.2h26M188 -229.2h26M217 -229.2h26M275 -229.2h26M304 -229.2h26M420 -229.2h26M449 -229.2h26M58 -214.8h26M203 -214.8h26M232 -214.8h26M290 -214.8h26M348 -214.8h26M-15 -200.4h26M43 -200.4h26M217 -200.4h26M333 -200.4h26M0 -186h26M58 -186h26M319 -186h26M406 -186h26M188 -171.6h26M304 -171.6h26M391 -171.6h26M-29 -157.2h26M0 -157.2h26M116 -157.2h26M174 -157.2h26M290 -157.2h26M72 -142.8h26M159 -142.8h26M246 -142.8h26M449 -142.8h26M-29 -128.4h26M203 -128.4h26M261 -128.4h26M406 -128.4h26M435 -128.4h26M0 -99.6h26M232 -99.6h26M290 -99.6h26M348 -99.6h26M377 -99.6h26M406 -99.6h26M435 -99.6h26M14 -85.2h26M43 -85.2h26M101 -85.2h26M130 -85.2h26M217 -85.2h26M246 -85.2h26M362 -85.2h26M420 -85.2h26M449 -85.2h26M29 -70.8h26M116 -70.8h26M145 -70.8h26M203 -70.8h26M290 -70.8h26M377 -70.8h26M406 -70.8h26M-15 -56.4h26M130 -56.4h26M304 -56.4h26M333 -56.4h26M420 -56.4h26M29 -42h26M203 -42h26M290 -42h26M14 -27.6h26M449 -27.6h26M0 -13.2h26M87 -13.2h26M232 -13.2h26M290 -13.2h26M377 -13.2h26"
+priv const LETTERS: str = "M38.6 -41v-5l2.4 3l2.4 -3v5M55.6 -46h4.8M58 -46v5M71.8 -46l1.2 5l2 -4l2 4l1.2 -5M89.6 -46h4.8M92 -46v5M111 -46h-4v5M107 -43.6h3.2M127.8 -45.4a2 1.3 0 0 0 -3.8 0.6c0 1.6 4 1 4 2.7a2 1.3 0 0 1 -4.1 0.5M144.8 -45.4a2 1.3 0 0 0 -3.8 0.6c0 1.6 4 1 4 2.7a2 1.3 0 0 1 -4.1 0.5"
+priv const STEEL_WALL: (u32, u32) = (0x6384a4, 0x3f5a78)
+priv const RUBBER: (u32, u32) = (0x3e4858, 0x272f3c)
+priv const TUBE_LIGHT: native.Color = native.rgb(0xdcefff)
+priv const BAR: f32 = -93.0
+priv const RACK: f32 = 292.0
+priv const INNERMOST: f32 = 57.0
+
+@derive(Copy)
+priv struct Plate { from_middle: f32, wide: f32, tall: f32, hue: (u32, u32) }
+
+priv const USUAL: [Plate; 3] = [
+    Plate { from_middle: 0.0, wide: 11.0, tall: 66.0, hue: (0xe0533d, 0xa23a2c) }
+    Plate { from_middle: 12.0, wide: 9.0, tall: 52.0, hue: (0x3f7fae, 0x2c5b80) }
+    Plate { from_middle: 22.0, wide: 7.0, tall: 34.0, hue: (0xf0c25c, 0xc98f38) }
+]
+priv const EARNED: [Plate; 10] = [
+    Plate { from_middle: 0.0, wide: 6.0, tall: 68.0, hue: (0xe0533d, 0xa23a2c) }
+    Plate { from_middle: 6.5, wide: 6.0, tall: 68.0, hue: (0xe0533d, 0xa23a2c) }
+    Plate { from_middle: 13.0, wide: 6.0, tall: 68.0, hue: (0x3f7fae, 0x2c5b80) }
+    Plate { from_middle: 19.5, wide: 5.4, tall: 60.0, hue: (0x3f7fae, 0x2c5b80) }
+    Plate { from_middle: 25.4, wide: 5.2, tall: 60.0, hue: (0xf0c25c, 0xc98f38) }
+    Plate { from_middle: 31.1, wide: 4.6, tall: 50.0, hue: (0xf0c25c, 0xc98f38) }
+    Plate { from_middle: 36.2, wide: 4.2, tall: 50.0, hue: (0x55a07a, 0x2f6b52) }
+    Plate { from_middle: 40.9, wide: 3.8, tall: 40.0, hue: (0x55a07a, 0x2f6b52) }
+    Plate { from_middle: 45.2, wide: 3.4, tall: 32.0, hue: (0xf3ead9, 0xc4b8a4) }
+    Plate { from_middle: 49.1, wide: 3.0, tall: 24.0, hue: (0xf3ead9, 0xc4b8a4) }
+]
+
+priv fn draw_plate<Msg>(mut v: native.View<Msg>, stage: Stage, key: str, plate: Plate, side: f32, share: f32) {
+    let hung = eased(0.0, 1.0, share)
+    if hung == 0.0 { return }
+    let middle = RACK + side * (INNERMOST + plate.from_middle + plate.wide * 0.5)
+    let finish = Finish { end: .Some(plate.hue.1), radius: 2.4, slide: side * (1.0 - hung) * 46.0, opacity: eased(0.0, 0.4, share) }
+    draw_box(mut v, stage, key, middle - plate.wide * 0.5, BAR - plate.tall * 0.5, plate.wide, plate.tall, plate.hue.0, finish)
+}
+
+priv fn draw_plates<Msg>(mut v: native.View<Msg>, stage: Stage, hung: f32) {
+    for end in 0..2u32 {
+        let side: f32 = if end == 0 { -1.0 } else { 1.0 }
+        for place in 0..3u32 { draw_plate(mut v, stage, "usual-$end-$place", USUAL[place.to_u64()], side, 1.0 - hung) }
+        for place in 0..10u32 { draw_plate(mut v, stage, "earned-$end-$place", EARNED[place.to_u64()], side, hung - place.to_f32()) }
+    }
+}
+
+priv fn draw_barbell<Msg>(mut v: native.View<Msg>, stage: Stage, plates: u32) {
+    let wanted = std.num.min(plates, 10).to_f32()
+    let hung = v.spring("hung", wanted, native.SNAPPY)
+    let knock: f32 = if wanted - hung > 0.02 && wanted - hung < 0.3 { 3.0 } else { 0.0 }
+    let sag = v.spring("sag", knock, native.BOUNCY)
+    draw_group(mut v, "barbell", native.Style { move_y: sag * stage.scale, ..stage.whole() }) { v =>
+        draw_shapes(mut v, stage, "bar", 176.0, -100.0, 232.0, 14.0) { v =>
+            v.path("shaft", "M181 -93H403", stage.stroke(0xb9c2d0, 4.2))
+            v.path("shine", "M240 -94H344", stage.stroke(0xe6ebf2, 1.1))
+            v.path("collars", "M232 -97.5h4v9h-4zM348 -97.5h4v9h-4z", stage.fill(0x8a94a6))
+        }
+        draw_plates(mut v, stage, hung)
+    }
+}
+
+priv fn draw_week<Msg>(mut v: native.View<Msg>, stage: Stage, gym: Gym) {
+    let bars = ""
+    for day in 0..7u32 {
+        let effort = v.spring("effort-$day", std.num.clamp(gym.days[day.to_u64()], 0.0, 1.0), native.SMOOTH)
+        if effort > 0.004 { bars.push("M${41.0 + day.to_f32() * 17.0} -54v${-24.0 * effort}") }
+    }
+    let today = 41.0 + gym.today.to_f32() * 17.0
+    draw_box(mut v, stage, "board", 22.0, -92.0, 140.0, 60.0, 0x2b3a4d, Finish { end: .Some(0x1f2b3b), radius: 5.0 })
+    draw_shapes(mut v, stage, "week", 22.0, -92.0, 140.0, 60.0) { v =>
+        v.path("slate", "M27 -89h130a2 2 0 0 1 2 2v50a2 2 0 0 1 -2 2h-130a2 2 0 0 1 -2 -2v-50a2 2 0 0 1 2 -2z", stage.fill(0x35495f))
+        v.path("tracks", "M41 -78v24M58 -78v24M75 -78v24M92 -78v24M109 -78v24M126 -78v24M143 -78v24", stroke(native.WHITE.fade(0.1), 8.0))
+        v.path("bars", bars, stage.stroke(0xf99b4e, 8.0))
+        v.path("letters", LETTERS, stroke(native.WHITE.fade(0.72), 1.2))
+        v.path("today", "M${today - 3.0} -37.8h6", stroke(native.rgb(0xffd98c), 1.8))
+    }
+}
+
+priv fn draw_rack<Msg>(mut v: native.View<Msg>, stage: Stage) {
+    draw_shapes(mut v, stage, "rack", 226.0, -126.0, 132.0, 128.0) { v =>
+        v.path("posts", "M243 -120h7v116h-7zM334 -120h7v116h-7zM250 -112h84v5h-84zM232 -5h29v5h-29zM323 -5h29v5h-29zM264 -32h5v32h-5zM315 -32h5v32h-5z", stage.fill(0x283040))
+        v.path("edges", "M244.5 -119v114M335.5 -119v114", stroke(native.WHITE.fade(0.14), 1.0))
+    }
+}
+
+priv fn draw_floor_weights<Msg>(mut v: native.View<Msg>, stage: Stage) {
+    draw_shapes(mut v, stage, "weights", 22.0, -30.0, 150.0, 32.0) { v =>
+        v.path("handles", "M37 -14l1.5 -7q6.5 -7 13 0l1.5 7M67 -12l1.4 -6q5.6 -6 11.2 0l1.4 6M94 -10.5l1.2 -5q4.6 -5 9.2 0l1.2 5", stage.stroke(0x222836, 3.4))
+        v.path("red", "M35 -9a10 9 0 1 0 20 0a10 9 0 1 0 -20 0z", stage.fill(0xd64c37))
+        v.path("teal", "M65.5 -8a8.5 7.8 0 1 0 17 0a8.5 7.8 0 1 0 -17 0z", stage.fill(0x4d8c86))
+        v.path("gold", "M92.8 -7a7 6.8 0 1 0 14 0a7 6.8 0 1 0 -14 0z", stage.fill(0xeab954))
+        v.path("grip", "M132 -8h20", stage.stroke(0xb9c2d0, 3.0))
+        v.path("heads", "M123 -16h9v16h-9zM151 -16h9v16h-9z", stage.fill(0x222836))
+        v.path("gleam", "M39 -11q2 -4 6 -5M69 -10q1.6 -3 4.6 -3.8M95.6 -8.6q1.4 -2.6 3.8 -3.2M126 -13v9M154 -13v9", stroke(native.WHITE.fade(0.3), 1.6))
+    }
+}
+
+fn draw_gym<Msg>(mut v: native.View<Msg>, stage: Stage, sky: Sky, gym: Gym) {
+    draw_walls(mut v, stage, STEEL_WALL, RUBBER, sky.daylight)
+    draw_shapes(mut v, stage, "masonry", 0.0, -240.0, DRAWN_WIDTH, 274.0) { v =>
+        v.path("bricks", BRICKS, native.Shape { stroke_cap: .Butt, ..stroke(native.WHITE.fade(0.055), 12.0) })
+        v.path("cords", "M206 -240V-160M264 -240V-160", stage.stroke(0x222836, 1.2))
+        v.path("shadows", "M18 1a74 4 0 1 0 148 0a74 4 0 1 0 -148 0zM222 1a70 5 0 1 0 140 0a70 5 0 1 0 -140 0z", fill(NIGHT.fade(0.3)))
+    }
+    draw_box(mut v, stage, "window", 282.0, -171.0, 58.0, 34.0, 0xdfe5ec, Finish { end: .Some(0xb3bfcc), radius: 3.0 })
+    v.space("sky", native.Style { background: sky.top, gradient_to: sky.low, ..stage.place(286.0, -167.0, 50.0, 26.0) })
+    draw_shapes(mut v, stage, "panes", 278.0, -171.0, 66.0, 40.0) { v => v.path("frame", "M309.8 -167h2.4v26h-2.4zM279 -138h64v4h-64z", stage.fill(0xdfe5ec)) }
+    draw_glow(mut v, stage, "tube-glow", 242.0, -146.0, 132.0, TUBE_LIGHT, 0.32 + 0.16 * sky.lamps)
+    draw_glow(mut v, stage, "tube-rim", 235.0, -157.0, 60.0, native.WHITE, 0.3)
+    draw_week(mut v, stage, gym)
+    draw_floor_weights(mut v, stage)
+    draw_rack(mut v, stage)
+    draw_barbell(mut v, stage, gym.plates)
+    draw_shapes(mut v, stage, "hooks", 236.0, -100.0, 112.0, 24.0) { v => v.path("hooks", "M240 -90h13v5h-13zM240 -99h4v12h-4zM331 -90h13v5h-13zM340 -99h4v12h-4z", stage.fill(0xf0c25c)) }
+    draw_box(mut v, stage, "bench", 252.0, -41.0, 80.0, 10.0, 0xd8573c, Finish { end: .Some(0xa23a2c), radius: 4.0 })
+    draw_shade(mut v, stage, 0.22 * (1.0 - sky.daylight))
+    draw_box(mut v, stage, "tube", 196.0, -160.0, 78.0, 4.5, 0xf4fbff, Finish { radius: 2.2 })
+    draw_glow(mut v, stage, "tube-spill", 235.0, -140.0, 120.0, TUBE_LIGHT, 0.14)
+}

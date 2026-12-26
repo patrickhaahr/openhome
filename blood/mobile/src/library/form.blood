@@ -1,0 +1,69 @@
+namespace phone.library
+
+pub fn new_exercise(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let adds_to_workout = s.nav.workout.contains(.NewExercise { adds_to_workout: true })
+    phone.kit.page(mut v, theme, "New Exercise", { _v => }) { v =>
+        phone.kit.body(mut v, "body") { v => s.exercise_fields(mut v, theme, .NewExercise { adds_to_workout }, if adds_to_workout { "Save and add to Workout" } else { "Save Exercise" }, false) }
+    }
+}
+
+pub fn fix_exercise(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, exercise: i64) {
+    let refusal = s.records.refusal({ what => what.exercise() == .Some(exercise) })
+    phone.kit.page(mut v, theme, "Fix Exercise", { _v => }) { v =>
+        phone.kit.body(mut v, "body") { v =>
+            let .Some(refusal) = refusal else {
+                phone.kit.empty(mut v, theme, "nothing", .Check, "Nothing to fix", "This Exercise is no longer refused.")
+                return
+            }
+            phone.kit.say(mut v, "explanation", explanation(refusal, s.records.exercise_name(exercise)), phone.kit.BODY, theme.soft)
+            s.exercise_fields(mut v, theme, .FixExercise { exercise }, "Save and sync again", refusal is .NameTaken)
+        }
+    }
+}
+
+priv fn explanation(refusal: phone.journal.Refusal, name: str) -> str { if refusal is .NameTaken { "OpenHome already has an Exercise named $name. Rename this one, or use OpenHome's. Workouts logged with it stay on this device and sync afterwards." } else { "OpenHome didn't accept this Exercise. Check its details and save again. Workouts logged with it stay on this device and sync afterwards." } }
+
+priv fn phone.State.exercise_fields(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, page: phone.Page, save: str, offers_openhomes: bool) {
+    let form = s.exercise_form(page)
+    let problem: Option<phone.journal.ExerciseProblem> = if s.library.draft is .Some(draft) { draft.problem.clone() } else { .None }
+    phone.kit.field(mut v, theme, "name", form.name, phone.kit.Entry { label: "Name", icon: .Some(.Pencil), capitals: .Words, problem: if problem is .Some(.Name { text }) { text.clone() } else { "" } }) { move text => .Library(.Edit { page, edit: .Name { text } }) }
+    v.col("category", native.Style { gap: 6.0 }) { v =>
+        phone.kit.say(mut v, "label", "Category", phone.kit.LABEL, theme.soft)
+        v.row("choices", native.Style { gap: 10.0 }) { v =>
+            for category in CATEGORIES { category_tile(mut v, theme, category, form.category == .Some(category), .Library(.Edit { page, edit: .Category { category } })) }
+        }
+        if problem == .Some(.Category) { phone.kit.problem(mut v, theme, "problem", "Choose a category") }
+    }
+    v.col("muscle-group", native.Style { gap: 10.0 }) { v =>
+        phone.kit.field(mut v, theme, "written", form.muscle_group, phone.kit.Entry { label: "Muscle group (optional)", icon: .Some(.Person), capitals: .None }) { move text => .Library(.Edit { page, edit: .MuscleGroup { text } }) }
+        if !s.records.muscle_groups().is_empty() { s.known_groups(mut v, theme, page, form.muscle_group) }
+    }
+    phone.kit.field(mut v, theme, "equipment", form.equipment, phone.kit.Entry { label: "Equipment (optional)", icon: .Some(.Kettlebell) }) { move text => .Library(.Edit { page, edit: .Equipment { text } }) }
+    if problem == .Some(.NoLongerRefused) { phone.kit.problem(mut v, theme, "problem", "This Exercise is already syncing again.") }
+    phone.kit.button(mut v, theme, "save", phone.kit.Button { label: save.clone(), icon: .Some(.Check), look: .Main }, .Library(.Save { page }))
+    if offers_openhomes && page is .FixExercise { exercise } { phone.kit.button(mut v, theme, "use-openhomes", phone.kit.Button { label: "Use OpenHome's Exercise", icon: .Some(.Download) }, .Library(.UseOpenHomes { exercise })) }
+    phone.kit.say(mut v, "saved-first", "Saved on this device first, then synced over Wi-Fi.", phone.kit.NOTE, theme.soft)
+}
+
+priv fn category_tile(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, category: phone.journal.Category, is_chosen: bool, msg: phone.Msg) {
+    let shown = v.spring("chosen-${category.text()}", if is_chosen { 1.0 } else { 0.0 }, native.SNAPPY)
+    let ink = if is_chosen { theme.on_accent } else { theme.ink }
+    v.col(category.text(), native.Style { flex: 1.0, height: 84.0, gap: 6.0, align: .Center, justify: .Center, radius: 20.0, background: theme.raised.mix(theme.accent, shown), border_width: 1.0, border_color: theme.line.mix(theme.accent, shown), press_scale: 0.97 }) { v =>
+        phone.kit.pressable(mut v, phone.words.category(category), msg, true, .Selected(is_chosen))
+        phone.kit.icon(mut v, "icon", phone.kit.category_icon(category), 30.0, if is_chosen { theme.on_accent } else { theme.accent })
+        phone.kit.say(mut v, "text", phone.words.category(category), phone.kit.STRONG, ink)
+    }
+}
+
+priv fn phone.State.known_groups(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, page: phone.Page, written: str) {
+    v.strip("known", native.Style { height: 104.0, grow: 0.0, shrink: 0.0, margin_x: -BESIDE_PAGE, padding_x: BESIDE_PAGE, gap: 8.0 }, native.ScrollOptions { bars: false, dismiss_keyboard: false }) { v =>
+        for group in s.records.muscle_groups() {
+            let is_written = group.lower() == written.trim().lower()
+            v.col("group-$group", native.Style { min_width: 72.0, height: 104.0, padding_x: 10.0, gap: 5.0, align: .Center, justify: .Center, radius: 20.0, background: if is_written { theme.wash(theme.accent) } else { theme.raised }, border_width: if is_written { 2.0 } else { 1.0 }, border_color: if is_written { theme.accent } else { theme.line }, press_scale: 0.96 }) { v =>
+                phone.kit.pressable(mut v, "Muscle group $group", .Library(.Edit { page, edit: .MuscleGroup { text: if is_written { "" } else { group.clone() } } }), true, .Selected(is_written))
+                draw_body(mut v, "body", 64.0, muscle(group), theme.paper.mix(theme.ink, 0.2), theme.accent)
+                phone.kit.say(mut v, "text", titled(group), phone.kit.LABEL, theme.ink, .Center, 1)
+            }
+        }
+    }
+}

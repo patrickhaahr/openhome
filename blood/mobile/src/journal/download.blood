@@ -1,0 +1,64 @@
+namespace phone.journal
+
+@derive(Copy, Eq)
+pub enum DownloadProblem { Unreadable, Contradictory }
+
+pub fn Journal.begin_download(mut journal: Journal, base_url: str) {
+    journal.device.base_url = base_url.clone()
+    journal.device.setup = .Downloading
+    journal.touch(.Device, 0)
+}
+
+pub fn Journal.downloaded(journal: Journal, move snapshot: fitness.Snapshot) -> Journal fails { DownloadProblem } {
+    let complete = Journal { install: journal.install.clone(), device: journal.device.clone(), has_key: true }
+    let local_ids: Map<i64, i64> = Map.new()
+    for exercise in snapshot.exercises {
+        if local_ids.contains(exercise.id) { fail .Contradictory }
+        let id = complete.next_id()
+        let category = Category.parse(exercise.category) ?? fail .Unreadable
+        let details = Details { name: exercise.name.clone(), category, muscle_group: exercise.muscle_group.clone(), equipment: exercise.equipment.clone() }
+        let _ = local_ids.insert(exercise.id, id)
+        complete.exercises.push(Exercise { id, server_id: .Some(exercise.id), details })
+        complete.touched.push(Key { kind: .Exercise, id })
+    }
+    for back in 1..=snapshot.workouts.len() {
+        let workout = snapshot.workouts[snapshot.workouts.len() - back]
+        let id = complete.next_id()
+        let log = logged(workout, local_ids)?
+        complete.workouts.push(Workout { id, server_id: .Some(workout.header.id), revision: workout.header.client_revision ?? 0, log })
+        complete.touched.push(Key { kind: .Workout, id })
+    }
+    for weight in snapshot.body_weight {
+        let date = calendar.Day.parse(weight.date) ?? fail .Unreadable
+        complete.weights.push(BodyWeight { date, weight_kg: weight.weight_kg })
+        complete.touched.push(Key { kind: .Weight, id: date.since_epoch() })
+    }
+    complete.sort_weights()
+    for at in 1..complete.weights.len() {
+        if complete.weights[at].date == complete.weights[at - 1].date { fail .Contradictory }
+    }
+    complete.profile = .Some(RevisedProfile { revision: snapshot.profile.client_revision ?? 0, profile: known_profile(snapshot.profile)? })
+    complete.touch(.Profile, 0)
+    complete.device.setup = .Complete
+    complete.touch(.Device, 0)
+    complete.sort_exercises()
+    complete.sort_workouts()
+    complete
+}
+
+priv fn logged(workout: fitness.Workout, local_ids: Map<i64, i64>) -> Log fails { DownloadProblem } {
+    let entries: Vec<Entry> = []
+    for entry in workout.exercises {
+        let exercise = local_ids.lookup(entry.exercise.id) ?? fail .Unreadable
+        let sets = [LoggedSet { reps: set.reps, weight_kg: set.weight_kg, duration_seconds: set.duration_seconds, rpe: set.rpe, notes: set.notes.clone() } for set in entry.sets]
+        entries.push(Entry { exercise, notes: entry.notes.clone(), sets })
+    }
+    Log { date: calendar.Day.parse(workout.header.date) ?? fail .Unreadable, name: workout.header.name.clone(), notes: workout.header.notes.clone(), entries }
+}
+
+priv fn known_profile(profile: fitness.Profile) -> Profile fails { DownloadProblem } {
+    let known = Profile { height_cm: profile.height_cm, hr_max_bpm: profile.hr_max_bpm }
+    if profile.sex is .Some(sex) { known.sex = .Some(Sex.parse(sex) ?? fail .Unreadable) }
+    if profile.birth_date is .Some(date) { known.birth_date = .Some(calendar.Day.parse(date) ?? fail .Unreadable) }
+    known
+}

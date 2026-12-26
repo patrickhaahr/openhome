@@ -1,0 +1,25 @@
+namespace phone.setup
+
+pub struct Connection { pub base_url: str, pub api_key: str }
+
+pub struct Mistake { pub text: str }
+
+pub fn connection(base_url: str, api_key: str) -> Connection fails { Mistake } {
+    let typed = bare(base_url)
+    let address = typed[..typed.rskip_bytes(typed.len(), { byte => byte == '/' })].clone()
+    let key = bare(api_key)
+    if address.is_empty() { fail Mistake { text: "Enter a Base URL." } }
+    if key.is_empty() { fail Mistake { text: "Enter an API Key." } }
+    if !std.bytes.of_str(key).all({ byte => byte >= '!' && byte <= '~' }) { fail Mistake { text: "That API Key contains characters a key can't have." } }
+    let scheme = address.lower()
+    if !scheme.starts_with("http://") && !scheme.starts_with("https://") { fail Mistake { text: "Base URL must start with http:// or https://." } }
+    let url = std.url.parse(address) ?? fail Mistake { text: "Base URL must include a valid host." }
+    if url.host.is_empty() { fail Mistake { text: "Base URL must include a valid host." } }
+    if url.query.is_some() || url.fragment.is_some() { fail Mistake { text: "Base URL must not include a query or fragment." } }
+    Connection { base_url: address, api_key: key }
+}
+
+priv fn bare(text: str) -> str {
+    let trimmed = text.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") { trimmed[1..trimmed.len() - 1].trim() } else { trimmed }
+}

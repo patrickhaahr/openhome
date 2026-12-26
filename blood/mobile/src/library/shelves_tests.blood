@@ -1,0 +1,24 @@
+namespace phone.library
+
+test "shelves gather one muscle group however it is written and keep the rest for last" {
+    let records = phone.journal.Journal.new()
+    records.exercises = [stands("Dip", .None), stands("Row", .Some("Back")), stands("Curl", .Some("arms")), stands("Pull-up", .Some(" back "))]
+    let expected: Vec<Line> = [.Shelf { group: "arms", count: 1 }, .Exercise { at: 2 }, .Shelf { group: "Back", count: 2 }, .Exercise { at: 1 }, .Exercise { at: 3 }, .Shelf { group: "", count: 1 }, .Exercise { at: 0 }]
+    assert shelves(records, [0, 1, 2, 3]) == expected
+}
+
+test "a muscle group's title starts with a capital in any alphabet" {
+    assert titled("upper back") == "Upper back"
+    assert titled("øvre ryg") == "Øvre ryg"
+    assert titled("") == "Other"
+}
+
+test "a written muscle group marks the part of the body it names" {
+    let groups = ["Upper back", "lats", "lateral delts", "abs", "abductors", "hip abductors", "forearms", "arms", "neck"]
+    let expected: Vec<Muscle> = [.Back, .Back, .Shoulders, .Core, .Glutes, .Glutes, .Forearms, .Arms, .Unknown]
+    assert [muscle(group) for group in groups] == expected
+}
+
+priv fn stands(move name: str, move muscle_group: Option<str>) -> phone.journal.Exercise {
+    phone.journal.Exercise { id: 1, server_id: .None, details: phone.journal.Details { name, category: .Gym, muscle_group, equipment: .None } }
+}

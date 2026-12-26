@@ -1,0 +1,110 @@
+namespace phone.workout
+
+priv const ROWS_SHOWN: u64 = 4
+
+pub fn home(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.room(mut v, theme, "Training", { v => phone.kit.band_tool(mut v, "profile", "Open Profile", .Person, .Open { page: .Profile }) }) { v =>
+        phone.kit.sync_line(mut v, theme, "sync", s.sync_status({ _what => true }), true)
+        to_mend(s, mut v, theme)
+        if s.records.active is .Some(active) { in_progress(s, mut v, theme, active) }
+        last_workout(s, mut v, theme)
+        v.row("collections", native.Style { gap: 12.0, align: .Stretch }) { v =>
+            collection(mut v, theme, "history", "History", phone.words.count(s.records.workouts.len(), "Workout"), "on this device", .Rewind, .Open { page: .History })
+            collection(mut v, theme, "library", "Library", phone.words.count(s.records.exercises.len(), "Exercise"), "in your Library", .Stack, .Open { page: .Library })
+        }
+    }
+}
+
+priv fn to_mend(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    for exercise in s.records.exercises {
+        let refusal = s.records.refusal({ what => what.exercise() == .Some(exercise.id) }) ?? continue
+        mend(mut v, theme, "fix-${exercise.id}", exercise.details.name, phone.words.refused_exercise(refusal), "Fix Exercise", .Open { page: .FixExercise { exercise: exercise.id } })
+    }
+    let is_personal = s.records.refusal({ what => what is .RecordBodyWeight { .. } || what is .EditProfile { .. } }).is_some()
+    if is_personal { mend(mut v, theme, "fix-profile", "Profile and Body Weight", "OpenHome refused a change. Tap to review it.", "Open Profile", .Open { page: .Profile }) }
+}
+
+priv fn mend(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, title: str, text: str, label: str, msg: phone.Msg) {
+    v.row(key, native.Style { padding_x: 16.0, padding_y: 12.0, gap: 14.0, align: .Center, radius: 22.0, background: theme.wash(theme.alarm), press_background: theme.paper.mix(theme.alarm, 0.3), press_scale: 0.985 }) { v =>
+        phone.kit.pressable(mut v, label, msg, true)
+        phone.kit.icon(mut v, "icon", .Warn, 24.0, theme.alarm)
+        v.col("words", native.Style { flex: 1.0, gap: 2.0 }) { v =>
+            phone.kit.say(mut v, "title", title, phone.kit.STRONG, theme.ink)
+            phone.kit.say(mut v, "text", text, phone.kit.NOTE, theme.alarm)
+        }
+        phone.kit.icon(mut v, "goes-on", .Right, 18.0, theme.alarm)
+    }
+}
+
+priv fn in_progress(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, active: phone.journal.ActiveWorkout) {
+    v.col("active", native.Style { gap: 12.0 }) { v =>
+        v.col("words", native.Style { gap: 3.0 }) { v =>
+            phone.kit.say(mut v, "kicker", "IN PROGRESS", phone.kit.LABEL, theme.done)
+            phone.kit.head(mut v, "name", if active.name.trim().is_empty() { "Active Workout" } else { active.name.clone() }, phone.kit.TITLE, theme.ink)
+            v.col("progress", native.Style {}) { v =>
+                v.label("${phone.words.long_day(active.date)} · ${phone.words.count(active.confirmed(), "Set")} confirmed")
+                phone.kit.say(mut v, "text", "${phone.words.long_day(active.date)} · ${active.confirmed()} of ${phone.words.count(active.set_count(), "Set")}", phone.kit.NOTE, theme.soft)
+            }
+        }
+        tally(mut v, theme, [Performed { name: s.records.exercise_name(entry.exercise), done: entry.confirmed(), sets: entry.sets.len() } for entry in active.entries])
+        phone.kit.button(mut v, theme, "resume", phone.kit.Button { label: "Resume Workout", icon: .Some(.Play), look: .Main }, .Open { page: .Active }, native.Style { height: 56.0, radius: 28.0 })
+    }
+}
+
+priv fn last_workout(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let is_free = s.records.active.is_none()
+    let letters = if is_free { phone.kit.TITLE } else { phone.kit.STRONG }
+    v.col("last", native.Style { gap: 12.0, padding_top: if is_free { 0.0 } else { 10.0 } }) { v =>
+        v.col("words", native.Style { gap: 3.0 }) { v =>
+            v.col("kicker", native.Style {}) { v =>
+                v.role(.Header)
+                v.label("Last Workout")
+                phone.kit.say(mut v, "text", "LAST WORKOUT", phone.kit.LABEL, theme.accent)
+            }
+            if s.records.workouts.get_view(0) is .Some(last) {
+                let day = phone.words.long_day(last.log.date)
+                phone.kit.say(mut v, "name", last.log.name.clone() ?? day.clone(), letters, theme.ink, .Auto, 2)
+                if last.log.name.is_some() { phone.kit.say(mut v, "date", day, phone.kit.NOTE, theme.soft) }
+                if !is_free { phone.kit.say(mut v, "exercises", phone.words.exercises(s.records, last.log), phone.kit.NOTE, theme.soft, .Auto, 1) }
+            } else {
+                phone.kit.say(mut v, "name", "No Workouts yet", letters, theme.ink)
+                phone.kit.say(mut v, "text", "Workouts you log will appear here.", phone.kit.NOTE, theme.soft)
+            }
+        }
+        if !is_free { return }
+        if s.records.workouts.get_view(0) is .Some(last) {
+            tally(mut v, theme, [Performed { name: s.records.exercise_name(entry.exercise), done: entry.sets.len(), sets: entry.sets.len() } for entry in last.log.entries])
+            phone.kit.button(mut v, theme, "repeat", phone.kit.Button { label: "Repeat Last Workout", icon: .Some(.Repeat), look: .Main }, .Workout(.Repeat { workout: last.id }), native.Style { height: 56.0, radius: 28.0 })
+        }
+        phone.kit.button(mut v, theme, "start", phone.kit.Button { label: "Start Empty", icon: .Some(.Plus), look: if s.records.workouts.is_empty() { .Main } else { .Quiet } }, .Workout(.StartEmpty))
+    }
+}
+
+priv struct Performed { name: str, done: u64, sets: u64 }
+
+priv fn tally(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, rows: Vec<Performed>) {
+    if rows.is_empty() { return }
+    v.col("tally", native.Style { gap: 7.0 }) { v =>
+        for at in 0..std.num.min(rows.len(), ROWS_SHOWN) {
+            v.row("$at", native.Style { gap: 12.0, align: .Center }) { v =>
+                v.col("name", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", rows[at].name, phone.kit.SMALL_STRONG, theme.ink, .Auto, 1) }
+                pips(mut v, theme, "sets", rows[at].done, rows[at].sets)
+            }
+        }
+        if rows.len() > ROWS_SHOWN { phone.kit.say(mut v, "more", "and ${rows.len() - ROWS_SHOWN} more", phone.kit.NOTE, theme.soft) }
+    }
+}
+
+priv fn collection(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, title: str, count: str, place: str, picture: phone.kit.Icon, msg: phone.Msg) {
+    v.col(key, native.Style { flex: 1.0, padding: 14.0, gap: 10.0, radius: 22.0, background: theme.raised, border_width: 1.0, border_color: theme.line, press_background: theme.pressed, press_scale: 0.97 }) { v =>
+        phone.kit.pressable(mut v, title, msg, true)
+        phone.kit.badge(mut v, theme, "badge", picture)
+        v.col("words", native.Style {}) { v =>
+            phone.kit.say(mut v, "title", title, phone.kit.STRONG, theme.ink)
+            v.col("count", native.Style {}) { v =>
+                v.label("$count $place")
+                phone.kit.say(mut v, "text", count, phone.kit.NOTE, theme.soft)
+            }
+        }
+    }
+}

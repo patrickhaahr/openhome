@@ -1,0 +1,43 @@
+namespace phone.journal
+
+@derive(Copy, Eq, std.Json)
+pub enum Delay { ExerciseNotSynced, WorkoutNotSynced, Unreachable, Unauthorized, ServerError, KeyUnavailable }
+
+@derive(Copy, Eq, std.Json)
+pub enum Refusal { Refused, NameTaken, DateTaken }
+
+@derive(Copy, Eq, std.Json)
+pub enum Standing { Pending { delay: Option<Delay> }, Refused { refusal: Refusal } }
+
+@derive(std.Json)
+pub enum What {
+    CreateWorkout { workout: i64, log: Log }
+    EditWorkout { workout: i64, revision: i64, log: Log }
+    CreateExercise { exercise: i64, details: Details, use_existing: bool }
+    RecordBodyWeight { weight: BodyWeight, use_existing: bool }
+    EditProfile { edited: RevisedProfile }
+}
+
+@derive(std.Json)
+pub struct Change { pub id: i64, pub request_id: str, pub what: What, pub standing: Standing }
+
+pub fn Change.is_pending(change: Change) -> bool { change.standing is .Pending { .. } }
+
+pub fn Change.refusal(change: Change) -> Option<Refusal> {
+    match change.standing {
+        .Refused { refusal } => .Some(refusal)
+        .Pending { .. } => .None
+    }
+}
+
+pub fn What.workout(what: What) -> Option<i64> {
+    match what {
+        .CreateWorkout { workout, .. } => .Some(workout)
+        .EditWorkout { workout, .. } => .Some(workout)
+        _ => .None
+    }
+}
+
+pub fn What.exercise(what: What) -> Option<i64> { if what is .CreateExercise { exercise, .. } { .Some(exercise) } else { .None } }
+
+pub fn What.body_weight_date(what: What) -> Option<calendar.Day> { if what is .RecordBodyWeight { weight, .. } { .Some(weight.date) } else { .None } }

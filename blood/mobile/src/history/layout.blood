@@ -1,0 +1,51 @@
+namespace phone.history
+
+const HEADER: f32 = 48.0
+const ROW: f32 = 84.0
+const STATUS: f32 = 22.0
+
+@derive(Copy)
+struct Layout { board: Board, scale: f32 }
+
+@derive(Copy)
+struct Pinned { at: u64, slid: f32 }
+
+fn Layout.of(env: native.Env) -> Layout { Layout { board: Board.of(env), scale: env.font_scale } }
+
+fn starts_month(workouts: Vec<phone.journal.Workout>, at: u64) -> bool { at == 0 || !same_month(workouts[at].log.date, workouts[at - 1].log.date) }
+
+fn same_month(a: calendar.Day, b: calendar.Day) -> bool { a.month() == b.month() && a.year() == b.year() }
+
+fn is_settled(records: phone.journal.Journal, workout: i64) -> bool { !records.changes.view_of().any({ change => change.what.workout() == .Some(workout) }) }
+
+fn Layout.row(layout: Layout, records: phone.journal.Journal, at: u64) -> f32 {
+    let header: f32 = if starts_month(records.workouts, at) { HEADER } else { 0.0 }
+    let status: f32 = if is_settled(records, records.workouts[at].id) { 0.0 } else { STATUS }
+    (header + ROW + status) * layout.scale
+}
+
+fn Layout.height(layout: Layout, records: phone.journal.Journal, row: u64) -> f32 { if row == 0 { layout.board.height() } else { layout.row(records, row - 1) } }
+
+fn Layout.month_top(layout: Layout, records: phone.journal.Journal, month: calendar.Day) -> f32 {
+    let top = layout.board.height()
+    for at in 0..records.workouts.len() {
+        if same_month(records.workouts[at].log.date, month) { return top }
+        top += layout.row(records, at)
+    }
+    top
+}
+
+fn Layout.pinned(layout: Layout, records: phone.journal.Journal, y: f32) -> Option<Pinned> {
+    let top = layout.board.height()
+    let found: Option<Pinned> = .None
+    let header = HEADER * layout.scale
+    for at in 0..records.workouts.len() {
+        if top >= y + header { return found }
+        if starts_month(records.workouts, at) {
+            if top > y { return if found is .Some(pinned) { .Some(Pinned { at: pinned.at, slid: top - y - header }) } else { .None } }
+            found = .Some(Pinned { at, slid: 0.0 })
+        }
+        top += layout.row(records, at)
+    }
+    found
+}

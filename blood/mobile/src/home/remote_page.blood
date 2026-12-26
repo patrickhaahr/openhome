@@ -1,0 +1,128 @@
+namespace phone.home
+
+priv const BODY_WIDTH: f32 = 326.0
+priv const PAD: f32 = 228.0
+priv const SIDE: f32 = 74.0
+priv const TILT: f32 = 5.0
+priv const PLASTIC: native.Color = native.rgb(0x2b2f3d)
+priv const PLASTIC_IN_SHADE: native.Color = native.rgb(0x15171f)
+priv const DIGIT_ROWS: [[str; 3]; 3] = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]]
+
+priv struct Side { command: str, picture: phone.kit.Icon, left: f32, top: f32 }
+
+fn plastic() -> phone.kit.Theme { phone.kit.Theme { raised: native.rgb(0x3a3f50), pressed: native.rgb(0x565d74), line: native.rgb(0x4b5165), ..phone.kit.Theme.of(.Living, true) } }
+
+fn remote_page(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let tv = s.home.tv
+    phone.kit.page(mut v, theme, "TV remote", { v => refresh_on_band(s, mut v) }) { v =>
+        v.row("display", native.Style { min_height: 64.0, padding_x: 22.0, padding_top: 16.0, padding_bottom: 8.0, gap: 10.0, align: .Center }) { v =>
+            lamp(mut v, theme, tv)
+            v.col("words", native.Style { flex: 1.0 }) { v => notice_line(mut v, theme, "notice", tv.notice(.Tv), Group.Tv.unobserved()) }
+        }
+        phone.kit.body(mut v, "body") { v =>
+            v.col("remote", native.Style { align_self: .Center, width: std.num.min(BODY_WIDTH, v.env.width - 34.0), padding_x: 20.0, padding_top: 22.0, padding_bottom: 30.0, gap: 20.0, align: .Center, radius: 46.0, background: PLASTIC, gradient_to: PLASTIC_IN_SHADE, gradient_angle: 165.0, border_width: 1.0, border_color: native.rgb(0x4b5165), shadow_y: 8.0, shadow_blur: 24.0, shadow_color: native.BLACK.fade(0.3) }) { v => buttons(s, mut v, plastic()) }
+        }
+    }
+}
+
+priv fn refresh_on_band(s: phone.State, mut v: native.View<phone.Msg>) {
+    let is_busy = s.home.tv.is_busy()
+    v.col("refresh", native.Style { width: 48.0, height: 48.0, radius: 24.0, align: .Center, justify: .Center, press_background: native.WHITE.fade(0.25), press_scale: 0.92, opacity: if is_busy { NOT_OFFERED } else { 1.0 } }) { v =>
+        phone.kit.pressable(mut v, "Refresh TV controls", .Home(.Remote { group: .Tv, event: .List }), !is_busy)
+        phone.kit.icon(mut v, "icon", .Refresh, 22.0, native.WHITE)
+    }
+}
+
+priv fn lamp(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, tv: Remote) {
+    let color = match tv.phase {
+        .Listing | .Sending { .. } => theme.ink
+        .Acknowledged { .. } => theme.done
+        .Failed { .. } | .Unlisted { .. } => theme.alarm
+        .Quiet => theme.line
+    }
+    let glow = v.spring_from("glow-${tv.turns}-${color.argb}", 1.6, 1.0, native.SMOOTH)
+    v.space("lamp", native.Style { width: 10.0, height: 10.0, radius: 5.0, background: color, scale: glow, shadow_blur: if tv.phase is .Quiet { 0.0 } else { 8.0 }, shadow_color: color })
+}
+
+priv fn buttons(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    v.row("top", native.Style { width_pct: 100.0, justify: .Between }) { v =>
+        for (command, picture) in [("power", phone.kit.Icon.Power), ("input", phone.kit.Icon.Input), ("mute", phone.kit.Icon.Mute), ("settings", phone.kit.Icon.Sliders)] {
+            captioned_key(s, mut v, theme, Key { group: .Tv, command: command.clone(), face: .Picture(picture), coat: if command == "power" { .Some(Coat { fill: native.rgb(0xb93426), ink: native.WHITE }) } else { .None } })
+        }
+    }
+    pad(s, mut v, theme)
+    v.row("middle", native.Style { width_pct: 100.0, justify: .Between, align: .Center }) { v =>
+        rocker(s, mut v, theme, "volume", Rocker { group: .Tv, first: "volume-up", second: "volume-down", words: "Vol", faces: (.Plus, .Minus), lie: .Upright }, native.Style { width: 56.0, height: 148.0, radius: 28.0 })
+        v.col("ways", native.Style { gap: 14.0 }) { v =>
+            v.row("near", native.Style { gap: 18.0 }) { v =>
+                small_key(s, mut v, theme, "back", .Back)
+                small_key(s, mut v, theme, "home", .House)
+            }
+            v.row("far", native.Style { gap: 18.0 }) { v =>
+                small_key(s, mut v, theme, "guide", .Guide)
+                small_key(s, mut v, theme, "info", .Info)
+            }
+        }
+        rocker(s, mut v, theme, "channel", Rocker { group: .Tv, first: "channel-up", second: "channel-down", words: "CH", faces: (.Up, .Down), lie: .Upright }, native.Style { width: 56.0, height: 148.0, radius: 28.0 })
+    }
+    v.row("sources", native.Style { width_pct: 100.0, gap: 8.0 }) { v =>
+        for command in ["hdmi-1", "hdmi-2", "hdmi-3"] { bar_key(s, mut v, theme, command) }
+    }
+    v.col("digits", native.Style { width_pct: 100.0, gap: 12.0, padding_x: 6.0 }) { v =>
+        for at in 0..DIGIT_ROWS.len() { v.row("row-$at", native.Style { justify: .Between }) { v => for digit in DIGIT_ROWS[at] { digit_key(s, mut v, theme, digit) } } }
+        v.row("last-row", native.Style { justify: .Between }) { v =>
+            round_key(s, mut v, theme, "exit", Key { group: .Tv, command: "exit", face: .Picture(.Exit), size: 58.0 })
+            digit_key(s, mut v, theme, "0")
+            v.space("nothing", native.Style { width: 58.0 })
+        }
+    }
+}
+
+priv fn digit_key(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, digit: str) { round_key(s, mut v, theme, digit, Key { group: .Tv, command: digit.clone(), face: .Words(digit.clone()), size: 58.0 }) }
+
+priv fn small_key(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, command: str, picture: phone.kit.Icon) {
+    v.col(command, native.Style { width: 56.0, align: .Center, gap: 3.0 }) { v =>
+        round_key(s, mut v, theme, "key", Key { group: .Tv, command: command.clone(), face: .Picture(picture), size: 50.0 })
+        phone.kit.say(mut v, "caption", if command == "home" { "Home" } else { command_label(command) }, phone.kit.FINE, theme.soft, .Center, 1)
+    }
+}
+
+priv fn bar_key(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, command: str) {
+    let key = Key { group: .Tv, command: command.clone(), face: .Words(command_label(command)) }
+    let mark = s.home.tv.mark(command)
+    let line = match mark {
+        .Unpressed => theme.line
+        .OnItsWay => theme.ink
+        .Acknowledged => theme.done
+        .Failed => theme.alarm
+    }
+    v.col(command, native.Style { flex: 1.0, height: 48.0, radius: 16.0, align: .Center, justify: .Center, background: theme.raised, border_width: if mark is .Unpressed { 1.0 } else { 2.0 }, border_color: line, press_background: theme.pressed, press_scale: 0.95, opacity: key.strength(s) }) { v =>
+        key.listen(s, mut v)
+        phone.kit.say(mut v, "words", command_label(command), phone.kit.SMALL_STRONG, theme.ink, .Center, 1)
+    }
+}
+
+priv fn pad(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let far = PAD - SIDE
+    let middle = far / 2.0
+    let sides: [Side; 4] = [
+        Side { command: "up", picture: .Up, left: middle, top: 2.0 }
+        Side { command: "down", picture: .Down, left: middle, top: far - 2.0 }
+        Side { command: "left", picture: .Left, left: 2.0, top: middle }
+        Side { command: "right", picture: .Right, left: far - 2.0, top: middle }
+    ]
+    let tipped = if s.home.tv.phase is .Sending { command } { command.clone() } else { "" }
+    let across = v.spring("across", if tipped == "left" { -1.0 } else if tipped == "right" { 1.0 } else { 0.0 }, native.SNAPPY)
+    let down = v.spring("down", if tipped == "up" { -1.0 } else if tipped == "down" { 1.0 } else { 0.0 }, native.SNAPPY)
+    v.col("pad", native.Style { width: PAD, height: PAD, radius: PAD / 2.0, background: native.rgb(0x0f1118), border_width: 1.0, border_color: theme.line }) { v =>
+        v.space("disc", native.Style { position: .Absolute, left: 5.0, top: 5.0, width: PAD - 12.0, height: PAD - 12.0, radius: PAD / 2.0, background: native.rgb(0x474d61), gradient_to: native.rgb(0x2a2e3c), gradient_angle: 180.0 + across * 40.0, move_x: across * TILT, move_y: down * TILT, scale: 1.0 - 0.015 * (across * across + down * down) })
+        for side in sides {
+            v.col(side.command, native.Style { position: .Absolute, left: side.left, top: side.top, width: SIDE, height: SIDE, radius: SIDE / 2.0, align: .Center, justify: .Center, press_background: native.BLACK.fade(0.28), move_x: across * TILT, move_y: down * TILT }) { v =>
+                let key = Key { group: .Tv, command: side.command.clone(), face: .Picture(side.picture), size: 58.0 }
+                key.listen(s, mut v)
+                v.col("face", native.Style { width: 58.0, height: 58.0, align: .Center, justify: .Center, opacity: key.strength(s) }) { v => key.draw_face(s, mut v, theme, theme.ink) }
+            }
+        }
+        v.col("centre", native.Style { position: .Absolute, left: (PAD - 82.0) / 2.0 - 1.0, top: (PAD - 82.0) / 2.0 - 1.0 }) { v => round_key(s, mut v, theme, "ok", Key { group: .Tv, command: "ok", face: .Words("OK"), size: 82.0, coat: .Some(Coat { fill: theme.accent, ink: theme.on_accent }) }) }
+    }
+}

@@ -1,0 +1,69 @@
+namespace phone.history
+
+@derive(std.Json)
+priv struct Sent { request_id: str = "", client_revision: i64 = 0, name: Option<str> = .None }
+
+fn phone.trial.Phone.open_from_history(mut p: phone.trial.Phone, name: str) needs { http.App } {
+    p.tap("History")
+    p.tap(name)
+}
+
+fn phone.trial.Phone.rename(mut p: phone.trial.Phone, from: str, to: str) needs { http.App } {
+    p.tap("Edit Workout")
+    p.write("Name (optional)", to)
+    p.tap("Save Changes")
+    assert p.lacks("Save Changes")
+    assert p.sees(to)
+    assert !p.screen.shows_part(p.in_sight(), from)
+}
+
+fn phone.trial.Phone.create_exercise(mut p: phone.trial.Phone, name: str) needs { http.App } {
+    p.tap("Library")
+    p.tap("Create Exercise")
+    p.write("Name", name)
+    p.tap("Calisthenics")
+    p.tap("Save Exercise")
+    assert p.sees(name)
+    p.back()
+}
+
+fn phone.trial.Phone.edit_deliveries(p: phone.trial.Phone) -> Vec<i64> { [read(asked.body).client_revision for asked in p.asked if asked.request.starts_with("PATCH /api/workouts")] }
+
+fn phone.trial.Phone.workout_deliveries(p: phone.trial.Phone) -> Vec<str> { [read(asked.body).request_id.clone() for asked in p.asked if asked.request == "POST /api/workouts"] }
+
+fn phone.trial.Phone.commit_order(p: phone.trial.Phone) -> Vec<str> { ["${if asked.request.starts_with("POST") { "workout" } else { "edit" }}:${read(asked.body).name ?? ""}" for asked in p.asked if asked.request.contains(" /api/workouts")] }
+
+fn stored() -> Vec<str> needs { http.App } {
+    let workouts = phone.trial.on_the_server().workouts
+    workouts.sort_by({ a, b => a.header.date.cmp(b.header.date) })
+    [told(workout) for workout in workouts]
+}
+
+fn newly_stored() -> Vec<str> needs { http.App } { [workout.clone() for workout in stored() if !workout.starts_with("2026-03-0")] }
+
+priv fn read(body: str) -> Sent {
+    std.json.decode<Sent>(body) catch {
+        bad => {
+            let _ = dbg("$bad")
+            assert false
+            Sent {}
+        }
+    }
+}
+
+priv fn told(workout: fitness.Workout) -> str {
+    let entries = std.text.join([told_entry(entry) for entry in workout.exercises], "; ")
+    "${workout.header.date} ${workout.header.name ?? ""}${noted(workout.header.notes)} r${workout.header.client_revision ?? 0}: $entries"
+}
+
+priv fn told_entry(entry: fitness.Entry) -> str { "${entry.exercise.name}${noted(entry.notes)} ${std.text.join([told_set(set) for set in entry.sets], ", ")}" }
+
+priv fn told_set(set: fitness.LoggedSet) -> str {
+    let reps = if set.reps is .Some(reps) { "$reps" } else { "" }
+    let seconds = if set.duration_seconds is .Some(seconds) { "$seconds s" } else { "" }
+    let weight = if set.weight_kg is .Some(weight) { " +$weight kg" } else { "" }
+    let rpe = if set.rpe is .Some(rpe) { " @$rpe" } else { "" }
+    "$reps$seconds$weight$rpe${noted(set.notes)}"
+}
+
+priv fn noted(notes: Option<str>) -> str { if notes is .Some(notes) { " ($notes)" } else { "" } }

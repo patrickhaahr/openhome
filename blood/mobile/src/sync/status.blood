@@ -1,0 +1,36 @@
+namespace phone.sync
+
+@derive(Copy, Eq)
+pub enum Status { Synced, Syncing, WaitingForWifi, Queued, Retrying { delay: phone.journal.Delay }, Refused }
+
+pub fn status(records: phone.journal.Journal, sending: Option<i64>, is_on_wifi: bool, is_it: |phone.journal.What| -> bool) -> Status {
+    let changes = [change.clone() for change in records.changes if is_it(change.what)]
+    if changes.is_empty() { return .Synced }
+    if changes.view_of().any({ change => !change.is_pending() }) { return .Refused }
+    if changes.view_of().any({ change => Option.Some(change.id) == sending }) { return .Syncing }
+    if !is_on_wifi { return .WaitingForWifi }
+    for change in changes {
+        if change.standing is .Pending { delay } && delay is .Some(delay) { return .Retrying { delay } }
+    }
+    .Queued
+}
+
+pub fn Status.needs_the_user(status: Status) -> bool { status is .Refused || status is .Retrying { delay } && (delay is .Unauthorized || delay is .KeyUnavailable) }
+
+pub fn Status.text(status: Status) -> str {
+    match status {
+        .Synced => "Synced with OpenHome"
+        .Syncing => "Syncing with OpenHome"
+        .WaitingForWifi => "Saved on device · Waiting for Wi-Fi"
+        .Queued => "Saved on device · Syncing soon"
+        .Refused => "Saved on device · OpenHome refused this change"
+        .Retrying { delay } => match delay {
+            .Unreachable => "Saved on device · Can't reach OpenHome, will retry"
+            .ServerError => "Saved on device · OpenHome had a problem, will retry"
+            .Unauthorized => "Saved on device · OpenHome rejected the API Key"
+            .KeyUnavailable => "Saved on device · The saved API Key can't be read"
+            .ExerciseNotSynced => "Saved on device · Waiting for its Exercise to sync"
+            .WorkoutNotSynced => "Saved on device · Waiting for this Workout's first sync"
+        }
+    }
+}

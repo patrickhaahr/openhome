@@ -1,0 +1,59 @@
+namespace phone.home
+
+@derive(Copy)
+pub struct Ray { pub color: native.Color, pub reach: f32 }
+
+fn ink_of(rgb: backlight.Rgb) -> native.Color { native.rgb((rgb.red.to_u32() << 16) | (rgb.green.to_u32() << 8) | rgb.blue.to_u32()) }
+
+fn rgb_of(hue: f32, saturation: f32) -> backlight.Rgb { backlight.Rgb { red: channel(hue, saturation, 5.0), green: channel(hue, saturation, 3.0), blue: channel(hue, saturation, 1.0) } }
+
+priv fn channel(hue: f32, saturation: f32, shift: f32) -> u8 {
+    let place = std.f32.rem_euclid(shift + hue / 60.0, 6.0)
+    let part = 1.0 - saturation * std.num.clamp(std.num.min(place, 4.0 - place), 0.0, 1.0)
+    (std.num.clamp(part, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+}
+
+fn hue_and_saturation(rgb: backlight.Rgb) -> (Option<f32>, f32) {
+    let (red, green, blue) = (rgb.red.to_f32(), rgb.green.to_f32(), rgb.blue.to_f32())
+    let most = std.num.max(red, std.num.max(green, blue))
+    let spread = most - std.num.min(red, std.num.min(green, blue))
+    if spread <= 0.0 { return (Option<f32>.None, 0.0f32) }
+    let sixth = if most == red { (green - blue) / spread } else if most == green { 2.0 + (blue - red) / spread } else { 4.0 + (red - green) / spread }
+    (Option<f32>.Some(std.f32.rem_euclid(sixth * 60.0, 360.0)), spread / most)
+}
+
+fn hue_color(hue: f32) -> native.Color { ink_of(rgb_of(std.f32.rem_euclid(hue, 360.0), 1.0)) }
+
+priv fn swing(at: f32) -> f32 { 0.5 + 0.5 * std.f32.sin(at) }
+
+fn effect_ray(effect: backlight.Effect, place: f32, seconds: f32) -> Ray {
+    match effect {
+        .Forest => {
+            let tree = swing(place * 19.0 + 0.6 * std.f32.sin(seconds * 0.8))
+            Ray { color: native.rgb(0x1f7f5c).mix(native.rgb(0xc3dc4e), tree * swing(place * 7.0 + seconds * 0.7)), reach: 0.4 + 0.55 * tree }
+        }
+        .Aurora => {
+            let fold = swing(place * 6.0 + seconds * 0.9)
+            Ray { color: native.rgb(0x25e0a0).mix(native.rgb(0x7a5cff), swing(place * 4.0 - seconds * 0.6)), reach: 0.42 + 0.56 * fold * swing(place * 2.6 - seconds * 0.5 + 1.0) }
+        }
+        .Rainbow => Ray { color: hue_color(place * 300.0 + seconds * 55.0), reach: 0.8 }
+        .Fire => {
+            let flame = swing(place * 27.0 + seconds * 7.0) * swing(place * 11.0 - seconds * 4.6)
+            Ray { color: native.rgb(0xe8381a).mix(native.rgb(0xffb93a), flame), reach: 0.3 + 0.7 * flame }
+        }
+        .Party => {
+            let beat = std.f32.floor(seconds * 2.0 + place * 0.4)
+            let lamp = std.f32.floor(place * 11.0)
+            Ray { color: hue_color(lamp * 137.0 + beat * 77.0), reach: 0.35 + 0.6 * swing(lamp * 2.4 + beat * 2.1) }
+        }
+    }
+}
+
+fn selection_ray(selection: backlight.Selection, place: f32, seconds: f32) -> Ray {
+    match selection {
+        .Off => Ray { color: native.CLEAR, reach: 0.0 }
+        .TvSync { .. } => Ray { color: native.rgb(0x7da6e8).mix(native.rgb(0xf0b183), swing(place * 5.0 + 1.2)), reach: 0.7 }
+        .Color { rgb, .. } => Ray { color: ink_of(rgb), reach: 0.8 }
+        .Effect { effect, .. } => effect_ray(effect, place, seconds)
+    }
+}

@@ -1,0 +1,240 @@
+namespace phone.workout
+
+priv const DOUBLE_TAP_MS: i64 = 400
+priv const POINTS_A_STEP: f32 = 14.0
+priv const SWIPE: f32 = 90.0
+priv const SET_ROW: f32 = 64.0
+priv const NAME_AND_LAST_TIME: f32 = 84.0
+priv const GLIDE_S: f32 = 0.25
+
+@derive(Copy, Eq)
+pub enum Side { Left, Right, Nowhere }
+
+@derive(Copy, Eq)
+pub struct Arrival { pub entry: i64, pub at: i64, pub from: Side }
+
+pub struct Pull { pub set: i64, pub field: phone.journal.SetField, pub from: str, pub steps: i64 = 0 }
+
+pub struct State {
+    pub arrival: Option<Arrival> = .None
+    pub refused: Vec<i64> = []
+    pub is_described: bool = false
+    pub swipe: native.Hand = native.Hand {}
+    pub strip: native.Hand = native.Hand {}
+    pub strip_at: Option<f32> = .None
+    pub pull: Option<Pull> = .None
+}
+
+pub enum Msg {
+    StartEmpty
+    Repeat { workout: i64 }
+    Appeared
+    GoTo { entry: i64 }
+    Swipe { drag: native.Drag }
+    Browse { drag: native.Drag, from: f32 }
+    Edit { set: i64, field: phone.journal.SetField, text: str }
+    Step { set: i64, field: phone.journal.SetField, by: i64 }
+    Pull { set: i64, field: phone.journal.SetField, drag: native.Drag }
+    FillIn { set: i64 }
+    Confirm { set: i64, is_confirmed: bool }
+    Complete { entry: i64 }
+    AddSet { entry: i64 }
+    RepeatSet { entry: i64 }
+    DropSet { entry: i64 }
+    DropExercise { entry: i64 }
+    RemoveSet { entry: i64 }
+    RemoveExercise { entry: i64 }
+    Measure { entry: i64, measure: phone.journal.Measure }
+    Describe
+    Name { text: str }
+    Notes { text: str }
+    Finish
+    FinishAnyway
+    Discard
+}
+
+pub fn on(mut s: phone.State, move msg: Msg, mut cmds: native.Cmds<phone.Msg>) {
+    let now = cmds.time()
+    match move msg {
+        .StartEmpty => {
+            s.records.start_empty(phone.today(cmds.clock()))
+            s.nav.start_with(.Workout, [.Active])
+        }
+        .Repeat { workout } => if s.records.repeat_workout(workout, phone.today(cmds.clock())) { s.nav.start_with(.Workout, [.Active]) }
+        .Appeared => s.show_next_set(mut cmds)
+        .GoTo { entry } => s.records.go_to_entry(entry)
+        .Browse { drag, from } => {
+            s.workout.strip = drag.across(from)
+            if !drag.held() { s.workout.strip_at = .Some(from + drag.x + drag.speed_x * GLIDE_S) }
+        }
+        .Swipe { drag } => s.swipe(drag, mut cmds)
+        .Edit { set, field, text } => s.edit(set, field, text)
+        .Step { set, field, by } => {
+            let text = s.draft_of(set).text(field)
+            s.edit(set, field, stepped(text, s.last_time(set).text(field), field, by))
+            cmds.haptic(.Select)
+        }
+        .Pull { set, field, drag } => s.pull(set, field, drag, mut cmds)
+        .FillIn { set } => {
+            s.records.fill_active_set(set, s.last_time(set))
+            s.workout.refused.retain({ other => other != set })
+            cmds.haptic(.Light)
+        }
+        .Confirm { set, is_confirmed } => {
+            let is_accepted = s.records.confirm_set(set, is_confirmed, now)
+            if is_accepted {
+                cmds.blur()
+                s.show_next_set(mut cmds)
+            } else { s.refuse([set]) }
+            cmds.haptic(if !is_accepted { .Warning } else if is_confirmed { .Success } else { .Light })
+        }
+        .Complete { entry } => if !s.has_just_arrived_at(entry, now) {
+            let refused = s.records.complete_exercise(entry, now)
+            cmds.haptic(if refused.is_empty() { .Success } else { .Warning })
+            cmds.blur()
+            s.refuse(refused)
+        }
+        .AddSet { entry } => s.records.add_active_set(entry)
+        .RepeatSet { entry } => s.records.repeat_last_set(entry)
+        .DropSet { entry } => if s.has_performed(entry, true) { s.dialog = .Some(.RemoveSet { entry }) } else { s.records.remove_last_set(entry) }
+        .DropExercise { entry } => if s.has_performed(entry, false) { s.dialog = .Some(.RemoveExercise { entry }) } else { s.records.remove_active_entry(entry) }
+        .RemoveSet { entry } => {
+            s.dialog = .None
+            s.records.remove_last_set(entry)
+        }
+        .RemoveExercise { entry } => {
+            s.dialog = .None
+            s.records.remove_active_entry(entry)
+        }
+        .Measure { entry, measure } => s.records.set_active_measure(entry, measure)
+        .Describe => s.workout.is_described = !s.workout.is_described
+        .Name { text } => s.records.set_active_name(text)
+        .Notes { text } => s.records.set_active_notes(text)
+        .Finish => {
+            let is_all_done = if s.records.active is .Some(active) { active.has_only_confirmed_sets() } else { false }
+            if is_all_done { s.finish(mut cmds) } else { s.dialog = .Some(.FinishWorkout) }
+        }
+        .FinishAnyway => s.finish(mut cmds)
+        .Discard => {
+            s.records.discard_active()
+            s.leave([])
+        }
+    }
+    s.note_arrival(now)
+}
+
+pub fn gym(s: phone.State, today: calendar.Day) -> phone.scene.Gym {
+    let monday = today.monday()
+    let sets: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for workout in s.records.workouts {
+        if workout.log.date < monday { break }
+        let day = monday.until(workout.log.date)
+        if day < 7 { sets[day.to_u64()] += workout.log.set_count().to_f32() }
+    }
+    let plates: u64 = if s.records.active is .Some(active) { active.confirmed() } else { 0 }
+    let most: f32 = 1.0
+    for count in sets { most = std.f32.max(most, count) }
+    for at in 0..sets.len() { sets[at] = sets[at] / most }
+    phone.scene.Gym { days: sets, today: monday.until(today).to_u32(), plates: plates.to_u32() }
+}
+
+fn last_time(records: phone.journal.Journal, exercise: i64, at: u64) -> Option<phone.journal.SetDraft> {
+    let (workout, entry) = records.last_performance(exercise) ?? return .None
+    let sets = records.workouts[workout].log.entries[entry].sets.view_of()
+    .Some(sets[std.num.min(at, sets.len() - 1)].draft())
+}
+
+fn place_of_current(records: phone.journal.Journal) -> u64 {
+    let .Some(active) = records.active else { return 0 }
+    let current = active.current_entry() ?? return 0
+    active.entries.find_index({ entry => entry.id == current.id }) ?? 0
+}
+
+priv fn phone.State.show_next_set(s: phone.State, mut cmds: native.Cmds<phone.Msg>) {
+    let .Some(active) = s.records.active else { return }
+    let current = active.current_entry() ?? return
+    let at = current.sets.find_index({ set => !set.is_confirmed }) ?? return
+    if at > 0 { cmds.scroll_to("shell/rooms/workout/pages/active/page/sheet/focus/${current.id}", NAME_AND_LAST_TIME + (at - 1).to_f32() * SET_ROW) }
+}
+
+priv fn phone.State.finish(mut s: phone.State, mut cmds: native.Cmds<phone.Msg>) {
+    if !(s.records.finish_active(true) is .Finished) { return }
+    cmds.haptic(.Success)
+    s.leave([.History])
+}
+
+priv fn phone.State.leave(mut s: phone.State, pages: Vec<phone.Page>) {
+    s.dialog = .None
+    s.workout = State {}
+    s.nav.start_with(.Workout, pages)
+}
+
+priv fn phone.State.edit(mut s: phone.State, set: i64, field: phone.journal.SetField, text: str) {
+    s.records.edit_active_set(set, field, text)
+    s.workout.refused.retain({ other => other != set })
+}
+
+priv fn phone.State.refuse(mut s: phone.State, sets: Vec<i64>) {
+    for set in sets { if !s.workout.refused.contains(set) { s.workout.refused.push(set) } }
+}
+
+priv fn phone.State.pull(mut s: phone.State, set: i64, field: phone.journal.SetField, drag: native.Drag, mut cmds: native.Cmds<phone.Msg>) {
+    if drag.phase is .Start { s.workout.pull = .Some(Pull { set, field, from: s.draft_of(set).text(field) }) }
+    let pull = s.workout.pull.take() ?? return
+    if !drag.held() { return }
+    let steps = std.f32.round(drag.x / POINTS_A_STEP).to_i64()
+    if steps != pull.steps {
+        s.edit(set, field, stepped(pull.from, s.last_time(set).text(field), field, steps))
+        cmds.haptic(.Select)
+    }
+    s.workout.pull = .Some(Pull { steps, ..pull })
+}
+
+priv fn phone.State.swipe(mut s: phone.State, drag: native.Drag, mut cmds: native.Cmds<phone.Msg>) {
+    let is_across = std.f32.abs(drag.x) > std.f32.abs(drag.y) * 1.5
+    s.workout.swipe = if is_across { drag.across(0.0) } else { native.Hand {} }
+    if !(drag.phase is .Lift) || !is_across { return }
+    let .Some(active) = s.records.active else { return }
+    let thrown = drag.x + drag.speed_x * 0.15
+    let at = place_of_current(s.records)
+    let next = if thrown < -SWIPE { at + 1 } else if thrown > SWIPE && at > 0 { at - 1 } else { return }
+    let entry = active.entries.get_view(next) ?? return
+    s.records.go_to_entry(entry.id)
+    cmds.haptic(.Select)
+}
+
+priv fn phone.State.note_arrival(mut s: phone.State, now: i64) {
+    let .Some(active) = s.records.active else { return }
+    let current = active.current_entry() ?? return
+    let before = s.workout.arrival
+    if before is .Some(arrival) && arrival.entry == current.id { return }
+    let was: Option<u64> = if before is .Some(arrival) { active.entries.find_index({ entry => entry.id == arrival.entry }) } else { .None }
+    let from: Side = if was is .Some(at) { if at < place_of_current(s.records) { .Right } else { .Left } } else { .Nowhere }
+    s.workout.strip_at = .None
+    s.workout.arrival = .Some(Arrival { entry: current.id, at: now, from })
+}
+
+priv fn phone.State.has_just_arrived_at(s: phone.State, entry: i64, now: i64) -> bool { s.workout.arrival is .Some(arrival) && arrival.entry == entry && now - arrival.at < DOUBLE_TAP_MS }
+
+priv fn phone.State.has_performed(s: phone.State, entry: i64, only_last: bool) -> bool {
+    let .Some(active) = s.records.active else { return false }
+    let at = active.entries.find_index({ other => other.id == entry }) ?? return false
+    let sets = active.entries[at].sets.view_of()
+    if only_last { sets[sets.len() - 1].is_confirmed } else { active.entries[at].confirmed() > 0 }
+}
+
+priv fn phone.State.draft_of(s: phone.State, set: i64) -> phone.journal.SetDraft {
+    let .Some(active) = s.records.active else { return phone.journal.SetDraft {} }
+    for entry in active.entries {
+        for other in entry.sets { if other.id == set { return other.draft.clone() } }
+    }
+    phone.journal.SetDraft {}
+}
+
+priv fn phone.State.last_time(s: phone.State, set: i64) -> phone.journal.SetDraft {
+    let .Some(active) = s.records.active else { return phone.journal.SetDraft {} }
+    for entry in active.entries {
+        if entry.sets.find_index({ other => other.id == set }) is .Some(at) { return last_time(s.records, entry.exercise, at) ?? phone.journal.SetDraft {} }
+    }
+    phone.journal.SetDraft {}
+}

@@ -1,0 +1,81 @@
+namespace phone.library
+
+const BODY_WIDTH: f32 = 48.0
+const BODY_HEIGHT: f32 = 77.6
+priv const TOP_OF_HEAD: f32 = 2.6
+priv const HEAD: str = "M24 2.6C27.2 2.6 29.4 5.2 29.4 8.4C29.4 11.8 27 14.6 24 14.6C21 14.6 18.6 11.8 18.6 8.4C18.6 5.2 20.8 2.6 24 2.6z"
+priv const TRUNK: str = "M21.6 13L26.4 13L26.6 16.4C28.6 17.6 31.6 17.6 34.2 18.8C35.4 24 32.4 29 32.2 34C32.2 37.5 33.8 40 34 43.5L24 46L14 43.5C14.2 40 15.8 37.5 15.8 34C15.6 29 12.6 24 13.8 18.8C16.4 17.6 19.4 17.6 21.4 16.4z"
+priv const UPPER_ARMS: str = "M12.9 21.6L10.4 31.8M35.1 21.6L37.6 31.8"
+priv const FOREARMS: str = "M10.2 32.5L8 43.5M37.8 32.5L40 43.5"
+priv const LEGS: str = "M14 42C12.6 49.44 13.6 56.26 15.2 61.22C14.4 66.8 15.4 72.38 16.2 78.58C17.2 80.69 19.4 80.69 20 78.58C20.6 72.38 21.6 66.8 21 61.22C22.2 56.26 23.4 51.3 23.7 44.48zM34 42C35.4 49.44 34.4 56.26 32.8 61.22C33.6 66.8 32.6 72.38 31.8 78.58C30.8 80.69 28.6 80.69 28 78.58C27.4 72.38 26.4 66.8 27 61.22C25.8 56.26 24.6 51.3 24.3 44.48z"
+priv const MARKED_CHEST: str = "M23.4 20.2C20.2 19 16.8 19.3 15 20.7C14.6 23 15.2 25.6 16.2 27C18.6 28.6 21.8 28.3 23.4 26.6zM24.6 20.2C27.8 19 31.2 19.3 33 20.7C33.4 23 32.8 25.6 31.8 27C29.4 28.6 26.2 28.3 24.6 26.6z"
+priv const MARKED_BACK: str = "M23.4 16.6C20.6 18.4 17.4 18.6 15 19.8C14.4 24.6 16.6 28.5 17.2 32.5L23.4 37.5zM24.6 16.6C27.4 18.4 30.6 18.6 33 19.8C33.6 24.6 31.4 28.5 30.8 32.5L24.6 37.5z"
+priv const MARKED_SHOULDERS: str = "M17.8 17.7C13.6 17.2 10.2 19.5 10 24.3C12.2 25.5 14.8 24.9 16.2 23.2zM30.2 17.7C34.4 17.2 37.8 19.5 38 24.3C35.8 25.5 33.2 24.9 31.8 23.2z"
+priv const MARKED_CORE: str = "M23.4 28.6L20.3 28.6L20.3 32.2L23.4 32.2zM23.4 33.2L20.3 33.2L20.3 36.8L23.4 36.8zM23.4 37.8L20.3 37.8L21.4 41.8L23.4 42.6zM24.6 28.6L27.7 28.6L27.7 32.2L24.6 32.2zM24.6 33.2L27.7 33.2L27.7 36.8L24.6 36.8zM24.6 37.8L27.7 37.8L26.6 41.8L24.6 42.6z"
+priv const MARKED_GLUTES: str = "M23.4 38.8C19.2 37.4 14.7 39.3 14.2 43.6C15.2 47.6 21.6 47.8 23.4 44.2zM24.6 38.8C28.8 37.4 33.3 39.3 33.8 43.6C32.8 47.6 26.4 47.8 24.6 44.2z"
+priv const MARKED_THIGHS: str = "M14.6 44.48C13.6 50.68 14.4 55.64 15.6 59.36C17 60.85 19.4 60.85 20.6 59.36C21.8 55.02 22.7 50.68 23 46.34C20 48.2 17 47.58 14.6 44.48zM33.4 44.48C34.4 50.68 33.6 55.64 32.4 59.36C31 60.85 28.6 60.85 27.4 59.36C26.2 55.02 25.3 50.68 25 46.34C28 48.2 31 47.58 33.4 44.48z"
+priv const MARKED_CALVES: str = "M15.4 63.08C14.8 67.42 15.8 71.76 16.6 74.86C17.6 75.85 18.9 75.85 19.7 74.86C20.3 71.14 21 67.42 20.7 63.08C19.2 61.59 16.9 61.59 15.4 63.08zM32.6 63.08C33.2 67.42 32.2 71.76 31.4 74.86C30.4 75.85 29.1 75.85 28.3 74.86C27.7 71.14 27 67.42 27.3 63.08C28.8 61.59 31.1 61.59 32.6 63.08z"
+priv const STOUT: f32 = 5.6
+priv const SLIM: f32 = 4.6
+
+@derive(Copy, Eq)
+enum Muscle { Chest, Back, Shoulders, UpperArms, Forearms, Arms, Core, Glutes, Thighs, Calves, Legs, WholeBody, Unknown }
+
+priv const SPOKEN: [(str, Muscle); 27] = [
+    ("shoulder", Muscle.Shoulders), ("delt", Muscle.Shoulders), ("abduct", Muscle.Glutes), ("adduct", Muscle.Thighs), ("chest", Muscle.Chest)
+    ("pec", Muscle.Chest), ("back", Muscle.Back), ("lat", Muscle.Back), ("trap", Muscle.Back), ("bicep", Muscle.UpperArms)
+    ("tricep", Muscle.UpperArms), ("forearm", Muscle.Forearms), ("grip", Muscle.Forearms), ("arm", Muscle.Arms), ("core", Muscle.Core)
+    ("ab", Muscle.Core), ("oblique", Muscle.Core), ("glute", Muscle.Glutes), ("hip", Muscle.Glutes), ("quad", Muscle.Thighs)
+    ("hamstring", Muscle.Thighs), ("thigh", Muscle.Thighs), ("calf", Muscle.Calves), ("calves", Muscle.Calves), ("leg", Muscle.Legs)
+    ("full body", Muscle.WholeBody), ("whole body", Muscle.WholeBody)
+]
+
+fn muscle(group: str) -> Muscle {
+    let said = group.trim().lower()
+    for (word, muscle) in SPOKEN { if said.starts_with(word) || said.contains(" $word") { return muscle } }
+    .Unknown
+}
+
+fn draw_body(mut v: native.View<phone.Msg>, key: str, height: f32, muscle: Muscle, skin: native.Color, mark: native.Color) {
+    v.svg(key, native.Svg { width: height * BODY_WIDTH / BODY_HEIGHT, height, min_y: TOP_OF_HEAD, vb_width: BODY_WIDTH, vb_height: BODY_HEIGHT }, native.Style {}) { v =>
+        area(mut v, "legs", LEGS, skin)
+        limb(mut v, "upper-arms", UPPER_ARMS, STOUT, skin)
+        limb(mut v, "forearms", FOREARMS, SLIM, skin)
+        area(mut v, "trunk", TRUNK, skin)
+        area(mut v, "head", HEAD, skin)
+        muscle.draw(mut v, mark)
+    }
+}
+
+priv fn Muscle.draw(muscle: Muscle, mut v: native.View<phone.Msg>, color: native.Color) {
+    match muscle {
+        .Chest => area(mut v, "marked", MARKED_CHEST, color)
+        .Back => area(mut v, "marked", MARKED_BACK, color)
+        .Shoulders => area(mut v, "marked", MARKED_SHOULDERS, color)
+        .Core => area(mut v, "marked", MARKED_CORE, color)
+        .Glutes => area(mut v, "marked", MARKED_GLUTES, color)
+        .Thighs => area(mut v, "marked", MARKED_THIGHS, color)
+        .Calves => area(mut v, "marked", MARKED_CALVES, color)
+        .UpperArms => limb(mut v, "marked", UPPER_ARMS, STOUT, color)
+        .Forearms => limb(mut v, "marked", FOREARMS, SLIM, color)
+        .Arms => {
+            limb(mut v, "marked", UPPER_ARMS, STOUT, color)
+            limb(mut v, "marked-below", FOREARMS, SLIM, color)
+        }
+        .Legs => {
+            area(mut v, "marked", MARKED_THIGHS, color)
+            area(mut v, "marked-below", MARKED_CALVES, color)
+        }
+        .WholeBody => {
+            limb(mut v, "marked-arms", UPPER_ARMS, STOUT, color)
+            limb(mut v, "marked-forearms", FOREARMS, SLIM, color)
+            area(mut v, "marked", TRUNK, color)
+            area(mut v, "marked-below", LEGS, color)
+        }
+        .Unknown => {}
+    }
+}
+
+priv fn area(mut v: native.View<phone.Msg>, key: str, path: str, color: native.Color) { v.path(key, path, native.Shape { fill: .Solid(color) }) }
+
+priv fn limb(mut v: native.View<phone.Msg>, key: str, path: str, width: f32, color: native.Color) { v.path(key, path, native.Shape { fill: .None, stroke: .Solid(color), stroke_width: width, stroke_cap: .Round, stroke_join: .Round }) }

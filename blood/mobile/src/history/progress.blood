@@ -1,0 +1,39 @@
+namespace phone.history
+
+@derive(Eq)
+pub enum Step { Same, More { text: str }, Less { text: str } }
+
+pub struct Before { pub day: calendar.Day, pub sets: Vec<phone.journal.LoggedSet> }
+
+pub fn before(records: phone.journal.Journal, workout: i64, exercise: i64) -> Option<Before> {
+    let at = records.workouts.find_index({ other => other.id == workout }) ?? return .None
+    for older in at + 1..records.workouts.len() {
+        for entry in records.workouts[older].log.entries {
+            if entry.exercise == exercise && !entry.sets.is_empty() { return .Some(Before { day: records.workouts[older].log.date, sets: entry.sets.clone() }) }
+        }
+    }
+    .None
+}
+
+pub fn steps(now: Vec<phone.journal.LoggedSet>, past: Vec<phone.journal.LoggedSet>) -> Vec<Option<Step>> { [if at < past.len() { step(now[at], past[at]) } else { .None } for at in 0..now.len()] }
+
+priv fn step(now: phone.journal.LoggedSet, then: phone.journal.LoggedSet) -> Option<Step> {
+    if now.measure() != then.measure() { return .None }
+    let heavier = (now.weight_kg ?? 0.0) - (then.weight_kg ?? 0.0)
+    if heavier != 0.0 { return .Some(grown(heavier, phone.words.kilograms(std.f64.abs(heavier)))) }
+    let reps = (now.reps ?? 0) - (then.reps ?? 0)
+    if reps != 0 { return .Some(grown(reps.to_f64(), phone.words.count(std.num.max(reps, -reps).to_u64(), "rep"))) }
+    let seconds = (now.duration_seconds ?? 0) - (then.duration_seconds ?? 0)
+    if seconds != 0 { return .Some(grown(seconds.to_f64(), "${std.num.max(seconds, -seconds)} s")) }
+    .Some(.Same)
+}
+
+pub fn volume(log: phone.journal.Log) -> f64 {
+    let kilograms: f64 = 0.0
+    for entry in log.entries {
+        for set in entry.sets { kilograms += (set.reps ?? set.duration_seconds ?? 0).to_f64() * (set.weight_kg ?? 0.0) }
+    }
+    kilograms
+}
+
+priv fn grown(by: f64, text: str) -> Step { if by > 0.0 { .More { text: "+$text" } } else { .Less { text: "−$text" } } }

@@ -1,0 +1,135 @@
+namespace phone.profile
+
+priv const HEAVIEST: f64 = 400.0
+priv const LIGHTEST: f64 = 0.1
+priv const A_THROW: f32 = 250.0
+
+pub struct State { read: Option<calendar.Day> = .None, draft: Option<Draft> = .None, weighing: Option<Weighing> = .None }
+
+struct Draft { form: phone.journal.ProfileForm, problems: Option<phone.journal.ProfileProblems> = .None }
+
+struct Weighing { date: calendar.Day, text: str = "", problem: Option<phone.journal.BodyWeightProblem> = .None, held_at: f64 = 0.0 }
+
+pub enum Msg {
+    ReadDay { day: Option<calendar.Day> }
+    Edit { edit: Edit }
+    Save
+    Weigh { text: str }
+    TurnDial { drag: native.Drag }
+    Nudge { by: f64 }
+    SaveWeight
+    UseOpenHomes { date: calendar.Day }
+}
+
+pub enum Edit { Height { text: str }, Sex { sex: phone.journal.Sex }, NoBirthDate, HeartRate { text: str } }
+
+pub fn on(mut s: phone.State, move msg: Msg, mut cmds: native.Cmds<phone.Msg>) {
+    let today = phone.today(cmds.clock())
+    match move msg {
+        .ReadDay { day } => {
+            if day.is_some() && s.profile.read != day { cmds.haptic(.Select) }
+            s.profile.read = day
+        }
+        .Edit { edit } => s.keep_form(s.profile_form().edited(edit))
+        .Save => {
+            if s.nav.front() is .Some(.EditProfile) { s.save_profile(today, mut cmds) }
+        }
+        .Weigh { text } => s.keep_weighing(Weighing { text, problem: .None, ..s.weighing(today) })
+        .TurnDial { drag } => s.turn_dial(drag, today, mut cmds)
+        .Nudge { by } => {
+            let weighing = s.weighing(today)
+            s.set_dial(weighing, s.on_dial(weighing) + by, mut cmds)
+        }
+        .SaveWeight => {
+            if s.nav.front() is .Some(.RecordBodyWeight) { s.save_weight(today, mut cmds) }
+        }
+        .UseOpenHomes { date } => {
+            let _ = s.records.use_body_weight_on_server(date)
+        }
+    }
+}
+
+pub fn set_birth_date(mut s: phone.State, day: calendar.Day) { s.keep_form(phone.journal.ProfileForm { birth_date: .Some(day), ..s.profile_form() }) }
+
+pub fn set_weighing_date(mut s: phone.State, day: calendar.Day) {
+    let weighing = s.weighing(day)
+    s.keep_weighing(Weighing { date: day, problem: if weighing.problem is .Some(.Invalid) { .Some(.Invalid) } else { .None }, ..weighing })
+}
+
+pub fn forget_closed_pages(mut s: phone.State) {
+    if !s.nav.shows(.Profile) { s.profile.read = .None }
+    if !s.nav.shows(.EditProfile) { s.profile.draft = .None }
+    if !s.nav.shows(.RecordBodyWeight) { s.profile.weighing = .None }
+}
+
+fn phone.State.profile_form(s: phone.State) -> phone.journal.ProfileForm {
+    if s.profile.draft is .Some(draft) { return draft.form.clone() }
+    if s.records.profile is .Some(stored) { stored.profile.form() } else { phone.journal.ProfileForm {} }
+}
+
+fn phone.State.profile_problems(s: phone.State) -> Option<phone.journal.ProfileProblems> {
+    let .Some(draft) = s.profile.draft else { return .None }
+    draft.problems.clone()
+}
+
+fn phone.State.weighing(s: phone.State, today: calendar.Day) -> Weighing { if s.profile.weighing is .Some(weighing) { weighing.clone() } else { Weighing { date: today } } }
+
+fn phone.State.on_dial(s: phone.State, weighing: Weighing) -> f64 {
+    if phone.journal.positive_decimal(weighing.text) is .Some(typed) { return std.num.min(typed, HEAVIEST) }
+    if s.records.weights.is_empty() { 70.0 } else { s.records.weights[0].weight_kg }
+}
+
+priv fn phone.State.keep_form(mut s: phone.State, form: phone.journal.ProfileForm) {
+    let problems = s.profile_problems()
+    s.profile.draft = .Some(Draft { form: form.clone(), problems })
+}
+
+priv fn phone.State.keep_weighing(mut s: phone.State, move weighing: Weighing) { s.profile.weighing = .Some(weighing) }
+
+priv fn phone.State.save_profile(mut s: phone.State, today: calendar.Day, mut cmds: native.Cmds<phone.Msg>) {
+    let form = s.profile_form()
+    s.records.save_profile(form, today) catch {
+        problems => {
+            s.profile.draft = .Some(Draft { form, problems: .Some(problems) })
+            cmds.haptic(.Error)
+            return
+        }
+    }
+    cmds.haptic(.Success)
+    s.nav.close()
+}
+
+priv fn phone.State.save_weight(mut s: phone.State, today: calendar.Day, mut cmds: native.Cmds<phone.Msg>) {
+    let weighing = s.weighing(today)
+    s.records.record_body_weight(weighing.date, weighing.text) catch {
+        problem => {
+            s.keep_weighing(Weighing { problem: .Some(problem), ..weighing })
+            cmds.haptic(.Error)
+            return
+        }
+    }
+    cmds.haptic(.Success)
+    s.nav.close()
+}
+
+priv fn phone.State.turn_dial(mut s: phone.State, drag: native.Drag, today: calendar.Day, mut cmds: native.Cmds<phone.Msg>) {
+    let weighing = s.weighing(today)
+    let from = if drag.phase is .Start { s.on_dial(weighing) } else { weighing.held_at }
+    let thrown = if drag.phase is .Lift && drag.speed_x.abs() > A_THROW { drag.speed_x * 0.1 } else { 0.0 }
+    s.set_dial(Weighing { held_at: from, ..weighing }, from - ((drag.x + thrown) / A_KILOGRAM).to_f64(), mut cmds)
+}
+
+priv fn phone.State.set_dial(mut s: phone.State, weighing: Weighing, kilograms: f64, mut cmds: native.Cmds<phone.Msg>) {
+    let text = phone.journal.plain_number(std.f64.round(std.num.clamp(kilograms, LIGHTEST, HEAVIEST) * 10.0) / 10.0)
+    if text != weighing.text { cmds.haptic(.Select) }
+    s.keep_weighing(Weighing { text, problem: .None, ..weighing.clone() })
+}
+
+priv fn phone.journal.ProfileForm.edited(form: phone.journal.ProfileForm, move edit: Edit) -> phone.journal.ProfileForm {
+    match move edit {
+        .Height { text } => phone.journal.ProfileForm { height_cm: text, ..form.clone() }
+        .Sex { sex } => phone.journal.ProfileForm { sex: if form.sex == .Some(sex) { .None } else { .Some(sex) }, ..form.clone() }
+        .NoBirthDate => phone.journal.ProfileForm { birth_date: .None, ..form.clone() }
+        .HeartRate { text } => phone.journal.ProfileForm { hr_max_bpm: text, ..form.clone() }
+    }
+}

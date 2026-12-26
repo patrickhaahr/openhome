@@ -1,0 +1,53 @@
+namespace phone.home
+
+priv const RAYS: u32 = 13
+priv const RAYS_HEIGHT: f32 = 74.0
+priv const SECONDS_UNDER_A_FINGER: f32 = 24.0
+
+fn effects(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.section(mut v, theme, "effects-title", "Available effects")
+    let offered: Vec<backlight.EffectInfo> = if s.home.light.reading is .Some(reading) { reading.status.effects.clone() } else { [] }
+    if offered.is_empty() {
+        phone.kit.say(mut v, "no-effects", "No effects reported. Refresh to check availability.", phone.kit.NOTE, theme.soft)
+        return
+    }
+    told_here(s.home.light, mut v, theme, .Effects)
+    let width = (std.num.min(v.env.width - 36.0, phone.kit.WIDEST) - 10.0) / 2.0
+    v.row("effects", native.Style { wrap: true, gap: 10.0, align: .Stretch }) { v =>
+        for at in 0..offered.len() { effect_tile(s, mut v, theme, offered[at], if at % 2 == 0 && at + 1 == offered.len() { width * 2.0 + 10.0 } else { width }) }
+    }
+}
+
+priv fn effect_tile(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, info: backlight.EffectInfo, width: f32) {
+    let light = s.home.light
+    let is_chosen = if light.intended() is .Some(.Effect { effect, .. }) { effect == info.id } else { false }
+    let brightness = percent_of(s.home.level())
+    let errand: Errand = .Select { selection: .Effect { effect: info.id, brightness: brightness ?? backlight.Brightness.of(0) } }
+    let is_on = brightness.is_some() && !light.is_busy()
+    v.col(word_of(info.id), native.Style { width, radius: 20.0, padding: 6.0, gap: 6.0, background: theme.raised, border_width: 2.0, border_color: if is_chosen { theme.accent } else { theme.line }, press_scale: 0.97, opacity: light.dimming(errand) }) { v =>
+        phone.kit.pressable(mut v, "Backlight ${info.name}", starting(.Some(errand.clone())), is_on, .Selected(is_chosen))
+        let touched = v.spring("touched", if v.pressed() { SECONDS_UNDER_A_FINGER } else { 0.0 }, PLAYING)
+        rays(mut v, info.id, touched + (if is_chosen { seconds_played(light, mut v) } else { PLAYED }))
+        v.col("words", native.Style { padding_x: 6.0, padding_bottom: 6.0 }) { v =>
+            v.row("name", native.Style { align: .Center, gap: 6.0 }) { v =>
+                phone.kit.say(mut v, "text", info.name, phone.kit.STRONG, theme.ink, .Auto, 1)
+                if is_chosen { phone.kit.icon(mut v, "chosen", .Check, 17.0, theme.accent) }
+            }
+            phone.kit.say(mut v, "about", info.description, phone.kit.FINE, theme.soft)
+        }
+    }
+}
+
+priv fn rays(mut v: native.View<phone.Msg>, effect: backlight.Effect, seconds: f32) {
+    v.row("rays", native.Style { height: RAYS_HEIGHT, radius: 14.0, overflow: .Hidden, align: .End, background: native.rgb(0x1b1420), padding_x: 5.0 }) { v =>
+        for at in 0..RAYS {
+            let ray = effect_ray(effect, at.to_f32() / (RAYS - 1).to_f32(), seconds)
+            v.space("$at", native.Style { flex: 1.0, margin_x: 0.5, height: RAYS_HEIGHT * ray.reach, radius_top_left: 5.0, radius_top_right: 5.0, background: ray.color.fade(0.0), gradient_to: ray.color })
+        }
+    }
+}
+
+fn Backlight.dimming(light: Backlight, errand: Errand) -> f32 {
+    let .Working { errand: working } = light.operation else { return 1.0 }
+    if working == .Read || working == errand { 1.0 } else { 0.5 }
+}

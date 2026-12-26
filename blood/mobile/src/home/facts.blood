@@ -1,0 +1,57 @@
+namespace phone.home
+
+priv struct Stop { key: str, label: str, words: str, light: Option<native.Color>, is_sure: bool }
+
+fn facts(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let .Some(reading) = s.home.light.reading else { return }
+    let status = reading.status
+    let is_fresh = reading.trust is .Fresh { .. }
+    phone.kit.card(mut v, theme, "facts") { v =>
+        let seen = if status.observed is .Some(observation) { "${if observation.power { "On" } else { "Off" }} · ${word_of(observation.mode)} · ${observation.brightness}%" } else { "Unknown" }
+        let stops: [Stop; 3] = [
+            Stop { key: "intended", label: "Intended", words: selection_words(.Some(status.intended), status.effects), light: lamp_color(.Some(status.intended)), is_sure: true }
+            Stop { key: "acknowledged", label: "Last acknowledged", words: selection_words(status.acknowledged, status.effects), light: lamp_color(status.acknowledged), is_sure: true }
+            Stop { key: "observed", label: "Last observed", words: seen, light: if status.observed is .Some(observation) && observation.power { .Some(native.rgb(0xffe9c0)) } else { .None }, is_sure: is_fresh }
+        ]
+        for at in 0..stops.len() { stops[at].draw(mut v, theme, at + 1 == stops.len()) }
+        fact(mut v, theme, "Observation", if is_fresh { "Fresh" } else { "Stale / unknown" }, if is_fresh { theme.done } else { theme.soft })
+        if status.observed is .Some(observation) { timed_fact(mut v, theme, "Observed at", "", observation.observed_at) }
+        phone.kit.say(mut v, "limits", "Readback cannot confirm exact RGB or effect.", phone.kit.FINE, theme.soft)
+        v.space("rule", native.Style { height: 1.0, background: theme.line, margin_y: 2.0 })
+        fact(mut v, theme, "Backlight connection", "${word_of(status.reachability)}${if reading.trust is .Outdated { " (last fetched; refresh needed)" } else { "" }}", if status.reachability is .Reachable { theme.ink } else { theme.alarm })
+        fact(mut v, theme, "Server command", "${word_of(status.command)} · Recovery: ${word_of(status.recovery)}", theme.ink)
+        if status.control_source is .Automatic { fact(mut v, theme, "Control", "Automatic", theme.ink) } else if status.override_expires_at is .Some(moment) { timed_fact(mut v, theme, "Manual override", "until ", moment) } else { fact(mut v, theme, "Manual override", "until another selection", theme.ink) }
+        fact(mut v, theme, "Server bedtime", "${if status.bedtime.enabled { "enabled" } else { "disabled" }} · ${status.bedtime.start.text()}–${status.bedtime.end.text()} Europe/Copenhagen", theme.ink)
+        if status.next_transition is .Some(moment) { timed_fact(mut v, theme, "Next server transition", "", moment) }
+        if status.setup is .Incomplete { phone.kit.problem(mut v, theme, "incomplete", "TV Sync profile incomplete. The server may require capture/recovery before selecting a mode.") }
+    }
+}
+
+priv fn lamp_color(selection: Option<backlight.Selection>) -> Option<native.Color> {
+    let chosen = selection?
+    if chosen is .Off { .None } else { .Some(selection_ray(chosen, 0.35, PLAYED).color) }
+}
+
+priv fn Stop.draw(stop: Stop, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, is_last: bool) {
+    v.row(stop.key, native.Style { gap: 12.0, align: .Stretch, margin_bottom: if is_last { 0.0 } else { -10.0 } }) { v =>
+        v.label("${stop.label}: ${stop.words}")
+        v.col("way", native.Style { width: 18.0, align: .Center }) { v =>
+            v.space("lamp", native.Style { width: 18.0, height: 18.0, margin_top: 2.0, radius: 9.0, background: stop.light ?? theme.paper, border_width: 2.0, border_color: if stop.is_sure { theme.ink } else { theme.soft.fade(0.5) } })
+            if !is_last { v.space("line", native.Style { flex: 1.0, width: 2.0, min_height: 22.0, background: theme.line }) }
+        }
+        v.col("words", native.Style { flex: 1.0, padding_bottom: if is_last { 0.0 } else { 12.0 } }) { v =>
+            phone.kit.say(mut v, "value", stop.words, phone.kit.STRONG, if stop.is_sure { theme.ink } else { theme.soft })
+            phone.kit.say(mut v, "label", stop.label, phone.kit.FINE, theme.soft)
+        }
+    }
+}
+
+priv fn fact(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, label: str, words: str, ink: native.Color, exact: str = "") {
+    v.row(label, native.Style { gap: 12.0, align: .Start }) { v =>
+        v.label("$label: ${if exact.is_empty() { words.clone() } else { exact.clone() }}")
+        v.col("label", native.Style { flex: 0.8 }) { v => phone.kit.say(mut v, "text", label, phone.kit.NOTE, theme.soft) }
+        v.col("words", native.Style { flex: 1.2 }) { v => phone.kit.say(mut v, "text", words, phone.kit.NOTE, ink) }
+    }
+}
+
+priv fn timed_fact(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, label: str, before: str, moment: calendar.Moment) { fact(mut v, theme, label, "$before${moment_words(moment)}", theme.ink, "$before${moment.text()}") }

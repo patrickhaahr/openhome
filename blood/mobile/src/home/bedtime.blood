@@ -1,0 +1,75 @@
+namespace phone.home
+
+priv const SKY_HEIGHT: f32 = 92.0
+priv const HANDLE: f32 = 48.0
+priv const BEDTIME_RED: native.Color = native.rgb(0xe0412c)
+priv const NOON: native.Color = native.rgb(0x8fbfe0)
+priv const EVENING: native.Color = native.rgb(0x54498a)
+priv const MIDNIGHT: native.Color = native.rgb(0x10142a)
+priv const STARS: str = "M12 20h.01M31 9h.01M47 27h.01M58 13h.01M70 24h.01M84 8h.01M93 19h.01"
+
+fn bedtime_card(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let draft = s.home.bedtime() ?? return
+    let light = s.home.light
+    let is_busy = light.is_busy()
+    let errand = s.home.bedtime_errand()
+    let width = card_width(v.env)
+    phone.kit.card(mut v, theme, "bedtime") { v =>
+        phone.kit.head(mut v, "title", "Bedtime routine", phone.kit.HEADING, theme.ink)
+        phone.kit.toggle(mut v, theme, "window", "Enable bedtime window", draft.is_on) { is_on => .Home(.Window { is_on }) }
+        night_bar(s, mut v, theme, draft, width)
+        phone.kit.say(mut v, "about", "OpenHome selects red during the enabled window and TV Sync outside it. Times are Europe/Copenhagen.", phone.kit.NOTE, theme.soft)
+        v.row("times", native.Style { gap: 10.0, align: .Start }) { v =>
+            time_field(mut v, theme, .BedtimeStart, "Start (HH:MM)", draft.start, is_busy)
+            time_field(mut v, theme, .BedtimeEnd, "End (HH:MM)", draft.end, is_busy)
+            phone.kit.figure(mut v, theme, "red", draft.brightness, phone.kit.Entry { label: "Bedtime red brightness (0–100)", shown: "Red brightness", unit: "%", keyboard: .Number, problem: if percent_of(draft.brightness) is .Some(_) { "" } else { "wrong" }, is_on: !is_busy }) { move text => .Home(.Write { blank: .BedtimeBrightness, text }) }
+        }
+        slider(s, mut v, theme, "red-brightness", Slider { knob: .BedtimeBrightness, label: "Adjust red brightness", track: .Fill { from: native.rgb(0x5a140c), to: BEDTIME_RED }, width, is_on: !is_busy })
+        if percent_of(draft.brightness).is_none() { phone.kit.problem(mut v, theme, "wrong-level", "Brightness must be between 0 and 100%.") }
+        if place_in_night(draft.start).is_none() || place_in_night(draft.end).is_none() { phone.kit.problem(mut v, theme, "wrong-time", "Write times as HH:MM, from 00:00 to 23:59.") }
+        if place_in_night(draft.start) is .Some(start) && place_in_night(draft.end) == .Some(start) { phone.kit.problem(mut v, theme, "no-window", "Start and End must be different.") }
+        phone.kit.button(mut v, theme, "save", phone.kit.Button { label: "Save bedtime routine", icon: .Some(.Check), look: .Main, is_on: errand.is_some() && !is_busy }, starting(errand))
+        told_here(light, mut v, theme, .Bedtime)
+    }
+}
+
+priv fn time_field(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, blank: Blank, label: str, text: str, is_busy: bool) {
+    phone.kit.figure(mut v, theme, label, text, phone.kit.Entry { label: label.clone(), capitals: .None, problem: if place_in_night(text).is_some() { "" } else { "wrong" }, is_on: !is_busy }) { move text => .Home(.Write { blank, text }) }
+}
+
+priv fn night_bar(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, draft: BedtimeDraft, width: f32) {
+    let start = place_in_night(draft.start)
+    let end = place_in_night(draft.end)
+    let travel = width - HANDLE
+    let glow = v.spring("glow", if draft.is_on { 0.35 + 0.65 * s.home.turned(.BedtimeBrightness) } else { 0.0 }, native.SNAPPY)
+    v.col("night", native.Style { height: SKY_HEIGHT + 20.0 }) { v =>
+        v.row("sky", native.Style { position: .Absolute, top: 0.0, left: 0.0, width, height: SKY_HEIGHT, radius: 20.0, overflow: .Hidden }) { v =>
+            for (key, from, to) in [("afternoon", NOON, EVENING), ("evening", EVENING, MIDNIGHT), ("small-hours", MIDNIGHT, EVENING), ("morning", EVENING, NOON)] { v.space(key, native.Style { width: width / 4.0 + 0.5, height: SKY_HEIGHT, margin_right: -0.5, background: from, gradient_to: to, gradient_angle: 90.0 }) }
+            v.svg("stars", native.Svg { width: width / 2.0, height: 40.0, vb_width: 105.0, vb_height: 34.0 }, native.Style { position: .Absolute, left: width / 4.0, top: 0.0 }) { v => v.path("points", STARS, native.Shape { fill: .None, stroke: .Solid(native.rgb(0xfff4dd)), stroke_width: 1.5, stroke_cap: .Round }) }
+            if start is .Some(from) && end is .Some(to) {
+                if from <= to { window(mut v, "window", from, to, travel, glow) } else {
+                    window(mut v, "late", from, 1.2, travel, glow)
+                    window(mut v, "early", -0.2, to, travel, glow)
+                }
+            }
+        }
+        for (at, hour) in [(0u32, "12"), (1u32, "18"), (2u32, "00"), (3u32, "06"), (4u32, "12")] { v.col("hour-$at", native.Style { position: .Absolute, top: SKY_HEIGHT + 4.0, left: HANDLE / 2.0 + travel * at.to_f32() / 4.0 - 15.0, width: 30.0 }) { v => phone.kit.say(mut v, "text", hour, phone.kit.FINE, theme.soft, .Center) } }
+        if start is .Some(from) { handle(s, mut v, "start", .BedtimeStart, "Bedtime starts at ${draft.start}", .Moon, from, travel) }
+        if end is .Some(to) { handle(s, mut v, "end", .BedtimeEnd, "Bedtime ends at ${draft.end}", .Sun, to, travel) }
+    }
+}
+
+priv fn window(mut v: native.View<phone.Msg>, key: str, from: f32, to: f32, travel: f32, glow: f32) {
+    v.space(key, native.Style { position: .Absolute, left: HANDLE / 2.0 + from * travel, width: (to - from) * travel, top: 0.0, bottom: 0.0, background: BEDTIME_RED.fade(0.25 + 0.45 * glow), gradient_to: BEDTIME_RED.fade(0.12 + 0.88 * glow) })
+}
+
+priv fn handle(s: phone.State, mut v: native.View<phone.Msg>, key: str, knob: Knob, label: str, picture: phone.kit.Icon, place: f32, travel: f32) {
+    let is_held = holds(s, knob)
+    let grown = v.spring("$key-grown", if is_held { 1.0 } else { 0.0 }, native.SNAPPY)
+    v.col(key, native.Style { position: .Absolute, left: place * travel, top: 0.0, width: HANDLE, height: SKY_HEIGHT, align: .Center, justify: .Center, z: if is_held { 2.0 } else { 1.0 } }) { v =>
+        v.label(label)
+        if !s.home.light.is_busy() { v.on_drag { drag => .Home(.Slide { knob, phase: drag.phase, by: drag.x / travel }) } }
+        v.space("line", native.Style { position: .Absolute, left: HANDLE / 2.0 - 1.0, top: 0.0, bottom: 0.0, width: 2.0, background: native.WHITE })
+        v.col("knob", native.Style { width: 34.0, height: 34.0, radius: 17.0, align: .Center, justify: .Center, background: native.WHITE, scale: 1.0 + 0.2 * grown, shadow_y: 1.0, shadow_blur: 6.0, shadow_color: native.BLACK.fade(0.4) }) { v => phone.kit.icon(mut v, "icon", picture, 19.0, native.rgb(0x1d2231)) }
+    }
+}

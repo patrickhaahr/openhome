@@ -1,0 +1,269 @@
+namespace phone.trial
+
+pub const BASE_URL: str = "http://openhome.local:8000"
+pub const NOON: i64 = 1_798_113_600_000
+priv const INSTALL: str = "0d5a7c1e-93b4-4f0a-8c2d-6e1f00000000"
+priv const PIXEL: native.Env = native.Env { platform: .Android, width: 411.0, height: 891.0, scale: 2.625, top: 32.0, bottom: 24.0, os: 35 }
+priv const LANES: [str; 6] = ["setup", "fitness", "tv", "speaker", "lights", "backlight"]
+priv const STEP_MS: f32 = 1000.0
+
+pub enum Fault { Lost, Dropped, Held, Cut, Answers { status: u16, body: str } }
+
+pub struct Rule { pub request: str, pub fault: Fault }
+
+@derive(Eq)
+pub struct Asked { pub request: str, pub body: str }
+
+pub struct Hold { request: str, until: i64 }
+
+pub struct Phone {
+    pub screen: native.Test<phone.State, phone.Msg>
+    pub disk: Disk
+    pub rules: Vec<Rule> = []
+    pub asked: Vec<Asked> = []
+    pub holds: Vec<Hold> = []
+    pub is_on_wifi: bool = true
+    pub is_plugged_in: bool = true
+}
+
+@derive(std.Json)
+priv struct Request { method: str, url: str, body: Option<str> = .None, api_key: Option<str> = .None, seconds: u32, over_wifi: bool, once: bool }
+
+pub fn Phone.new() -> Phone needs { http.App } {
+    let p = Phone { screen: opened(PIXEL, NOON), disk: Disk.new() }
+    p.catch_up()
+    p
+}
+
+priv fn opened(env: native.Env, now: i64) -> native.Test<phone.State, phone.Msg> {
+    let screen = native.Test.open_in(phone.init(), env, phone.draw, phone.on)
+    screen.now = now
+    screen
+}
+
+pub fn Phone.connect(mut p: Phone, base_url: str = BASE_URL, api_key: str = app.KEY) needs { http.App } {
+    p.write("Base URL", base_url)
+    p.write("API Key", api_key)
+    p.tap(if p.screen.shows(p.in_sight(), "Try again") { "Try again" } else { "Connect and download" })
+}
+
+pub fn Phone.tap(mut p: Phone, words: str) needs { http.App } {
+    p.must_be_there(words)
+    assert p.screen.tap_on(p.in_sight(), words)
+    p.catch_up()
+}
+
+pub fn Phone.write(mut p: Phone, label: str, text: str) needs { http.App } {
+    p.must_be_there(label)
+    assert p.screen.type_into(p.in_sight(), label, text)
+    p.catch_up()
+}
+
+pub fn Phone.flip(mut p: Phone, label: str, on: bool) needs { http.App } {
+    p.must_be_there(label)
+    assert p.screen.flip_named(p.in_sight(), label, on)
+    p.catch_up()
+}
+
+pub fn Phone.back(mut p: Phone) needs { http.App } {
+    p.screen.back()
+    p.catch_up()
+}
+
+pub fn Phone.wait(mut p: Phone, ms: f32) needs { http.App } {
+    let left = ms
+    while left > 0.0 {
+        p.screen.wait(std.f32.min(left, STEP_MS))
+        p.catch_up()
+        left -= STEP_MS
+    }
+}
+
+pub fn Phone.raise_keyboard(mut p: Phone, height: f32) needs { http.App } {
+    p.screen.raise_keyboard(height)
+    p.catch_up()
+}
+
+pub fn Phone.set_wifi(mut p: Phone, is_on: bool) needs { http.App } {
+    p.is_on_wifi = is_on
+    p.screen.emit("wifi", "change", "$is_on")
+    p.catch_up()
+}
+
+pub fn Phone.leave(mut p: Phone) needs { http.App } {
+    p.screen.leave()
+    p.catch_up()
+}
+
+pub fn Phone.come_back(mut p: Phone) needs { http.App } {
+    p.screen.come_back()
+    p.catch_up()
+}
+
+pub fn Phone.relaunch(mut p: Phone) needs { http.App } {
+    p.screen = opened(PIXEL, p.screen.now)
+    p.holds.clear()
+    p.catch_up()
+}
+
+pub fn Phone.run_worker(mut p: Phone) -> Option<bool> needs { http.App } {
+    let worker = Phone { screen: opened(native.Env { width: 0.0, height: 0.0, ..PIXEL }, p.screen.now), disk: p.disk.clone(), rules: p.rules.clone(), asked: p.asked.clone(), is_on_wifi: p.is_on_wifi, is_plugged_in: p.is_plugged_in }
+    worker.catch_up()
+    p.disk = worker.disk.clone()
+    p.asked = worker.asked.clone()
+    let said = worker.screen.told("background")
+    if said.is_empty() { .None } else { .Some(said[said.len() - 1].1 == "[true]") }
+}
+
+pub fn Phone.fail(mut p: Phone, request: str, fault: Fault) { p.rules.push(Rule { request: request.clone(), fault: fault.clone() }) }
+
+pub fn Phone.heal(mut p: Phone) needs { http.App } {
+    p.rules.clear()
+    p.catch_up()
+}
+
+pub fn Phone.sees(p: Phone, words: str) -> bool {
+    let is_there = p.screen.shows(p.in_sight(), words)
+    if !is_there { let _ = dbg("\"$words\" is not to be seen. ${p.reading()}") }
+    is_there
+}
+
+pub fn Phone.sees_part(p: Phone, words: str) -> bool {
+    let is_there = p.screen.shows_part(p.in_sight(), words)
+    if !is_there { let _ = dbg("Nothing with \"$words\" is to be seen. ${p.reading()}") }
+    is_there
+}
+
+pub fn Phone.lacks(p: Phone, words: str) -> bool {
+    let is_there = p.screen.shows(p.in_sight(), words)
+    if is_there { let _ = dbg("\"$words\" should not be there. ${p.reading()}") }
+    !is_there
+}
+
+pub fn Phone.can_tap(p: Phone, words: str) -> bool { p.screen.can_tap(p.in_sight(), words) }
+
+pub fn Phone.written_in(p: Phone, label: str) -> str {
+    p.must_be_there(label)
+    p.screen.typed_in(p.in_sight(), label) ?? ""
+}
+
+pub fn Phone.is_on(p: Phone, label: str) -> bool {
+    p.must_be_there(label)
+    p.screen.is_switched_on(p.in_sight(), label) ?? false
+}
+
+pub fn Phone.state_of(p: Phone, label: str) -> str {
+    p.must_be_there(label)
+    p.screen.state_named(p.in_sight(), label)
+}
+
+pub fn Phone.hides_the_page_from_screen_readers(p: Phone) -> bool { p.screen.prop("shell", "importantForAccessibility") == "no-hide-descendants" }
+
+pub fn Phone.names_from(p: Phone, start: str) -> Vec<str> { p.screen.names_from(p.in_sight(), start) }
+
+pub fn Phone.scroll_to(mut p: Phone, words: str) -> bool {
+    while !p.screen.shows(p.in_sight(), words) {
+        if !p.screen.turn_page(p.in_sight()) { return p.sees(words) }
+    }
+    true
+}
+
+pub fn Phone.requests(p: Phone, start: str = "") -> Vec<str> { [asked.request.clone() for asked in p.asked if asked.request.starts_with(start)] }
+
+pub fn Phone.bodies(p: Phone, request: str) -> Vec<str> { [asked.body.clone() for asked in p.asked if asked.request == request] }
+
+pub fn Phone.alarm(p: Phone) -> Option<i64> {
+    let said = p.screen.told("alarm")
+    if said.is_empty() || said[said.len() - 1].0 == "silence" { return .None }
+    let args = said[said.len() - 1].1.clone()
+    .Some(std.num.parse_i64(args[1..args.len() - 1]) ?? return .None)
+}
+
+pub fn Phone.in_sight(p: Phone) -> Vec<str> {
+    if p.screen.has("dialog") { return ["dialog"] }
+    if p.screen.has("shell") { return [p.screen.app.state.nav.front_path(), "shell/tabs", "shell/rest"] }
+    [""]
+}
+
+pub fn Phone.reading(p: Phone) -> str { "The page says: ${std.text.join([p.screen.text(path) for path in p.in_sight()], " | ")}" }
+
+priv fn Phone.must_be_there(p: Phone, words: str) { assert p.sees(words) }
+
+pub fn Phone.catch_up(mut p: Phone) needs { http.App } {
+    p.screen.wait(0.0)
+    while p.tell_wifi() || p.answer_store() || p.answer_lanes() {}
+}
+
+priv fn Phone.tell_wifi(mut p: Phone) -> bool {
+    if p.screen.app.state.is_worker || !p.screen.app.state.is_open || p.screen.app.state.is_on_wifi == p.is_on_wifi { return false }
+    p.screen.emit("wifi", "change", "${p.is_on_wifi}")
+    p.screen.app.state.is_on_wifi == p.is_on_wifi
+}
+
+priv fn Phone.answer_store(mut p: Phone) -> bool {
+    let (method, args) = p.screen.pending("store") ?? return false
+    if method == "read" {
+        p.screen.reply("store", 200, p.disk.read())
+        return true
+    }
+    let failure = p.disk.write(args)
+    if failure is .Some(reason) { p.screen.reply("store", 500, reason) } else { p.screen.reply("store", 200, "") }
+    true
+}
+
+priv fn Phone.answer_lanes(mut p: Phone) -> bool needs { http.App } {
+    for lane in LANES {
+        let (_, args) = p.screen.pending(lane) ?? continue
+        let request = std.json.decode<Request>(args[1..args.len() - 1]) catch {
+            bad => {
+                let _ = dbg("$bad")
+                assert false
+                return false
+            }
+        }
+        let reply = p.answer(request) ?? continue
+        match reply {
+            .Ok(text) => p.screen.reply(lane, 200, text)
+            .Err(reason) => p.screen.reply(lane, 500, reason)
+        }
+        return true
+    }
+    false
+}
+
+priv fn Phone.answer(mut p: Phone, request: Request) -> Option<Result<str, str>> needs { http.App } {
+    if request.over_wifi && !p.is_on_wifi { return .Some(.Err("no-wifi")) }
+    let key = if request.api_key is .Some(key) { key.clone() } else { p.disk.api_key.clone() ?? return .Some(.Err("no-key")) }
+    if !request.url.starts_with(BASE_URL) || !p.is_plugged_in { return .Some(.Err("unreachable")) }
+    let path = request.url[BASE_URL.len()..].clone()
+    let name = "${request.method} $path"
+    let fault = p.fault_of(name)
+    let hold = p.holds.find_index({ hold => hold.request == name })
+    if hold.is_none() { p.asked.push(Asked { request: name.clone(), body: request.body.clone() ?? "" }) }
+    if fault is .Some(.Held) {
+        let .Some(at) = hold else {
+            p.holds.push(Hold { request: name, until: p.screen.now + request.seconds.to_i64() * 1000 })
+            return .None
+        }
+        if p.screen.now < p.holds[at].until { return .None }
+    }
+    p.holds.retain({ held => held.request != name })
+    if fault is .Some(.Held) { return .Some(.Err("unreachable")) }
+    match fault {
+        .Some(.Dropped) => return .Some(.Err("unreachable"))
+        .Some(.Answers { status, body }) => return .Some(.Ok("$status\n$body"))
+        _ => {}
+    }
+    let method: http.Method = if request.method == "GET" { .Get } else if request.method == "PATCH" { .Patch } else if request.method == "PUT" { .Put } else { .Post }
+    let sent = http.TestReq.new(method, path).bearer(key)
+    let reply = app.send(if request.body is .Some(body) { sent.body_json(body) } else { sent })
+    if fault is .Some(.Lost) { return .Some(.Err("unreachable")) }
+    let text = reply.raw.body_text() ?? ""
+    .Some(.Ok("${reply.status}\n${if fault is .Some(.Cut) { text[..text.len() - 1].clone() } else { text }}"))
+}
+
+priv fn Phone.fault_of(p: Phone, request: str) -> Option<Fault> {
+    let found: Option<Fault> = .None
+    for rule in p.rules { if request.starts_with(rule.request) { found = .Some(rule.fault.clone()) } }
+    found
+}

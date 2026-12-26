@@ -1,0 +1,41 @@
+namespace phone.workout
+
+priv const HIGHEST_RPE: f64 = 10.0
+
+fn stepped(text: str, last_time: str, field: phone.journal.SetField, steps: i64) -> str {
+    if steps == 0 { return text.clone() }
+    let step = field.step()
+    let up = steps > 0
+    let value = phone.journal.positive_decimal(text) ?? {
+        if field is .AddedWeight && !up { return "" }
+        let first = phone.journal.positive_decimal(last_time) ?? field.usual()
+        return field.write(first + (steps - (if up { 1 } else { -1 })).to_f64() * step, first)
+    }
+    let on_grid = if up { std.f64.floor(value / step) } else { std.f64.ceil(value / step) }
+    field.write((on_grid + steps.to_f64()) * step, value)
+}
+
+priv fn phone.journal.SetField.write(field: phone.journal.SetField, wanted: f64, from: f64) -> str {
+    if field is .AddedWeight { return if wanted <= 0.0 { "" } else { phone.journal.plain_number(wanted) } }
+    let least = std.f64.min(from, field.step())
+    let most = if field is .Rpe { HIGHEST_RPE } else { wanted }
+    phone.journal.plain_number(std.f64.max(std.f64.min(wanted, most), least))
+}
+
+priv fn phone.journal.SetField.step(field: phone.journal.SetField) -> f64 {
+    match field {
+        .Reps => 1.0
+        .AddedWeight => 2.5
+        .Seconds => 5.0
+        .Rpe => 1.0
+    }
+}
+
+priv fn phone.journal.SetField.usual(field: phone.journal.SetField) -> f64 {
+    match field {
+        .Reps => 8.0
+        .AddedWeight => 2.5
+        .Seconds => 20.0
+        .Rpe => 7.0
+    }
+}

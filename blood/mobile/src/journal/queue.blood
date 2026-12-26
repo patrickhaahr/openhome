@@ -1,0 +1,57 @@
+namespace phone.journal
+
+fn Journal.enqueue(mut journal: Journal, move what: What) {
+    let id = journal.next_id()
+    journal.changes.push(Change { id, request_id: journal.request_id(id), what, standing: .Pending { delay: .None } })
+    journal.touch(.Change, id)
+    journal.handed_in += 1
+}
+
+priv fn Journal.request_id(journal: Journal, number: i64) -> str {
+    let digits = "$number"
+    "${journal.install[..24]}${std.text.repeat("0", 12 - digits.len())}$digits"
+}
+
+fn Journal.replace_refused(mut journal: Journal, is_it: |What| -> bool, move what: What) -> bool {
+    let at = journal.changes.find_index({ change => change.refusal().is_some() && is_it(change.what) }) ?? return false
+    journal.changes[at].what = what
+    journal.changes[at].request_id = journal.request_id(journal.next_id())
+    journal.set_standing(at, .Pending { delay: .None })
+    journal.handed_in += 1
+    true
+}
+
+fn Journal.set_standing(mut journal: Journal, at: u64, standing: Standing) {
+    if journal.changes[at].standing == standing { return }
+    journal.changes[at].standing = standing
+    journal.touch(.Change, journal.changes[at].id)
+}
+
+fn Journal.drop_changes(mut journal: Journal, is_it: |Change| -> bool) {
+    for change in journal.changes {
+        if is_it(change) { journal.touch(.Change, change.id) }
+    }
+    journal.changes.retain({ change => !is_it(change) })
+}
+
+fn Journal.enqueue_correction(mut journal: Journal, workout: i64, revision: i64, log: Log) {
+    journal.drop_changes({ change => change.what is .EditWorkout { workout: edited, .. } && edited == workout })
+    let count = journal.changes.len()
+    journal.drop_changes({ change => change.refusal().is_some() && change.what.workout() == .Some(workout) })
+    journal.enqueue(if journal.changes.len() < count { .CreateWorkout { workout, log: log.clone() } } else { .EditWorkout { workout, revision, log: log.clone() } })
+}
+
+pub fn Journal.has_pending(journal: Journal) -> bool { journal.changes.view_of().any({ change => change.is_pending() }) }
+
+pub fn Journal.refusal(journal: Journal, is_it: |What| -> bool) -> Option<Refusal> {
+    for change in journal.changes {
+        if is_it(change.what) && change.refusal() is .Some(refusal) { return .Some(refusal) }
+    }
+    .None
+}
+
+pub fn Journal.requeue_refused(mut journal: Journal) {
+    for at in 0..journal.changes.len() {
+        if !journal.changes[at].is_pending() { journal.set_standing(at, .Pending { delay: .None }) }
+    }
+}

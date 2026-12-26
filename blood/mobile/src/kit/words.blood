@@ -1,0 +1,45 @@
+namespace phone.kit
+
+@derive(Copy)
+pub struct Letters { pub size: f32, pub line: f32, pub face: Face }
+
+@derive(Copy, Eq)
+pub enum Face { Title, Display, Text, Strong }
+
+pub const TITLE: Letters = Letters { size: 30.0, line: 36.0, face: .Title }
+pub const HEADING: Letters = Letters { size: 22.0, line: 28.0, face: .Title }
+pub const FIGURE: Letters = Letters { size: 34.0, line: 40.0, face: .Display }
+pub const TIME: Letters = Letters { size: 26.0, line: 30.0, face: .Display }
+pub const STRONG: Letters = Letters { size: 16.0, line: 22.0, face: .Strong }
+pub const SMALL_STRONG: Letters = Letters { size: 14.5, line: 20.0, face: .Strong }
+pub const BODY: Letters = Letters { size: 16.0, line: 23.0, face: .Text }
+pub const NOTE: Letters = Letters { size: 14.0, line: 20.0, face: .Text }
+pub const LABEL: Letters = Letters { size: 13.0, line: 18.0, face: .Strong }
+pub const FINE: Letters = Letters { size: 12.0, line: 16.0, face: .Text }
+pub const FIGURE_INPUT: Letters = Letters { size: 20.0, line: 26.0, face: .Strong }
+
+pub fn say(mut v: native.View<phone.Msg>, key: str, text: str, letters: Letters, ink: native.Color, align: native.TextAlign = .Auto, limit: u32 = 0) {
+    let style = letters.style(mut v, ink)
+    v.lines(key, text, limit, native.Style { text_align: align, ..style })
+}
+
+pub fn head(mut v: native.View<phone.Msg>, key: str, text: str, letters: Letters, ink: native.Color, align: native.TextAlign = .Auto, limit: u32 = 0) {
+    v.col(key, native.Style { shrink: 1.0 }) { v =>
+        v.role(.Header)
+        v.label(text)
+        say(mut v, "text", text, letters, ink, align, limit)
+    }
+}
+
+pub fn Letters.style(letters: Letters, mut v: native.View<phone.Msg>, ink: native.Color) -> native.Style {
+    native.Style { font: v.font(letters.face.name()), font_size: letters.size, line_height: letters.line, color: ink, tabular: letters.face is .Display, shrink: 1.0 }
+}
+
+priv fn Face.name(face: Face) -> str {
+    match face {
+        .Title => "Title"
+        .Display => "Display"
+        .Text => "Text"
+        .Strong => "Strong"
+    }
+}

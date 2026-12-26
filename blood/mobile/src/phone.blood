@@ -1,0 +1,163 @@
+namespace phone
+
+pub enum Dialog { DiscardWorkout, FinishWorkout, RemoveExercise { entry: i64 }, RemoveSet { entry: i64 }, DiscardCorrection, Day { purpose: DayFor, calendar: phone.kit.Calendar } }
+
+@derive(Copy, Eq)
+pub enum DayFor { ActiveWorkout, Correction, BirthDate, BodyWeight }
+
+pub struct State {
+    pub records: phone.journal.Journal
+    pub store: Store = .Reading
+    pub turns: u64 = 0
+    pub courier: phone.sync.Courier
+    pub alarm: Option<phone.journal.RestTimer> = .None
+    pub is_open: bool = false
+    pub is_worker: bool = false
+    pub is_away: bool = false
+    pub is_on_wifi: bool = false
+    pub nav: Nav = Nav {}
+    pub dialog: Option<Dialog> = .None
+    pub setup: phone.setup.State = phone.setup.State {}
+    pub workout: phone.workout.State = phone.workout.State {}
+    pub library: phone.library.State = phone.library.State {}
+    pub history: phone.history.State = phone.history.State {}
+    pub profile: phone.profile.State = phone.profile.State {}
+    pub home: phone.home.State = phone.home.State {}
+}
+
+pub fn init() -> State { State { records: phone.journal.Journal.new(), courier: phone.sync.Courier.new() } }
+
+pub enum Msg {
+    Read { records: Option<str>, is_worker: bool }
+    Written { is_saved: bool }
+    WriteAgain
+    ReadAgain
+    Heard { answer: phone.lane.Answer }
+    Resume
+    Wifi { is_on: bool }
+    Left
+    Returned
+    Tick
+    Open { page: Page }
+    Show { tab: Tab }
+    Back
+    Ask { dialog: Dialog }
+    Turn { turn: phone.kit.Turn }
+    SetDay
+    SyncNow
+    Setup(phone.setup.Msg)
+    Rest(phone.rest.Msg)
+    Workout(phone.workout.Msg)
+    Library(phone.library.Msg)
+    History(phone.history.Msg)
+    Profile(phone.profile.Msg)
+    Home(phone.home.Msg)
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    if !s.store.is_ours() && msg.touches_records() { return }
+    match move msg {
+        .Read { records, is_worker } => s.hear_records(records, is_worker, cmds.time())
+        .Written { is_saved } => s.hear_write(is_saved)
+        .WriteAgain => s.store = .Idle
+        .ReadAgain => s.read_again()
+        .Heard { answer } => {
+            s.courier.hear(mut s.records, answer)
+            phone.history.follow_merge(mut s)
+        }
+        .Resume => s.courier.go_on()
+        .Wifi { is_on } => {
+            s.is_on_wifi = is_on
+            s.courier.schedule()
+        }
+        .Left => {
+            s.is_away = true
+            s.courier.stop()
+        }
+        .Returned => {
+            s.is_away = false
+            if s.store is .Rested { s.read_again() } else { s.courier.schedule() }
+        }
+        .Tick => {}
+        .Open { page } => s.nav.open(page)
+        .Show { tab } => s.nav.show(tab)
+        .Back => s.go_back()
+        .Ask { dialog } => s.dialog = .Some(dialog)
+        .Turn { turn } => s.turn(turn)
+        .SetDay => s.set_day()
+        .SyncNow => {
+            s.records.requeue_refused()
+            s.courier.schedule()
+        }
+        .Setup(msg) => phone.setup.on(mut s, msg)
+        .Rest(msg) => phone.rest.on(mut s, msg, mut cmds)
+        .Workout(msg) => phone.workout.on(mut s, msg, mut cmds)
+        .Library(msg) => phone.library.on(mut s, msg, mut cmds)
+        .History(msg) => phone.history.on(mut s, msg, mut cmds)
+        .Profile(msg) => phone.profile.on(mut s, msg, mut cmds)
+        .Home(msg) => phone.home.on(mut s, msg, mut cmds)
+    }
+    phone.library.forget_closed_pages(mut s)
+    phone.profile.forget_closed_pages(mut s)
+    s.settle(mut cmds)
+}
+
+pub fn draw(s: State, mut v: native.View<Msg>) {
+    s.errands(mut v)
+    if v.env.width == 0.0 { return }
+    v.listen("wifi", "wifi", "change", "[]") { move reply => .Wifi { is_on: reply.body == "true" } }
+    v.on_leave(.Left)
+    v.on_return(.Returned)
+    phone.setup.errands(s, mut v)
+    phone.home.errands(s, mut v)
+    let theme = phone.kit.Theme.of(if s.nav.tab is .Home || !(s.records.device.setup is .Complete) { .Living } else { .Gym }, v.env.dark)
+    if s.store is .Unreadable { unreadable(mut v, theme) } else if !s.is_open { v.space("blank", native.Style { flex: 1.0, background: theme.wall }) } else if s.records.device.setup is .Complete { shell(s, mut v, theme) } else { phone.setup.draw(s, mut v, theme) }
+}
+
+priv fn Msg.touches_records(msg: Msg) -> bool {
+    match msg {
+        .SetDay => true
+        .SyncNow => true
+        .Setup(_) => true
+        .Rest(_) => true
+        .Workout(_) => true
+        .Library(_) => true
+        .History(_) => true
+        .Profile(_) => true
+        _ => false
+    }
+}
+
+priv fn State.go_back(mut s: State) {
+    if s.dialog.is_some() { s.dialog = .None } else if s.nav.front() is .Some(.Correction { .. }) && phone.history.stop_ordering(mut s) { return } else if s.nav.front() is .Some(.Correction { .. }) && phone.history.has_unsaved_correction(s) { s.dialog = .Some(.DiscardCorrection) } else { s.nav.go_back() }
+}
+
+priv fn State.turn(mut s: State, turn: phone.kit.Turn) {
+    let .Some(.Day { purpose, calendar }) = s.dialog else { return }
+    let turned = calendar
+    turned.turn(turn)
+    s.dialog = .Some(.Day { purpose, calendar: turned })
+}
+
+priv fn State.set_day(mut s: State) {
+    let .Some(.Day { purpose, calendar }) = s.dialog else { return }
+    s.dialog = .None
+    let day = calendar.chosen ?? return
+    match purpose {
+        .ActiveWorkout => s.records.set_active_date(day)
+        .Correction => phone.history.set_date(mut s, day)
+        .BirthDate => phone.profile.set_birth_date(mut s, day)
+        .BodyWeight => phone.profile.set_weighing_date(mut s, day)
+    }
+}
+
+priv fn unreadable(mut v: native.View<Msg>, theme: phone.kit.Theme) {
+    v.col("unreadable", native.Style { flex: 1.0, background: theme.paper, justify: .Center, padding: 24.0, gap: 14.0 }) { v =>
+        phone.kit.empty(mut v, theme, "problem", .Warn, "Couldn't read your data", "Your records are still on this device.")
+        phone.kit.button(mut v, theme, "again", phone.kit.Button { label: "Try again", icon: .Some(.Refresh), look: .Main }, .ReadAgain)
+    }
+}
+
+pub fn today(clock: native.Clock) -> calendar.Day { calendar.Day.from_ymd(clock.year.to_i32(), clock.month.to_u8(), clock.day.to_u8()) ?? calendar.Day.of(std.time.civil_from_days(0)) }
+
+pub fn State.sync_status(s: State, is_it: |phone.journal.What| -> bool) -> phone.sync.Status { phone.sync.status(s.records, s.courier.sending(), s.is_on_wifi, is_it) }

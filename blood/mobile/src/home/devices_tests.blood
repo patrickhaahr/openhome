@@ -1,0 +1,37 @@
+namespace phone.home
+
+pub const FEW_EFFECTS: str = r#"[{"id":"aurora","name":"Aurora","description":"Cool waves."}]"#
+
+pub struct Strip {
+    pub setup: str = "ready"
+    pub reachability: str = "reachable"
+    pub intended: str = r#"{"mode":"color","rgb":{"red":20,"green":40,"blue":60},"brightness":35}"#
+    pub acknowledged: str = r#"{"mode":"tv-sync","brightness":70}"#
+    pub observed: str = r#"{"power":false,"mode":"other","brightness":12,"observed_at":"2026-01-01T12:00:00Z"}"#
+    pub stale: bool = true
+    pub command: str = "failed"
+    pub bedtime: str = r#"{"enabled":true,"start":"22:30","end":"06:00","brightness":8}"#
+    pub control_source: str = "manual"
+}
+
+pub fn Strip.text(strip: Strip) -> str { "{\"effects\":$FEW_EFFECTS,\"setup\":\"${strip.setup}\",\"reachability\":\"${strip.reachability}\",\"intended\":${strip.intended},\"acknowledged\":${strip.acknowledged},\"observed\":${strip.observed},\"stale\":${strip.stale},\"command\":\"${strip.command}\",\"recovery\":\"retrying\",\"bedtime\":${strip.bedtime},\"control_source\":\"${strip.control_source}\",\"override_expires_at\":\"2026-11-07T05:00:00Z\",\"next_transition\":\"2026-11-07T05:00:00Z\"}" }
+
+pub const TV_COMMANDS: [str; 13] = ["power", "input", "mute", "volume-up", "volume-down", "up", "left", "ok", "right", "down", "back", "home", "exit"]
+pub const SPEAKER_COMMANDS: [str; 6] = ["power", "mute", "volume-down", "volume-up", "bluetooth", "optical"]
+pub const EVERY_BACKLIGHT_CALL: [str; 6] = ["GET /api/backlight", "POST /api/backlight/refresh", "PUT /api/backlight/selection", "POST /api/backlight/automatic", "PATCH /api/backlight/bedtime", "POST /api/backlight/profile"]
+
+pub fn phone.trial.Phone.has_devices(mut p: phone.trial.Phone, tv: [str], speaker: [str]) {
+    p.remotes_offer(tv, speaker)
+    for path in ["/api/ir/lgtv", "/api/ir/edifier", "/api/lights/"] { p.fail("POST $path", .Answers { status: 200, body: r#"{"message":"Sent"}"# }) }
+    p.strip_says(Strip {})
+}
+
+pub fn phone.trial.Phone.remotes_offer(mut p: phone.trial.Phone, tv: [str], speaker: [str]) { p.fail("GET /api/ir", .Answers { status: 200, body: "{\"message\":\"IR remote ready\",\"remotes\":{\"edifier\":${std.json.encode(speaker.to_vec())},\"lgtv\":${std.json.encode(tv.to_vec())}}}" }) }
+
+pub fn phone.trial.Phone.strip_says(mut p: phone.trial.Phone, strip: Strip) { p.on_every_backlight_call(.Answers { status: 200, body: strip.text() }) }
+
+pub fn phone.trial.Phone.on_every_backlight_call(mut p: phone.trial.Phone, fault: phone.trial.Fault) { for call in EVERY_BACKLIGHT_CALL { p.fail(call, fault.clone()) } }
+
+pub fn phone.trial.Phone.backlight_asks(p: phone.trial.Phone) -> Vec<(str, str)> { [(asked.request.clone(), if asked.body.is_empty() { "" } else { app.json(asked.body) }) for asked in p.asked if asked.request.contains("/api/backlight") && asked.request != "GET /api/backlight"] }
+
+pub fn sent(commands: [str]) -> Vec<str> { ["{\"command\":\"$command\"}" for command in commands] }

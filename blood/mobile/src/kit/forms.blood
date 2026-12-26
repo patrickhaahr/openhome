@@ -1,0 +1,146 @@
+namespace phone.kit
+
+@derive(Copy, Eq)
+pub enum Size { Usual, Big, Stamped }
+
+pub struct Entry {
+    pub label: str
+    pub shown: str = ""
+    pub hint: str = ""
+    pub unit: str = ""
+    pub problem: str = ""
+    pub icon: Option<Icon> = .None
+    pub keyboard: native.Keyboard = .Default
+    pub capitals: native.Capitalize = .Sentences
+    pub is_secret: bool = false
+    pub is_tall: bool = false
+    pub is_on: bool = true
+    pub is_changed: bool = false
+    pub size: Size = .Usual
+    pub has_label: bool = true
+    pub done: Option<phone.Msg> = .None
+}
+
+pub fn field(mut v: native.View<phone.Msg>, theme: Theme, key: str, value: str, entry: Entry, send: |move str| -> phone.Msg) {
+    v.col(key, native.Style { gap: 6.0 }) { v =>
+        say(mut v, "label", if entry.shown.is_empty() { entry.label.clone() } else { entry.shown.clone() }, LABEL, entry.label_ink(theme))
+        entry.box(mut v, theme, value, native.Style { height: if entry.is_tall { 104.0 } else { 52.0 }, padding_x: 16.0 }, .Auto, send)
+        if !entry.problem.is_empty() { problem(mut v, theme, "problem", entry.problem) }
+    }
+}
+
+pub fn search(mut v: native.View<phone.Msg>, theme: Theme, key: str, value: str, entry: Entry, send: |move str| -> phone.Msg, clear: phone.Msg) {
+    v.col(key, native.Style {}) { v =>
+        entry.box(mut v, theme, value, native.Style { height: 52.0, padding_x: 16.0 }, .Auto, send)
+        if !value.is_empty() {
+            v.col("clear", native.Style { position: .Absolute, right: 2.0, top: 2.0, width: 48.0, height: 48.0, radius: 24.0, align: .Center, justify: .Center, press_background: theme.pressed }) { v =>
+                pressable(mut v, "Clear search", clear, true)
+                icon(mut v, "icon", .Close, 20.0, theme.soft)
+            }
+        }
+    }
+}
+
+pub fn figure(mut v: native.View<phone.Msg>, theme: Theme, key: str, value: str, entry: Entry, send: |move str| -> phone.Msg) {
+    v.col(key, native.Style { flex: 1.0, gap: 4.0 }) { v =>
+        entry.box(mut v, theme, value, native.Style { height: if entry.size is .Big { 64.0 } else { 50.0 }, padding_x: 4.0 }, .Center, send)
+        if entry.has_label { say(mut v, "label", if entry.shown.is_empty() { entry.label.clone() } else { entry.shown.clone() }, FINE, entry.label_ink(theme), .Center, 1) }
+    }
+}
+
+priv fn Entry.label_ink(entry: Entry, theme: Theme) -> native.Color { if entry.is_changed { theme.accent } else { theme.soft } }
+
+priv fn Entry.box(entry: Entry, mut v: native.View<phone.Msg>, theme: Theme, value: str, size: native.Style, align: native.TextAlign, send: |move str| -> phone.Msg) {
+    let letters = if !(align is .Center) { BODY } else if entry.size is .Big { FIGURE } else { FIGURE_INPUT }
+    let is_focused = v.focused("input")
+    let line = if !entry.problem.is_empty() { theme.alarm } else if is_focused || entry.is_changed { theme.accent } else if entry.size is .Stamped { theme.line.fade(0.0) } else { theme.line }
+    let _ = v.wrap("box", native.V_VIEW, native.Style {
+        dir: .Row
+        align: if entry.is_tall { .Start } else { .Center }
+        gap: 10.0
+        radius: 16.0
+        background: if entry.size is .Stamped { native.CLEAR } else { theme.raised }
+        border_width: if is_focused || !entry.problem.is_empty() { 2.0 } else { 1.0 }
+        border_color: line
+        opacity: if entry.is_on { 1.0 } else { 0.55 }
+        ..size
+    })
+    defer v.close()
+    if v.skips() { return }
+    if entry.icon is .Some(picture) { first_line_icon(mut v, theme, picture, entry.is_tall) }
+    let field = native.Field {
+        placeholder: entry.hint.clone()
+        placeholder_color: theme.soft.fade(0.75)
+        keyboard: entry.keyboard
+        return_key: if entry.done.is_some() { .Done } else { .Default }
+        capitalize: entry.capitals
+        autocorrect: entry.capitals is .Sentences
+        secure: entry.is_secret
+        multiline: entry.is_tall || align is .Center
+        editable: entry.is_on
+        tint: theme.accent
+    }
+    let style = letters.style(mut v, theme.ink)
+    let room = v.wrap("room", native.V_VIEW, native.Style { flex: 1.0, height_pct: 100.0 })
+    v.field("input", value, field, native.Style { flex: 1.0, text_align: align, line_height: native.UNSET, padding: 0.0, padding_top: if entry.is_tall { 14.0 } else { 0.0 }, height_pct: 100.0, ..style }) { move text => send(text) }
+    v.accessibility_label(entry.label)
+    if entry.done is .Some(msg) { v.on_submit(msg.clone()) }
+    v.close()
+    keep_text_current(mut v, room + 1, value)
+    if align is .Center { act_as_one_line(mut v, room + 1) }
+    if !entry.unit.is_empty() { say(mut v, "unit", entry.unit, BODY, theme.soft) }
+}
+
+priv fn keep_text_current(mut v: native.View<phone.Msg>, field: u32, value: str) {
+    let prop = v.name("text")
+    v.set_str(field, prop, value)
+}
+
+priv fn act_as_one_line(mut v: native.View<phone.Msg>, field: u32) {
+    let on_return = v.name("submitBehavior")
+    let closes = v.name("blurAndSubmit")
+    v.set_name(field, on_return, closes)
+    let upright = v.name("textAlignVertical")
+    let center = v.name("center")
+    v.set_name(field, upright, center)
+}
+
+priv fn first_line_icon(mut v: native.View<phone.Msg>, theme: Theme, picture: Icon, is_tall: bool) {
+    v.col("picture", native.Style { padding_top: if is_tall { 15.0 } else { 0.0 } }) { v => icon(mut v, "icon", picture, 20.0, theme.soft) }
+}
+
+pub struct Choice { pub key: str, pub label: str, pub shown: str = "", pub is_chosen: bool, pub msg: phone.Msg }
+
+pub fn segments(mut v: native.View<phone.Msg>, theme: Theme, key: str, choices: Vec<Choice>) {
+    v.row(key, native.Style { height: 48.0, padding: 4.0, gap: 4.0, align: .Stretch, radius: 24.0, background: theme.pressed }) { v =>
+        for choice in choices {
+            v.col(choice.key, native.Style { flex: 1.0, radius: 20.0, align: .Center, justify: .Center, background: if choice.is_chosen { theme.accent } else { native.CLEAR }, press_opacity: 0.7 }) { v =>
+                choice.describe(mut v)
+                say(mut v, "text", if choice.shown.is_empty() { choice.label.clone() } else { choice.shown.clone() }, SMALL_STRONG, if choice.is_chosen { theme.on_accent } else { theme.ink }, .Center, 1)
+            }
+        }
+    }
+}
+
+pub fn chips(mut v: native.View<phone.Msg>, theme: Theme, key: str, choices: Vec<Choice>) {
+    v.row(key, native.Style { wrap: true, gap: 8.0 }) { v =>
+        for choice in choices {
+            v.row(choice.key, native.Style { height: 40.0, padding_x: 14.0, radius: 20.0, align: .Center, gap: 6.0, background: if choice.is_chosen { theme.accent } else { theme.raised }, border_width: 1.0, border_color: if choice.is_chosen { theme.accent } else { theme.line }, press_scale: 0.96 }) { v =>
+                choice.describe(mut v)
+                if choice.is_chosen { icon(mut v, "check", .Check, 16.0, theme.on_accent) }
+                say(mut v, "text", if choice.shown.is_empty() { choice.label.clone() } else { choice.shown.clone() }, SMALL_STRONG, if choice.is_chosen { theme.on_accent } else { theme.ink }, .Auto, 1)
+            }
+        }
+    }
+}
+
+priv fn Choice.describe(choice: Choice, mut v: native.View<phone.Msg>) {
+    pressable(mut v, choice.label, choice.msg, true, .Selected(choice.is_chosen))
+}
+
+pub fn problem(mut v: native.View<phone.Msg>, theme: Theme, key: str, text: str) {
+    v.row(key, native.Style { gap: 6.0, align: .Center }) { v =>
+        icon(mut v, "icon", .Warn, 16.0, theme.alarm)
+        say(mut v, "text", text, NOTE, theme.alarm)
+    }
+}

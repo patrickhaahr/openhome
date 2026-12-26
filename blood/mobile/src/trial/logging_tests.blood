@@ -1,0 +1,26 @@
+namespace phone.trial
+
+pub fn Phone.name_workout(mut p: Phone, name: str) needs { http.App } {
+    p.tap("Add name or notes")
+    p.write("Name (optional)", name)
+    p.tap("Done")
+}
+
+pub fn Phone.log_workout(mut p: Phone, name: str, exercise: str) needs { http.App } {
+    p.tap("Start Empty")
+    assert p.sees("Active Workout")
+    p.name_workout(name)
+    p.tap("Add Exercise")
+    assert p.sees("Search Exercises")
+    p.tap(exercise)
+    p.log_one_set(exercise)
+    p.tap("Finish Workout")
+    assert p.sees(name)
+    assert p.sees("History")
+}
+
+pub fn Phone.log_one_set(mut p: Phone, exercise: str) needs { http.App } {
+    p.write("$exercise set 1 reps", "8")
+    p.confirm("$exercise set 1")
+    assert p.has_confirmed("$exercise set 1")
+}

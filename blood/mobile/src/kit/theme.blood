@@ -1,0 +1,69 @@
+namespace phone.kit
+
+@derive(Copy, Eq)
+pub enum Room { Gym, Living }
+
+@derive(Copy)
+pub struct Theme {
+    pub paper: native.Color
+    pub raised: native.Color
+    pub pressed: native.Color
+    pub line: native.Color
+    pub ink: native.Color
+    pub soft: native.Color
+    pub accent: native.Color
+    pub on_accent: native.Color
+    pub done: native.Color
+    pub alarm: native.Color
+    pub wall: native.Color
+    pub is_dark: bool
+}
+
+pub fn Theme.of(room: Room, is_dark: bool) -> Theme {
+    let (deep, bright) = accents(room)
+    if is_dark {
+        let accent = native.rgb(bright)
+        let paper = native.rgb(0x141927).mix(accent, 0.07)
+        let ink = native.rgb(0xf6f1e7)
+        return Theme {
+            paper
+            raised: paper.mix(ink, 0.075)
+            pressed: paper.mix(ink, 0.16)
+            line: paper.mix(ink, 0.17)
+            ink
+            soft: ink.mix(paper, 0.3)
+            accent
+            on_accent: native.rgb(0x141927)
+            done: native.rgb(0x86dcb5)
+            alarm: native.rgb(0xffa294)
+            wall: native.rgb(deep).mix(native.rgb(0x141927), 0.55)
+            is_dark
+        }
+    }
+    let accent = native.rgb(deep)
+    let paper = native.rgb(0xfffaf1).mix(accent, 0.035)
+    let ink = native.rgb(0x1d2231)
+    Theme {
+        paper
+        raised: paper.mix(native.WHITE, 0.75)
+        pressed: paper.mix(accent, 0.13)
+        line: paper.mix(ink, 0.13)
+        ink
+        soft: ink.mix(paper, 0.32)
+        accent
+        on_accent: native.WHITE
+        done: native.rgb(0x1d6b4f)
+        alarm: native.rgb(0xa8261c)
+        wall: accent
+        is_dark
+    }
+}
+
+pub fn Theme.wash(theme: Theme, color: native.Color) -> native.Color { theme.paper.mix(color, if theme.is_dark { 0.2 } else { 0.11 }) }
+
+priv fn accents(room: Room) -> (u32, u32) {
+    match room {
+        .Gym => (0x2f5c85, 0x8cc3f2)
+        .Living => (0xb23a22, 0xff9c86)
+    }
+}

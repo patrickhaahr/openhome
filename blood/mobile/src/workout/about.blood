@@ -1,0 +1,40 @@
+namespace phone.workout
+
+fn settings(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entry: phone.journal.ActiveEntry) {
+    let name = s.records.exercise_name(entry.exercise)
+    let rest = s.records.rest(entry.exercise)
+    v.col("settings", native.Style { gap: 12.0, padding_top: 14.0, border_top: 1.0, border_color: theme.line }) { v =>
+        v.row("rest", native.Style { align: .Center, gap: 8.0 }) { v =>
+            phone.kit.icon(mut v, "icon", if rest.is_on { .Timer } else { .TimerOff }, 22.0, theme.soft)
+            v.col("words", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", if rest.is_on { "Rest ${phone.words.clock(rest.seconds)}" } else { "Rest off" }, phone.kit.STRONG, theme.ink) }
+            if rest.is_on {
+                phone.rest.step(mut v, theme, "less", "Less rest for $name", "−15", .Rest(.Adjust { exercise: entry.exercise, seconds: -phone.journal.REST_STEP_SECONDS }))
+                phone.rest.step(mut v, theme, "more", "More rest for $name", "+15", .Rest(.Adjust { exercise: entry.exercise, seconds: phone.journal.REST_STEP_SECONDS }))
+            }
+            v.switch("switch", rest.is_on, theme.accent) { is_on => .Rest(.Switch { exercise: entry.exercise, is_on }) }
+            v.accessibility_label("Rest timer for $name")
+        }
+        phone.kit.segments(mut v, theme, "measure", [measure(entry, name, "Reps", .Reps), measure(entry, name, "Hold", .Hold)])
+        phone.kit.button(mut v, theme, "remove", phone.kit.Button { label: "Remove $name", icon: .Some(.Trash), look: .Bare }, .Workout(.DropExercise { entry: entry.id }))
+    }
+}
+
+priv fn measure(entry: phone.journal.ActiveEntry, name: str, shown: str, measure: phone.journal.Measure) -> phone.kit.Choice {
+    let is_chosen = entry.sets.view_of().all({ set => set.draft.measure == measure })
+    phone.kit.Choice { key: shown.clone(), label: "Log $name as $shown", shown: shown.clone(), is_chosen, msg: .Workout(.Measure { entry: entry.id, measure }) }
+}
+
+fn about(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, workout: phone.journal.ActiveWorkout) {
+    let today = phone.today(v.clock())
+    let is_open = s.workout.is_described
+    let edit = if is_open { "Done" } else if !workout.name.trim().is_empty() { workout.name.clone() } else if !workout.notes.trim().is_empty() { "Edit notes" } else { "Add name or notes" }
+    v.col("about", native.Style { gap: 10.0, padding_top: 14.0, border_top: 1.0, border_color: theme.line }) { v =>
+        phone.kit.button(mut v, theme, "date", phone.kit.Button { label: phone.words.long_day(workout.date), icon: .Some(.Calendar) }, .Ask { dialog: .Day { purpose: .ActiveWorkout, calendar: phone.kit.Calendar.of(.Some(workout.date), today) } })
+        if is_open {
+            phone.kit.field(mut v, theme, "name", workout.name, phone.kit.Entry { label: "Name (optional)", icon: .Some(.Pencil) }) { move text => .Workout(.Name { text }) }
+            phone.kit.field(mut v, theme, "notes", workout.notes, phone.kit.Entry { label: "Notes (optional)", icon: .Some(.Note), is_tall: true }) { move text => .Workout(.Notes { text }) }
+        }
+        phone.kit.button(mut v, theme, "describe", phone.kit.Button { label: edit.clone(), icon: .Some(if is_open { .Check } else { .Pencil }) }, .Workout(.Describe))
+        phone.kit.button(mut v, theme, "discard", phone.kit.Button { label: "Discard Workout", icon: .Some(.Trash), look: .Alarm }, .Ask { dialog: .DiscardWorkout })
+    }
+}

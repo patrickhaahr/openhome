@@ -1,0 +1,80 @@
+namespace phone.journal
+
+@derive(std.Json)
+priv struct Stored { install: str, has_key: bool, records: Records }
+
+@derive(std.Json)
+priv struct Records {
+    device: Vec<Device> = []
+    exercise: Vec<Exercise> = []
+    workout: Vec<Workout> = []
+    weight: Vec<BodyWeight> = []
+    profile: Vec<RevisedProfile> = []
+    change: Vec<Change> = []
+    active: Vec<ActiveWorkout> = []
+    rest: Vec<Rest> = []
+    timer: Vec<RestTimer> = []
+}
+
+@derive(std.Json)
+priv struct Put { kind: Kind, id: i64, body: str }
+
+@derive(std.Json)
+priv struct Written {
+    put: Vec<Put>
+    drop: Vec<Key>
+    @std.Json(omit_empty: true) api_key: Option<str>
+}
+
+pub struct Batch { pub text: str, priv keys: Vec<Key> }
+
+pub fn Journal.read(text: str) -> Journal fails { std.json.Bad } {
+    let stored = std.json.decode<Stored>(text)?
+    let records = move stored.records
+    let journal = Journal {
+        install: move stored.install
+        has_key: stored.has_key
+        device: records.device.try_pop() ?? Device {}
+        exercises: move records.exercise
+        workouts: move records.workout
+        weights: move records.weight
+        profile: records.profile.try_pop()
+        changes: move records.change
+        active: records.active.try_pop()
+        rests: move records.rest
+        timer: records.timer.try_pop()
+    }
+    journal.sort_exercises()
+    journal.sort_workouts()
+    journal.sort_weights()
+    journal
+}
+
+pub fn Journal.take_batch(mut journal: Journal, move api_key: Option<str> = .None) -> Option<Batch> {
+    if journal.touched.is_empty() { return .None }
+    let keys = std.mem.take(mut journal.touched)
+    let written = Written { put: [], drop: [], api_key }
+    for key in keys {
+        match journal.body(key) {
+            .Some(body) => written.put.push(Put { kind: key.kind, id: key.id, body })
+            .None => written.drop.push(key)
+        }
+    }
+    .Some(Batch { text: "[${std.json.encode(written)}]", keys })
+}
+
+pub fn Journal.put_back(mut journal: Journal, batch: Batch) { for key in batch.keys { journal.touch(key.kind, key.id) } }
+
+priv fn Journal.body(journal: Journal, key: Key) -> Option<str> {
+    match key.kind {
+        .Device => .Some(std.json.encode(journal.device))
+        .Exercise => .Some(std.json.encode(journal.exercise(key.id)?))
+        .Workout => .Some(std.json.encode(journal.workout(key.id)?))
+        .Weight => .Some(std.json.encode(journal.weights[journal.weights.find_index({ weight => weight.date.since_epoch() == key.id })?]))
+        .Profile => .Some(std.json.encode(journal.profile?))
+        .Change => .Some(std.json.encode(journal.changes[journal.changes.find_index({ change => change.id == key.id })?]))
+        .Active => .Some(std.json.encode(journal.active?))
+        .Rest => .Some(std.json.encode(journal.rests[journal.rests.find_index({ rest => rest.exercise == key.id })?]))
+        .Timer => .Some(std.json.encode(journal.timer?))
+    }
+}

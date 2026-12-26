@@ -1,0 +1,22 @@
+namespace phone
+
+test "a page ends where the keyboard begins" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        assert p.sees("Connect to OpenHome")
+        assert p.space_below("") == (24.0, 24.0 + 268.0)
+
+        p.connect()
+        assert p.sees("Training")
+        assert p.space_below("shell/") == (24.0, 24.0 + 268.0)
+    }
+}
+
+priv fn phone.trial.Phone.space_below(mut p: phone.trial.Phone, page: str) -> (f64, f64) needs { http.App } {
+    p.raise_keyboard(268.0)
+    let above_the_keyboard = p.height_of("${page}foot")
+    p.raise_keyboard(0.0)
+    (p.height_of("${page}foot"), above_the_keyboard)
+}
+
+priv fn phone.trial.Phone.height_of(p: phone.trial.Phone, path: str) -> f64 { std.num.parse_f64(p.screen.prop(path, "height")) ?? 0.0 }

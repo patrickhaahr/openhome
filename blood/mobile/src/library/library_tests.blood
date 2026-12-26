@@ -1,0 +1,87 @@
+namespace phone.library
+
+priv const NAMES: [str; 4] = ["Pull-Up", "Back Squat", "Planche Hold", "Lat Pulldown"]
+
+test "library is browsed searched and filtered offline by its own metadata" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.set_wifi(false)
+        p.open_library()
+        assert p.offers(["Pull-Up", "Back Squat", "Planche Hold", "Lat Pulldown"])
+        assert p.sees("gym · legs · barbell")
+        assert p.sees("calisthenics")
+
+        p.tap("Gym")
+        assert p.offers(["Back Squat", "Lat Pulldown"])
+        p.tap("Muscle group Back")
+        assert p.offers(["Lat Pulldown"])
+        p.tap("Gym")
+        assert p.offers(["Pull-Up", "Lat Pulldown"])
+        p.tap("Muscle group Back")
+
+        p.write("Search Exercises", "barbell")
+        assert p.offers(["Back Squat"])
+        p.write("Search Exercises", "planche")
+        assert p.offers(["Planche Hold"])
+        p.tap("Gym")
+        assert p.sees("No matching Exercises")
+        p.tap("Clear search and filters")
+        assert p.offers(["Pull-Up", "Back Squat", "Planche Hold", "Lat Pulldown"])
+
+        assert p.requests("POST").is_empty()
+    }
+}
+
+test "an exercise is validated before it is saved" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.set_wifi(false)
+        p.open_library()
+        p.tap("Create Exercise")
+
+        p.tap("Save Exercise")
+        assert p.sees("Enter a name")
+
+        p.write("Name", "   ")
+        p.tap("Save Exercise")
+        assert p.sees("Enter a name")
+
+        p.write("Name", "Ring Dip")
+        p.tap("Save Exercise")
+        assert p.sees("Choose a category")
+
+        p.write("Name", "  pull-up ")
+        p.tap("Gym")
+        p.tap("Save Exercise")
+        assert p.sees("pull-up is already in your Library")
+
+        p.back()
+        assert p.lacks("Ring Dip")
+        assert p.sees("Pull-Up")
+        p.tap("Create Exercise")
+        assert p.written_in("Name") == ""
+    }
+}
+
+fn set_up() -> phone.trial.Phone needs { http.App } {
+    phone.trial.empty_library()
+    let _ = phone.trial.seed_exercise("Pull-Up", "calisthenics", .Some("back"))
+    let _ = phone.trial.seed_exercise("Back Squat", "gym", .Some("legs"), .Some("barbell"))
+    let _ = phone.trial.seed_exercise("Planche Hold")
+    let _ = phone.trial.seed_exercise("Lat Pulldown", "gym", .Some("Back"), .Some("cable"))
+    let p = phone.trial.Phone.new()
+    p.connect()
+    p
+}
+
+fn phone.trial.Phone.open_library(mut p: phone.trial.Phone) needs { http.App } {
+    p.tap("Library")
+    assert p.sees("Search Exercises")
+}
+
+priv fn phone.trial.Phone.offers(p: phone.trial.Phone, names: Vec<str>) -> bool {
+    for name in NAMES {
+        if !(if names.contains(name) { p.sees(name) } else { p.lacks(name) }) { return false }
+    }
+    true
+}

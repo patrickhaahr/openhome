@@ -1,0 +1,114 @@
+namespace phone.history
+
+const MARGIN: f32 = 18.0
+priv const GAP: f32 = 6.0
+priv const INSET: f32 = 5.0
+priv const LABEL: f32 = 22.0
+priv const TOP: f32 = 82.0
+priv const BOTTOM: f32 = 14.0
+priv const MONTHS_IN_A_ROW: i64 = 6
+priv const DAYS_IN_A_WEEK: i64 = 7
+
+@derive(Copy)
+struct Board { width: f32, scale: f32 }
+
+priv struct Month { first: calendar.Day, workouts: u64, sets: Vec<u64> }
+
+fn Board.of(env: native.Env) -> Board { Board { width: std.f32.min(env.width, phone.kit.WIDEST) - MARGIN * 2.0, scale: env.font_scale } }
+
+fn Board.height(board: Board) -> f32 { TOP * board.scale + board.tile_height() * 2.0 + GAP + BOTTOM }
+
+priv fn Board.tile(board: Board) -> f32 { (board.width - GAP * 5.0) / 6.0 }
+
+priv fn Board.cell(board: Board) -> f32 { (board.tile() - INSET * 2.0) / 7.0 }
+
+priv fn Board.tile_height(board: Board) -> f32 { LABEL * board.scale + board.cell() * 6.0 + INSET }
+
+fn shown_year(s: phone.State) -> i32 { s.history.year ?? s.records.workouts[0].log.date.year() }
+
+fn board(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, layout: Layout) {
+    let board = layout.board
+    let year = shown_year(s)
+    let months = months_of(s.records, year)
+    let latest = s.records.workouts[0].log.date.year()
+    let earliest = s.records.workouts[s.records.workouts.len() - 1].log.date.year()
+    let sets: u64 = 0
+    let most: u64 = 1
+    for month in months {
+        for count in month.sets {
+            sets += count
+            most = std.num.max(most, count)
+        }
+    }
+    v.col("board", native.Style { height: board.height(), padding_top: 18.0 }) { v =>
+        v.row("year", native.Style { height: (TOP - 24.0) * board.scale, align: .Center, padding_bottom: 8.0 }) { v =>
+            v.col("words", native.Style { flex: 1.0 }) { v =>
+                phone.kit.head(mut v, "title", "$year", phone.kit.HEADING, theme.ink)
+                phone.kit.say(mut v, "all", "${phone.words.count(s.records.workouts.len(), "Workout")} on this device", phone.kit.NOTE, theme.soft, .Auto, 1)
+            }
+            if earliest != latest {
+                phone.kit.tool(mut v, theme, "before", phone.kit.Tool { label: "Year before", icon: .Left, look: .Bare, is_on: year > earliest }, .History(.TurnTo { year: year - 1 }))
+                phone.kit.tool(mut v, theme, "after", phone.kit.Tool { label: "Year after", icon: .Right, look: .Bare, is_on: year < latest }, .History(.TurnTo { year: year + 1 }))
+            }
+        }
+        v.row("months", native.Style { wrap: true, gap: GAP }) { v =>
+            for month in months { month.draw(mut v, theme, board, most, layout.month_top(s.records, month.first)) }
+        }
+    }
+}
+
+priv fn months_of(records: phone.journal.Journal, year: i32) -> Vec<Month> {
+    let january = calendar.Day.from_ymd(year, 1, 1) ?? return []
+    let months: Vec<Month> = []
+    for at in 0i64..12 {
+        let first = january.plus_months(at)
+        months.push(Month { first, workouts: 0, sets: Vec.from_fn(first.until(first.plus_months(1)).to_u64(), { _day => 0u64 }) })
+    }
+    for workout in records.workouts {
+        let day = workout.log.date
+        if day.year() > year { continue }
+        if day.year() < year { break }
+        let at = (day.month() - 1).to_u64()
+        months[at].workouts += 1
+        months[at].sets[(day.day_of_month() - 1).to_u64()] += workout.log.set_count()
+    }
+    months
+}
+
+priv fn Month.draw(month: Month, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, board: Board, most: u64, top: f32) {
+    let cell = board.cell()
+    let is_trained = month.workouts > 0
+    let style = native.Style { width: board.tile(), height: board.tile_height(), padding_x: INSET, radius: 12.0, background: if is_trained { theme.raised } else { native.CLEAR }, press_background: theme.pressed, press_scale: 0.95 }
+    v.col("${month.first.month()}", style) { v =>
+        phone.kit.pressable(mut v, "${phone.words.month(month.first)}, ${phone.words.count(month.workouts, "Workout")}", .History(.GoTo { y: top }), is_trained)
+        v.col("label", native.Style { height: LABEL * board.scale, justify: .Center }) { v => phone.kit.say(mut v, "text", std.time.month_short(std.time.Month(month.first.month())), phone.kit.FINE, if is_trained { theme.ink } else { theme.soft }, .Auto, 1) }
+        let wide = cell * 7.0
+        let tall = cell * 6.0
+        v.svg("days", native.Svg { width: wide, height: tall, vb_width: wide, vb_height: tall }, native.Style {}) { v =>
+            let (idle, trained) = month.marks(cell, phone.today(v.clock()), most)
+            v.path("idle", idle, native.Shape { fill: .Solid(theme.soft.fade(0.3)) })
+            if is_trained { v.path("trained", trained, native.Shape { fill: .Solid(theme.accent) }) }
+        }
+    }
+}
+
+priv fn Month.marks(month: Month, cell: f32, today: calendar.Day, most: u64) -> (str, str) {
+    let idle = ""
+    let trained = ""
+    let monday = month.first.monday()
+    for at in 0..month.sets.len() {
+        let day = month.first.plus(at.to_i64())
+        let place = monday.until(day)
+        let x = ((place % DAYS_IN_A_WEEK).to_f32() + 0.5) * cell
+        let y = ((place / DAYS_IN_A_WEEK).to_f32() + 0.5) * cell
+        if month.sets[at] > 0 { push_dot(mut trained, x, y, cell * (0.24 + 0.24 * month.sets[at].to_f32() / most.to_f32())) } else if day <= today { push_dot(mut idle, x, y, cell * 0.12) }
+    }
+    (idle, trained)
+}
+
+priv fn push_dot(mut path: str, x: f32, y: f32, radius: f32) {
+    let r = tenths(radius * 10.0) / 10.0
+    path.push("M${tenths(x - r)} ${tenths(y)}a$r $r 0 1 0 ${tenths(r * 2.0)} 0a$r $r 0 1 0 ${tenths(r * -2.0)} 0z")
+}
+
+priv fn tenths(value: f32) -> f32 { std.f32.round(value * 10.0) / 10.0 }

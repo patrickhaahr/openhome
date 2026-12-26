@@ -1,0 +1,40 @@
+namespace phone.words
+
+pub fn category(category: phone.journal.Category) -> str { if category is .Gym { "Gym" } else { "Calisthenics" } }
+
+pub fn details(details: phone.journal.Details) -> str {
+    let parts: Vec<str> = [details.category.text()]
+    if details.muscle_group is .Some(group) { parts.push(group.clone()) }
+    if details.equipment is .Some(equipment) { parts.push(equipment.clone()) }
+    std.text.join(parts, " · ")
+}
+
+pub fn exercises(records: phone.journal.Journal, log: phone.journal.Log) -> str { std.text.join([records.exercise_name(entry.exercise) for entry in log.entries], " · ") }
+
+pub fn performance(set: phone.journal.LoggedSet) -> str {
+    let parts: Vec<str> = []
+    if set.reps is .Some(reps) { parts.push(if reps == 1 { "1 rep" } else { "$reps reps" }) }
+    if set.duration_seconds is .Some(seconds) { parts.push("$seconds s") }
+    parts.push(if set.weight_kg is .Some(weight) { "+${kilograms(weight)}" } else { "Bodyweight" })
+    std.text.join(parts, " · ")
+}
+
+pub fn refused_exercise(refusal: phone.journal.Refusal) -> str { if refusal is .NameTaken { "OpenHome already has an Exercise with this name. Tap to rename or use it." } else { "OpenHome refused this Exercise. Tap to check its details." } }
+
+pub fn set_field(field: phone.journal.SetField) -> str {
+    match field {
+        .Reps => "reps"
+        .Seconds => "seconds"
+        .AddedWeight => "added kg"
+        .Rpe => "RPE"
+    }
+}
+
+pub fn set_unit(field: phone.journal.SetField) -> str {
+    match field {
+        .Reps => "Reps"
+        .Seconds => "Seconds"
+        .AddedWeight => "Added kg"
+        .Rpe => "RPE"
+    }
+}

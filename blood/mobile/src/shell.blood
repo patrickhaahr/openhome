@@ -1,0 +1,112 @@
+namespace phone
+
+priv const GLIDE: native.Motion = native.Motion { stiffness: 230.0, damping: 27.0 }
+priv const TAB_BAR: f32 = 64.0
+priv const GLASS: native.Color = native.Color { argb: 0x0114_1927 }
+
+fn shell(s: State, mut v: native.View<Msg>, theme: phone.kit.Theme) {
+    let side = v.spring("side", if s.nav.tab is .Home { 1.0 } else { 0.0 }, GLIDE)
+    v.col("shell", native.Style { flex: 1.0, background: theme.paper }) { v =>
+        if s.dialog.is_some() { phone.kit.hide_from_screen_readers(mut v) }
+        v.col("rooms", native.Style { flex: 1.0, overflow: .Hidden }) { v =>
+            behind(s, mut v, theme, if s.nav.tab is .Home { .Living } else { .Gym })
+            for (tab, shown) in [(Tab.Workout, 1.0 - side), (Tab.Home, side)] {
+                v.col(tab.key(), native.Style { position: .Absolute, top: 0.0, bottom: 0.0, left: 0.0, width: v.env.width, opacity: std.num.clamp(shown, 0.0, 1.0), move_x: if shown > 0.001 { 0.0 } else { v.env.width * 2.0 } }) { v => pages(s, mut v, tab) }
+            }
+        }
+        phone.rest.bar(s, mut v, theme)
+        let has_tabs = if s.nav.front() is .Some(page) { page.has_tabs() } else { true }
+        if has_tabs && v.env.keyboard == 0.0 { tab_bar(s, mut v, theme, side) }
+        foot(mut v)
+    }
+    if s.dialog is .Some(dialog) { phone.kit.dialog(mut v, theme, { v => ask(s, mut v, theme, dialog) }) }
+}
+
+pub fn foot(mut v: native.View<Msg>) { v.space("foot", native.Style { height: v.env.keyboard + v.env.bottom }) }
+
+pub fn behind(s: State, mut v: native.View<Msg>, theme: phone.kit.Theme, floor: phone.scene.Floor) {
+    let height = phone.kit.picture_height(v.env)
+    let now = v.time()
+    v.col("behind", native.Style { position: .Absolute, top: 0.0, left: 0.0, right: 0.0, bottom: 0.0 }) { v =>
+        phone.scene.draw(mut v, "scene", phone.scene.Glimpse {
+            width: v.env.width
+            height
+            floor
+            sky: phone.scene.Sky.at(now)
+            gym: phone.workout.gym(s, today(v.clock()))
+            living: phone.home.living_room(s, today(v.clock()))
+        })
+        v.space("sheet", native.Style { flex: 1.0, background: theme.paper, ..phone.kit.sheet_edge() })
+    }
+}
+
+priv fn pages(s: State, mut v: native.View<Msg>, tab: Tab) {
+    let theme = phone.kit.Theme.of(if tab is .Home { .Living } else { .Gym }, v.env.dark)
+    let goes_back = s.nav.tab == tab && (s.nav.can_go_back() || s.dialog.is_some())
+    let open = s.nav.pages(tab)
+    v.stack("pages") { v =>
+        v.screen("root", native.Screen { header: false, background: GLASS }) { v =>
+            v.status_bar(.Light)
+            if goes_back && open.is_empty() { v.on_back(.Back) }
+            if tab is .Home { phone.home.home(s, mut v, theme) } else { phone.workout.home(s, mut v, theme) }
+        }
+        for at in 0..open.len() {
+            v.screen(open[at].key(), native.Screen { header: false, background: theme.wall }) { v =>
+                v.status_bar(.Light)
+                if goes_back && at + 1 == open.len() { v.on_back(.Back) }
+                open[at].draw(s, mut v, theme)
+            }
+        }
+    }
+}
+
+priv fn Page.draw(page: Page, s: State, mut v: native.View<Msg>, theme: phone.kit.Theme) {
+    match page {
+        .History => phone.history.list(s, mut v, theme)
+        .Workout { id } => phone.history.detail(s, mut v, theme, id)
+        .Correction { workout } => phone.history.correction(s, mut v, theme, workout)
+        .CorrectionPicker => phone.library.picker(s, mut v, theme, page)
+        .Active => phone.workout.active(s, mut v, theme)
+        .ActivePicker => phone.library.picker(s, mut v, theme, page)
+        .Library => phone.library.library(s, mut v, theme)
+        .NewExercise { .. } => phone.library.new_exercise(s, mut v, theme)
+        .FixExercise { exercise } => phone.library.fix_exercise(s, mut v, theme, exercise)
+        .Backlight => phone.home.backlight(s, mut v, theme)
+        .Remote => phone.home.remote(s, mut v, theme)
+        .Profile => phone.profile.overview(s, mut v, theme)
+        .EditProfile => phone.profile.edit(s, mut v, theme)
+        .RecordBodyWeight => phone.profile.weigh(s, mut v, theme)
+    }
+}
+
+priv fn ask(s: State, mut v: native.View<Msg>, theme: phone.kit.Theme, dialog: Dialog) {
+    match dialog {
+        .DiscardWorkout => phone.workout.ask_to_discard(s, mut v, theme)
+        .FinishWorkout => phone.workout.ask_to_finish(s, mut v, theme)
+        .RemoveExercise { entry } => phone.workout.ask_to_remove_exercise(s, mut v, theme, entry)
+        .RemoveSet { entry } => phone.workout.ask_to_remove_set(s, mut v, theme, entry)
+        .DiscardCorrection => phone.history.ask_to_discard(s, mut v, theme)
+        .Day { calendar, .. } => {
+            phone.kit.month_page(mut v, theme, calendar)
+            phone.kit.answers(mut v, theme, "Cancel", phone.kit.Button { label: "Set date", icon: .Some(.Check), look: .Main, is_on: calendar.chosen.is_some() }, .SetDay)
+        }
+    }
+}
+
+priv fn tab_bar(s: State, mut v: native.View<Msg>, theme: phone.kit.Theme, side: f32) {
+    let half = std.num.min(v.env.width, phone.kit.WIDEST) / 2.0 - 16.0
+    v.col("tabs", native.Style { height: TAB_BAR, align: .Center, justify: .Center, border_top: 1.0, border_color: theme.line, background: theme.paper }) { v =>
+        v.row("bar", native.Style { width: half * 2.0, height: 48.0 }) { v =>
+            v.space("chosen", native.Style { position: .Absolute, top: 0.0, bottom: 0.0, left: 0.0, width: half, radius: 24.0, background: theme.wash(theme.accent), move_x: side * half })
+            for (tab, label, picture) in [(Tab.Workout, "Workout", phone.kit.Icon.Barbell), (Tab.Home, "Home", phone.kit.Icon.House)] {
+                let is_chosen = s.nav.tab == tab
+                let ink = if is_chosen { theme.accent } else { theme.soft }
+                v.row(tab.key(), native.Style { flex: 1.0, gap: 8.0, align: .Center, justify: .Center, radius: 24.0, press_opacity: 0.6 }) { v =>
+                    phone.kit.pressable(mut v, label, .Show { tab }, true, .Selected(is_chosen))
+                    phone.kit.icon(mut v, "icon", picture, 22.0, ink)
+                    phone.kit.say(mut v, "text", label, phone.kit.STRONG, ink)
+                }
+            }
+        }
+    }
+}

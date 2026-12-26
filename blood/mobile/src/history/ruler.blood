@@ -1,0 +1,55 @@
+namespace phone.history
+
+priv const TALLEST: f32 = 18.0
+priv const LIGHTEST: f32 = 7.0
+priv const WIDEST_REP: f32 = 13.0
+priv const BAR: f32 = 8.0
+
+@derive(Copy)
+struct Ruler { width: f32, rep: f32, second: f32, heaviest: f64 }
+
+priv struct Marks { kept: str = "", gained: str = "", missed: str = "" }
+
+fn Ruler.of(width: f32, now: Vec<phone.journal.LoggedSet>, past: Vec<phone.journal.LoggedSet>) -> Ruler {
+    let reps: i64 = 1
+    let seconds: i64 = 1
+    let heaviest: f64 = 0.0
+    for sets in [now.view_of(), past.view_of()] {
+        for set in sets {
+            reps = std.num.max(reps, set.reps ?? 0)
+            seconds = std.num.max(seconds, set.duration_seconds ?? 0)
+            heaviest = std.f64.max(heaviest, set.weight_kg ?? 0.0)
+        }
+    }
+    Ruler { width, rep: std.f32.min(WIDEST_REP, width / reps.to_f32()), second: (width - BAR) / seconds.to_f32(), heaviest }
+}
+
+fn Ruler.draw(ruler: Ruler, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, set: phone.journal.LoggedSet, then: Option<phone.journal.LoggedSet>) {
+    let twin: Option<phone.journal.LoggedSet> = if then is .Some(then) && then.measure() == set.measure() && then.weight_kg == set.weight_kg { .Some(then.clone()) } else { .None }
+    let marks = Marks {}
+    let thick = BAR
+    let tall = BAR
+    if set.reps is .Some(reps) {
+        let was = if twin is .Some(twin) { twin.reps ?? reps } else { reps }
+        tall = LIGHTEST + if ruler.heaviest > 0.0 { (TALLEST - LIGHTEST) * ((set.weight_kg ?? 0.0) / ruler.heaviest).to_f32() } else { 4.0 }
+        thick = ruler.rep * 0.56
+        for at in 0..std.num.max(reps, was) {
+            let rep = "M${(at.to_f32() + 0.5) * ruler.rep} ${thick / 2.0}V${tall - thick / 2.0}"
+            if at >= reps { marks.missed.push(rep) } else if at >= was { marks.gained.push(rep) } else { marks.kept.push(rep) }
+        }
+    } else {
+        let seconds = set.duration_seconds ?? 0
+        let was = if twin is .Some(twin) { twin.duration_seconds ?? seconds } else { seconds }
+        let (near, far) = (ruler.held(std.num.min(seconds, was)), ruler.held(std.num.max(seconds, was)))
+        let line = "M$near ${BAR / 2.0}H$far"
+        marks.kept = "M${BAR / 2.0} ${BAR / 2.0}H$near"
+        if seconds > was { marks.gained = line } else if was > seconds { marks.missed = line }
+    }
+    v.svg("reps", native.Svg { width: ruler.width, height: tall, vb_width: ruler.width, vb_height: tall }, native.Style {}) { v =>
+        for (key, path, ink) in [("missed", marks.missed.clone(), theme.line), ("gained", marks.gained.clone(), theme.done), ("kept", marks.kept.clone(), theme.accent)] {
+            if !path.is_empty() { v.path(key, path, native.Shape { fill: .None, stroke: .Solid(ink), stroke_width: thick, stroke_cap: .Round }) }
+        }
+    }
+}
+
+priv fn Ruler.held(ruler: Ruler, seconds: i64) -> f32 { BAR / 2.0 + seconds.to_f32() * ruler.second }

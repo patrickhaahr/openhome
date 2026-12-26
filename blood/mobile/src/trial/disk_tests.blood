@@ -1,0 +1,40 @@
+namespace phone.trial
+
+@derive(std.Json)
+priv struct Put { kind: str, id: i64, body: str }
+
+@derive(std.Json)
+priv struct Key { kind: str, id: i64 }
+
+@derive(std.Json)
+priv struct Batch { put: Vec<Put>, drop: Vec<Key> = [], api_key: Option<str> = .None }
+
+pub struct Disk { pub api_key: Option<str> = .None, pub is_broken: bool = false, pub is_keyless: bool = false, priv records: Vec<Put> = [] }
+
+pub fn Disk.new() -> Disk { Disk {} }
+
+fn Disk.read(disk: Disk) -> str {
+    let kinds: Vec<str> = []
+    for record in disk.records { if !kinds.contains(record.kind) { kinds.push(record.kind.clone()) } }
+    let lists: Vec<str> = []
+    for kind in kinds { lists.push("\"$kind\":[${std.text.join([record.body.clone() for record in disk.records if record.kind == kind], ",")}]") }
+    "{\"install\":\"$INSTALL\",\"has_key\":${disk.api_key.is_some()},\"records\":{${std.text.join(lists, ",")}}}"
+}
+
+fn Disk.write(mut disk: Disk, args: str) -> Option<str> {
+    if disk.is_broken { return .Some("the disk is full") }
+    let batch = std.json.decode<Batch>(args[1..args.len() - 1]) catch { bad => return .Some("$bad") }
+    if batch.api_key is .Some(key) {
+        if disk.is_keyless { return .Some("no-key") }
+        disk.api_key = .Some(key.clone())
+    }
+    for key in batch.drop { disk.records.retain({ record => record.kind != key.kind || record.id != key.id }) }
+    for put in batch.put {
+        disk.records.retain({ record => record.kind != put.kind || record.id != put.id })
+        disk.records.push(put.clone())
+    }
+    disk.records.sort_by({ a, b => a.kind.cmp(b.kind).then(a.id.cmp(b.id)) })
+    .None
+}
+
+pub fn Disk.count(disk: Disk, kind: str) -> u64 { [record.id for record in disk.records if record.kind == kind].len() }

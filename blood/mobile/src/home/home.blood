@@ -1,0 +1,122 @@
+namespace phone.home
+
+priv const LAMP_IS_FURNITURE_AND_NEVER_CLAIMS_THE_LIGHTS_ARE_ON: bool = true
+priv const REMEMBERED: f32 = 0.62
+priv const DUSK_ON_THE_WALL: native.Color = native.rgb(0x54291f)
+priv const TICKS_IN_A_SLIDE: f32 = 20.0
+
+pub struct State {
+    pub tv: Remote = Remote {}
+    pub speaker: Remote = Remote {}
+    pub lights: Remote = Remote { offered: ["on", "off"] }
+    pub light: Backlight = Backlight {}
+    pub drafts: Drafts = Drafts {}
+}
+
+pub enum Msg {
+    Look
+    Remote { group: Group, event: RemoteEvent }
+    Backlight { event: BacklightEvent }
+    Slide { knob: Knob, phase: native.DragPhase, by: f32 }
+    Write { blank: Blank, text: str }
+    Window { is_on: bool }
+}
+
+pub fn on(mut s: phone.State, move msg: Msg, mut cmds: native.Cmds<phone.Msg>) {
+    match move msg {
+        .Look => {
+            for group in [Group.Tv, Group.Speaker] { s.home.remote_event(group, .List, mut cmds) }
+            s.home.light_event(.Start { errand: .Read }, mut cmds)
+        }
+        .Remote { group, event } => s.home.remote_event(group, event, mut cmds)
+        .Backlight { event } => s.home.light_event(event, mut cmds)
+        .Slide { knob, phase, by } => s.home.slide(knob, phase, by, mut cmds)
+        .Write { blank, text } => s.home.write(blank, text)
+        .Window { is_on } => if !s.home.light.is_busy() { s.home.set_window(is_on) }
+    }
+}
+
+pub fn State.remote(state: State, group: Group) -> view Remote {
+    match group {
+        .Tv => state.tv
+        .Speaker => state.speaker
+        .Lights => state.lights
+    }
+}
+
+priv fn State.remote_event(mut state: State, group: Group, move event: RemoteEvent, mut cmds: native.Cmds<phone.Msg>) {
+    let is_press = event is .Press { .. }
+    match group {
+        .Tv => state.tv.next(group, event)
+        .Speaker => state.speaker.next(group, event)
+        .Lights => state.lights.next(group, event)
+    }
+    if is_press { cmds.haptic(.Light) } else if state.remote(group).phase is .Failed { .. } { cmds.haptic(.Error) }
+}
+
+priv fn State.light_event(mut state: State, move event: BacklightEvent, mut cmds: native.Cmds<phone.Msg>) {
+    let was_intended = state.light.intended()
+    if event is .Start { errand } && errand != .Read { cmds.haptic(.Light) }
+    let is_answer = event is .Answered { .. }
+    state.light.next(event, cmds.time())
+    if !is_answer { return }
+    match state.light.operation.clone() {
+        .Done { errand } => state.drafts.give_way(errand, state.light.intended() != was_intended)
+        .Failed { .. } => cmds.haptic(.Error)
+        _ => {}
+    }
+}
+
+priv fn State.slide(mut state: State, knob: Knob, phase: native.DragPhase, by: f32, mut cmds: native.Cmds<phone.Msg>) {
+    if phase is .Start { state.drafts.grip = .Some(Grip { knob, from: state.turned(knob) }) }
+    let grip = state.drafts.grip ?? return
+    if grip.knob != knob { return }
+    let before = std.f32.floor(state.turned(knob) * TICKS_IN_A_SLIDE)
+    state.turn(knob, if phase is .Cancel { grip.from } else { grip.from + by })
+    if std.f32.floor(state.turned(knob) * TICKS_IN_A_SLIDE) != before { cmds.haptic(.Select) }
+    if phase is .Start || phase is .Move { return }
+    state.drafts.grip = .None
+    if phase is .Lift && knob is .Brightness && state.drafts.color.is_none() && state.brightness_errand() is .Some(errand) { state.light_event(.Start { errand }, mut cmds) }
+}
+
+pub fn errands(s: phone.State, mut v: native.View<phone.Msg>) {
+    if s.nav.tab is .Home && !s.is_away && s.records.device.setup is .Complete { v.after("look-around-home", 0.0, .Home(.Look)) }
+    let base_url = s.records.device.base_url
+    for (group, lane) in [(Group.Tv, phone.lane.Lane.Tv), (Group.Speaker, phone.lane.Lane.Speaker), (Group.Lights, phone.lane.Lane.Lights)] {
+        let remote = s.home.remote(group)
+        if remote.ask(group, base_url) is .Some(ask) { phone.lane.ask(mut v, "${group.key()}-${remote.turns}", lane, ask) { move answer => .Home(.Remote { group, event: .Answered { answer } }) } }
+    }
+    let light = s.home.light
+    if light.operation is .Working { errand } { phone.lane.ask(mut v, "backlight-${light.turns}", .Backlight, errand.ask(base_url)) { move answer => .Home(.Backlight { event: .Answered { answer } }) } }
+    if light.reading is .Some(reading) && reading.trust is .Fresh { for_ms } { v.after("observation-grows-old-${light.turns}", for_ms, .Home(.Backlight { event: .GrewOld })) }
+}
+
+pub fn living_room(s: phone.State, today: calendar.Day) -> phone.scene.Living { phone.scene.Living { glow: s.home.light.glow_as_far_as_acknowledged(), is_lit: LAMP_IS_FURNITURE_AND_NEVER_CLAIMS_THE_LIGHTS_ARE_ON, is_december: today.month() == 12 } }
+
+priv fn Backlight.glow_as_far_as_acknowledged(light: Backlight) -> Option<phone.scene.Glow> {
+    let .Some(reading) = light.reading else { return .None }
+    let selection = reading.status.acknowledged?
+    if selection is .Off || reading.was_seen_dark() { return .None }
+    let left = selection_ray(selection, 0.2, 0.0).color
+    let right = selection_ray(selection, 0.8, 0.0).color
+    let faded = if reading.trust is .Fresh { .. } { 0.0 } else { REMEMBERED }
+    .Some(phone.scene.Glow { left: left.mix(DUSK_ON_THE_WALL, faded), right: right.mix(DUSK_ON_THE_WALL, faded) })
+}
+
+priv fn Reading.was_seen_dark(reading: Reading) -> bool { if reading.status.observed is .Some(observation) { !observation.power } else { false } }
+
+pub fn home(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.room(mut v, theme, "Home", { v => phone.kit.band_tool(mut v, "profile", "Open Profile", .Person, .Open { page: .Profile }) }) { v =>
+        lights(s, mut v, theme)
+        television(s, mut v, theme)
+        speaker(s, mut v, theme)
+        backlight_card(s, mut v, theme)
+        effects(s, mut v, theme)
+        facts(s, mut v, theme)
+        phone.kit.link(mut v, theme, "advanced", phone.kit.Link { title: "Advanced Backlight", note: "Bedtime routine and TV Sync setup", icon: .Moon, label: "Advanced Backlight" }, .Open { page: .Backlight })
+    }
+}
+
+pub fn backlight(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) { backlight_page(s, mut v, theme) }
+
+pub fn remote(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) { remote_page(s, mut v, theme) }

@@ -1,0 +1,118 @@
+namespace phone.workout
+
+priv const COLUMN_GAP: f32 = 8.0
+priv const NUMBER: f32 = 18.0
+priv const MARK: f32 = 50.0
+
+fn sets(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entry: phone.journal.ActiveEntry) {
+    let name = s.records.exercise_name(entry.exercise)
+    v.col("exercise", native.Style { gap: 4.0 }) { v =>
+        phone.kit.head(mut v, "name", name, phone.kit.HEADING, theme.ink)
+        last_performance(s.records, mut v, theme, entry.exercise)
+    }
+    let current = entry.sets.find_index({ set => !set.is_confirmed })
+    v.col("sets", native.Style { gap: 6.0 }) { v => for at in 0..entry.sets.len() { set(s, mut v, theme, entry, at, "$name set ${at + 1}", current == .Some(at)) } }
+    v.row("more", native.Style { gap: 8.0 }) { v =>
+        let half = native.Style { flex: 1.0, padding_x: 10.0 }
+        if entry.sets.len() > 1 { phone.kit.tool(mut v, theme, "less", phone.kit.Tool { label: "Remove last set of $name", icon: .Minus }, .Workout(.DropSet { entry: entry.id })) }
+        phone.kit.button(mut v, theme, "repeat", phone.kit.Button { label: "Repeat last set of $name", shown: "Repeat", icon: .Some(.Copy) }, .Workout(.RepeatSet { entry: entry.id }), half)
+        phone.kit.button(mut v, theme, "add", phone.kit.Button { label: "Add set to $name", shown: "Add set", icon: .Some(.Plus) }, .Workout(.AddSet { entry: entry.id }), half)
+    }
+}
+
+priv fn last_performance(records: phone.journal.Journal, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, exercise: i64) {
+    let (workout, entry) = records.last_performance(exercise) ?? return
+    let log = records.workouts[workout].log.clone()
+    v.row("last", native.Style { wrap: true, column_gap: 12.0, row_gap: 2.0 }) { v =>
+        v.col("date", native.Style {}) { v =>
+            v.label("Last time · ${phone.words.long_day(log.date)}")
+            phone.kit.say(mut v, "text", "Last time · ${phone.words.short_day(log.date)}", phone.kit.NOTE, theme.soft)
+        }
+        for at in 0..log.entries[entry].sets.len() {
+            let set = log.entries[entry].sets[at].clone()
+            v.col("$at", native.Style {}) { v =>
+                v.label("Set ${at + 1}: ${phone.words.performance(set)}${if set.rpe is .Some(rpe) { " · RPE $rpe" } else { "" }}")
+                phone.kit.say(mut v, "text", brief(set.draft()), phone.kit.NOTE, theme.ink)
+            }
+        }
+    }
+}
+
+fn brief(draft: phone.journal.SetDraft) -> str {
+    let count = if draft.measure is .Hold { "${draft.seconds} s" } else if draft.measure is .RepsAndHold { "${draft.reps} × ${draft.seconds} s" } else { draft.reps.clone() }
+    if !draft.weight_kg.is_empty() { return "$count${if draft.measure is .Reps { " ×" } else { "," }} ${draft.weight_kg} kg" }
+    if draft.measure is .Reps { "$count reps" } else { count }
+}
+
+priv fn set(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entry: phone.journal.ActiveEntry, at: u64, label: str, is_current: bool) {
+    let set = entry.sets[at].clone()
+    let before = last_time(s.records, entry.exercise, at)
+    let problem: Option<phone.journal.SetProblem> = match (try set.draft.check()) {
+        .Ok(_) => .None
+        .Err(problem) => if problem is .Wrong { .. } || s.workout.refused.contains(set.id) { .Some(problem) } else { .None }
+    }
+    let grown = std.num.clamp(v.spring("grown-${set.id}", if is_current { 1.0 } else { 0.0 }, native.SNAPPY), 0.0, 1.0)
+    let stamped = v.spring("stamped-${set.id}", if set.is_confirmed { 1.0 } else { 0.0 }, native.BOUNCY)
+    let paper = if is_current { theme.raised } else { theme.paper.mix(theme.wash(theme.done), std.num.clamp(stamped, 0.0, 1.0)) }
+    v.col("${set.id}", native.Style { gap: 8.0, padding_x: 12.0, padding_y: if is_current { 12.0 } else { 4.0 }, radius: 22.0, background: paper, border_width: 1.0, border_color: if is_current { theme.line } else { paper } }) { v =>
+        if is_current { top(mut v, theme, set, before, at, label) }
+        v.row("values", native.Style { gap: COLUMN_GAP, align: .Start }) { v =>
+            if !is_current { v.col("number", native.Style { width: NUMBER, height: MARK, justify: .Center }) { v => phone.kit.say(mut v, "text", "${at + 1}", phone.kit.SMALL_STRONG, if set.is_confirmed { theme.done } else { theme.soft }, .Center) } }
+            for field in set.draft.measure.fields() {
+                let entry = phone.kit.Entry {
+                    label: "$label ${phone.words.set_field(field)}"
+                    shown: phone.words.set_unit(field)
+                    hint: hinted(before, field)
+                    problem: if problem is .Some(wrong) && wrong.field() == field { wrong.text() } else { "" }
+                    keyboard: if field is .AddedWeight { .Decimal } else { .Number }
+                    has_label: is_current || at == 0
+                    size: if is_current { .Big } else if set.is_confirmed { .Stamped } else { .Usual }
+                }
+                phone.kit.figure(mut v, theme, phone.words.set_unit(field), set.draft.text(field), entry) { move text => .Workout(.Edit { set: set.id, field, text }) }
+            }
+            if !is_current { mark(mut v, theme, set, label, stamped) }
+        }
+        if is_current {
+            steppers(mut v, theme, set, label, grown)
+            weights(s, mut v, theme, entry.exercise, set.draft.weight_kg)
+        }
+        if problem is .Some(wrong) { phone.kit.problem(mut v, theme, "problem", wrong.text()) }
+    }
+}
+
+priv fn top(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, set: phone.journal.ActiveSet, before: Option<phone.journal.SetDraft>, at: u64, label: str) {
+    v.row("top", native.Style { height: 38.0, align: .Center, justify: .Between }) { v =>
+        phone.kit.say(mut v, "number", "Set ${at + 1}", phone.kit.HEADING, theme.ink)
+        if before is .Some(draft) && set.draft.reps.is_empty() && set.draft.seconds.is_empty() { phone.kit.button(mut v, theme, "fill-in", phone.kit.Button { label: "Fill in $label like last time", shown: brief(draft), icon: .Some(.Rewind), is_small: true }, .Workout(.FillIn { set: set.id })) }
+    }
+}
+
+priv fn steppers(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, set: phone.journal.ActiveSet, label: str, grown: f32) {
+    v.row("steps", native.Style { gap: COLUMN_GAP, opacity: grown }) { v =>
+        for field in set.draft.measure.fields() {
+            v.row(phone.words.set_unit(field), native.Style { flex: 1.0, height: 48.0, radius: 24.0, align: .Stretch, overflow: .Hidden, background: theme.pressed }) { v =>
+                v.on_drag { drag => .Workout(.Pull { set: set.id, field, drag }) }
+                for (key, said, picture, by) in [("less", "Less", phone.kit.Icon.Minus, -1i64), ("more", "More", phone.kit.Icon.Plus, 1i64)] {
+                    v.col(key, native.Style { flex: 1.0, align: .Center, justify: .Center, press_background: theme.wash(theme.accent), press_opacity: 0.6 }) { v =>
+                        phone.kit.pressable(mut v, "$said $label ${phone.words.set_field(field)}", .Workout(.Step { set: set.id, field, by }), true)
+                        phone.kit.icon(mut v, "icon", picture, 20.0, theme.ink)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn mark(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, set: phone.journal.ActiveSet, label: str, stamped: f32) {
+    v.col("mark", native.Style { width: MARK, height: MARK, align: .Center, justify: .Center, press_scale: 0.9 }) { v =>
+        phone.kit.pressable(mut v, "$label performed", .Workout(.Confirm { set: set.id, is_confirmed: !set.is_confirmed }), true, .Checked(set.is_confirmed))
+        if set.is_confirmed {
+            v.col("stamp", native.Style { width: 38.0, height: 38.0, radius: 19.0, align: .Center, justify: .Center, background: theme.done, scale: 1.7 - 0.7 * stamped, opacity: std.num.clamp(stamped * 2.0, 0.0, 1.0) }) { v => phone.kit.icon(mut v, "icon", .Check, 22.0, theme.paper) }
+        } else { v.space("ring", native.Style { width: 34.0, height: 34.0, radius: 17.0, border_width: 2.0, border_color: theme.paper.mix(theme.ink, 0.35) }) }
+    }
+}
+
+priv fn hinted(before: Option<phone.journal.SetDraft>, field: phone.journal.SetField) -> str {
+    let text = if before is .Some(draft) { draft.text(field) } else { "" }
+    if text.is_empty() { "–" } else { text }
+}

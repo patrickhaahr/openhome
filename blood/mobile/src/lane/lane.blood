@@ -1,0 +1,53 @@
+namespace phone.lane
+
+@derive(Copy, Eq)
+pub enum Lane { Setup, Fitness, Tv, Speaker, Lights, Backlight }
+
+@derive(std.Json)
+pub struct Ask {
+    pub method: str = "GET"
+    pub url: str
+    @std.Json(omit_empty: true) pub body: Option<str> = .None
+    @std.Json(omit_empty: true) pub api_key: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Order { @std.Json(flatten) ask: Ask, seconds: u32, over_wifi: bool, once: bool }
+
+@derive(Copy, Eq)
+pub enum Failure { Unreachable, NoWifi, NoKey, Unauthorized, Rejected { status: u32 }, Unreadable }
+
+pub enum Answer { Good { body: str }, Bad { failure: Failure } }
+
+pub fn Answer.of(reply: native.Reply) -> Answer {
+    if !reply.ok { return .Bad { failure: if reply.body == "no-wifi" { .NoWifi } else if reply.body == "no-key" { .NoKey } else { .Unreachable } } }
+    let end = reply.body.find("\n") ?? return .Bad { failure: .Unreadable }
+    let status = std.num.parse_u32(reply.body[..end]) ?? return .Bad { failure: .Unreadable }
+    if status == 401 { return .Bad { failure: .Unauthorized } }
+    if status < 200 || status > 299 { .Bad { failure: .Rejected { status } } } else { .Good { body: reply.body[end + 1..].clone() } }
+}
+
+pub fn Answer.read<T: std.Json>(answer: Answer) -> T fails { Failure } {
+    match answer {
+        .Good { body } => std.json.decode<T>(body) catch { _ => fail .Unreadable }
+        .Bad { failure } => fail failure
+    }
+}
+
+pub fn ask<Msg>(mut v: native.View<Msg>, key: str, lane: Lane, ask: Ask, send: |move Answer| -> Msg) {
+    let is_command = !(lane is .Setup || lane is .Fitness)
+    let order = Order { ask: ask.clone(), seconds: if is_command { 5 } else { 30 }, over_wifi: lane is .Fitness, once: is_command }
+    let args = "[${std.json.encode(order)}]"
+    v.call(key, lane.name(), "request", args) { move reply => send(Answer.of(reply)) }
+}
+
+priv fn Lane.name(lane: Lane) -> str {
+    match lane {
+        .Setup => "setup"
+        .Fitness => "fitness"
+        .Tv => "tv"
+        .Speaker => "speaker"
+        .Lights => "lights"
+        .Backlight => "backlight"
+    }
+}

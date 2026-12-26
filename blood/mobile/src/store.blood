@@ -1,0 +1,85 @@
+namespace phone
+
+priv const PATIENCE_MS: f32 = 5000.0
+
+pub enum Store { Reading, Unreadable, Idle, Writing { batch: phone.journal.Batch }, Failed, Rested }
+
+pub fn Store.is_ours(store: Store) -> bool {
+    match store {
+        .Idle => true
+        .Writing { .. } => true
+        .Failed => true
+        _ => false
+    }
+}
+
+fn State.errands(s: State, mut v: native.View<Msg>) {
+    let is_worker = v.env.width == 0.0
+    match s.store {
+        .Reading => v.call("read-${s.turns}", "store", "read", "[]") { move reply => .Read { records: if reply.ok { .Some(reply.body) } else { .None }, is_worker } }
+        .Writing { batch } => v.call("write-${s.turns}", "store", "write", batch.text) { move reply => .Written { is_saved: reply.ok } }
+        .Failed => v.after("write-again-${s.turns}", PATIENCE_MS, .WriteAgain)
+        _ => {}
+    }
+    match s.courier.work {
+        .Sending { ask, number, .. } => phone.lane.ask(mut v, "change-$number", .Fitness, ask) { move answer => .Heard { answer } }
+        .Paused { ms } => if !s.is_worker { v.after("pause-$ms", ms.to_f32(), .Resume) }
+        .Resting => {}
+    }
+}
+
+fn State.read_again(mut s: State) {
+    s.turns += 1
+    s.store = .Reading
+}
+
+fn State.hear_records(mut s: State, records: Option<str>, is_worker: bool, now: i64) {
+    let read = try phone.journal.Journal.read(records ?? "")
+    let .Ok(journal) = read else {
+        s.store = .Unreadable
+        return
+    }
+    s.records = journal
+    s.store = .Idle
+    s.is_open = true
+    s.is_worker = is_worker
+    s.alarm = if s.records.timer is .Some(timer) && !timer.is_running(now) { .Some(timer) } else { .None }
+    s.courier.schedule()
+}
+
+fn State.hear_write(mut s: State, is_saved: bool) {
+    let .Writing { batch } = s.store else { return }
+    if !is_saved { s.records.put_back(batch) }
+    s.store = if is_saved { .Idle } else { .Failed }
+}
+
+fn State.settle(mut s: State, mut cmds: native.Cmds<Msg>) {
+    s.set_alarm(mut cmds)
+    s.write()
+    if s.is_away && s.setup.is_working() { return }
+    if s.store is .Idle && !s.is_away && s.records.device.setup is .Complete {
+        s.courier.look_for_work(mut s.records, s.is_on_wifi || s.is_worker)
+        s.write()
+    }
+    if !(s.store is .Idle) { return }
+    if s.is_worker && s.courier.sending().is_none() {
+        cmds.call("background", "done", "[${s.courier.work is .Paused { .. }}]")
+        s.store = .Rested
+    } else if s.is_away {
+        cmds.call("store", "rest", "[${s.records.has_pending()}]")
+        s.store = .Rested
+    }
+}
+
+priv fn State.write(mut s: State) {
+    if !(s.store is .Idle) { return }
+    let batch = s.records.take_batch() ?? return
+    s.turns += 1
+    s.store = .Writing { batch }
+}
+
+priv fn State.set_alarm(mut s: State, mut cmds: native.Cmds<Msg>) {
+    if s.is_worker || !s.store.is_ours() || s.records.timer == s.alarm { return }
+    s.alarm = s.records.timer
+    if s.alarm is .Some(timer) { cmds.call("alarm", "ring_at", "[${timer.ends_at}]") } else { cmds.call("alarm", "silence", "[]") }
+}

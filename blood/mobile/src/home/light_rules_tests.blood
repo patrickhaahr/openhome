@@ -1,0 +1,88 @@
+namespace phone.home
+
+priv const SLIDER: str = "shell/rooms/home/pages/root/page/sheet/body/column/backlight/brightness"
+
+priv const NOW: i64 = phone.trial.NOON
+
+priv fn seen(ago_seconds: i64, power: bool) -> str {
+    let moment = calendar.Moment.from_unix_ms(NOW - ago_seconds * 1000)
+    let at = if moment is .Some(time) { time.text() } else { "" }
+    "{\"power\":$power,\"mode\":\"other\",\"brightness\":70,\"observed_at\":\"$at\"}"
+}
+
+priv fn phone.trial.Phone.wall(p: phone.trial.Phone) -> Option<phone.scene.Glow> { living_room(p.screen.app.state, calendar.Day.of(std.time.civil_from_days(0))).glow }
+
+test "a slide over the brightness sends one request when the finger lifts and none when it is taken away" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.tap("Home")
+        p.screen.press(SLIDER)
+        for _ in 0..5 { p.screen.move_by(SLIDER, 20.0, 0.0, 16.0) }
+        p.catch_up()
+        assert p.backlight_asks().is_empty()
+        p.screen.release(SLIDER)
+        p.catch_up()
+        let sent = p.bodies("PUT /api/backlight/selection")
+        assert sent.len() == 1
+        assert sent[0].contains("\"red\":20,\"green\":40,\"blue\":60")
+        assert !sent[0].contains("\"brightness\":35")
+
+        let level = p.written_in("Backlight brightness (0–100)")
+        p.screen.press(SLIDER)
+        for _ in 0..5 { p.screen.move_by(SLIDER, 20.0, 0.0, 16.0) }
+        p.screen.cancel(SLIDER)
+        p.catch_up()
+        assert p.bodies("PUT /api/backlight/selection").len() == 1
+        assert p.written_in("Backlight brightness (0–100)") == level
+    }
+}
+
+test "the drawn wall glows only as far as the strip acknowledged and dims when the observation is thirty seconds old" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let green: str = r#"{"mode":"color","rgb":{"red":0,"green":255,"blue":0},"brightness":70}"#
+        let blue: str = r#"{"mode":"color","rgb":{"red":0,"green":0,"blue":255},"brightness":70}"#
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.strip_says(Strip { stale: false, intended: blue, acknowledged: green.clone(), observed: seen(10, true) })
+        p.connect()
+        assert p.wall() is .None
+        p.tap("Home")
+        assert p.sees("Observation: Fresh")
+        let fresh = p.wall() ?? return
+        assert fresh.left == native.rgb(0x00ff00)
+        p.wait(19_000.0)
+        assert p.sees("Observation: Fresh")
+        p.wait(1000.0)
+        assert p.sees("Observation: Stale / unknown")
+        assert (p.wall() ?? return).left != fresh.left
+
+        p.strip_says(Strip { stale: false, acknowledged: green, observed: seen(10, false) })
+        p.tap("Refresh Backlight status")
+        assert p.wall() is .None
+    }
+}
+
+test "a color keeps its hue through white and back" {
+    for hue in [0.0f32, 37.0, 120.0, 211.0, 300.0] {
+        let state = State { drafts: Drafts { color: .Some(ColorDraft.of(rgb_of(hue, 1.0), hue)) } }
+        state.turn(.Paleness, 1.0)
+        assert state.color().rgb() == .Some(backlight.Rgb { red: 255, green: 255, blue: 255 })
+        state.turn(.Paleness, 0.0)
+        assert state.color().rgb() == .Some(rgb_of(hue, 1.0))
+    }
+}
+
+test "the night bar runs from noon to noon" {
+    assert place_in_night("12:00") == .Some(0.0)
+    assert place_in_night("00:00") == .Some(0.5)
+    assert place_in_night("06:00") == .Some(0.75)
+    assert place_in_night("24:00") is .None
+    let state = State { drafts: Drafts { bedtime: .Some(BedtimeDraft { is_on: true, start: "22:30", end: "06:00", brightness: "8" }) } }
+    state.turn(.BedtimeStart, 0.5)
+    state.turn(.BedtimeEnd, 1.0)
+    let draft = state.bedtime() ?? return
+    assert draft.start == "00:00"
+    assert draft.end == "11:55"
+}

@@ -1,0 +1,112 @@
+namespace phone.journal
+
+@derive(Eq, std.Json)
+pub struct CorrectedSet { pub key: i64, pub draft: SetDraft, pub notes: Option<str> = .None }
+
+@derive(Eq, std.Json)
+pub struct CorrectedEntry { pub key: i64, pub exercise: i64, pub notes: Option<str> = .None, pub new_measure: Measure, pub sets: Vec<CorrectedSet> }
+
+@derive(Eq, std.Json)
+pub struct Correction { pub date: calendar.Day, pub name: str, pub notes: str, pub entries: Vec<CorrectedEntry>, pub next_key: i64 }
+
+@derive(Copy, Eq)
+pub enum CorrectionProblem { InvalidSets, NoSetsLeft, WorkoutGone }
+
+pub fn Correction.has_sets(correction: Correction) -> bool { correction.entries.view_of().any({ entry => !entry.sets.is_empty() }) }
+
+pub fn Journal.correction(journal: Journal, workout: i64) -> Option<Correction> {
+    let log = journal.workout(workout)?.log.clone()
+    let next_key: i64 = 0
+    let entries: Vec<CorrectedEntry> = []
+    for entry in log.entries {
+        let key = next_key
+        next_key += 1
+        let sets: Vec<CorrectedSet> = []
+        for set in entry.sets {
+            sets.push(CorrectedSet { key: next_key, draft: set.draft(), notes: set.notes.clone() })
+            next_key += 1
+        }
+        entries.push(CorrectedEntry { key, exercise: entry.exercise, notes: entry.notes.clone(), new_measure: journal.last_measure(entry.exercise), sets })
+    }
+    .Some(Correction { date: log.date, name: log.name.clone() ?? "", notes: log.notes.clone() ?? "", entries, next_key })
+}
+
+pub fn Correction.edit_set(mut correction: Correction, entry: i64, set: i64, field: SetField, text: str) {
+    correction.change(entry, { mut entry =>
+        for at in 0..entry.sets.len() {
+            if entry.sets[at].key == set { entry.sets[at].draft = entry.sets[at].draft.edited(field, text.clone()) }
+        }
+    })
+}
+
+pub fn Correction.set_measure(mut correction: Correction, entry: i64, measure: Measure) {
+    correction.change(entry, { mut entry =>
+        for at in 0..entry.sets.len() { entry.sets[at].draft.measure = measure }
+    })
+}
+
+pub fn Correction.add_set(mut correction: Correction, entry: i64) {
+    let key = correction.new_key()
+    correction.change(entry, { mut entry =>
+        let measure = if entry.sets.is_empty() { entry.new_measure } else { entry.sets[entry.sets.len() - 1].draft.measure }
+        entry.sets.push(CorrectedSet { key, draft: SetDraft { measure } })
+    })
+}
+
+pub fn Correction.remove_set(mut correction: Correction, entry: i64, set: i64) { correction.change(entry, { mut entry => entry.sets.retain({ other => other.key != set }) }) }
+
+pub fn Correction.add_entry(mut correction: Correction, exercise: i64, measure: Measure) {
+    let key = correction.new_key()
+    let set = CorrectedSet { key: correction.new_key(), draft: SetDraft { measure } }
+    correction.entries.push(CorrectedEntry { key, exercise, new_measure: measure, sets: [set] })
+}
+
+pub fn Correction.follow(mut correction: Correction, merge: Merge) {
+    for at in 0..correction.entries.len() {
+        if correction.entries[at].exercise == merge.from { correction.entries[at].exercise = merge.into }
+    }
+}
+
+pub fn Correction.remove_entry(mut correction: Correction, entry: i64) { correction.entries.retain({ other => other.key != entry }) }
+
+pub fn Correction.move_entry(mut correction: Correction, entry: i64, by: i64) {
+    let from = correction.entries.find_index({ other => other.key == entry }) ?? return
+    let to = from.to_i64() + by
+    if to < 0 || to >= correction.entries.len().to_i64() { return }
+    correction.entries.swap(from, to.to_u64())
+}
+
+pub fn Journal.correct_workout(mut journal: Journal, workout: i64, correction: Correction) fails { CorrectionProblem } {
+    let at = journal.workouts.find_index({ other => other.id == workout }) ?? fail .WorkoutGone
+    if !correction.has_sets() && journal.workouts[at].log.set_count() > 0 { fail .NoSetsLeft }
+    let log = correction.log()?
+    let revision = journal.workouts[at].revision + 1
+    journal.workouts[at].revision = revision
+    journal.workouts[at].log = log.clone()
+    journal.sort_workouts()
+    journal.touch(.Workout, workout)
+    journal.enqueue_correction(workout, revision, log)
+}
+
+priv fn Correction.log(correction: Correction) -> Log fails { CorrectionProblem } {
+    let entries: Vec<Entry> = []
+    for entry in correction.entries {
+        let sets: Vec<LoggedSet> = []
+        for set in entry.sets {
+            let logged = set.draft.check() catch { _ => fail CorrectionProblem.InvalidSets }
+            sets.push(LoggedSet { notes: set.notes.clone(), ..logged })
+        }
+        entries.push(Entry { exercise: entry.exercise, notes: entry.notes.clone(), sets })
+    }
+    Log { date: correction.date, name: said(correction.name), notes: said(correction.notes), entries }
+}
+
+priv fn Correction.new_key(mut correction: Correction) -> i64 {
+    correction.next_key += 1
+    correction.next_key - 1
+}
+
+priv fn Correction.change(mut correction: Correction, entry: i64, change: |mut CorrectedEntry| -> ()) {
+    let at = correction.entries.find_index({ other => other.key == entry }) ?? return
+    change(mut correction.entries[at])
+}

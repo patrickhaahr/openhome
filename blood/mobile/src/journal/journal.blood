@@ -1,0 +1,76 @@
+namespace phone.journal
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Setup { NotStarted, Downloading, Complete }
+
+@derive(std.Json)
+pub struct Device { pub base_url: str = "", pub setup: Setup = .NotStarted, pub last_id: i64 = 0 }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum Kind { Device, Exercise, Workout, Weight, Profile, Change, Active, Rest, Timer }
+
+@derive(Copy, Eq, std.Json)
+priv struct Key { kind: Kind, id: i64 }
+
+@derive(Copy, Eq)
+pub struct Merge { pub from: i64, pub into: i64 }
+
+pub struct Journal {
+    pub has_key: bool = false
+    pub device: Device = Device {}
+    pub exercises: Vec<Exercise> = []
+    pub workouts: Vec<Workout> = []
+    pub weights: Vec<BodyWeight> = []
+    pub profile: Option<RevisedProfile> = .None
+    pub changes: Vec<Change> = []
+    pub active: Option<ActiveWorkout> = .None
+    pub rests: Vec<Rest> = []
+    pub timer: Option<RestTimer> = .None
+    pub handed_in: u64 = 0
+    pub merge: Option<Merge> = .None
+    priv install: str = ""
+    priv touched: Vec<Key> = []
+}
+
+pub fn Journal.new() -> Journal { Journal {} }
+
+pub fn Journal.exercise(journal: Journal, id: i64) -> Option<view Exercise> { journal.exercises.get_view(journal.exercises.find_index({ exercise => exercise.id == id })?) }
+
+pub fn Journal.workout(journal: Journal, id: i64) -> Option<view Workout> { journal.workouts.get_view(journal.workouts.find_index({ workout => workout.id == id })?) }
+
+pub fn Journal.weight(journal: Journal, date: calendar.Day) -> Option<view BodyWeight> { journal.weights.get_view(journal.weights.find_index({ weight => weight.date == date })?) }
+
+pub fn Journal.exercise_name(journal: Journal, id: i64) -> str {
+    let exercise = journal.exercise(id) ?? return ""
+    exercise.details.name.clone()
+}
+
+pub fn Journal.last_performance(journal: Journal, exercise: i64) -> Option<(u64, u64)> {
+    for at in 0..journal.workouts.len() {
+        let entries = journal.workouts[at].log.entries.view_of()
+        for back in 1..=entries.len() {
+            let place = entries.len() - back
+            if entries[place].exercise == exercise && !entries[place].sets.is_empty() { return .Some((at, place)) }
+        }
+    }
+    .None
+}
+
+fn Journal.next_id(mut journal: Journal) -> i64 {
+    journal.device.last_id += 1
+    journal.touch(.Device, 0)
+    journal.device.last_id
+}
+
+fn Journal.touch(mut journal: Journal, kind: Kind, id: i64) {
+    let key = Key { kind, id }
+    if !journal.touched.contains(key) { journal.touched.push(key) }
+}
+
+fn Journal.sort_exercises(mut journal: Journal) { journal.exercises.sort_by({ a, b => a.details.name.lower().cmp(b.details.name.lower()).then(a.id.cmp(b.id)) }) }
+
+fn Journal.sort_workouts(mut journal: Journal) { journal.workouts.sort_by({ a, b => b.log.date.cmp(a.log.date).then(b.id.cmp(a.id)) }) }
+
+fn Journal.sort_weights(mut journal: Journal) { journal.weights.sort_by({ a, b => b.date.cmp(a.date) }) }

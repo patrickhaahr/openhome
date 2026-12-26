@@ -1,0 +1,196 @@
+namespace phone.scene
+
+priv const LIVING_BOARDS: str = "M-36.8 -13L-107 40M-1.5 -13L-61.4 40M33.9 -13L-15.8 40M69.2 -13L29.8 40M104.6 -13L75.4 40M139.9 -13L121 40M175.2 -13L166.6 40M210.6 -13L212.2 40M245.9 -13L257.8 40M281.3 -13L303.4 40M316.6 -13L349 40M351.9 -13L394.6 40M387.3 -13L440.2 40M422.6 -13L485.8 40"
+priv const SPRUCE: str = "M199 -13Q220.4 -27 232 -53Q243.6 -27 265 -13Q232 -7 199 -13zM205.6 -36Q222.8 -50 232 -76Q241.2 -50 258.4 -36Q232 -30 205.6 -36zM212.2 -59Q225.1 -73 232 -99Q238.9 -73 251.8 -59Q232 -53 212.2 -59zM218.8 -82Q227.4 -96 232 -122Q236.6 -96 245.2 -82Q232 -76 218.8 -82z"
+priv const SPRUCE_SHADE: str = "M209.3 -34.8Q232 -30 254.7 -34.8Q232 -19 209.3 -34.8zM215 -57.8Q232 -53 249 -57.8Q232 -42 215 -57.8zM220.6 -80.8Q232 -76 243.4 -80.8Q232 -65 220.6 -80.8z"
+priv const GARLAND: str = "M211.5 -20Q236 -10 248.5 -27M215.6 -43Q236 -33 245.2 -50M219.7 -66Q236 -56 241.9 -73M223.8 -89Q236 -79 238.6 -96"
+priv const STAR: str = "M232 -131L234.2 -125.1L240.6 -124.8L235.6 -120.8L237.3 -114.7L232 -118.2L226.7 -114.7L228.4 -120.8L223.4 -124.8L229.8 -125.1z"
+priv const RED_BULBS: str = "M212 -17h.01M236 -26h.01M225 -53h.01M228 -90h.01M237 -86h.01"
+priv const GOLD_BULBS: str = "M254 -19h.01M220 -29h.01M245 -46h.01M230 -76h.01"
+priv const BLUE_BULBS: str = "M241 -15h.01M217 -42h.01M232 -40h.01M240 -70h.01"
+priv const PINK_BULBS: str = "M226 -14h.01M245 -34h.01M238 -58h.01M223 -66h.01M233 -100h.01"
+priv const LEAVES: str = "M232 -21Q202.5 -28.8 188.4 -44.3Q209.1 -41.2 232 -21zM232 -21Q210.3 -43.7 205.8 -64.8Q222.3 -50.9 232 -21zM232 -21Q225 -50.7 232 -70.5Q239 -50.7 232 -21zM232 -21Q241 -49.7 257.1 -62.8Q253 -42.5 232 -21zM232 -21Q256.1 -41.8 277.6 -45.4Q262.7 -29.4 232 -21z"
+priv const BRIGHT_LEAVES: str = "M232 -21Q205.7 -36.4 196.2 -55.1Q215.3 -46.5 232 -21zM232 -21Q217 -48.8 218.3 -70.4Q230.5 -52.5 232 -21zM232 -21Q231.6 -45.9 242.6 -59.3Q245.1 -42.1 232 -21zM232 -21Q247.3 -45.2 265.5 -52.9Q256.9 -35.1 232 -21z"
+priv const CURTAINS: str = "M193 -154Q200 -152 207 -154Q205 -118 208 -78Q201 -75 194 -78Q197 -118 193 -154zM257 -154Q264 -152 271 -154Q267 -118 270 -78Q263 -75 256 -78Q259 -118 257 -154z"
+priv const CURTAIN_FOLDS: str = "M197.5 -152Q200.5 -118 198 -78M202.5 -152Q203 -118 203.5 -78M261.5 -152Q261 -118 260.5 -78M266.5 -152Q263.5 -118 266 -78"
+priv const ROOFTOPS: str = "M208 -86v-10h5l4 -6l4 6h5v5h4v-10h1.5l1.5 -12l1.5 12h1.5v7h6v-4l5 -4l5 4v3h4v9z"
+priv const LIT_WINDOWS: str = "M212 -92h.01M220 -91h.01M223 -94h.01M246 -93h.01M250 -90h.01"
+priv const STARS: str = "M214 -137h.01M222 -124h.01M228 -142h.01M240 -139h.01M249 -126h.01M237 -121h.01M253 -143h.01"
+priv const HILLS: str = "M289 -61Q302 -88 314 -92Q325 -92 335 -78Q346 -98 357 -100Q371 -98 393 -72V-58a2 2 0 0 1 -2 2h-100a2 2 0 0 1 -2 -2z"
+priv const TERRACOTTA: (u32, u32) = (0xcb6a50, 0xa94c3f)
+priv const OAK_FLOOR: (u32, u32) = (0xb57d50, 0x865639)
+priv const LAMPSHADE: str = "M162 -114h22l6 27h-34z"
+priv const LAMP: f32 = 173.0
+priv const LAMPLIGHT: native.Color = native.rgb(0xffbe66)
+priv const INHALED: f32 = 0.86
+priv const TWO_BREATHS: native.Motion = native.Motion { stiffness: 2.2, damping: 0.9 }
+
+@derive(Copy)
+priv struct Shine { left: native.Color, right: native.Color, strength: f32 }
+
+priv fn fading_channel<Msg>(mut v: native.View<Msg>, key: str, color: Option<native.Color>, shift: u32, strength: f32) -> u32 {
+    let wanted = if color is .Some(shown) { ((shown.argb >> shift) & 255).to_f32() / 255.0 } else { 0.0 }
+    let level = v.spring(key, wanted, native.SMOOTH)
+    if strength < 0.01 { return 0 }
+    (std.num.clamp(level / strength, 0.0, 1.0) * 255.0 + 0.5).to_u32() << shift
+}
+
+priv fn fading_color<Msg>(mut v: native.View<Msg>, side: str, color: Option<native.Color>, strength: f32) -> native.Color {
+    let red = fading_channel(mut v, "$side-red", color, 16, strength)
+    let green = fading_channel(mut v, "$side-green", color, 8, strength)
+    let blue = fading_channel(mut v, "$side-blue", color, 0, strength)
+    native.Color { argb: 0xff00_0000 | red | green | blue }
+}
+
+priv fn fading_glow<Msg>(mut v: native.View<Msg>, glow: Option<Glow>) -> Shine {
+    let strength = v.spring("shine", if glow is .Some(_) { 1.0 } else { 0.0 }, native.SMOOTH)
+    let (left, right): (Option<native.Color>, Option<native.Color>) = if glow is .Some(shown) { (.Some(shown.left), .Some(shown.right)) } else { (.None, .None) }
+    Shine { left: fading_color(mut v, "left", left, strength), right: fading_color(mut v, "right", right, strength), strength }
+}
+
+priv fn draw_window<Msg>(mut v: native.View<Msg>, stage: Stage, sky: Sky) {
+    draw_box(mut v, stage, "window", 203.0, -151.0, 58.0, 70.0, 0xf7f1e6, Finish { end: .Some(0xd9cfc0), radius: 3.0 })
+    v.space("sky", native.Style { background: sky.top, gradient_to: sky.low, ..stage.place(208.0, -146.0, 48.0, 60.0) })
+    draw_shapes(mut v, stage, "panes", 184.0, -160.0, 96.0, 88.0) { v =>
+        if sky.daylight < 0.5 { v.path("stars", STARS, stroke(native.rgb(0xfff4dd).fade(1.0 - sky.daylight * 2.0), 1.3)) }
+        v.path("rooftops", ROOFTOPS, fill(sky.low.mix(native.rgb(0x16203f), 0.35 + 0.35 * (1.0 - sky.daylight))))
+        if sky.lamps > 0.5 { v.path("lit-windows", LIT_WINDOWS, stroke(native.rgb(0xffcf7a), 1.6)) }
+        v.path("frame", "M230.4 -146h3.2v60h-3.2zM208 -122h48v2.6h-48zM199 -82h66v5h-66z", stage.fill(0xf7f1e6))
+        v.path("curtains", CURTAINS, stage.fill(0xf0dcc0))
+        v.path("folds", CURTAIN_FOLDS, stage.stroke(0xcfae8c, 1.4))
+        v.path("rod", "M187 -155.5h90", stage.stroke(0x5b3b28, 3.0))
+    }
+}
+
+priv fn draw_sunbeam<Msg>(mut v: native.View<Msg>, stage: Stage, sky: Sky) {
+    let strength = eased(2.0, 14.0, sky.sun.altitude)
+    if strength < 0.03 { return }
+    let lean = std.num.clamp((180.0 - sky.sun.azimuth) / 90.0, -1.0, 1.0) * -80.0
+    let glow = native.rgb(0xffb469).mix(native.rgb(0xfff0c4), eased(4.0, 24.0, sky.sun.altitude))
+    draw_shapes(mut v, stage, "sunbeam", 100.0, -146.0, 270.0, 180.0) { v =>
+        v.path("beam", "M208 -146L256 -146L${256.0 + lean} 12L${208.0 + lean} 12z", fill(glow.fade(0.14 * strength)))
+        v.path("patch", "M${206.0 + lean} -8L${256.0 + lean} -8L${266.0 + lean} 14L${212.0 + lean} 14z", fill(glow.fade(0.34 * strength)))
+    }
+}
+
+priv fn draw_sofa<Msg>(mut v: native.View<Msg>, stage: Stage) {
+    draw_box(mut v, stage, "sofa-back", 22.0, -70.0, 126.0, 54.0, 0x35527c, Finish { end: .Some(0x243b5e), radius: 14.0 })
+    draw_box(mut v, stage, "left-seat", 28.0, -41.0, 57.0, 25.0, 0x4a6b9b, Finish { end: .Some(0x33507a), radius: 7.0 })
+    draw_box(mut v, stage, "right-seat", 86.0, -41.0, 57.0, 25.0, 0x4a6b9b, Finish { end: .Some(0x33507a), radius: 7.0 })
+    draw_box(mut v, stage, "left-arm", 13.0, -52.0, 19.0, 42.0, 0x3f5f8e, Finish { end: .Some(0x2a4369), radius: 9.0 })
+    draw_box(mut v, stage, "right-arm", 138.0, -52.0, 19.0, 42.0, 0x3f5f8e, Finish { end: .Some(0x2a4369), radius: 9.0 })
+    draw_box(mut v, stage, "gold-pillow", 37.0, -63.0, 24.0, 23.0, 0xf0c25c, Finish { end: .Some(0xd19a3b), radius: 5.0, turn: 10.0 })
+    draw_box(mut v, stage, "cream-pillow", 109.0, -63.0, 24.0, 23.0, 0xf3e4cf, Finish { end: .Some(0xd8bfa0), radius: 5.0, turn: -11.0 })
+}
+
+priv fn draw_console<Msg>(mut v: native.View<Msg>, stage: Stage) {
+    draw_box(mut v, stage, "console", 283.0, -37.0, 116.0, 31.0, 0x9a6540, Finish { end: .Some(0x6d452e), radius: 3.0 })
+    draw_shapes(mut v, stage, "doors", 250.0, -48.0, 156.0, 50.0) { v =>
+        v.path("panels", "M287 -33h34v23h-34zM324 -33h34v23h-34zM361 -33h34v23h-34z", stage.fill(0xb57b4a))
+        v.path("legs", "M288 -6h4v6h-4zM390 -6h4v6h-4zM314 -24h2v6h-2zM329 -24h2v6h-2zM366 -24h2v6h-2z", stage.fill(0x5b3b28))
+        v.path("soundbar", "M314 -45h54a4 4 0 0 1 4 4v4h-62v-4a4 4 0 0 1 4 -4zM259 -41h14a4 4 0 0 1 4 4v36h-22v-36a4 4 0 0 1 4 -4z", stage.fill(0x332d3a))
+        v.path("cones", "M259.5 -14a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0zM262.5 -30a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0z", stage.fill(0x645d70))
+        v.path("caps", "M264 -14a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z", stage.fill(0x1a1720))
+    }
+}
+
+priv fn draw_spruce<Msg>(mut v: native.View<Msg>, stage: Stage) {
+    draw_shapes(mut v, stage, "spruce", 196.0, -134.0, 72.0, 138.0) { v =>
+        v.path("trunk", "M228 -14h8v10h-8z", stage.fill(0x6b4630))
+        v.path("pot", "M219 -10h26l-3 11h-20z", stage.fill(0xc24c35))
+        v.path("branches", SPRUCE, stage.fill(0x33704f))
+        v.path("shade", SPRUCE_SHADE, stage.fill(0x23503f))
+        v.path("garland", GARLAND, stage.stroke(0xe0b458, 1.3))
+        v.path("star", STAR, fill(native.rgb(0xffe08a)))
+    }
+}
+
+priv fn draw_tree_lights<Msg>(mut v: native.View<Msg>, stage: Stage, breath: f32) {
+    draw_glow(mut v, stage, "star-glow", 232.0, -122.0, 26.0, native.rgb(0xffe08a), 0.75)
+    draw_shapes(mut v, stage.faded(breath), "warm-lights", 196.0, -134.0, 72.0, 138.0) { v =>
+        v.path("red-halo", RED_BULBS, stroke(native.rgb(0xff6b57).fade(0.3), 10.0))
+        v.path("gold-halo", GOLD_BULBS, stroke(native.rgb(0xffd166).fade(0.3), 10.0))
+        v.path("red", RED_BULBS, stroke(native.rgb(0xff9a88), 4.2))
+        v.path("gold", GOLD_BULBS, stroke(native.rgb(0xffe3a0), 4.2))
+    }
+    draw_shapes(mut v, stage.faded(1.0 + INHALED - breath), "cool-lights", 196.0, -134.0, 72.0, 138.0) { v =>
+        v.path("blue-halo", BLUE_BULBS, stroke(native.rgb(0x7fb7ff).fade(0.3), 10.0))
+        v.path("pink-halo", PINK_BULBS, stroke(native.rgb(0xff9ecf).fade(0.3), 10.0))
+        v.path("blue", BLUE_BULBS, stroke(native.rgb(0xb4d5ff), 4.2))
+        v.path("pink", PINK_BULBS, stroke(native.rgb(0xffc4e2), 4.2))
+    }
+}
+
+priv fn draw_plant<Msg>(mut v: native.View<Msg>, stage: Stage) {
+    draw_shapes(mut v, stage, "plant", 186.0, -74.0, 94.0, 76.0) { v =>
+        v.path("leaves", LEAVES, stage.fill(0x3d7a52))
+        v.path("bright-leaves", BRIGHT_LEAVES, stage.fill(0x6aa862))
+        v.path("pot", "M219 -21h26l-4 21h-18z", stage.fill(0xe3cba8))
+        v.path("rim", "M217 -25h30v6h-30z", stage.fill(0xf3e4cf))
+    }
+}
+
+priv fn draw_light_on_the_wall<Msg>(mut v: native.View<Msg>, stage: Stage, shine: Shine, light: f32, lamplight: f32) {
+    v.icon("lamplight", "asset:lamplight.png", LAMPLIGHT, native.Style { opacity: lamplight, ..stage.place(LAMP - 115.0, -185.0, 230.0, 230.0) })
+    draw_glow(mut v, stage, "left-halo", 304.0, -88.0, 118.0, shine.left, light * 0.85)
+    draw_glow(mut v, stage, "right-halo", 378.0, -88.0, 118.0, shine.right, light * 0.85)
+    draw_glow(mut v, stage, "left-rim", 312.0, -89.0, 70.0, shine.left.mix(native.WHITE, 0.35), light)
+    draw_glow(mut v, stage, "right-rim", 370.0, -89.0, 70.0, shine.right.mix(native.WHITE, 0.35), light)
+}
+
+priv fn draw_television<Msg>(mut v: native.View<Msg>, stage: Stage, shine: Shine) {
+    draw_box(mut v, stage, "television", 285.0, -124.0, 112.0, 70.0, 0x2a2631, Finish { end: .Some(0x151219), radius: 4.0 })
+    draw_box(mut v, stage, "dark-screen", 289.0, -120.0, 104.0, 62.0, 0x3b4358, Finish { end: .Some(0x1d2230), radius: 2.0 })
+    v.space("screen", native.Style {
+        background: shine.left.mix(native.WHITE, 0.4)
+        gradient_to: shine.right.mix(native.rgb(0x101522), 0.4)
+        gradient_angle: 150.0
+        radius: 2.0 * stage.scale
+        opacity: shine.strength
+        ..stage.place(289.0, -120.0, 104.0, 62.0)
+    })
+    draw_shapes(mut v, stage, "picture", 289.0, -120.0, 104.0, 64.0) { v => v.path("hills", HILLS, fill(native.rgb(0x101522).fade(0.45))) }
+}
+
+priv fn draw_floor_lamp<Msg>(mut v: native.View<Msg>, stage: Stage) {
+    draw_shapes(mut v, stage, "lamp", LAMP - 20.0, -116.0, 40.0, 118.0) { v =>
+        v.path("pole", "M173 -90V-2M163 -1.5h20", stage.stroke(0x3a3440, 2.6))
+        v.path("shade", LAMPSHADE, stage.fill(0xd9c59c))
+    }
+}
+
+priv fn draw_burning_lamp<Msg>(mut v: native.View<Msg>, stage: Stage, lit: f32, lamplight: f32) {
+    draw_glow(mut v, stage, "lamp-spill", LAMP, -92.0, 100.0, LAMPLIGHT, lamplight * 0.36)
+    draw_shapes(mut v, stage.faded(lit), "lit-shade", LAMP - 20.0, -116.0, 40.0, 32.0) { v =>
+        v.path("cloth", LAMPSHADE, fill(native.rgb(0xffd98f)))
+        v.path("bulb", "M166 -101h14l5 13h-24z", fill(native.rgb(0xffefc2)))
+    }
+}
+
+fn draw_living_room<Msg>(mut v: native.View<Msg>, stage: Stage, sky: Sky, living: Living, is_awake: bool) {
+    let lit = v.spring("lit", if living.is_lit { 1.0 } else { 0.0 }, native.SMOOTH)
+    let shine = fading_glow(mut v, living.glow)
+    let hue = if living.glow is .Some(glow) { glow.left.argb ^ glow.right.argb.rotate_left(8) } else { 0 }
+    let breath = if is_awake && (living.is_december || living.glow is .Some(_)) { v.spring_from("breath-$hue", INHALED, 1.0, TWO_BREATHS) } else { INHALED }
+    let light = shine.strength * breath * (1.0 - 0.25 * sky.daylight)
+    let lamplight = lit * (1.0 - 0.5 * sky.daylight)
+    draw_walls(mut v, stage, TERRACOTTA, OAK_FLOOR, sky.daylight)
+    draw_shapes(mut v, stage, "boards", 0.0, -13.0, DRAWN_WIDTH, 47.0) { v => v.path("seams", LIVING_BOARDS, stroke(native.rgb(0x3d230c).fade(0.22), 1.2)) }
+    draw_light_on_the_wall(mut v, stage, shine, light, lamplight)
+    draw_window(mut v, stage, sky)
+    draw_sunbeam(mut v, stage, sky)
+    draw_shapes(mut v, stage, "ground", 0.0, -6.0, DRAWN_WIDTH, 30.0) { v =>
+        v.path("rug", "M44 5H226L238 18H32z", stage.fill(0xf0d9a8))
+        v.path("stripes", "M62 5h10l-5 13h-11zM92 5h10l-3 13h-11zM122 5h10l-1 13h-11zM152 5h10l1 13h-11zM182 5h10l4 13h-11zM206 5h10l7 13h-11z", stage.fill(0x3f7a76))
+        v.path("shadows", "M10 0a76 5 0 1 0 152 0a76 5 0 1 0 -152 0zM276 0a66 5 0 1 0 132 0a66 5 0 1 0 -132 0zM204 1a28 4 0 1 0 56 0a28 4 0 1 0 -56 0zM159 0a14 3 0 1 0 28 0a14 3 0 1 0 -28 0z", fill(NIGHT.fade(0.26)))
+    }
+    draw_console(mut v, stage)
+    if living.is_december { draw_spruce(mut v, stage) } else { draw_plant(mut v, stage) }
+    draw_sofa(mut v, stage)
+    draw_floor_lamp(mut v, stage)
+    draw_shade(mut v, stage, 0.62 * (1.0 - sky.daylight) * (1.0 - 0.7 * lit) * (1.0 - 0.25 * shine.strength))
+    draw_glow(mut v, stage, "spill", 341.0, -66.0, 140.0, shine.left.mix(shine.right, 0.5), light * 0.24)
+    draw_television(mut v, stage, shine)
+    draw_burning_lamp(mut v, stage, lit, lamplight)
+    if living.is_december { draw_tree_lights(mut v, stage, breath) }
+}

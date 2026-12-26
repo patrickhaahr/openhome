@@ -1,0 +1,166 @@
+namespace phone.home
+
+const NIGHT_STARTS_AT: u16 = 720
+priv const MINUTES_IN_A_DAY: u16 = 1440
+priv const STEP_MINUTES: f32 = 5.0
+priv const FULL_TURN: f32 = 360.0
+
+@derive(Copy, Eq)
+pub enum Knob { Brightness, Hue, Paleness, BedtimeStart, BedtimeEnd, BedtimeBrightness }
+
+@derive(Copy, Eq)
+pub enum Blank { Red, Green, Blue, Brightness, BedtimeStart, BedtimeEnd, BedtimeBrightness }
+
+@derive(Copy, Eq)
+pub struct Grip { pub knob: Knob, pub from: f32 }
+
+pub struct ColorDraft { pub red: str = "255", pub green: str = "0", pub blue: str = "0", pub hue: f32 = 0.0 }
+
+pub struct BedtimeDraft { pub is_on: bool, pub start: str, pub end: str, pub brightness: str }
+
+pub struct Drafts { pub color: Option<ColorDraft> = .None, pub brightness: Option<str> = .None, pub bedtime: Option<BedtimeDraft> = .None, pub grip: Option<Grip> = .None }
+
+fn percent_of(text: str) -> Option<backlight.Brightness> {
+    let percent = std.num.parse_u8(text) ?? return .None
+    if percent > 100 { .None } else { .Some(backlight.Brightness.of(percent)) }
+}
+
+fn channel_of(text: str) -> Option<u8> { .Some(std.num.parse_u8(text) ?? return .None) }
+
+fn ColorDraft.of(rgb: backlight.Rgb, hue: f32) -> ColorDraft { ColorDraft { red: "${rgb.red}", green: "${rgb.green}", blue: "${rgb.blue}", hue } }
+
+fn ColorDraft.rgb(draft: ColorDraft) -> Option<backlight.Rgb> { .Some(backlight.Rgb { red: channel_of(draft.red)?, green: channel_of(draft.green)?, blue: channel_of(draft.blue)? }) }
+
+fn ColorDraft.hue_and_paleness(draft: ColorDraft) -> (f32, f32) {
+    let rgb = draft.rgb() ?? return (draft.hue, 0.0)
+    let (hue, saturation) = hue_and_saturation(rgb)
+    (hue ?? draft.hue, 1.0 - saturation)
+}
+
+pub fn State.color(state: State) -> ColorDraft {
+    if state.drafts.color is .Some(draft) { return draft.clone() }
+    if state.light.intended() is .Some(.Color { rgb, .. }) { ColorDraft.of(rgb, 0.0) } else { ColorDraft {} }
+}
+
+pub fn State.level(state: State) -> str {
+    if state.drafts.brightness is .Some(text) { return text.clone() }
+    if state.light.intended() is .Some(selection) && level_of(selection) is .Some(level) { "$level" } else { "50" }
+}
+
+pub fn State.bedtime(state: State) -> Option<BedtimeDraft> {
+    if state.drafts.bedtime is .Some(draft) { return .Some(draft.clone()) }
+    let .Some(reading) = state.light.reading else { return .None }
+    let saved = reading.status.bedtime
+    .Some(BedtimeDraft { is_on: saved.enabled, start: saved.start.text(), end: saved.end.text(), brightness: "${saved.brightness.percent()}" })
+}
+
+pub fn State.color_errand(state: State) -> Option<Errand> { .Some(.Select { selection: .Color { rgb: state.color().rgb()?, brightness: percent_of(state.level())? } }) }
+
+pub fn State.brightness_errand(state: State) -> Option<Errand> {
+    let brightness = percent_of(state.level())?
+    match state.light.intended()? {
+        .Off => .None
+        .TvSync { .. } => .Some(.Select { selection: .TvSync { brightness: .Some(brightness) } })
+        .Color { rgb, .. } => .Some(.Select { selection: .Color { rgb, brightness } })
+        .Effect { effect, .. } => .Some(.Select { selection: .Effect { effect, brightness } })
+    }
+}
+
+pub fn State.bedtime_errand(state: State) -> Option<Errand> {
+    let draft = state.bedtime()?
+    let brightness = percent_of(draft.brightness)?
+    let start = backlight.ClockTime.parse(draft.start)?
+    let end = backlight.ClockTime.parse(draft.end)?
+    let .Some(reading) = state.light.reading else { return .None }
+    let update = BedtimeRequest { enabled: if draft.is_on == reading.status.bedtime.enabled { .None } else { .Some(draft.is_on) }, start: start.text(), end: end.text(), brightness }
+    .Some(.SaveBedtime { body: std.json.encode(update) })
+}
+
+@derive(std.Json)
+priv struct BedtimeRequest { @std.Json(omit_empty: true) enabled: Option<bool>, start: str, end: str, brightness: backlight.Brightness }
+
+fn State.write(mut state: State, blank: Blank, move text: str) {
+    match blank {
+        .Brightness => state.drafts.brightness = .Some(text)
+        .Red | .Green | .Blue => {
+            let draft = state.color()
+            match blank {
+                .Red => draft.red = text
+                .Green => draft.green = text
+                _ => draft.blue = text
+            }
+            state.drafts.color = .Some(draft)
+        }
+        _ => {
+            let draft = state.bedtime() ?? return
+            match blank {
+                .BedtimeStart => draft.start = text
+                .BedtimeEnd => draft.end = text
+                _ => draft.brightness = text
+            }
+            state.drafts.bedtime = .Some(draft)
+        }
+    }
+}
+
+fn State.set_window(mut state: State, is_on: bool) {
+    let draft = state.bedtime() ?? return
+    draft.is_on = is_on
+    state.drafts.bedtime = .Some(draft)
+}
+
+fn place_in_night(text: str) -> Option<f32> {
+    let time = backlight.ClockTime.parse(text)?
+    .Some(((time.minutes() + MINUTES_IN_A_DAY - NIGHT_STARTS_AT) % MINUTES_IN_A_DAY).to_f32() / MINUTES_IN_A_DAY.to_f32())
+}
+
+priv fn time_in_night(place: f32) -> str {
+    let steps = MINUTES_IN_A_DAY.to_f32() / STEP_MINUTES
+    let minutes = std.f32.min(std.f32.floor(place * steps + 0.5), steps - 1.0) * STEP_MINUTES
+    backlight.ClockTime.at(minutes.to_u16() + NIGHT_STARTS_AT).text()
+}
+
+priv fn share_of(text: str) -> f32 { if percent_of(text) is .Some(level) { level.percent().to_f32() / 100.0 } else { 0.0 } }
+
+priv fn percent_text(share: f32) -> str { "${(share * 100.0 + 0.5).to_u32()}" }
+
+pub fn State.turned(state: State, knob: Knob) -> f32 {
+    match knob {
+        .Brightness => share_of(state.level())
+        .Hue => state.color().hue_and_paleness().0 / FULL_TURN
+        .Paleness => state.color().hue_and_paleness().1
+        .BedtimeStart => if state.bedtime() is .Some(draft) { place_in_night(draft.start) ?? 0.0 } else { 0.0 }
+        .BedtimeEnd => if state.bedtime() is .Some(draft) { place_in_night(draft.end) ?? 0.0 } else { 0.0 }
+        .BedtimeBrightness => if state.bedtime() is .Some(draft) { share_of(draft.brightness) } else { 0.0 }
+    }
+}
+
+fn State.turn(mut state: State, knob: Knob, to: f32) {
+    let share = std.num.clamp(to, 0.0, 1.0)
+    match knob {
+        .Brightness => state.write(.Brightness, percent_text(share))
+        .Hue => {
+            let hue = std.f32.min(share * FULL_TURN, FULL_TURN - 1.0)
+            state.drafts.color = .Some(ColorDraft.of(rgb_of(hue, 1.0 - state.color().hue_and_paleness().1), hue))
+        }
+        .Paleness => {
+            let hue = state.color().hue_and_paleness().0
+            state.drafts.color = .Some(ColorDraft.of(rgb_of(hue, 1.0 - share), hue))
+        }
+        .BedtimeStart => state.write(.BedtimeStart, time_in_night(share))
+        .BedtimeEnd => state.write(.BedtimeEnd, time_in_night(share))
+        .BedtimeBrightness => state.write(.BedtimeBrightness, percent_text(share))
+    }
+}
+
+fn Drafts.give_way(mut drafts: Drafts, errand: Errand, has_new_intent: bool) {
+    match errand {
+        .Select { .. } | .Automatic => drafts.color = .None
+        .SaveBedtime { .. } => drafts.bedtime = .None
+        _ => {}
+    }
+    if has_new_intent {
+        drafts.color = .None
+        drafts.brightness = .None
+    }
+}

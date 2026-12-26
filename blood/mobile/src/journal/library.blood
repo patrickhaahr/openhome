@@ -1,0 +1,78 @@
+namespace phone.journal
+
+priv const LONGEST_NAME: u64 = 100
+
+@derive(Eq, std.Json)
+pub struct ExerciseForm { pub name: str = "", pub category: Option<Category> = .None, pub muscle_group: str = "", pub equipment: str = "" }
+
+@derive(Eq)
+pub enum ExerciseProblem { Name { text: str }, Category, NoLongerRefused }
+
+@derive(Eq)
+pub struct ExerciseFilter { pub query: str = "", pub category: Option<Category> = .None, pub muscle_group: Option<str> = .None }
+
+pub fn ExerciseForm.of(details: Details) -> ExerciseForm {
+    ExerciseForm { name: details.name.clone(), category: .Some(details.category), muscle_group: details.muscle_group.clone() ?? "", equipment: details.equipment.clone() ?? "" }
+}
+
+pub fn ExerciseFilter.is_active(filter: ExerciseFilter) -> bool { !filter.query.trim().is_empty() || filter.category.is_some() || filter.muscle_group.is_some() }
+
+pub fn ExerciseFilter.matches(filter: ExerciseFilter, details: Details) -> bool {
+    if filter.category is .Some(category) && category != details.category { return false }
+    let group = details.muscle_group.clone() ?? ""
+    if filter.muscle_group is .Some(wanted) && group.trim().lower() != wanted.lower() { return false }
+    let text = filter.query.trim().lower()
+    details.name.lower().contains(text) || group.lower().contains(text) || (details.equipment.clone() ?? "").lower().contains(text)
+}
+
+pub fn Journal.muscle_groups(journal: Journal) -> Vec<str> {
+    let groups: Vec<str> = []
+    for exercise in journal.exercises {
+        let group = (exercise.details.muscle_group.clone() ?? "").trim()
+        if !group.is_empty() && !groups.view_of().any({ other => other.lower() == group.lower() }) { groups.push(group) }
+    }
+    groups.sort_by({ a, b => a.lower().cmp(b.lower()) })
+    groups
+}
+
+pub fn Journal.create_exercise(mut journal: Journal, form: ExerciseForm) -> i64 fails { ExerciseProblem } {
+    let details = journal.checked(form, .None)?
+    let id = journal.next_id()
+    journal.exercises.push(Exercise { id, server_id: .None, details: details.clone() })
+    journal.sort_exercises()
+    journal.touch(.Exercise, id)
+    journal.enqueue(.CreateExercise { exercise: id, details, use_existing: false })
+    id
+}
+
+pub fn Journal.correct_exercise(mut journal: Journal, exercise: i64, form: ExerciseForm) fails { ExerciseProblem } {
+    let details = journal.checked(form, .Some(exercise))?
+    if !journal.replace_refused_exercise(exercise, details, false) { fail .NoLongerRefused }
+    journal.describe_exercise(exercise, details)
+}
+
+pub fn Journal.use_exercise_on_server(mut journal: Journal, exercise: i64) -> bool {
+    let known = journal.exercise(exercise) ?? return false
+    let details = known.details.clone()
+    journal.replace_refused_exercise(exercise, details, true)
+}
+
+fn Journal.describe_exercise(mut journal: Journal, id: i64, details: Details) {
+    let at = journal.exercises.find_index({ exercise => exercise.id == id }) ?? return
+    journal.exercises[at].details = details.clone()
+    journal.sort_exercises()
+    journal.touch(.Exercise, id)
+}
+
+priv fn Journal.replace_refused_exercise(mut journal: Journal, exercise: i64, details: Details, use_existing: bool) -> bool {
+    journal.replace_refused({ what => what.exercise() == .Some(exercise) }, .CreateExercise { exercise, details: details.clone(), use_existing })
+}
+
+priv fn Journal.checked(journal: Journal, form: ExerciseForm, own: Option<i64>) -> Details fails { ExerciseProblem } {
+    let name = form.name.trim()
+    if name.is_empty() { fail .Name { text: "Enter a name" } }
+    if name.char_count() > LONGEST_NAME { fail .Name { text: "Keep the name to $LONGEST_NAME characters" } }
+    let category = form.category ?? fail .Category
+    if journal.exercises.view_of().any({ other => Option.Some(other.id) != own && other.details.name.lower() == name.lower() }) { fail .Name { text: "$name is already in your Library" } }
+    Details { name, category, muscle_group: said(form.muscle_group), equipment: said(form.equipment) }
+}

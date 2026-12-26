@@ -1,0 +1,144 @@
+namespace native
+
+pub fn Test.shows<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, within: Vec<str>, words: str) -> bool { t.named(within, { said => said == words }) != NONE }
+
+pub fn Test.shows_part<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, within: Vec<str>, words: str) -> bool { t.named(within, { said => said.contains(words) }) != NONE }
+
+pub fn Test.names_from<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, within: Vec<str>, start: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for node in 0..t.app.view.tree.nodes.len() {
+        if t.name_of(node) is .Some(name) && name.starts_with(start) && t.is_within(node, within) { names.push(name) }
+    }
+    names
+}
+
+pub fn Test.can_tap<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, within: Vec<str>, words: str) -> bool { t.pressable_around(t.named(within, { said => said == words })) != NONE }
+
+pub fn Test.tap_on<S: std.Storable, Msg: std.Clone + std.Storable>(mut t: Test<S, Msg>, within: Vec<str>, words: str) -> bool {
+    let node = t.pressable_around(t.named(within, { said => said == words }))
+    if node == NONE || !t.is_announced_as_on(node) { return false }
+    let id = t.app.view.tree.nodes[node.to_u64()].id
+    for (event, fingers) in [(E_TOUCH_START, 1.0f32), (E_TOUCH_END, 0.0f32)] {
+        let at = t.app.view.tree.find(id)
+        if at != NONE { t.numbers(t.app.view.tree.nodes[at.to_u64()].slot, event, [fingers, 0.0, 1.0, 1.0]) }
+    }
+    true
+}
+
+priv fn Test.is_announced_as_on<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, node: u32) -> bool { (t.said(node.to_u64(), "accessibilityState") ?? "").contains("\"disabled\":false") }
+
+pub fn Test.type_into<S: std.Storable, Msg: std.Clone + std.Storable>(mut t: Test<S, Msg>, within: Vec<str>, label: str, text: str) -> bool {
+    let node = t.labelled(within, label, F_FIELD)
+    if node == NONE { return false }
+    t.typed += 1
+    let w = Wire { words: [EV_NATIVE, E_CHANGE, t.app.view.tree.nodes[node.to_u64()].slot, 3, 1] }
+    w.num(t.typed.to_f32())
+    w.word(0)
+    w.word(2)
+    w.str(text)
+    t.feed(w)
+    true
+}
+
+pub fn Test.flip_named<S: std.Storable, Msg: std.Clone + std.Storable>(mut t: Test<S, Msg>, within: Vec<str>, label: str, on: bool) -> bool {
+    let node = t.labelled(within, label, F_SWITCH)
+    if node == NONE { return false }
+    let w = Wire { words: [EV_NATIVE, E_CHANGE, t.app.view.tree.nodes[node.to_u64()].slot, 2, 0, 1] }
+    w.num(if on { 1.0 } else { 0.0 })
+    t.feed(w)
+    true
+}
+
+pub fn Test.raise_keyboard<S: std.Storable, Msg: std.Clone + std.Storable>(mut t: Test<S, Msg>, height: f32) {
+    let w = Wire { words: [EV_ENV] }
+    Env { keyboard: height, ..t.app.env }.write(mut w)
+    t.feed(w)
+}
+
+pub fn Test.typed_in<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, within: Vec<str>, label: str) -> Option<str> {
+    let node = t.labelled(within, label, F_FIELD)
+    if node == NONE { return .None }
+    .Some(t.said(node.to_u64(), "text") ?? "")
+}
+
+pub fn Test.is_switched_on<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, within: Vec<str>, label: str) -> Option<bool> {
+    let node = t.labelled(within, label, F_SWITCH)
+    if node == NONE { return .None }
+    .Some(t.said(node.to_u64(), "on") == .Some("true") || t.said(node.to_u64(), "value") == .Some("true"))
+}
+
+pub fn Test.state_named<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, within: Vec<str>, label: str) -> str {
+    let node = t.labelled(within, label, 0)
+    if node == NONE { return "" }
+    t.said(node.to_u64(), "accessibilityState") ?? ""
+}
+
+pub fn Test.turn_page<S: std.Storable, Msg: std.Clone + std.Storable>(mut t: Test<S, Msg>, within: Vec<str>) -> bool {
+    for node in 0..t.app.view.tree.nodes.len() {
+        if t.app.view.tree.nodes[node].flags & F_LIST == 0 && !t.is_feed(node) || !t.is_within(node, within) { continue }
+        let at = t.app.view.scroll_at(t.app.view.tree.nodes[node].id)
+        let y = t.app.view.scrolls[at].y + t.app.view.scrolls[at].height / 2.0
+        let whole = t.app.view.scrolls[at].whole
+        if y >= whole { return false }
+        t.numbers(t.app.view.tree.nodes[node].slot, E_SCROLL, [0.0, y, t.app.env.width, t.app.view.scrolls[at].height, whole, t.app.env.width])
+        return true
+    }
+    false
+}
+
+priv fn Test.is_feed<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, node: u64) -> bool {
+    let at = t.app.view.scroll_at(t.app.view.tree.nodes[node].id)
+    at < t.app.view.scrolls.len() && t.app.view.scrolls[at].count > 0
+}
+
+priv fn Test.named<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, within: Vec<str>, is_it: |str| -> bool) -> u32 {
+    for node in 0..t.app.view.tree.nodes.len() {
+        if t.name_of(node) is .Some(name) && is_it(name) && t.is_within(node, within) { return node.to_u32() }
+        if t.app.view.tree.nodes[node].view == V_TEXT && is_it(t.words_of(node)) && t.is_within(node, within) { return node.to_u32() }
+    }
+    NONE
+}
+
+priv fn Test.labelled<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, within: Vec<str>, label: str, flag: u32) -> u32 {
+    for node in 0..t.app.view.tree.nodes.len() {
+        if t.app.view.tree.nodes[node].flags & flag == flag && t.name_of(node) == .Some(label.clone()) && t.is_within(node, within) { return node.to_u32() }
+    }
+    NONE
+}
+
+priv fn Test.is_within<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, node: u64, within: Vec<str>) -> bool { within.view_of().any({ path => t.app.view.tree.inside(node.to_u32(), Id.of(path)) }) }
+
+priv fn Test.name_of<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, node: u64) -> Option<str> { t.said(node, "accessibilityLabel") }
+
+priv fn Test.words_of<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, node: u64) -> str {
+    let words = ""
+    t.screen.gather_words(t.screen.table[t.app.view.tree.nodes[node].slot.to_u64()], mut words)
+    words
+}
+
+priv fn Mirror.gather_words(m: Mirror, shot: u64, mut words: str) {
+    for prop in m.shots[shot].props { if prop.0 == "text" { words.push(prop.1) } }
+    for kid in m.shots[shot].kids { m.gather_words(kid, mut words) }
+}
+
+priv fn Test.said<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, node: u64, prop: str) -> Option<str> {
+    for said in t.screen.shots[t.screen.table[t.app.view.tree.nodes[node].slot.to_u64()]].props {
+        if said.0 == prop { return .Some(said.1.clone()) }
+    }
+    .None
+}
+
+priv fn Test.pressable_around<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, node: u32) -> u32 {
+    let at = node
+    while at != NONE && t.app.view.tree.nodes[at.to_u64()].press == NONE { at = t.app.view.tree.nodes[at.to_u64()].parent }
+    at
+}
+
+pub fn Test.pending<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, module: str) -> Option<(str, str)> {
+    for call in t.screen.calls {
+        if call.module == module && call.token != 0 { return .Some((call.method.clone(), call.args.clone())) }
+    }
+    .None
+}
+
+pub fn Test.told<S: std.Storable, Msg: std.Clone + std.Storable>(t: Test<S, Msg>, module: str) -> Vec<(str, str)> { [(call.method.clone(), call.args.clone()) for call in t.screen.calls if call.module == module && call.token == 0] }

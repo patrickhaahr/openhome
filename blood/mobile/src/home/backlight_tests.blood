@@ -1,0 +1,203 @@
+namespace phone.home
+
+priv const ASK_AGAIN: str = "Outcome may be unknown. Nothing queued or retried by Android. Refresh Backlight status before choosing again."
+
+test "a backlight request in flight blocks its controls so a press cannot be duplicated" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        assert p.sees("Intended: RGB 20, 40, 60 at 35%")
+        p.fail("PUT /api/backlight/selection", .Held)
+        p.tap("Backlight Off")
+        assert p.sees("Sending Backlight selection…")
+        for control in ["Backlight TV Sync", "Refresh Backlight status", "Backlight Off", "Backlight Aurora", "Apply RGB"] { assert !p.can_tap(control) }
+        p.strip_says(Strip {})
+        p.catch_up()
+        assert p.lacks("Sending Backlight selection…")
+        assert p.can_tap("Backlight Off")
+        assert p.backlight_asks() == [("PUT /api/backlight/selection", app.json(r#"{"mode":"off"}"#))]
+    }
+}
+
+test "advanced settings use server responses and system back without wifi" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        p.tap("Advanced Backlight")
+        assert p.sees("Advanced Backlight")
+        assert p.written_in("Start (HH:MM)") == "22:30"
+        assert p.written_in("End (HH:MM)") == "06:00"
+        p.write("Bedtime red brightness (0–100)", "9")
+        p.tap("Save bedtime routine")
+        assert p.sees("Bedtime routine saved by OpenHome.")
+        let first_save = ("PATCH /api/backlight/bedtime", app.json(r#"{"start":"22:30","end":"06:00","brightness":9}"#))
+        assert p.backlight_asks() == [first_save.clone()]
+
+        assert p.is_on("Enable bedtime window")
+        p.flip("Enable bedtime window", false)
+        assert !p.is_on("Enable bedtime window")
+        p.write("Start (HH:MM)", "23:15")
+        p.write("End (HH:MM)", "05:45")
+        p.write("Bedtime red brightness (0–100)", "13")
+        assert p.backlight_asks().len() == 1
+        let later: str = r#"{"enabled":false,"start":"23:15","end":"05:45","brightness":13}"#
+        p.strip_says(Strip { bedtime: later.clone() })
+        p.tap("Save bedtime routine")
+        assert p.sees("Bedtime routine saved by OpenHome.")
+        assert p.sees("Server bedtime: disabled · 23:15–05:45 Europe/Copenhagen")
+
+        p.tap("Capture TV Sync profile")
+        assert p.sees("TV Sync profile captured by OpenHome.")
+        p.tap("Recover TV Sync backup")
+        assert p.sees("TV Sync backup recovered by OpenHome.")
+        p.strip_says(Strip { bedtime: later.clone(), intended: r#"{"mode":"off"}"#, acknowledged: "null" })
+        p.tap("Refresh Backlight status")
+        for words in ["Intended: Off", "Last acknowledged: None", "Last observed: Off · other · 12%"] { assert p.sees(words) }
+        assert p.backlight_asks() == [
+            first_save
+            ("PATCH /api/backlight/bedtime", app.json(later))
+            ("POST /api/backlight/profile", app.json(r#"{"source":"capture"}"#))
+            ("POST /api/backlight/profile", app.json(r#"{"source":"backup"}"#))
+            ("POST /api/backlight/refresh", "")
+        ]
+
+        p.back()
+        assert p.sees("Advanced Backlight")
+        p.tap("Backlight Off")
+        p.back()
+        assert p.sees("Last Workout")
+    }
+}
+
+test "advanced validation and profile failures are actionable and never deferred" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let bedtime_advice = "Check HH:MM times (00:00–23:59), different Start and End, and red brightness 0–100. Refresh and try again. $ASK_AGAIN"
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.strip_says(Strip { setup: "incomplete" })
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        p.tap("Advanced Backlight")
+        assert p.sees("Profile: Setup required")
+        assert p.sees("Start (HH:MM)")
+        p.write("Start (HH:MM)", "06:00")
+        p.on_every_backlight_call(.Answers { status: 400, body: "{}" })
+        p.tap("Save bedtime routine")
+        assert p.sees("Axum API answered HTTP 400. $bedtime_advice")
+        p.on_every_backlight_call(.Answers { status: 409, body: "{}" })
+        p.tap("Capture TV Sync profile")
+        assert p.sees("Axum API answered HTTP 409. Activate TV Sync on the controller before capture and check its connection. Refresh and try again. $ASK_AGAIN")
+        p.on_every_backlight_call(.Answers { status: 400, body: "{}" })
+        p.tap("Recover TV Sync backup")
+        assert p.sees("Axum API answered HTTP 400. Ask the server administrator to check the private backup is readable, valid and belongs to the configured controller. Refresh and try again. $ASK_AGAIN")
+        p.on_every_backlight_call(.Dropped)
+        p.tap("Save bedtime routine")
+        assert p.sees("Axum API unreachable. $bedtime_advice")
+
+        let sent = p.backlight_asks()
+        assert sent.len() == 4
+        p.strip_says(Strip { setup: "incomplete" })
+        p.relaunch()
+        p.set_wifi(true)
+        p.tap("Home")
+        p.tap("Advanced Backlight")
+        p.wait(6000.0)
+        assert p.backlight_asks() == sent
+        assert p.sees("Profile: Setup required")
+    }
+}
+
+test "controls use current effects and explicit rgb brightness without wifi" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        p.tap("Backlight Off")
+        p.tap("Backlight TV Sync")
+        for (label, text) in [("Red", "18"), ("Green", "52"), ("Blue", "86"), ("Backlight brightness (0–100)", "42")] { p.write(label, text) }
+        p.tap("Apply RGB")
+        p.tap("Apply brightness to intended mode")
+        p.tap("Backlight Aurora")
+        assert p.lacks("Backlight Forest")
+        p.tap("Backlight Automatic")
+        assert p.backlight_asks() == [
+            ("PUT /api/backlight/selection", app.json(r#"{"mode":"off"}"#))
+            ("PUT /api/backlight/selection", app.json(r#"{"mode":"tv-sync"}"#))
+            ("PUT /api/backlight/selection", app.json(r#"{"mode":"color","rgb":{"red":18,"green":52,"blue":86},"brightness":42}"#))
+            ("PUT /api/backlight/selection", app.json(r#"{"mode":"color","rgb":{"red":20,"green":40,"blue":60},"brightness":42}"#))
+            ("PUT /api/backlight/selection", app.json(r#"{"mode":"effect","effect":"aurora","brightness":42}"#))
+            ("POST /api/backlight/automatic", "")
+        ]
+    }
+}
+
+test "independent intent acknowledgement observation and refresh remain honest" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        for words in [
+            "Intended: RGB 20, 40, 60 at 35%", "Last acknowledged: TV Sync at 70%", "Server command: failed · Recovery: retrying"
+            "Observation: Stale / unknown", "Last observed: Off · other · 12%", "Readback cannot confirm exact RGB or effect."
+            "Manual override: until 2026-11-07T05:00:00Z"
+        ] { assert p.sees(words) }
+        p.strip_says(Strip { control_source: "automatic", reachability: "unreachable", acknowledged: "null", observed: "null", command: "pending" })
+        p.tap("Refresh Backlight status")
+        p.tap("Workout")
+        p.tap("Home")
+        for words in [
+            "Last acknowledged: None", "Server command: pending · Recovery: retrying", "Backlight connection: unreachable"
+            "Last observed: Unknown", "Control: Automatic", "Server bedtime: enabled · 22:30–06:00 Europe/Copenhagen"
+        ] { assert p.sees(words) }
+    }
+}
+
+test "lost response and refresh errors never replay and preserve fitness across restart" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        phone.trial.empty_library()
+        let _ = phone.trial.seed_exercise("Pull-Up")
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.set_height_and_start_pull_ups("183", "8")
+
+        p.tap("Home")
+        assert p.sees("Intended: RGB 20, 40, 60 at 35%")
+        p.fail("PUT /api/backlight/selection", .Held)
+        p.tap("Backlight Off")
+        assert p.sees("Sending Backlight selection…")
+        p.wait(2000.0)
+        p.fail("PUT /api/backlight/selection", .Dropped)
+        p.catch_up()
+        assert p.sees("Axum API unreachable. $ASK_AGAIN")
+        p.on_every_backlight_call(.Answers { status: 503, body: "{}" })
+        p.tap("Workout")
+        p.tap("Home")
+        p.tap("Refresh Backlight status")
+        assert p.sees("Axum API answered HTTP 503. $ASK_AGAIN")
+
+        p.relaunch()
+        p.still_has_height_and_pull_ups("183", "8")
+        p.strip_says(Strip {})
+        p.set_wifi(true)
+        p.tap("Home")
+        p.wait(6000.0)
+        assert [ask.0.clone() for ask in p.backlight_asks()] == ["PUT /api/backlight/selection", "POST /api/backlight/refresh"]
+        p.tap("Workout")
+        p.tap("Open Profile")
+        assert p.sees("Synced with OpenHome")
+        assert phone.trial.on_the_server().profile.height_cm == .Some(183.0)
+    }
+}

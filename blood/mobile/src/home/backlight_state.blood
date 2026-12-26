@@ -1,0 +1,74 @@
+namespace phone.home
+
+priv const OBSERVATION_LASTS_MS: i64 = 30_000
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ProfileSource { Capture, Backup }
+
+@derive(std.Json)
+priv struct ProfileRequest { source: ProfileSource }
+
+@derive(Eq)
+pub enum Errand { Read, Refresh, Select { selection: backlight.Selection }, Automatic, SaveBedtime { body: str }, SaveProfile { source: ProfileSource } }
+
+pub enum Operation { Quiet, Working { errand: Errand }, Done { errand: Errand }, Failed { errand: Errand, failure: phone.lane.Failure } }
+
+@derive(Copy, Eq)
+pub enum Trust { Fresh { for_ms: f32 }, Old, Outdated }
+
+pub struct Reading { pub status: backlight.Status, pub trust: Trust }
+
+pub enum BacklightEvent { Start { errand: Errand }, Answered { answer: phone.lane.Answer }, GrewOld }
+
+pub struct Backlight { pub reading: Option<Reading> = .None, pub operation: Operation = .Quiet, pub turns: u64 = 0 }
+
+pub fn Backlight.is_busy(light: Backlight) -> bool { light.operation is .Working { .. } }
+
+pub fn Backlight.intended(light: Backlight) -> Option<backlight.Selection> { if light.reading is .Some(reading) { .Some(reading.status.intended) } else { .None } }
+
+fn Backlight.next(mut light: Backlight, move event: BacklightEvent, now: i64) {
+    match move event {
+        .Start { errand } => {
+            if light.is_busy() { return }
+            light.turns += 1
+            light.operation = .Working { errand }
+        }
+        .Answered { answer } => {
+            let .Working { errand } = light.operation.clone() else { return }
+            light.operation = light.settled(errand, answer, now)
+        }
+        .GrewOld => if light.reading is .Some(reading) && reading.trust is .Fresh { .. } { light.reading = .Some(Reading { status: reading.status.clone(), trust: .Old }) }
+    }
+}
+
+priv fn Backlight.settled(mut light: Backlight, errand: Errand, answer: phone.lane.Answer, now: i64) -> Operation {
+    let status = answer.read<backlight.Status>() catch {
+        failure => {
+            if light.reading is .Some(reading) { light.reading = .Some(Reading { status: reading.status.clone(), trust: .Outdated }) }
+            return .Failed { errand: errand.clone(), failure }
+        }
+    }
+    light.reading = .Some(Reading { trust: trust_in(status, now), status })
+    .Done { errand: errand.clone() }
+}
+
+priv fn trust_in(status: backlight.Status, now: i64) -> Trust {
+    let .Some(observation) = status.observed else { return .Old }
+    let left = observation.observed_at.unix_ms() + OBSERVATION_LASTS_MS - now
+    if status.stale || left <= 0 { .Old } else { .Fresh { for_ms: std.num.min(left, OBSERVATION_LASTS_MS).to_f32() } }
+}
+
+fn Errand.ask(errand: Errand, base_url: str) -> phone.lane.Ask {
+    let api = "$base_url/api/backlight"
+    match errand {
+        .Read => asking("GET", api)
+        .Refresh => asking("POST", "$api/refresh")
+        .Select { selection } => asking("PUT", "$api/selection", .Some(std.json.encode(selection)))
+        .Automatic => asking("POST", "$api/automatic")
+        .SaveBedtime { body } => asking("PATCH", "$api/bedtime", .Some(body.clone()))
+        .SaveProfile { source } => asking("POST", "$api/profile", .Some(std.json.encode(ProfileRequest { source })))
+    }
+}
+
+fn starting(errand: Option<Errand>) -> phone.Msg { .Home(.Backlight { event: .Start { errand: if errand is .Some(chosen) { chosen.clone() } else { .Read } } }) }

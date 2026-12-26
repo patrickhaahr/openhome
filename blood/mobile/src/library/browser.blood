@@ -1,0 +1,114 @@
+namespace phone.library
+
+priv const EXERCISE_HEIGHT: f32 = 68.0
+priv const SHELF_HEIGHT: f32 = 92.0
+
+pub fn library(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) { browser(s, mut v, theme, .Library, "Library") }
+
+pub fn picker(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, page: phone.Page) { browser(s, mut v, theme, page, "Add Exercise") }
+
+priv fn browser(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, page: phone.Page, title: str) {
+    let creates = !(page is .CorrectionPicker)
+    phone.kit.page(mut v, theme, title, { v =>
+        if creates { phone.kit.button(mut v, theme, "new", phone.kit.Button { label: "Create Exercise", shown: "New", icon: .Some(.Plus), is_small: true }, .Open { page: .NewExercise { adds_to_workout: page is .ActivePicker } }) }
+    }) { v =>
+        let filter = s.library.filter
+        let known = s.records.exercises.len()
+        if known == 0 {
+            phone.kit.empty(mut v, theme, "none", .Stack, "No Exercises yet", if creates { "Tap New to create one, even offline." } else { "Create one in the Library, even without a connection." })
+            return
+        }
+        let found = found(s.records, filter)
+        v.col("tools", native.Style { padding_x: BESIDE_PAGE, padding_top: 18.0, padding_bottom: 8.0, gap: 10.0 }) { v =>
+            phone.kit.search(mut v, theme, "search", filter.query, phone.kit.Entry { label: "Search Exercises", hint: "Name, muscle or equipment", icon: .Some(.Search), capitals: .None }, { move text => .Library(.Search { text }) }, .Library(.Search { text: "" }))
+            s.filters(mut v, theme)
+            phone.kit.say(mut v, "count", if filter.is_active() { "${found.len()} of $known" } else { phone.words.count(known, "exercise") }, phone.kit.NOTE, theme.soft)
+        }
+        if found.is_empty() {
+            no_match(mut v, theme, creates)
+            return
+        }
+        let lines = if filter.query.trim().is_empty() { shelves(s.records, found) } else { [Line.Exercise { at } for at in found] }
+        v.feed("exercises", lines.len(), { at => if lines[at] is .Shelf { .. } { SHELF_HEIGHT } else { EXERCISE_HEIGHT } }, native.Style { flex: 1.0, padding_x: BESIDE_PAGE, padding_bottom: 28.0 }) { v, at =>
+            match lines[at] {
+                .Shelf { group, count } => shelf(mut v, theme, group, count)
+                .Exercise { at } => s.exercise_row(mut v, theme, page, s.records.exercises[at])
+            }
+        }
+    }
+}
+
+priv fn no_match(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, creates: bool) {
+    v.col("no-match", native.Style { align: .Center }) { v =>
+        phone.kit.empty(mut v, theme, "none", .Search, "No matching Exercises", if creates { "Try another search or tap New to create it." } else { "Try a different search, or create it in the Library." })
+        phone.kit.button(mut v, theme, "show-all", phone.kit.Button { label: "Clear search and filters", icon: .Some(.Close) }, .Library(.ShowAll))
+    }
+}
+
+priv fn shelf(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, group: str, count: u64) {
+    v.col("shelf", native.Style { height: SHELF_HEIGHT, justify: .End }) { v =>
+        v.row("stands-on-it", native.Style { align: .End, gap: 12.0, padding_x: 4.0 }) { v =>
+            draw_body(mut v, "body", 68.0, muscle(group), theme.paper.mix(theme.ink, 0.2), theme.accent)
+            v.row("words", native.Style { flex: 1.0, align: .Baseline, justify: .Between, padding_bottom: 8.0 }) { v =>
+                phone.kit.head(mut v, "title", titled(group), phone.kit.HEADING, theme.ink)
+                phone.kit.say(mut v, "count", "$count", phone.kit.STRONG, theme.soft)
+            }
+        }
+        v.space("board", native.Style { height: 6.0, radius: 3.0, background: theme.paper.mix(theme.accent, 0.35) })
+    }
+}
+
+priv fn phone.State.exercise_row(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, page: phone.Page, exercise: phone.journal.Exercise) {
+    let id = exercise.id
+    let picks = !(page is .Library)
+    let refusal: Option<phone.journal.Refusal> = if picks { .None } else { s.records.refusal({ what => what.exercise() == .Some(id) }) }
+    let is_chosen = picks && s.is_chosen_already(page, id)
+    let query = s.library.filter.query
+    let label = "${exercise.details.name}, ${phone.words.details(exercise.details)}${if is_chosen { ", in this Workout" } else { "" }}"
+    v.row("exercise", native.Style { min_height: EXERCISE_HEIGHT, padding_y: 9.0, gap: 12.0, align: .Center, border_bottom: 1.0, border_color: theme.line, press_opacity: 0.6 }) { v =>
+        if picks { phone.kit.pressable(mut v, label, .Library(.Pick { page, exercise: id }), true) } else if refusal.is_some() { phone.kit.pressable(mut v, label, .Open { page: .FixExercise { exercise: id } }, true) }
+        v.col("picture", native.Style { width: 40.0, height: 48.0, align: .Center, justify: .Center }) { v =>
+            let marked = muscle(exercise.group())
+            if query.trim().is_empty() || marked is .Unknown { phone.kit.icon(mut v, "icon", phone.kit.category_icon(exercise.details.category), 24.0, theme.accent) } else { draw_body(mut v, "body", 48.0, marked, theme.paper.mix(theme.ink, 0.2), theme.accent) }
+        }
+        v.col("words", native.Style { flex: 1.0, gap: 1.0 }) { v =>
+            name_with_match(mut v, theme, exercise.details.name, query)
+            phone.kit.say(mut v, "details", phone.words.details(exercise.details), phone.kit.NOTE, theme.soft)
+            if is_chosen { with_icon(mut v, "chosen", .Check, "In this Workout", theme.done) }
+            if !picks { s.standing(mut v, theme, id, refusal) }
+        }
+        if picks { phone.kit.icon(mut v, "add", .Plus, 22.0, theme.accent) } else if refusal.is_some() { phone.kit.icon(mut v, "fix", .Pencil, 22.0, theme.alarm) }
+    }
+}
+
+priv fn phone.State.standing(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, exercise: i64, refusal: Option<phone.journal.Refusal>) {
+    let status = s.sync_status({ what => what.exercise() == .Some(exercise) })
+    if refusal is .Some(refusal) { phone.kit.say(mut v, "refusal", phone.words.refused_exercise(refusal), phone.kit.NOTE, theme.alarm) } else if !(status is .Synced) { phone.kit.sync_line(mut v, theme, "sync", status, false) }
+}
+
+priv fn phone.State.is_chosen_already(s: phone.State, page: phone.Page, exercise: i64) -> bool {
+    if page is .CorrectionPicker { return if s.history.form is .Some(form) { form.draft.entries.view_of().any({ entry => entry.exercise == exercise }) } else { false } }
+    if s.records.active is .Some(active) { active.entries.view_of().any({ entry => entry.exercise == exercise }) } else { false }
+}
+
+priv fn with_icon(mut v: native.View<phone.Msg>, key: str, picture: phone.kit.Icon, text: str, ink: native.Color) {
+    v.row(key, native.Style { gap: 5.0, align: .Center }) { v =>
+        phone.kit.icon(mut v, "icon", picture, 16.0, ink)
+        phone.kit.say(mut v, "text", text, phone.kit.LABEL, ink)
+    }
+}
+
+priv fn name_with_match(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, name: str, query: str) {
+    let part = matched_part(name, query)
+    let grown = v.spring("grown", if part.is_some() { 1.0 } else { 0.0 }, native.BOUNCY)
+    let style = phone.kit.STRONG.style(mut v, theme.ink)
+    v.rich("name", style) { v =>
+        let .Some((from, to)) = part else {
+            v.raw("all", name)
+            return
+        }
+        v.raw("before", name[..from])
+        v.span("found", name[from..to], native.Style { color: theme.accent, font_size: 16.0 + 4.0 * grown, ..style })
+        v.raw("after", name[to..])
+    }
+}

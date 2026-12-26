@@ -1,0 +1,90 @@
+namespace phone.home
+
+@derive(Copy, Eq)
+enum Place { Head, Effects, Bedtime, Profile }
+
+fn Backlight.place(light: Backlight) -> Place {
+    match light.operation {
+        .Working { errand } | .Done { errand } | .Failed { errand, .. } => match errand {
+            .Select { selection: .Effect { .. } } => .Effects
+            .SaveBedtime { .. } => .Bedtime
+            .SaveProfile { .. } => .Profile
+            _ => .Head
+        }
+        .Quiet => .Head
+    }
+}
+
+fn Backlight.notice(light: Backlight) -> Option<Notice> {
+    match light.operation {
+        .Quiet => .None
+        .Working { errand } => .Some(Notice { mark: .OnItsWay, text: "${errand.doing()}…" })
+        .Done { errand } => .Some(Notice { mark: .Acknowledged, text: errand.done()? })
+        .Failed { errand, failure } => .Some(Notice { mark: .Failed, text: "${errand.advice(failure)} Outcome may be unknown. Nothing queued or retried by Android. Refresh Backlight status before choosing again." })
+    }
+}
+
+priv fn Errand.doing(errand: Errand) -> str {
+    match errand {
+        .Read => "Loading Backlight"
+        .Refresh => "Refreshing Backlight"
+        .Select { .. } => "Sending Backlight selection"
+        .Automatic => "Returning to Automatic"
+        .SaveBedtime { .. } => "Saving bedtime routine"
+        .SaveProfile { source: .Capture } => "Capturing TV Sync profile"
+        .SaveProfile { source: .Backup } => "Recovering TV Sync backup"
+    }
+}
+
+priv fn Errand.done(errand: Errand) -> Option<str> {
+    match errand {
+        .SaveBedtime { .. } => .Some("Bedtime routine saved by OpenHome.")
+        .SaveProfile { source: .Capture } => .Some("TV Sync profile captured by OpenHome.")
+        .SaveProfile { source: .Backup } => .Some("TV Sync backup recovered by OpenHome.")
+        _ => .None
+    }
+}
+
+priv fn Errand.advice(errand: Errand, failure: phone.lane.Failure) -> str {
+    let reason = reason(failure)
+    match errand {
+        .SaveBedtime { .. } => "$reason. Check HH:MM times (00:00–23:59), different Start and End, and red brightness 0–100. Refresh and try again."
+        .SaveProfile { source: .Capture } => "$reason. Activate TV Sync on the controller before capture and check its connection. Refresh and try again."
+        .SaveProfile { source: .Backup } => "$reason. Ask the server administrator to check the private backup is readable, valid and belongs to the configured controller. Refresh and try again."
+        _ => if failure == (.Rejected { status: 409 }) { "TV Sync profile required; open Advanced Backlight for capture/recovery." } else { "$reason." }
+    }
+}
+
+fn mode_name(selection: backlight.Selection, effects: Vec<backlight.EffectInfo>) -> str {
+    match selection {
+        .Off => "Off"
+        .TvSync { .. } => "TV Sync"
+        .Color { rgb, .. } => "RGB ${rgb.red}, ${rgb.green}, ${rgb.blue}"
+        .Effect { effect, .. } => {
+            for info in effects { if info.id == effect { return info.name.clone() } }
+            std.json.encode(effect).replace("\"", "")
+        }
+    }
+}
+
+fn level_of(selection: backlight.Selection) -> Option<u8> {
+    match selection {
+        .Off => .None
+        .TvSync { brightness } => .Some(brightness?.percent())
+        .Color { brightness, .. } | .Effect { brightness, .. } => .Some(brightness.percent())
+    }
+}
+
+fn selection_words(selection: Option<backlight.Selection>, effects: Vec<backlight.EffectInfo>) -> str {
+    let .Some(chosen) = selection else { return "None" }
+    if chosen is .Off { return "Off" }
+    let name = mode_name(chosen, effects)
+    if level_of(chosen) is .Some(level) { "$name at $level%" } else { "$name at saved brightness" }
+}
+
+fn word_of<T: std.Json>(value: T) -> str { std.json.encode(value).replace("\"", "") }
+
+fn moment_words(moment: calendar.Moment) -> str {
+    let time = moment.local().time
+    "${phone.words.short_day(moment.day())}, ${phone.words.two_digits(time.hour.to_i64())}:${phone.words.two_digits(time.minute.to_i64())}"
+}

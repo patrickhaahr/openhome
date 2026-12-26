@@ -1,0 +1,82 @@
+namespace phone.journal
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Category { Calisthenics, Gym }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Sex { Male, Female }
+
+@derive(Eq, std.Json)
+pub struct Details {
+    pub name: str
+    pub category: Category
+    pub muscle_group: Option<str>
+    pub equipment: Option<str>
+}
+
+@derive(std.Json)
+pub struct Exercise { pub id: i64, pub server_id: Option<i64>, pub details: Details }
+
+@derive(Eq, std.Json)
+pub struct LoggedSet {
+    pub reps: Option<i64>
+    pub weight_kg: Option<f64>
+    pub duration_seconds: Option<i64>
+    pub rpe: Option<i64>
+    pub notes: Option<str>
+}
+
+@derive(Eq, std.Json)
+pub struct Entry { pub exercise: i64, pub notes: Option<str>, pub sets: Vec<LoggedSet> }
+
+@derive(Eq, std.Json)
+pub struct Log { pub date: calendar.Day, pub name: Option<str>, pub notes: Option<str>, pub entries: Vec<Entry> }
+
+@derive(std.Json)
+pub struct Workout { pub id: i64, pub server_id: Option<i64>, pub revision: i64, pub log: Log }
+
+@derive(Copy, std.Json)
+pub struct BodyWeight { pub date: calendar.Day, pub weight_kg: f64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Profile {
+    pub height_cm: Option<f64> = .None
+    pub sex: Option<Sex> = .None
+    pub hr_max_bpm: Option<i64> = .None
+    pub birth_date: Option<calendar.Day> = .None
+}
+
+@derive(Copy, std.Json)
+pub struct RevisedProfile { pub revision: i64, pub profile: Profile }
+
+pub fn Category.text(category: Category) -> str {
+    match category {
+        .Calisthenics => "calisthenics"
+        .Gym => "gym"
+    }
+}
+
+pub fn Category.parse(text: str) -> Option<Category> {
+    if text == "calisthenics" { return .Some(.Calisthenics) }
+    if text == "gym" { .Some(.Gym) } else { .None }
+}
+
+pub fn Sex.text(sex: Sex) -> str {
+    match sex {
+        .Male => "male"
+        .Female => "female"
+    }
+}
+
+pub fn Sex.parse(text: str) -> Option<Sex> {
+    if text == "male" { return .Some(.Male) }
+    if text == "female" { .Some(.Female) } else { .None }
+}
+
+pub fn Log.set_count(log: Log) -> u64 {
+    let count: u64 = 0
+    for entry in log.entries { count += entry.sets.len() }
+    count
+}

@@ -1,0 +1,49 @@
+namespace phone.home
+
+priv const HEIGHT: f32 = 44.0
+priv const THUMB: f32 = 34.0
+priv const IN_HAND: native.Motion = native.Motion { stiffness: 4200.0, damping: 130.0 }
+priv const HUES: u32 = 6
+
+pub enum Track { Fill { from: native.Color, to: native.Color }, Blend { from: native.Color, to: native.Color }, Hues }
+
+pub struct Slider { pub knob: Knob, pub label: str, pub track: Track, pub width: f32, pub is_on: bool }
+
+fn card_width(env: native.Env) -> f32 { std.num.min(env.width - 36.0, phone.kit.WIDEST) - 34.0 }
+
+fn holds(s: phone.State, knob: Knob) -> bool { if s.home.drafts.grip is .Some(grip) { grip.knob == knob } else { false } }
+
+fn slider(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, slider: Slider) {
+    let is_held = holds(s, slider.knob)
+    let share = v.spring("$key-share", s.home.turned(slider.knob), if is_held { IN_HAND } else { native.SMOOTH })
+    let grown = v.spring("$key-grown", if is_held { 1.0 } else { 0.0 }, native.SNAPPY)
+    let travel = slider.width - HEIGHT
+    v.col(key, native.Style { width: slider.width, height: HEIGHT, justify: .Center, opacity: if slider.is_on { 1.0 } else { 0.5 } }) { v =>
+        v.label(slider.label)
+        if slider.is_on { v.on_drag { drag => .Home(.Slide { knob: slider.knob, phase: drag.phase, by: drag.x / travel }) } }
+        v.row("track", native.Style { height: HEIGHT - 8.0 + 8.0 * grown, radius: HEIGHT / 2.0, overflow: .Hidden, align: .Stretch, background: theme.pressed, border_width: 1.0, border_color: theme.line }) { v =>
+            match slider.track {
+                .Fill { from, to } => v.space("fill", native.Style { width: HEIGHT + share * travel, radius: HEIGHT / 2.0, background: from, gradient_to: to, gradient_angle: 90.0 })
+                .Blend { from, to } => v.space("blend", native.Style { flex: 1.0, background: from, gradient_to: to, gradient_angle: 90.0 })
+                .Hues => {
+                    for part in 0..HUES { v.space("$part", native.Style { flex: 1.0, margin_left: if part == 0 { 0.0 } else { -0.5 }, background: hue_color(part.to_f32() * 60.0), gradient_to: hue_color((part + 1).to_f32() * 60.0), gradient_angle: 90.0 }) }
+                }
+            }
+        }
+        v.space("thumb", native.Style {
+            position: .Absolute
+            left: (HEIGHT - THUMB) / 2.0 + share * travel
+            top: (HEIGHT - THUMB) / 2.0
+            width: THUMB
+            height: THUMB
+            radius: THUMB / 2.0
+            scale: 0.82 + 0.2 * grown
+            background: native.WHITE
+            border_width: if slider.track is .Hues { 7.0 } else { 0.0 }
+            border_color: native.WHITE
+            shadow_y: 1.0
+            shadow_blur: 5.0
+            shadow_color: native.BLACK.fade(0.35)
+        })
+    }
+}

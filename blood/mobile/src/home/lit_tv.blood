@@ -1,0 +1,59 @@
+namespace phone.home
+
+priv const WALL_HEIGHT: f32 = 164.0
+priv const SCREEN_WIDTH: f32 = 184.0
+priv const SCREEN_HEIGHT: f32 = 104.0
+priv const LAMPS_BEHIND_THE_TV: u32 = 6
+priv const LEVEL_WITHOUT_A_NUMBER: f32 = 0.8
+const PLAYED: f32 = 9.0
+const PLAYING: native.Motion = native.Motion { stiffness: 0.9, damping: 2.4 }
+
+priv struct Showing { caption: str, name: str, selection: backlight.Selection, level: Option<u8> }
+
+fn seconds_played(light: Backlight, mut v: native.View<phone.Msg>) -> f32 {
+    let is_new = match light.operation {
+        .Working { errand: .Select { .. } } | .Done { errand: .Select { .. } } | .Done { errand: .Automatic } => true
+        _ => false
+    }
+    if is_new { v.spring_from("played-${light.turns}", 0.0, PLAYED, PLAYING) } else { PLAYED }
+}
+
+priv fn State.showing(state: State) -> Showing {
+    let level = percent_of(state.level())
+    if state.drafts.color is .Some(draft) && draft.rgb() is .Some(rgb) {
+        let selection: backlight.Selection = .Color { rgb, brightness: level ?? backlight.Brightness.of(0) }
+        return Showing { caption: "Not sent yet", name: mode_name(selection, []), selection, level: if level is .Some(percent) { .Some(percent.percent()) } else { .None } }
+    }
+    let .Some(reading) = state.light.reading else { return Showing { caption: "Intended", name: "Unknown", selection: .Off, level: .None } }
+    let selection = reading.status.intended
+    let is_drafted = state.drafts.brightness.is_some() && !(selection is .Off)
+    Showing { caption: if is_drafted && !state.light.is_busy() { "Not sent yet" } else { "Intended" }, name: mode_name(selection, reading.status.effects), selection, level: if is_drafted && level is .Some(percent) { .Some(percent.percent()) } else { level_of(selection) } }
+}
+
+fn lit_tv(s: phone.State, mut v: native.View<phone.Msg>, width: f32) {
+    let showing = s.home.showing()
+    let strength = if showing.selection is .Off { 0.0 } else if showing.level is .Some(level) { 0.25 + 0.75 * level.to_f32() / 100.0 } else { LEVEL_WITHOUT_A_NUMBER }
+    let shine = v.spring("shine", strength, native.SNAPPY)
+    let seconds = seconds_played(s.home.light, mut v)
+    v.col("lit-tv", native.Style { height: WALL_HEIGHT, radius: 18.0, overflow: .Hidden, align: .Center, justify: .Center, background: native.rgb(0x4a251d), gradient_to: native.rgb(0x1d100f) }) { v =>
+        v.label("Backlight preview. ${showing.caption}: ${showing.name}")
+        v.role(.Image)
+        for lamp in 0..LAMPS_BEHIND_THE_TV {
+            let place = lamp.to_f32() / (LAMPS_BEHIND_THE_TV - 1).to_f32()
+            let ray = selection_ray(showing.selection, place, seconds)
+            let reach = 120.0 + 90.0 * ray.reach
+            let left = width / 2.0 + (place - 0.5) * SCREEN_WIDTH * 1.05 - reach
+            v.icon("halo-$lamp", "asset:glow.png", ray.color, native.Style { position: .Absolute, left, top: WALL_HEIGHT / 2.0 - 12.0 - reach, width: reach * 2.0, height: reach * 2.0, opacity: shine * 0.62 })
+        }
+        v.space("foot", native.Style { position: .Absolute, bottom: 16.0, left: width / 2.0 - 34.0, width: 68.0, height: 5.0, radius: 2.5, background: native.rgb(0x0b0c12) })
+        v.space("neck", native.Style { position: .Absolute, bottom: 20.0, left: width / 2.0 - 7.0, width: 14.0, height: 18.0, background: native.rgb(0x0b0c12) })
+        v.col("screen", native.Style { width: SCREEN_WIDTH, height: SCREEN_HEIGHT, margin_bottom: 14.0, padding_x: 10.0, radius: 7.0, align: .Center, justify: .Center, background: native.rgb(0x232735), gradient_to: native.rgb(0x10121a), border_width: 2.0, border_color: native.rgb(0x06070b) }) { v =>
+            phone.kit.say(mut v, "caption", showing.caption, phone.kit.FINE, native.WHITE.fade(0.66), .Center, 1)
+            if showing.level is .Some(level) {
+                let rolled = v.spring("rolled", level.to_f32(), native.SNAPPY)
+                phone.kit.say(mut v, "level", "${(rolled + 0.5).to_u32()}%", phone.kit.FIGURE, native.WHITE, .Center, 1)
+                phone.kit.say(mut v, "name", showing.name, phone.kit.SMALL_STRONG, native.WHITE.fade(0.88), .Center, 1)
+            } else { phone.kit.say(mut v, "name", showing.name, phone.kit.TIME, native.WHITE, .Center, 1) }
+        }
+    }
+}

@@ -1,0 +1,7 @@
+/.app/
+/.blood-native/
+/.expo/
+/android/
+/modules/openhome/android/build/
+/node_modules/
+/workspace.blood

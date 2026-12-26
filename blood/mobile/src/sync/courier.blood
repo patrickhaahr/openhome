@@ -1,0 +1,84 @@
+namespace phone.sync
+
+priv const PAUSE_MS: i64 = 30_000
+
+pub enum Work { Resting, Sending { change: i64, step: Step, ask: phone.lane.Ask, number: u64 }, Paused { ms: i64 } }
+
+pub struct Courier {
+    pub work: Work = .Resting
+    priv tried: Vec<i64> = []
+    priv pauses: i64 = 0
+    priv sent: u64 = 0
+    priv handed_in: u64 = 0
+}
+
+pub fn Courier.new() -> Courier { Courier {} }
+
+pub fn Courier.schedule(mut courier: Courier) {
+    courier.tried.clear()
+    courier.pauses = 0
+    if courier.work is .Paused { .. } { courier.work = .Resting }
+}
+
+pub fn Courier.sending(courier: Courier) -> Option<i64> { if courier.work is .Sending { change, .. } { .Some(change) } else { .None } }
+
+pub fn Courier.look_for_work(mut courier: Courier, mut records: phone.journal.Journal, is_on_wifi: bool) {
+    if courier.handed_in != records.handed_in {
+        courier.handed_in = records.handed_in
+        courier.schedule()
+    }
+    while courier.work is .Resting && is_on_wifi {
+        let at = records.changes.find_index({ change => change.is_pending() && !courier.tried.contains(change.id) }) ?? return
+        if !records.has_key {
+            records.delay_pending(.KeyUnavailable)
+            courier.pause()
+            return
+        }
+        let change = records.changes[at].clone()
+        courier.send(mut records, change, first_step(change))
+    }
+}
+
+pub fn Courier.hear(mut courier: Courier, mut records: phone.journal.Journal, answer: phone.lane.Answer) {
+    let .Sending { change: id, step, .. } = courier.work else { return }
+    courier.work = .Resting
+    let at = records.changes.find_index({ change => change.id == id }) ?? return
+    let change = records.changes[at].clone()
+    match judge(mut records, change, step, answer) {
+        .Acknowledged => records.forget_change(id)
+        .Refused { refusal } => records.settle_change(id, .Refused { refusal })
+        .Next { step } => {
+            courier.send(mut records, change, step)
+            return
+        }
+        .Interrupted { delay } => {
+            if delay is .Some(.KeyUnavailable) { records.delay_pending(.KeyUnavailable) } else if delay.is_some() { records.settle_change(id, .Pending { delay }) }
+            courier.pause()
+        }
+    }
+    courier.tried.push(id)
+}
+
+pub fn Courier.stop(mut courier: Courier) { courier.work = .Resting }
+
+pub fn Courier.go_on(mut courier: Courier) {
+    courier.tried.clear()
+    courier.work = .Resting
+}
+
+priv fn Courier.send(mut courier: Courier, mut records: phone.journal.Journal, change: phone.journal.Change, step: Step) {
+    let ask = request(records, change, step) catch {
+        delay => {
+            records.settle_change(change.id, .Pending { delay: .Some(delay) })
+            courier.tried.push(change.id)
+            return
+        }
+    }
+    courier.sent += 1
+    courier.work = .Sending { change: change.id, step, ask, number: courier.sent }
+}
+
+priv fn Courier.pause(mut courier: Courier) {
+    courier.pauses += 1
+    courier.work = .Paused { ms: courier.pauses * PAUSE_MS }
+}

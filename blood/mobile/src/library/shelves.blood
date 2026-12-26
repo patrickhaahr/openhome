@@ -1,0 +1,34 @@
+namespace phone.library
+
+@derive(Eq)
+enum Line { Shelf { group: str, count: u64 }, Exercise { at: u64 } }
+
+fn found(records: phone.journal.Journal, filter: phone.journal.ExerciseFilter) -> Vec<u64> { [at for at in 0..records.exercises.len() if filter.matches(records.exercises[at].details)] }
+
+fn shelves(records: phone.journal.Journal, found: Vec<u64>) -> Vec<Line> {
+    let groups = records.muscle_groups()
+    groups.push("")
+    let lines: Vec<Line> = []
+    for group in groups {
+        let stored = [at for at in found if records.exercises[at].group().lower() == group.lower()]
+        if stored.is_empty() { continue }
+        lines.push(.Shelf { group: group.clone(), count: stored.len() })
+        for at in stored { lines.push(.Exercise { at }) }
+    }
+    lines
+}
+
+fn phone.journal.Exercise.group(exercise: phone.journal.Exercise) -> str { (exercise.details.muscle_group.clone() ?? "").trim() }
+
+fn titled(group: str) -> str {
+    if group.is_empty() { return "Other" }
+    let first = std.text.next_grapheme(group, 0)
+    "${std.text.upper(group[..first].clone())}${group[first..]}"
+}
+
+fn matched_part(name: str, query: str) -> Option<(u64, u64)> {
+    let wanted = query.trim()
+    if wanted.is_empty() { return .None }
+    let at = std.text.find_fold_from(name, wanted, 0) catch { _ => return .None }
+    .Some((at, at + wanted.len()))
+}

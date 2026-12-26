@@ -1,0 +1,303 @@
+namespace phone.workout
+
+test "repeating the last workout and completing each exercise records the same performance today" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, known) = with_history()
+        assert p.sees("Start Empty")
+
+        p.tap("Repeat Last Workout")
+        p.wait(200.0)
+        assert !p.can_tap("Repeat Last Workout")
+        assert p.sees("Active Workout")
+        assert p.sees(TODAY)
+        assert p.sees("Pull day")
+        p.shows_last_workout_unconfirmed()
+
+        p.relaunch()
+        assert p.lacks("Repeat Last Workout")
+        assert p.lacks("Start Empty")
+        p.tap("Resume Workout")
+        p.shows_last_workout_unconfirmed()
+
+        p.go_to("Squat")
+        p.complete("Pull-Up")
+        p.complete("Planche Hold")
+        p.tap("Complete Exercise")
+        for progress in ["Squat 3/3", "Pull-Up 2/2", "Planche Hold 2/2"] { assert p.sees(progress) }
+
+        p.tap("Finish Workout")
+        assert p.lacks("Finish with unchecked Sets?")
+        p.back()
+        assert p.sees("Synced with OpenHome")
+        let stored = added_to(known)
+        assert stored.header.date == "2026-12-24"
+        assert stored.header.name == .Some("Pull day")
+        assert stored.header.notes.is_none()
+        assert performance(stored) == LAST
+        assert deliveries(p).len() == 1
+    }
+}
+
+test "repeating from history copies that workout and never creates a second active workout" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, known) = with_history()
+        p.tap("History")
+        p.tap("Earlier session")
+        p.tap("Repeat This Workout")
+        p.wait(500.0)
+        assert p.sees("Active Workout")
+        assert p.exercise_order() == ["Planche Hold", "Leg Raise", "Dip", "Pull-Up"]
+        p.shows_unconfirmed("Planche Hold set 1", "seconds", "40", "5", "9")
+        p.go_to("Leg Raise")
+        p.shows_unconfirmed("Leg Raise set 1", "reps", "10")
+        p.shows_unconfirmed("Leg Raise set 1", "seconds", "30")
+        p.go_to("Dip")
+        p.shows_unconfirmed("Dip set 1", "reps", "")
+        p.go_to("Pull-Up")
+        p.shows_unconfirmed("Pull-Up set 1", "reps", "5")
+
+        p.back()
+        assert p.sees("Last Workout")
+        assert p.lacks("Repeat Last Workout")
+        assert p.lacks("Start Empty")
+
+        p.tap("History")
+        p.tap("Pull day")
+        assert p.lacks("Repeat This Workout")
+        assert p.sees("Finish or discard your Active Workout to repeat this one.")
+        p.tap("Resume Workout")
+        assert p.sees("Active Workout")
+        assert p.exercise_order() == ["Planche Hold", "Leg Raise", "Dip", "Pull-Up"]
+
+        p.go_to("Planche Hold")
+        p.complete("Leg Raise")
+        p.complete("Dip")
+        p.tap("Finish Workout")
+        assert p.sees("Dip: 1 unchecked Set")
+        assert p.sees("Pull-Up: 1 unchecked Set")
+        p.tap("Omit and finish")
+        p.back()
+        assert p.sees("Synced with OpenHome")
+        assert performance(added_to(known)) == ["Planche Hold 1: null reps, 5.0 kg, 40 s, RPE 9", "Leg Raise 1: 10 reps, null kg, 30 s, RPE null"]
+    }
+}
+
+test "navigating never confirms and complete exercise confirms only its own rows" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, known) = with_history()
+        p.repeat_last()
+        for exercise in ["Pull-Up", "Planche Hold", "Squat", "Planche Hold"] { p.go_to(exercise) }
+        for progress in ["Squat 0/3", "Pull-Up 0/2", "Planche Hold 0/2"] { assert p.sees(progress) }
+        p.tap("Finish Workout")
+        assert p.sees("No confirmed Sets")
+        p.tap("Return to logging")
+
+        p.go_to("Squat")
+        p.write("Squat set 1 added kg", "105")
+        p.complete("Pull-Up")
+        assert p.sees("Squat 3/3")
+        assert p.sees("Pull-Up 0/2")
+
+        p.go_to("Squat")
+        assert p.has_confirmed("Squat set 1")
+        p.tap("Squat set 3 performed")
+        assert !p.has_confirmed("Squat set 3")
+        p.write("Squat set 2 reps", "6")
+        assert p.has_confirmed("Squat set 2")
+        assert p.sees("Squat 2/3")
+
+        p.go_to("Pull-Up")
+        p.relaunch()
+        p.tap("Resume Workout")
+        assert p.sees("Pull-Up set 1 performed")
+        assert p.sees("Squat 2/3")
+        p.go_to("Squat")
+        assert p.written_in("Squat set 1 added kg") == "105"
+        assert p.has_confirmed("Squat set 1")
+        assert p.written_in("Squat set 2 reps") == "6"
+        assert !p.has_confirmed("Squat set 3")
+
+        p.tap("Finish Workout")
+        for words in ["Finish with unchecked Sets?", "Squat: 1 unchecked Set", "Pull-Up: 2 unchecked Sets", "Planche Hold: 2 unchecked Sets"] { assert p.sees(words) }
+        p.tap("Omit and finish")
+        p.back()
+        assert p.sees("Synced with OpenHome")
+        assert performance(added_to(known)) == ["Squat 1: 5 reps, 105.0 kg, null s, RPE 7", "Squat 2: 6 reps, 102.5 kg, null s, RPE 8"]
+    }
+}
+
+test "complete exercise confirms only valid rows and advances to the next unconfirmed exercise" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, _) = with_history()
+        p.repeat_last()
+
+        p.go_to("Pull-Up")
+        p.write("Pull-Up set 1 reps", "")
+        p.complete("Planche Hold")
+        assert p.sees("Pull-Up 1/2")
+        p.go_to("Pull-Up")
+        assert !p.has_confirmed("Pull-Up set 1")
+        assert p.has_confirmed("Pull-Up set 2")
+        assert p.sees("Enter reps to confirm")
+
+        p.write("Pull-Up set 1 reps", "8")
+        p.complete("Planche Hold")
+        p.complete("Squat")
+        p.complete("Squat")
+        for progress in ["Squat 3/3", "Pull-Up 2/2", "Planche Hold 2/2"] { assert p.sees(progress) }
+
+        p.go_to("Squat")
+        p.tap("Squat set 1 performed")
+        p.go_to("Pull-Up")
+        p.tap("Pull-Up set 1 performed")
+        p.go_to("Squat")
+        p.tap("Complete Squat")
+        p.wait(200.0)
+        p.tap("Complete Exercise")
+        assert p.sees("Pull-Up set 1 performed")
+        assert p.lacks("Return to logging")
+        assert p.sees("Squat 3/3")
+        assert p.sees("Pull-Up 1/2")
+        assert !p.has_confirmed("Pull-Up set 1")
+    }
+}
+
+test "complete exercise with nothing valid stays and confirms nothing" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, _) = with_history()
+        p.tap("Start Empty")
+        p.add("Dip")
+        p.add("Calf Raise")
+        p.go_to("Dip")
+
+        p.tap("Complete Exercise")
+        assert p.sees("Enter reps to confirm")
+        assert p.sees("Dip set 1 performed")
+        assert p.sees("Dip 0/1")
+        assert !p.has_confirmed("Dip set 1")
+    }
+}
+
+test "logging shows what was last performed and can repeat the last row" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, _) = with_history()
+        p.tap("Start Empty")
+        p.add("Pull-Up")
+
+        for words in ["Last time · Mon, 2 Mar 2026", "Set 1: 8 reps · Bodyweight · RPE 8", "Set 2: 6 reps · +12.5 kg"] { assert p.sees(words) }
+
+        p.write("Pull-Up set 1 reps", "7")
+        p.write("Pull-Up set 1 added kg", "10")
+        p.write("Pull-Up set 1 RPE", "9")
+        p.confirm("Pull-Up set 1")
+        p.tap("Repeat last set of Pull-Up")
+        p.shows_unconfirmed("Pull-Up set 2", "reps", "7", "10", "9")
+        assert p.has_confirmed("Pull-Up set 1")
+
+        p.tap("Add set to Pull-Up")
+        p.shows_unconfirmed("Pull-Up set 3", "reps", "")
+        p.tap("Remove last set of Pull-Up")
+        assert p.lacks("Pull-Up set 3 reps")
+
+        p.add("Calf Raise")
+        assert p.lacks("Set 1: 8 reps · Bodyweight · RPE 8")
+        assert !p.screen.shows_part(p.in_sight(), "Last time")
+
+        p.tap("Remove Calf Raise")
+        assert p.exercise_order() == ["Pull-Up"]
+        assert p.written_in("Pull-Up set 2 reps") == "7"
+    }
+}
+
+test "a workout finished offline and pending sync is what repeat and previous performance use" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, _) = with_history()
+        p.set_wifi(false)
+        p.repeat_last()
+        p.write("Squat set 1 reps", "3")
+        p.complete("Pull-Up")
+        p.tap("Finish Workout")
+        p.tap("Omit and finish")
+        assert p.sees("Saved on device · Waiting for Wi-Fi")
+        p.back()
+        assert deliveries(p).is_empty()
+
+        p.relaunch()
+        p.repeat_last()
+        assert p.exercise_order() == ["Squat"]
+        p.shows_unconfirmed("Squat set 1", "reps", "3", "100", "7")
+        p.shows_unconfirmed("Squat set 2", "reps", "5", "102.5", "8")
+        assert p.sees("Last time · $TODAY")
+        assert p.sees("Set 1: 3 reps · +100 kg · RPE 7")
+    }
+}
+
+test "with no history only start empty is offered" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        phone.trial.empty_library()
+        let _ = phone.trial.seed_exercise("Pull-Up")
+        let p = phone.trial.Phone.new()
+        p.connect()
+
+        assert p.sees("No Workouts yet")
+        assert p.lacks("Repeat Last Workout")
+        p.tap("Start Empty")
+        assert p.sees("Active Workout")
+        p.back()
+        assert p.sees("Resume Workout")
+        assert p.lacks("Start Empty")
+    }
+}
+
+priv const LAST: [str; 7] = [
+    "Squat 1: 5 reps, 100.0 kg, null s, RPE 7"
+    "Squat 2: 5 reps, 102.5 kg, null s, RPE 8"
+    "Squat 3: 4 reps, 102.5 kg, null s, RPE null"
+    "Pull-Up 1: 8 reps, null kg, null s, RPE 8"
+    "Pull-Up 2: 6 reps, 12.5 kg, null s, RPE null"
+    "Planche Hold 1: null reps, null kg, 25 s, RPE 6"
+    "Planche Hold 2: null reps, 2.5 kg, 20 s, RPE null"
+]
+
+priv fn with_history() -> (phone.trial.Phone, Vec<i64>) needs { http.App } {
+    phone.trial.empty_library()
+    let pull_up = phone.trial.seed_exercise("Pull-Up")
+    let planche = phone.trial.seed_exercise("Planche Hold")
+    let squat = phone.trial.seed_exercise("Squat")
+    let leg_raise = phone.trial.seed_exercise("Leg Raise")
+    let dip = phone.trial.seed_exercise("Dip")
+    let _ = phone.trial.seed_exercise("Calf Raise")
+    let earlier = phone.trial.seed_workout("2026-01-05", .Some("Earlier session"), [
+        phone.trial.entry(planche, 0, [timed(1, 40, .Some(5.0), .Some(9))])
+        phone.trial.entry(leg_raise, 1, [fitness.NewSet { duration_seconds: .Some(30), ..phone.trial.reps(1, 10) }])
+        phone.trial.entry(dip, 2, [])
+        phone.trial.entry(pull_up, 3, [phone.trial.reps(1, 5, .Some(0.0))])
+    ])
+    let last = phone.trial.seed_workout("2026-03-02", .Some("Pull day"), [
+        phone.trial.entry(squat, 0, [phone.trial.reps(1, 5, .Some(100.0), .Some(7)), phone.trial.reps(2, 5, .Some(102.5), .Some(8)), phone.trial.reps(3, 4, .Some(102.5))])
+        phone.trial.entry(pull_up, 1, [phone.trial.reps(1, 8, .None, .Some(8)), phone.trial.reps(2, 6, .Some(12.5))])
+        phone.trial.entry(planche, 2, [timed(1, 25, .None, .Some(6)), timed(2, 20, .Some(2.5), .None)])
+    ], .Some("Felt slow"))
+    let p = phone.trial.Phone.new()
+    p.connect()
+    (p, [earlier, last])
+}
+
+priv fn timed(number: i64, seconds: i64, weight_kg: Option<f64>, rpe: Option<i64>) -> fitness.NewSet { fitness.NewSet { weight_kg, rpe, ..phone.trial.hold(number, seconds) } }
+
+priv fn phone.trial.Phone.shows_last_workout_unconfirmed(mut p: phone.trial.Phone) needs { http.App } {
+    assert p.exercise_order() == ["Squat", "Pull-Up", "Planche Hold"]
+    p.go_to("Squat")
+    p.shows_unconfirmed("Squat set 1", "reps", "5", "100", "7")
+    p.shows_unconfirmed("Squat set 2", "reps", "5", "102.5", "8")
+    p.shows_unconfirmed("Squat set 3", "reps", "4", "102.5")
+    assert p.lacks("Squat set 4 reps")
+    p.go_to("Pull-Up")
+    p.shows_unconfirmed("Pull-Up set 1", "reps", "8", "", "8")
+    p.shows_unconfirmed("Pull-Up set 2", "reps", "6", "12.5")
+    assert p.lacks("Pull-Up set 3 reps")
+    p.go_to("Planche Hold")
+    p.shows_unconfirmed("Planche Hold set 1", "seconds", "25", "", "6")
+    p.shows_unconfirmed("Planche Hold set 2", "seconds", "20", "2.5")
+    assert p.lacks("Planche Hold set 3 seconds")
+}

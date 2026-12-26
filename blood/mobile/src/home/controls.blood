@@ -1,0 +1,60 @@
+namespace phone.home
+
+priv const TITLE_AND_TWO_LINES: f32 = 68.0
+
+fn group_head(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, title: str, picture: phone.kit.Icon, notice: Option<Notice>, otherwise: str, corner: |mut native.View<phone.Msg>| -> ()) {
+    let has_failed = notice is .Some(said) && said.mark is .Failed
+    v.row("head", native.Style { align: .Start, gap: 12.0 }) { v =>
+        phone.kit.badge(mut v, theme, "badge", picture)
+        v.col("words", native.Style { flex: 1.0, min_height: if has_failed { 0.0 } else { TITLE_AND_TWO_LINES } }) { v =>
+            phone.kit.head(mut v, "title", title, phone.kit.HEADING, theme.ink)
+            notice_line(mut v, theme, "notice", if has_failed { .None } else { notice.clone() }, otherwise)
+        }
+        corner(mut v)
+    }
+    if notice is .Some(said) && said.mark is .Failed { failure(mut v, theme, said.text) }
+}
+
+fn failure(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, text: str) {
+    v.row("failure", native.Style { gap: 10.0, padding_x: 14.0, padding_y: 12.0, radius: 16.0, background: theme.wash(theme.alarm) }) { v =>
+        v.col("sign", native.Style { padding_top: 1.0 }) { v => phone.kit.icon(mut v, "icon", .Warn, 18.0, theme.alarm) }
+        v.col("words", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", text, phone.kit.NOTE, theme.ink) }
+    }
+}
+
+fn refresh_tool(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, label: str, is_busy: bool, msg: phone.Msg) {
+    v.col("refresh", native.Style { width: 48.0, height: 48.0, radius: 24.0, align: .Center, justify: .Center, press_background: theme.pressed, press_scale: 0.92, opacity: if is_busy { NOT_OFFERED } else { 1.0 } }) { v =>
+        phone.kit.pressable(mut v, label, msg, !is_busy)
+        phone.kit.icon(mut v, "icon", .Refresh, 21.0, theme.soft)
+    }
+}
+
+priv fn refresh_group(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, group: Group) { refresh_tool(mut v, theme, "Refresh ${group.name()} controls", s.home.remote(group).is_busy(), .Home(.Remote { group, event: .List })) }
+
+fn lights(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.card(mut v, theme, "lights") { v =>
+        group_head(mut v, theme, "Lights", .BulbLit, s.home.lights.notice(.Lights), Group.Lights.unobserved(), { _v => })
+        rocker(s, mut v, theme, "switch", Rocker { group: .Lights, first: "on", second: "off", words: "", faces: (.BulbLit, .Bulb), lie: .Flat }, native.Style { height: 60.0 })
+    }
+}
+
+fn television(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.card(mut v, theme, "tv") { v =>
+        group_head(mut v, theme, "TV", .Tv, s.home.tv.notice(.Tv), Group.Tv.unobserved(), { v => refresh_group(s, mut v, theme, .Tv) })
+        v.row("keys", native.Style { align: .Start }) { v =>
+            for (command, picture) in [("power", phone.kit.Icon.Power), ("input", phone.kit.Icon.Input), ("mute", phone.kit.Icon.Mute)] { captioned_key(s, mut v, theme, Key { group: .Tv, command: command.clone(), face: .Picture(picture) }) }
+        }
+        volume(s, mut v, theme, .Tv)
+        phone.kit.button(mut v, theme, "remote", phone.kit.Button { label: "Full TV remote", icon: .Some(.Remote) }, .Open { page: .Remote })
+    }
+}
+
+fn speaker(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.card(mut v, theme, "speaker") { v =>
+        group_head(mut v, theme, "Speaker", .Speaker, s.home.speaker.notice(.Speaker), Group.Speaker.unobserved(), { v => refresh_group(s, mut v, theme, .Speaker) })
+        v.row("keys", native.Style { align: .Start }) { v =>
+            for (command, picture) in [("power", phone.kit.Icon.Power), ("bluetooth", phone.kit.Icon.Bluetooth), ("optical", phone.kit.Icon.Optical), ("mute", phone.kit.Icon.Mute)] { captioned_key(s, mut v, theme, Key { group: .Speaker, command: command.clone(), face: .Picture(picture) }) }
+        }
+        volume(s, mut v, theme, .Speaker)
+    }
+}

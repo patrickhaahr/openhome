@@ -1,0 +1,119 @@
+namespace phone.kit
+
+priv const FADED: f32 = 0.45
+
+@derive(Copy, Eq)
+pub enum Look { Main, Quiet, Bare, Done, Alarm }
+
+@derive(Copy)
+priv struct Coat { fill: native.Color, pressed: native.Color, line: native.Color, ink: native.Color }
+
+pub struct Button {
+    pub label: str
+    pub shown: str = ""
+    pub icon: Option<Icon> = .None
+    pub look: Look = .Quiet
+    pub is_on: bool = true
+    pub is_small: bool = false
+}
+
+pub fn button(mut v: native.View<phone.Msg>, theme: Theme, key: str, button: Button, msg: phone.Msg, place: native.Style = native.Style {}) {
+    let coat = button.look.coat(theme)
+    let height: f32 = if button.is_small { 38.0 } else { 48.0 }
+    let style = native.Style {
+        height
+        radius: height / 2.0
+        padding_x: if button.is_small { 14.0 } else { 20.0 }
+        gap: 8.0
+        align: .Center
+        justify: .Center
+        background: coat.fill
+        border_width: 1.0
+        border_color: coat.line
+        opacity: if button.is_on { 1.0 } else { FADED }
+        press_background: coat.pressed
+        press_scale: 0.97
+        ..place
+    }
+    v.row(key, style) { v =>
+        pressable(mut v, button.label, msg, button.is_on)
+        if button.icon is .Some(picture) { icon(mut v, "icon", picture, if button.is_small { 17.0 } else { 20.0 }, coat.ink) }
+        say(mut v, "text", if button.shown.is_empty() { button.label.clone() } else { button.shown.clone() }, if button.is_small { SMALL_STRONG } else { STRONG }, coat.ink, .Auto, 1)
+    }
+}
+
+pub struct Tool { pub label: str, pub icon: Icon, pub look: Look = .Quiet, pub is_on: bool = true, pub size: f32 = 48.0 }
+
+pub fn tool(mut v: native.View<phone.Msg>, theme: Theme, key: str, tool: Tool, msg: phone.Msg, place: native.Style = native.Style {}) {
+    let coat = tool.look.coat(theme)
+    let style = native.Style {
+        width: tool.size
+        height: tool.size
+        radius: tool.size / 2.0
+        align: .Center
+        justify: .Center
+        background: coat.fill
+        border_width: 1.0
+        border_color: coat.line
+        opacity: if tool.is_on { 1.0 } else { FADED }
+        press_background: coat.pressed
+        press_scale: 0.92
+        ..place
+    }
+    v.col(key, style) { v =>
+        pressable(mut v, tool.label, msg, tool.is_on)
+        icon(mut v, "icon", tool.icon, tool.size * 0.46, coat.ink)
+    }
+}
+
+pub struct Link { pub title: str, pub note: str = "", pub icon: Icon, pub label: str = "" }
+
+pub fn link(mut v: native.View<phone.Msg>, theme: Theme, key: str, link: Link, msg: phone.Msg) {
+    v.row(key, native.Style { padding_x: 16.0, padding_y: 14.0, gap: 14.0, align: .Center, radius: 22.0, background: theme.raised, border_width: 1.0, border_color: theme.line, press_background: theme.pressed, press_scale: 0.985 }) { v =>
+        pressable(mut v, if link.label.is_empty() { link.title.clone() } else { link.label.clone() }, msg, true)
+        badge(mut v, theme, "badge", link.icon)
+        v.col("words", native.Style { flex: 1.0, gap: 1.0 }) { v =>
+            say(mut v, "title", link.title, STRONG, theme.ink)
+            if !link.note.is_empty() { say(mut v, "note", link.note, NOTE, theme.soft) }
+        }
+        icon(mut v, "goes-on", .Right, 18.0, theme.soft)
+    }
+}
+
+pub fn badge(mut v: native.View<phone.Msg>, theme: Theme, key: str, picture: Icon) {
+    v.col(key, native.Style { width: 42.0, height: 42.0, radius: 14.0, align: .Center, justify: .Center, background: theme.wash(theme.accent) }) { v => icon(mut v, "icon", picture, 22.0, theme.accent) }
+}
+
+pub fn toggle(mut v: native.View<phone.Msg>, theme: Theme, key: str, label: str, is_on: bool, send: |bool| -> phone.Msg) {
+    v.row(key, native.Style { align: .Center, gap: 12.0, height: 48.0 }) { v =>
+        v.col("words", native.Style { flex: 1.0 }) { v => say(mut v, "text", label, BODY, theme.ink) }
+        v.switch("switch", is_on, theme.accent) { is_on => send(is_on) }
+        v.accessibility_label(label)
+    }
+}
+
+@derive(Copy)
+pub enum Mark { Unmarked, Selected(bool), Checked(bool) }
+
+pub fn pressable(mut v: native.View<phone.Msg>, label: str, msg: phone.Msg, is_on: bool, mark: Mark = .Unmarked) {
+    v.label(label)
+    v.role(if mark is .Checked(_) { .Checkbox } else { .Button })
+    if is_on { v.on_press(msg.clone()) }
+    let marked = match mark {
+        .Unmarked => ""
+        .Selected(is_it) => ",\"selected\":$is_it"
+        .Checked(is_it) => ",\"checked\":$is_it"
+    }
+    let node = v.parent()
+    v.set_json(node, native.K_ACCESSIBILITY_STATE, "{\"disabled\":${!is_on}$marked}")
+}
+
+priv fn Look.coat(look: Look, theme: Theme) -> Coat {
+    match look {
+        .Main => Coat { fill: theme.accent, pressed: theme.accent.mix(theme.ink, 0.25), line: theme.accent, ink: theme.on_accent }
+        .Quiet => Coat { fill: theme.raised, pressed: theme.pressed, line: theme.line, ink: theme.ink }
+        .Bare => Coat { fill: theme.paper, pressed: theme.pressed, line: theme.paper, ink: theme.accent }
+        .Done => Coat { fill: theme.done, pressed: theme.done.mix(theme.ink, 0.25), line: theme.done, ink: theme.paper }
+        .Alarm => Coat { fill: theme.wash(theme.alarm), pressed: theme.paper.mix(theme.alarm, 0.3), line: theme.paper.mix(theme.alarm, 0.35), ink: theme.alarm }
+    }
+}

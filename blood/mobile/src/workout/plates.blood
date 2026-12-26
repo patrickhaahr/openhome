@@ -1,0 +1,107 @@
+namespace phone.workout
+
+priv const EMPTY_BAR_KG: f64 = 20.0
+priv const PLATES_KG: [f64; 7] = [25.0, 20.0, 15.0, 10.0, 5.0, 2.5, 1.25]
+priv const DRAWN_WIDTH: f32 = 300.0
+priv const DRAWN_HEIGHT: f32 = 60.0
+priv const COLLAR: f32 = 46.0
+priv const SLEEVE: f32 = 92.0
+priv const BETWEEN: f32 = 1.5
+
+@derive(Eq)
+enum Load { BothEnds { plates: Vec<f64>, short_kg: f64 }, Belt { plates: Vec<f64>, short_kg: f64 } }
+
+@derive(Copy)
+priv struct Disc { wide: f32, tall: f32, ink: native.Color }
+
+fn loaded(details: phone.journal.Details, weight_kg: str) -> Option<Load> {
+    let weight = phone.journal.positive_decimal(weight_kg) ?? return .None
+    if details.category is .Calisthenics {
+        let (plates, short_kg) = picked(weight)
+        return .Some(.Belt { plates, short_kg })
+    }
+    if !(details.equipment.clone() ?? "").lower().contains("barbell") || weight < EMPTY_BAR_KG { return .None }
+    let (plates, short_kg) = picked((weight - EMPTY_BAR_KG) / 2.0)
+    .Some(.BothEnds { plates, short_kg: short_kg * 2.0 })
+}
+
+priv fn picked(weight: f64) -> (Vec<f64>, f64) {
+    let plates: Vec<f64> = []
+    let left = weight
+    for plate in PLATES_KG {
+        while left >= plate && plates.len() < 9 {
+            plates.push(plate)
+            left -= plate
+        }
+    }
+    (plates, left)
+}
+
+fn weights(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, exercise: i64, weight_kg: str) {
+    let known = s.records.exercise(exercise) ?? return
+    let load = loaded(known.details, weight_kg) ?? return
+    v.col("weights", native.Style { gap: 4.0, align: .Center }) { v =>
+        v.label(load.words())
+        v.role(.Image)
+        v.svg("picture", native.Svg { width: DRAWN_WIDTH, height: DRAWN_HEIGHT, vb_width: DRAWN_WIDTH, vb_height: DRAWN_HEIGHT }, native.Style { max_width: 296.0 }) { v => load.draw(mut v, theme) }
+        phone.kit.say(mut v, "text", load.words(), phone.kit.FINE, theme.soft, .Center)
+    }
+}
+
+fn Load.words(load: Load) -> str {
+    let (plates, short_kg, where) = match load {
+        .BothEnds { plates, short_kg } => (plates.clone(), short_kg, " kg on each side")
+        .Belt { plates, short_kg } => (plates.clone(), short_kg, " kg on the belt")
+    }
+    let said = if plates.is_empty() { if load is .Belt { .. } { "No plate this small" } else { "The empty bar" } } else { "${std.text.join([phone.journal.plain_number(plate) for plate in plates], " + ")}$where" }
+    if short_kg == 0.0 || plates.is_empty() && load is .Belt { .. } { said } else { "$said, ${phone.words.kilograms(short_kg)} short" }
+}
+
+priv fn Load.draw(load: Load, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let steel = theme.paper.mix(theme.ink, 0.45)
+    let middle = DRAWN_HEIGHT / 2.0
+    match load {
+        .BothEnds { plates, .. } => {
+            let thin = std.f32.min(1.0, SLEEVE / width_of(plates))
+            v.rect("bar", 4.0, middle - 2.0, DRAWN_WIDTH - 8.0, 4.0, 2.0, 2.0, native.Shape { fill: .Solid(steel) })
+            for (key, side) in [("left", -1.0f32), ("right", 1.0f32)] {
+                v.rect("collar-$key", DRAWN_WIDTH / 2.0 + side * COLLAR - 2.0, middle - 6.0, 4.0, 12.0, 1.0, 1.0, native.Shape { fill: .Solid(steel) })
+                let from = COLLAR + 3.0
+                for at in 0..plates.len() {
+                    let disc = disc(plates[at]).thinned(thin)
+                    let hung = v.spring_from("$key-$at-${plates[at]}", 0.0, 1.0, native.SNAPPY)
+                    let near = from + (1.0 - hung) * 40.0
+                    disc.draw(mut v, theme, "$key-$at", if side < 0.0 { DRAWN_WIDTH / 2.0 - near - disc.wide } else { DRAWN_WIDTH / 2.0 + near })
+                    from += disc.wide + BETWEEN * thin
+                }
+            }
+        }
+        .Belt { plates, .. } => {
+            let wide = width_of(plates)
+            v.path("chain", "M${DRAWN_WIDTH / 2.0 - wide / 2.0 - 26.0} 2 Q${DRAWN_WIDTH / 2.0} ${middle * 2.0} ${DRAWN_WIDTH / 2.0 + wide / 2.0 + 26.0} 2", native.Shape { fill: .None, stroke: .Solid(steel), stroke_width: 3.0, stroke_cap: .Round })
+            let from = (DRAWN_WIDTH - wide) / 2.0
+            for at in 0..plates.len() {
+                let hung = v.spring_from("belt-$at-${plates[at]}", 0.0, 1.0, native.BOUNCY)
+                let disc = disc(plates[at])
+                Disc { tall: disc.tall * hung, ..disc }.draw(mut v, theme, "belt-$at", from)
+                from += disc.wide + BETWEEN
+            }
+        }
+    }
+}
+
+priv fn Disc.draw(disc: Disc, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, left: f32) { v.rect(key, left, (DRAWN_HEIGHT - disc.tall) / 2.0, disc.wide, disc.tall, 2.5, 2.5, native.Shape { fill: .Solid(disc.ink), stroke: .Solid(theme.ink.fade(0.3)), stroke_width: 0.8 }) }
+
+priv fn Disc.thinned(disc: Disc, share: f32) -> Disc { Disc { wide: disc.wide * share, ..disc } }
+
+priv fn width_of(plates: Vec<f64>) -> f32 { plates.fold(1.0f32, { sum, plate => sum + disc(plate).wide + BETWEEN }) }
+
+priv fn disc(plate_kg: f64) -> Disc {
+    if plate_kg >= 25.0 { return Disc { wide: 15.0, tall: 58.0, ink: native.rgb(0xe0533d) } }
+    if plate_kg >= 20.0 { return Disc { wide: 14.0, tall: 58.0, ink: native.rgb(0x3f7fae) } }
+    if plate_kg >= 15.0 { return Disc { wide: 12.0, tall: 50.0, ink: native.rgb(0xf0c25c) } }
+    if plate_kg >= 10.0 { return Disc { wide: 11.0, tall: 43.0, ink: native.rgb(0x55a07a) } }
+    if plate_kg >= 5.0 { return Disc { wide: 9.0, tall: 34.0, ink: native.rgb(0xf3ead9) } }
+    if plate_kg >= 2.5 { return Disc { wide: 8.0, tall: 27.0, ink: native.rgb(0xe0533d) } }
+    Disc { wide: 7.0, tall: 21.0, ink: native.rgb(0xb9c2d0) }
+}

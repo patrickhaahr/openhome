@@ -1,0 +1,100 @@
+namespace phone.library
+
+pub struct State { filter: phone.journal.ExerciseFilter = phone.journal.ExerciseFilter {}, draft: Option<Draft> = .None }
+
+struct Draft { form: phone.journal.ExerciseForm, problem: Option<phone.journal.ExerciseProblem> = .None }
+
+pub enum Msg {
+    Search { text: str }
+    Category { category: phone.journal.Category }
+    MuscleGroup { group: str }
+    ShowAll
+    Pick { page: phone.Page, exercise: i64 }
+    Edit { page: phone.Page, edit: Edit }
+    Save { page: phone.Page }
+    UseOpenHomes { exercise: i64 }
+}
+
+pub enum Edit { Name { text: str }, Category { category: phone.journal.Category }, MuscleGroup { text: str }, Equipment { text: str } }
+
+pub fn on(mut s: phone.State, move msg: Msg, mut cmds: native.Cmds<phone.Msg>) {
+    let list = "${s.nav.front_path()}/page/sheet/exercises"
+    match move msg {
+        .Search { text } => {
+            s.library.filter.query = text
+            cmds.scroll_to(list, 0.0)
+        }
+        .Category { category } => {
+            s.library.filter.category = if s.library.filter.category == .Some(category) { .None } else { .Some(category) }
+            cmds.scroll_to(list, 0.0)
+        }
+        .MuscleGroup { group } => {
+            s.library.filter.muscle_group = if s.library.filter.muscle_group == .Some(group.clone()) { .None } else { .Some(group) }
+            cmds.scroll_to(list, 0.0)
+        }
+        .ShowAll => {
+            s.library.filter = phone.journal.ExerciseFilter {}
+            cmds.blur()
+        }
+        .Pick { page, exercise } => s.pick(page, exercise, mut cmds)
+        .Edit { page, edit } => s.library.draft = .Some(Draft { form: s.exercise_form(page).edited(edit) })
+        .Save { page } => {
+            if s.nav.front() == .Some(page) { s.save_exercise(page, mut cmds) }
+        }
+        .UseOpenHomes { exercise } => {
+            if s.nav.front() == .Some(.FixExercise { exercise }) && s.records.use_exercise_on_server(exercise) { s.nav.close() }
+        }
+    }
+}
+
+pub fn forget_closed_pages(mut s: phone.State) {
+    let open = s.nav.workout.view_of()
+    if !open.any({ page => page.is_form() }) { s.library.draft = .None }
+    if !open.any({ page => page.browses_exercises() }) { s.library.filter = phone.journal.ExerciseFilter {} }
+}
+
+priv fn phone.Page.is_form(page: phone.Page) -> bool { page is .NewExercise { .. } || page is .FixExercise { .. } }
+
+priv fn phone.Page.browses_exercises(page: phone.Page) -> bool { page is .Library || page is .ActivePicker || page is .CorrectionPicker }
+
+priv fn phone.State.pick(mut s: phone.State, page: phone.Page, exercise: i64, mut cmds: native.Cmds<phone.Msg>) {
+    if s.nav.front() != .Some(page) { return }
+    if page is .CorrectionPicker { phone.history.add_exercise(mut s, exercise) } else { s.records.add_active_exercise(exercise) }
+    cmds.haptic(.Light)
+    s.nav.close()
+}
+
+fn phone.State.exercise_form(s: phone.State, page: phone.Page) -> phone.journal.ExerciseForm {
+    if s.library.draft is .Some(draft) { return draft.form.clone() }
+    if page is .FixExercise { exercise } && s.records.exercise(exercise) is .Some(known) { return phone.journal.ExerciseForm.of(known.details) }
+    phone.journal.ExerciseForm { name: s.library.filter.query.trim() }
+}
+
+priv fn phone.State.save_exercise(mut s: phone.State, page: phone.Page, mut cmds: native.Cmds<phone.Msg>) {
+    let form = s.exercise_form(page)
+    s.write_exercise(page, form) catch {
+        problem => {
+            s.library.draft = .Some(Draft { form, problem: .Some(problem) })
+            cmds.haptic(.Error)
+            return
+        }
+    }
+    cmds.haptic(.Success)
+    s.nav.close()
+    if page == (.NewExercise { adds_to_workout: true }) && s.nav.front() is .Some(.ActivePicker) { s.nav.close() }
+}
+
+priv fn phone.State.write_exercise(mut s: phone.State, page: phone.Page, form: phone.journal.ExerciseForm) fails { phone.journal.ExerciseProblem } {
+    if page is .FixExercise { exercise } { return s.records.correct_exercise(exercise, form)? }
+    let created = s.records.create_exercise(form)?
+    if page == (.NewExercise { adds_to_workout: true }) { s.records.add_active_exercise(created) }
+}
+
+priv fn phone.journal.ExerciseForm.edited(form: phone.journal.ExerciseForm, move edit: Edit) -> phone.journal.ExerciseForm {
+    match move edit {
+        .Name { text } => phone.journal.ExerciseForm { name: text, ..form.clone() }
+        .Category { category } => phone.journal.ExerciseForm { category: .Some(category), ..form.clone() }
+        .MuscleGroup { text } => phone.journal.ExerciseForm { muscle_group: text, ..form.clone() }
+        .Equipment { text } => phone.journal.ExerciseForm { equipment: text, ..form.clone() }
+    }
+}

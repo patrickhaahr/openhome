@@ -1,0 +1,69 @@
+namespace phone.history
+
+test "a set is compared by its weight first, then by its reps or its seconds" {
+    let now: Vec<phone.journal.LoggedSet> = [reps(8, .Some(12.5)), reps(9, .None), reps(6, .None), hold(20), hold(30), reps(8, .None), hold(20), reps(5, .None)]
+    let past: Vec<phone.journal.LoggedSet> = [reps(10, .Some(10.0)), reps(8, .None), reps(8, .None), hold(25), hold(30), reps(8, .Some(5.0)), reps(20, .None)]
+    let expected: Vec<Option<Step>> = [.Some(.More { text: "+2.5 kg" }), .Some(.More { text: "+1 rep" }), .Some(.Less { text: "−2 reps" }), .Some(.Less { text: "−5 s" }), .Some(.Same), .Some(.Less { text: "−5 kg" }), .None, .None]
+    assert steps(now, past) == expected
+}
+
+test "an exercise is compared with the last earlier workout that had sets of it" {
+    let records = phone.journal.Journal.new()
+    records.workouts = [
+        logged(5, "2026-03-09", [did(1, [reps(9, .None)])])
+        logged(4, "2026-03-07", [did(1, [reps(8, .None)]), did(2, [hold(20)])])
+        logged(3, "2026-03-05", [did(1, [])])
+        logged(2, "2026-03-03", [did(1, [reps(7, .None)])])
+    ]
+    let found = before(records, 4, 1).get()?
+    assert found.day.text() == "2026-03-03"
+    assert found.sets == [reps(7, .None)]
+    assert before(records, 4, 2).is_none()
+    assert before(records, 2, 1).is_none()
+}
+
+test "volume leaves out sets without added weight" {
+    let log = logged(1, "2026-03-03", [did(1, [reps(8, .Some(12.5)), reps(6, .None)]), did(2, [phone.journal.LoggedSet { weight_kg: .Some(5.0), ..hold(20) }])]).log
+    assert volume(log) == 200.0
+}
+
+test "a carried exercise changes places as soon as it passes the middle of its neighbour" {
+    let entries = [phone.journal.CorrectedEntry { key, exercise: key, new_measure: .Reps, sets: [] } for key in 0i64..4]
+    let draft = phone.journal.Correction { date: calendar.Day.parse("2026-03-03").get()?, name: "", notes: "", entries, next_key: 4 }
+    let form = Form { workout: 1, original: draft.clone(), draft, order: .Some(Order {}) }
+    let steps: Vec<(native.DragPhase, f32, str)> = [(native.DragPhase.Start, 8.0f32, "0123"), (native.DragPhase.Move, 29.0f32, "0123"), (native.DragPhase.Move, 31.0f32, "0213"), (native.DragPhase.Move, 500.0f32, "0231"), (native.DragPhase.Move, -500.0f32, "1023"), (native.DragPhase.Lift, 5.0f32, "0123")]
+    for (phase, y, order) in steps {
+        let _ = form.carry(1, 60.0, native.Drag { phase, y })
+        assert std.text.join(["${entry.key}" for entry in form.draft.entries], "") == order
+    }
+    assert !form.is_changed()
+}
+
+test "the list knows which month is pinned and how far the next one has pushed it" {
+    let records = phone.journal.Journal.new()
+    records.workouts = [logged(3, "2026-03-09", []), logged(2, "2026-03-01", []), logged(1, "2026-02-20", [])]
+    let layout = Layout.of(native.Env {})
+    let march = layout.month_top(records, calendar.Day.parse("2026-03-01").get()?)
+    let february = layout.month_top(records, calendar.Day.parse("2026-02-01").get()?)
+    assert march == layout.board.height()
+    assert february == march + HEADER + ROW * 2.0
+    assert layout.pinned(records, march - 1.0).is_none()
+    assert layout.pinned_at(records, march) == .Some((0, 0.0f32))
+    assert layout.pinned_at(records, february - HEADER / 2.0) == .Some((0, 0.0f32 - HEADER / 2.0))
+    assert layout.pinned_at(records, february) == .Some((2, 0.0f32))
+}
+
+priv fn Layout.pinned_at(layout: Layout, records: phone.journal.Journal, y: f32) -> Option<(u64, f32)> {
+    let pinned = layout.pinned(records, y) ?? return .None
+    .Some((pinned.at, pinned.slid))
+}
+
+priv fn reps(reps: i64, weight_kg: Option<f64>) -> phone.journal.LoggedSet { phone.journal.LoggedSet { reps: .Some(reps), weight_kg, duration_seconds: .None, rpe: .None, notes: .None } }
+
+priv fn hold(seconds: i64) -> phone.journal.LoggedSet { phone.journal.LoggedSet { reps: .None, weight_kg: .None, duration_seconds: .Some(seconds), rpe: .None, notes: .None } }
+
+priv fn did(exercise: i64, sets: Vec<phone.journal.LoggedSet>) -> phone.journal.Entry { phone.journal.Entry { exercise, notes: .None, sets: sets.clone() } }
+
+priv fn logged(id: i64, date: str, entries: Vec<phone.journal.Entry>) -> phone.journal.Workout {
+    phone.journal.Workout { id, server_id: .None, revision: 0, log: phone.journal.Log { date: calendar.Day.parse(date) ?? calendar.Day.of(std.time.civil_from_days(0)), name: .None, notes: .None, entries: entries.clone() } }
+}

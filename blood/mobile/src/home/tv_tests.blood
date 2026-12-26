@@ -1,0 +1,119 @@
+namespace phone.home
+
+test "mobile data commands use supported capabilities and remote back returns home" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(["power", "up", "ok", "back", "hdmi-1", "test"], SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        assert p.sees("TV power: unobserved")
+        p.tap("TV Power")
+        assert p.sees("Power acknowledged by Axum. TV state is unobserved.")
+        assert !p.can_tap("TV Input")
+        p.tap("Full TV remote")
+        assert p.sees("TV remote")
+        p.tap("TV Up")
+        assert p.sees("Up acknowledged by Axum. TV state is unobserved.")
+        assert !p.can_tap("TV Left")
+        p.tap("TV OK")
+        p.tap("TV HDMI 1")
+        assert p.lacks("TV test")
+        assert !p.can_tap("TV HDMI 2")
+        assert p.bodies("POST /api/ir/lgtv") == sent(["power", "up", "ok", "hdmi-1"])
+        p.back()
+        for words in ["Full TV remote", "Speaker", "Lights", "Backlight"] { assert p.sees(words) }
+        p.back()
+        assert p.sees("Last Workout")
+    }
+}
+
+test "a command in flight blocks every tv control so a press cannot be duplicated" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        assert p.sees("TV power: unobserved")
+        p.fail("POST /api/ir/lgtv", .Held)
+        p.tap("TV Power")
+        assert p.sees("Sending Power…")
+        for control in ["TV Power", "TV Mute", "Refresh TV controls"] { assert !p.can_tap(control) }
+        assert p.can_tap("Speaker Power") && p.can_tap("Lights On")
+        p.fail("POST /api/ir/lgtv", .Answers { status: 200, body: r#"{"message":"Sent"}"# })
+        p.catch_up()
+        assert p.sees("Power acknowledged by Axum. TV state is unobserved.")
+        assert p.can_tap("TV Power")
+        assert p.requests("POST /api/ir/lgtv").len() == 1
+    }
+}
+
+test "failures are prompt and never replay while fitness and active workout survive" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        phone.trial.empty_library()
+        let _ = phone.trial.seed_exercise("Pull-Up")
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.set_height_and_start_pull_ups("182", "9")
+
+        p.tap("Home")
+        p.fail("POST /api/ir/lgtv", .Dropped)
+        p.tap("TV Power")
+        assert p.sees_part("Power failed.")
+        assert p.sees_part("Nothing queued")
+        assert p.requests("POST /api/ir/lgtv").len() == 1
+        p.fail("POST /api/ir/lgtv", .Answers { status: 503, body: r#"{"error":"IR unavailable","status":503}"# })
+        p.tap("TV Mute")
+        assert p.sees_part("HTTP 503")
+        assert p.requests("POST /api/ir/lgtv").len() == 2
+        p.tap("Full TV remote")
+        assert p.sees("TV remote")
+        p.back()
+        assert p.sees("Full TV remote")
+        p.fail("GET /api/ir", .Answers { status: 503, body: r#"{"error":"IR unavailable","status":503}"# })
+        p.tap("Refresh TV controls")
+        assert p.sees_part("TV controls unavailable.")
+        assert !p.can_tap("TV Power")
+
+        p.relaunch()
+        p.still_has_height_and_pull_ups("182", "9")
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.set_wifi(true)
+        p.tap("Home")
+        p.tap("Refresh TV controls")
+        assert p.sees("TV power: unobserved")
+        p.wait(6000.0)
+        assert p.requests("POST /api/ir/lgtv").len() == 2
+        p.tap("Workout")
+        p.tap("Open Profile")
+        assert p.sees("Synced with OpenHome")
+        assert phone.trial.on_the_server().profile.height_cm == .Some(182.0)
+    }
+}
+
+pub fn phone.trial.Phone.set_height_and_start_pull_ups(mut p: phone.trial.Phone, height: str, reps: str) needs { http.App } {
+    p.tap("Open Profile")
+    p.tap("Edit Profile")
+    p.write("Height in cm (optional)", height)
+    p.tap("Save Profile")
+    assert p.sees_part(height)
+    p.back()
+    p.tap("Start Empty")
+    p.tap("Add Exercise")
+    p.tap("Pull-Up")
+    p.write("Pull-Up set 1 reps", reps)
+    p.back()
+}
+
+pub fn phone.trial.Phone.still_has_height_and_pull_ups(mut p: phone.trial.Phone, height: str, reps: str) needs { http.App } {
+    p.tap("Resume Workout")
+    assert p.written_in("Pull-Up set 1 reps") == reps
+    p.back()
+    p.tap("Open Profile")
+    assert p.sees_part(height)
+    assert p.requests("PATCH /api/profile").is_empty()
+    p.back()
+}

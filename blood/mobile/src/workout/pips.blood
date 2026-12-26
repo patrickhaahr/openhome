@@ -1,0 +1,13 @@
+namespace phone.workout
+
+priv const PIPS_SHOWN: u64 = 12
+
+fn pips(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, done: u64, count: u64) {
+    v.row(key, native.Style { gap: 3.0, height: 14.0, align: .Center }) { v =>
+        for at in 0..std.num.min(count, PIPS_SHOWN) {
+            let filled = v.spring("fill-$at", if at < done { 1.0 } else { 0.0 }, native.BOUNCY)
+            let share = std.num.clamp(filled, 0.0, 1.0)
+            v.space("$at", native.Style { width: 5.0, height: 10.0 + 4.0 * filled, radius: 2.0, background: theme.paper.mix(theme.ink, 0.24).mix(theme.done, share) })
+        }
+    }
+}

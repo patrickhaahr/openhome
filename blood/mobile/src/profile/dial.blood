@@ -1,0 +1,83 @@
+namespace phone.profile
+
+const A_KILOGRAM: f32 = 35.0
+priv const FACE_WIDTH: f32 = 284.0
+priv const FACE_HEIGHT: f32 = 112.0
+priv const RIM: f32 = 12.0
+priv const WHEEL: f32 = 224.0
+priv const TICKS_IN_A_KILOGRAM: i64 = 5
+priv const SHOWN_ON_A_SIDE: i64 = 5
+
+priv const TALLEST_CM: f32 = 200.0
+priv const WALL: f32 = 164.0
+priv const USUAL_CM: f64 = 172.0
+priv const RULER: f32 = 24.0
+
+fn scale(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, kilograms: f64, below: |mut native.View<phone.Msg>| -> ()) {
+    let turned = v.spring("turned", kilograms.to_f32(), native.SNAPPY)
+    v.col("scale", native.Style { align: .Center, padding_y: 18.0, gap: 16.0, radius: 38.0, background: theme.wash(theme.accent), border_width: 1.0, border_color: theme.line }) { v =>
+        v.on_drag { drag => .Profile(.TurnDial { drag }) }
+        v.col("face", native.Style { width: FACE_WIDTH, height: FACE_HEIGHT, overflow: .Hidden, radius_top_left: 52.0, radius_top_right: 52.0, radius_bottom_left: 18.0, radius_bottom_right: 18.0, background: theme.paper, border_width: 2.0, border_color: theme.paper.mix(theme.ink, 0.3) }) { v =>
+            v.label("Dial at ${phone.words.kilograms(kilograms)}")
+            v.role(.Image)
+            wheel(mut v, theme, turned)
+        }
+        v.space("needle", native.Style { position: .Absolute, top: 19.0, width: 4.0, height: 44.0, radius: 2.0, align_self: .Center, background: theme.alarm })
+        below(mut v)
+    }
+}
+
+priv fn wheel(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, turned: f32) {
+    let middle = std.f32.round(turned).to_i64()
+    let ticks = ""
+    let kilograms = ""
+    for at in (middle - SHOWN_ON_A_SIDE) * TICKS_IN_A_KILOGRAM..=(middle + SHOWN_ON_A_SIDE) * TICKS_IN_A_KILOGRAM {
+        if at < 0 { continue }
+        let angle = (at.to_f32() / TICKS_IN_A_KILOGRAM.to_f32() - turned) * A_KILOGRAM / WHEEL
+        if at % TICKS_IN_A_KILOGRAM == 0 { kilograms.push(spoke(angle, 20.0)) } else { ticks.push(spoke(angle, 10.0)) }
+    }
+    v.svg("ticks", native.Svg { width: FACE_WIDTH, height: FACE_HEIGHT }, native.Style { position: .Absolute, left: -2.0, top: -2.0 }) { v =>
+        v.path("fifths", ticks, native.Shape { fill: .None, stroke: .Solid(theme.soft.fade(0.7)), stroke_width: 1.5, stroke_cap: .Round })
+        v.path("kilograms", kilograms, native.Shape { fill: .None, stroke: .Solid(theme.ink), stroke_width: 2.4, stroke_cap: .Round })
+    }
+    for number in middle - SHOWN_ON_A_SIDE..=middle + SHOWN_ON_A_SIDE {
+        if number < 0 { continue }
+        let angle = (number.to_f32() - turned) * A_KILOGRAM / WHEEL
+        let (x, y) = on_wheel(angle, 38.0)
+        v.col("number-$number", native.Style { position: .Absolute, left: x - 24.0, top: y - 13.0, width: 44.0, height: 22.0, align: .Center, rotate: angle * 180.0 / std.f32.PI }) { v => phone.kit.say(mut v, "text", "$number", phone.kit.STRONG, theme.ink, .Center) }
+    }
+}
+
+priv fn on_wheel(angle: f32, inward: f32) -> (f32, f32) {
+    let radius = WHEEL - inward
+    (FACE_WIDTH / 2.0 + radius * std.f32.sin(angle), RIM + WHEEL - radius * std.f32.cos(angle))
+}
+
+priv fn spoke(angle: f32, length: f32) -> str {
+    let (x, y) = on_wheel(angle, 0.0)
+    let (inner_x, inner_y) = on_wheel(angle, length)
+    "M$x ${y}L$inner_x $inner_y"
+}
+
+fn measured_body(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, height_cm: Option<f64>) {
+    let a_centimeter = WALL / TALLEST_CM
+    let tall = std.f32.min(v.spring("tall", (height_cm ?? USUAL_CM).to_f32(), native.SMOOTH), TALLEST_CM * 1.1) * a_centimeter
+    let wide = tall * phone.library.BODY_WIDTH / phone.library.BODY_HEIGHT
+    v.row("measured-body", native.Style { width: 116.0, height: WALL + 10.0, align: .End }) { v =>
+        v.svg("ruler", native.Svg { width: RULER, height: WALL + 10.0 }, native.Style {}) { v =>
+            v.rect("board", 0.0, 0.0, RULER, WALL + 10.0, 5.0, 5.0, native.Shape { fill: .Solid(theme.paper.mix(theme.accent, 0.18)) })
+            v.path("marks", centimeters(a_centimeter), native.Shape { fill: .None, stroke: .Solid(theme.accent), stroke_width: 1.5, stroke_cap: .Round })
+        }
+        v.col("stands", native.Style { flex: 1.0, align: .Center }) { v => phone.library.draw_body(mut v, "body", tall, .Unknown, theme.paper.mix(theme.ink, if height_cm.is_some() { 0.26 } else { 0.14 }), theme.accent) }
+        if height_cm.is_some() { v.space("pencil-mark", native.Style { position: .Absolute, left: 0.0, bottom: tall - 1.0, width: RULER + (92.0 + wide * 0.3) / 2.0, height: 2.5, radius: 1.5, background: theme.accent }) }
+    }
+}
+
+priv fn centimeters(a_centimeter: f32) -> str {
+    let marks = ""
+    for tens in 1i64..=20 {
+        let y = WALL + 10.0 - tens.to_f32() * 10.0 * a_centimeter
+        marks.push("M${RULER} ${y}H${if tens % 5 == 0 { RULER - 14.0 } else { RULER - 8.0 }}")
+    }
+    marks
+}

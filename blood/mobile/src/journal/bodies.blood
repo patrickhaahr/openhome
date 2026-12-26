@@ -1,0 +1,64 @@
+namespace phone.journal
+
+@derive(Eq, std.Json)
+pub struct ProfileForm { pub height_cm: str = "", pub sex: Option<Sex> = .None, pub birth_date: Option<calendar.Day> = .None, pub hr_max_bpm: str = "" }
+
+@derive(Eq)
+pub struct ProfileProblems { pub height: Option<str>, pub heart_rate: Option<str>, pub birth_date: Option<str> }
+
+@derive(Copy, Eq)
+pub enum BodyWeightProblem { Invalid, AlreadyRecorded { weight_kg: f64 } }
+
+pub fn earliest_birth_date() -> calendar.Day { calendar.Day.of(std.time.civil_from_days(-25567)) }
+
+pub fn Profile.form(profile: Profile) -> ProfileForm {
+    ProfileForm {
+        height_cm: if profile.height_cm is .Some(height) { plain_number(height) } else { "" }
+        sex: profile.sex
+        birth_date: profile.birth_date
+        hr_max_bpm: if profile.hr_max_bpm is .Some(rate) { "$rate" } else { "" }
+    }
+}
+
+pub fn Journal.save_profile(mut journal: Journal, form: ProfileForm, today: calendar.Day) fails { ProfileProblems } {
+    let profile = form.check(today)?
+    let stored = journal.profile ?? RevisedProfile { revision: 0, profile: Profile {} }
+    if journal.profile.is_some() && stored.profile == profile { return }
+    let edited = RevisedProfile { revision: stored.revision + 1, profile }
+    journal.profile = .Some(edited)
+    journal.touch(.Profile, 0)
+    journal.drop_changes({ change => change.what is .EditProfile { .. } })
+    journal.enqueue(.EditProfile { edited })
+}
+
+pub fn Journal.record_body_weight(mut journal: Journal, date: calendar.Day, text: str) fails { BodyWeightProblem } {
+    let weight_kg = positive_decimal(text) ?? fail .Invalid
+    if journal.weight(date) is .Some(existing) { fail .AlreadyRecorded { weight_kg: existing.weight_kg } }
+    let weight = BodyWeight { date, weight_kg }
+    journal.keep_weight(weight)
+    journal.enqueue(.RecordBodyWeight { weight, use_existing: false })
+}
+
+pub fn Journal.use_body_weight_on_server(mut journal: Journal, date: calendar.Day) -> bool {
+    let known = journal.weight(date) ?? return false
+    let weight = BodyWeight { date, weight_kg: known.weight_kg }
+    journal.replace_refused({ what => what.body_weight_date() == .Some(date) }, .RecordBodyWeight { weight, use_existing: true })
+}
+
+fn Journal.keep_weight(mut journal: Journal, weight: BodyWeight) {
+    journal.weights.retain({ other => other.date != weight.date })
+    journal.weights.push(weight)
+    journal.sort_weights()
+    journal.touch(.Weight, weight.date.since_epoch())
+}
+
+priv fn ProfileForm.check(form: ProfileForm, today: calendar.Day) -> Profile fails { ProfileProblems } {
+    let height_cm = positive_decimal(form.height_cm)
+    let hr_max_bpm = whole_number(form.hr_max_bpm, 100, 240)
+    let height: Option<str> = if height_cm.is_none() && !form.height_cm.trim().is_empty() { .Some("Enter height in cm above 0, or leave it blank") } else { .None }
+    let heart_rate: Option<str> = if hr_max_bpm.is_none() && !form.hr_max_bpm.trim().is_empty() { .Some("Enter a whole number from 100 to 240, or leave it blank") } else { .None }
+    let is_possible = if form.birth_date is .Some(day) { day >= earliest_birth_date() && day <= today } else { true }
+    let birth_date: Option<str> = if is_possible { .None } else { .Some("Choose a date from 1900 up to today") }
+    if height.is_some() || heart_rate.is_some() || birth_date.is_some() { fail ProfileProblems { height, heart_rate, birth_date } }
+    Profile { height_cm, sex: form.sex, hr_max_bpm, birth_date: form.birth_date }
+}

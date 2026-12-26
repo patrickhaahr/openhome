@@ -1,0 +1,102 @@
+namespace phone.kit
+
+priv const DAYS_IN_A_WEEK: i64 = 7
+priv const ROW: f32 = 42.0
+priv const YEAR_ROW: f32 = 48.0
+priv const YEARS_IN_A_ROW: u64 = 4
+
+@derive(Copy, Eq)
+pub struct Calendar { pub month: calendar.Day, pub chosen: Option<calendar.Day>, pub earliest: Option<calendar.Day>, pub latest: calendar.Day, pub shows_years: bool = false }
+
+@derive(Copy, Eq)
+pub enum Turn { Months { by: i64 }, Years, Year { year: i32 }, Day { day: calendar.Day } }
+
+pub fn Calendar.of(chosen: Option<calendar.Day>, latest: calendar.Day, earliest: Option<calendar.Day> = .None) -> Calendar { Calendar { month: first_of(chosen ?? latest), chosen, earliest, latest } }
+
+pub fn Calendar.turn(mut calendar: Calendar, turn: Turn) {
+    match turn {
+        .Months { by } => if calendar.can_turn(by) { calendar.month = calendar.month.plus_months(by) }
+        .Years => calendar.shows_years = !calendar.shows_years
+        .Year { year } => {
+            calendar.month = calendar.nearest(calendar.month.plus_months((year - calendar.month.year()).to_i64() * 12))
+            calendar.shows_years = false
+        }
+        .Day { day } => if calendar.offers(day) { calendar.chosen = .Some(day) }
+    }
+}
+
+pub fn Calendar.offers(calendar: Calendar, day: calendar.Day) -> bool { day <= calendar.latest && (if calendar.earliest is .Some(earliest) { day >= earliest } else { true }) }
+
+priv fn Calendar.can_turn(calendar: Calendar, by: i64) -> bool {
+    let month = calendar.month.plus_months(by)
+    month <= calendar.latest && (if calendar.earliest is .Some(earliest) { month >= first_of(earliest) } else { true })
+}
+
+priv fn Calendar.nearest(calendar: Calendar, month: calendar.Day) -> calendar.Day {
+    if month > calendar.latest { return first_of(calendar.latest) }
+    if calendar.earliest is .Some(earliest) && month < first_of(earliest) { return first_of(earliest) }
+    month
+}
+
+priv fn first_of(day: calendar.Day) -> calendar.Day { day.plus(1 - day.day_of_month().to_i64()) }
+
+pub fn month_page(mut v: native.View<phone.Msg>, theme: Theme, calendar: Calendar) {
+    v.col("calendar", native.Style { gap: 8.0 }) { v =>
+        v.row("month", native.Style { align: .Center, gap: 6.0 }) { v =>
+            v.row("name", native.Style { flex: 1.0, height: 48.0, align: .Center, gap: 8.0, press_opacity: 0.6 }) { v =>
+                pressable(mut v, "Choose year", .Turn { turn: .Years }, true)
+                say(mut v, "text", phone.words.month(calendar.month), HEADING, theme.ink)
+                icon(mut v, "icon", if calendar.shows_years { .Up } else { .Down }, 16.0, theme.soft)
+            }
+            tool(mut v, theme, "before", Tool { label: "Previous month", icon: .Left, look: .Bare, is_on: calendar.can_turn(-1) }, .Turn { turn: .Months { by: -1 } })
+            tool(mut v, theme, "after", Tool { label: "Next month", icon: .Right, look: .Bare, is_on: calendar.can_turn(1) }, .Turn { turn: .Months { by: 1 } })
+        }
+        if calendar.shows_years { calendar.years(mut v, theme) } else { calendar.days(mut v, theme) }
+    }
+}
+
+priv fn Calendar.days(calendar: Calendar, mut v: native.View<phone.Msg>, theme: Theme) {
+    let first = calendar.month.monday()
+    v.col("days", native.Style { height: ROW * 7.0 }) { v =>
+        for week in 0i64..DAYS_IN_A_WEEK {
+            v.row("week-$week", native.Style { height: ROW }) { v =>
+                for at in 0i64..DAYS_IN_A_WEEK {
+                    if week == 0 {
+                        v.col("$at", native.Style { flex: 1.0, align: .Center, justify: .Center }) { v => say(mut v, "text", phone.words.weekday(first.plus(at)), FINE, theme.soft) }
+                    } else { calendar.day(mut v, theme, "$at", first.plus((week - 1) * DAYS_IN_A_WEEK + at)) }
+                }
+            }
+        }
+    }
+}
+
+priv fn Calendar.day(calendar: Calendar, mut v: native.View<phone.Msg>, theme: Theme, key: str, day: calendar.Day) {
+    let is_chosen = calendar.chosen == .Some(day)
+    v.col(key, native.Style { flex: 1.0, align: .Center, justify: .Center }) { v =>
+        if day.month() != calendar.month.month() { return }
+        v.col("day", native.Style { width: 40.0, height: 40.0, radius: 20.0, align: .Center, justify: .Center, background: if is_chosen { theme.accent } else { native.CLEAR }, press_background: theme.pressed }) { v =>
+            pressable(mut v, phone.words.long_day(day), .Turn { turn: .Day { day } }, calendar.offers(day))
+            let ink = if is_chosen { theme.on_accent } else if calendar.offers(day) { theme.ink } else { theme.soft.fade(0.45) }
+            say(mut v, "text", "${day.day_of_month()}", STRONG, ink, .Center)
+        }
+    }
+}
+
+priv fn Calendar.years(calendar: Calendar, mut v: native.View<phone.Msg>, theme: Theme) {
+    let latest = calendar.latest.year()
+    let earliest = if calendar.earliest is .Some(day) { day.year() } else { latest - 11 }
+    let count = (latest - earliest + 1).to_u64()
+    v.list("years", (count + YEARS_IN_A_ROW - 1) / YEARS_IN_A_ROW, YEAR_ROW, native.Style { height: ROW * 7.0 }) { v, row =>
+        v.row("years", native.Style { height: YEAR_ROW }) { v =>
+            for at in 0..YEARS_IN_A_ROW {
+                let year = latest - (row * YEARS_IN_A_ROW + at).to_i32()
+                let is_chosen = year == calendar.month.year()
+                v.col("$at", native.Style { flex: 1.0, height: 42.0, radius: 21.0, align: .Center, justify: .Center, background: if is_chosen { theme.accent } else { native.CLEAR }, press_background: theme.pressed }) { v =>
+                    if year < earliest { return }
+                    pressable(mut v, "$year", .Turn { turn: .Year { year } }, true)
+                    say(mut v, "text", "$year", STRONG, if is_chosen { theme.on_accent } else { theme.ink }, .Center)
+                }
+            }
+        }
+    }
+}

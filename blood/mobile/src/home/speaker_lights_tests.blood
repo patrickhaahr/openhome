@@ -1,0 +1,104 @@
+namespace phone.home
+
+test "mobile data delivers explicit commands and acknowledgements never establish state" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, ["volume-down", "volume-up", "bluetooth", "optical", "test"])
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        for label in ["Volume −", "Volume +", "Bluetooth", "Optical"] {
+            p.tap("Speaker $label")
+            assert p.sees("$label acknowledged by Axum. Speaker state is unobserved.")
+        }
+        assert !p.can_tap("Speaker Power")
+        assert p.lacks("Speaker test")
+        for label in ["On", "Off"] {
+            p.tap("Lights $label")
+            assert p.sees("$label acknowledged by Axum. Lights state is unobserved.")
+        }
+        assert p.bodies("POST /api/ir/edifier") == sent(["volume-down", "volume-up", "bluetooth", "optical"])
+        assert p.requests("POST /api/lights") == ["POST /api/lights/on", "POST /api/lights/off"]
+        assert p.bodies("POST /api/lights/on") == [""] && p.bodies("POST /api/lights/off") == [""]
+    }
+}
+
+test "a command in flight blocks its group so a press cannot be duplicated" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        p.fail("POST /api/lights/", .Held)
+        p.tap("Lights On")
+        assert p.sees("Sending On…")
+        assert !p.can_tap("Lights Off") && !p.can_tap("Lights On")
+        p.fail("POST /api/lights/", .Answers { status: 200, body: r#"{"message":"Sent"}"# })
+        p.catch_up()
+        assert p.sees("On acknowledged by Axum. Lights state is unobserved.")
+        p.fail("POST /api/ir/edifier", .Held)
+        p.tap("Speaker Optical")
+        assert p.sees("Sending Optical…")
+        for control in ["Speaker Bluetooth", "Refresh Speaker controls", "Speaker Optical"] { assert !p.can_tap(control) }
+        p.fail("POST /api/ir/edifier", .Answers { status: 200, body: r#"{"message":"Sent"}"# })
+        p.catch_up()
+        assert p.sees("Optical acknowledged by Axum. Speaker state is unobserved.")
+        assert p.requests("POST /api/ir/edifier").len() == 1
+        assert p.requests("POST /api/lights") == ["POST /api/lights/on"]
+    }
+}
+
+test "a command that never answers fails at the home call timeout and frees the controls" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        p.fail("POST /api/lights/", .Held)
+        p.tap("Lights On")
+        p.wait(4000.0)
+        assert p.sees("Sending On…")
+        p.wait(1000.0)
+        assert p.sees("On failed. Axum API unreachable. Nothing queued; Lights outcome may be unknown.")
+        assert p.can_tap("Lights Off")
+        assert p.requests("POST /api/lights") == ["POST /api/lights/on"]
+    }
+}
+
+test "lost responses and unavailable capabilities never queue or replay" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = phone.trial.Phone.new()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.connect()
+        p.set_wifi(false)
+        p.tap("Home")
+        p.fail("POST /api/ir/edifier", .Dropped)
+        p.tap("Speaker Volume +")
+        assert p.sees("Volume + failed. Axum API unreachable. Nothing queued; Speaker outcome may be unknown.")
+        p.fail("POST /api/lights/", .Dropped)
+        p.tap("Lights On")
+        assert p.sees("On failed. Axum API unreachable. Nothing queued; Lights outcome may be unknown.")
+        p.fail("POST /api/lights/", .Answers { status: 503, body: "{}" })
+        p.tap("Lights Off")
+        assert p.sees("Off failed. Axum API answered HTTP 503. Nothing queued; Lights outcome may be unknown.")
+        p.fail("POST /api/ir/edifier", .Answers { status: 503, body: "{}" })
+        p.tap("Speaker Optical")
+        assert p.sees("Optical failed. Axum API answered HTTP 503. Nothing queued; Speaker outcome may be unknown.")
+        p.fail("GET /api/ir", .Answers { status: 503, body: "{}" })
+        assert p.sees("Speaker Volume +")
+        p.tap("Refresh Speaker controls")
+        assert p.sees("Speaker Volume +")
+        assert p.sees("Speaker controls unavailable. Axum API answered HTTP 503. Refresh to try again.")
+        assert !p.can_tap("Speaker Volume +")
+
+        p.relaunch()
+        p.has_devices(TV_COMMANDS, SPEAKER_COMMANDS)
+        p.set_wifi(true)
+        p.tap("Home")
+        p.wait(6000.0)
+        assert p.requests("POST /api/ir/edifier").len() == 2
+        assert p.requests("POST /api/lights") == ["POST /api/lights/on", "POST /api/lights/off"]
+    }
+}

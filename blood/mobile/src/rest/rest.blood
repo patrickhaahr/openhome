@@ -1,0 +1,67 @@
+namespace phone.rest
+
+@derive(Copy, Eq)
+pub enum Msg { Adjust { exercise: i64, seconds: i64 }, Switch { exercise: i64, is_on: bool }, End }
+
+pub fn on(mut s: phone.State, move msg: Msg, mut cmds: native.Cmds<phone.Msg>) {
+    match msg {
+        .Adjust { exercise, seconds } => s.records.adjust_rest(exercise, seconds, cmds.time())
+        .Switch { exercise, is_on } => s.records.switch_rest(exercise, is_on)
+        .End => s.records.end_rest()
+    }
+}
+
+pub fn bar(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let .Some(timer) = s.records.timer else { return }
+    let name = s.records.exercise_name(timer.exercise)
+    let left = timer.seconds_left(v.time())
+    if left == 0 {
+        over(mut v, theme, name)
+        return
+    }
+    v.after("second-$left", ((timer.ends_at - v.time() - 1) % 1000 + 1).to_f32(), .Tick)
+    let whole = std.num.max(s.records.rest(timer.exercise).seconds, left)
+    let share = v.spring("rest-share", left.to_f32() / whole.to_f32(), native.SMOOTH)
+    v.col("rest", native.Style { background: theme.raised, border_top: 1.0, border_color: theme.line }) { v =>
+        v.space("share", native.Style { height: 3.0, width_pct: share * 100.0, background: theme.done })
+        if v.env.keyboard > 0.0 {
+            v.row("line", native.Style { align: .Center, gap: 12.0, padding_x: 18.0, padding_y: 4.0 }) { v =>
+                v.col("name", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", "Rest · $name", phone.kit.NOTE, theme.soft, .Auto, 1) }
+                phone.kit.say(mut v, "time", phone.words.clock(left), phone.kit.SMALL_STRONG, theme.done)
+            }
+            return
+        }
+        v.row("row", native.Style { align: .Center, gap: 6.0, padding_x: 14.0, padding_y: 8.0 }) { v =>
+            v.col("words", native.Style { flex: 1.0 }) { v =>
+                phone.kit.say(mut v, "name", "Rest · $name", phone.kit.NOTE, theme.soft, .Auto, 1)
+                phone.kit.say(mut v, "time", phone.words.clock(left), phone.kit.TIME, theme.done)
+            }
+            step(mut v, theme, "less", "Less rest", "−15", .Rest(.Adjust { exercise: timer.exercise, seconds: -phone.journal.REST_STEP_SECONDS }))
+            step(mut v, theme, "more", "More rest", "+15", .Rest(.Adjust { exercise: timer.exercise, seconds: phone.journal.REST_STEP_SECONDS }))
+            phone.kit.tool(mut v, theme, "skip", phone.kit.Tool { label: "Skip rest", icon: .Skip, look: .Done, size: 48.0 }, .Rest(.End))
+            phone.kit.tool(mut v, theme, "off", phone.kit.Tool { label: "Turn off rest for $name", icon: .TimerOff, size: 48.0 }, .Rest(.Switch { exercise: timer.exercise, is_on: false }))
+        }
+    }
+}
+
+pub fn step(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, key: str, label: str, shown: str, msg: phone.Msg) {
+    v.col(key, native.Style { width: 48.0, height: 48.0, radius: 24.0, align: .Center, justify: .Center, background: theme.raised, border_width: 1.0, border_color: theme.line, press_background: theme.pressed, press_scale: 0.94 }) { v =>
+        phone.kit.pressable(mut v, label, msg, true)
+        phone.kit.say(mut v, "text", shown, phone.kit.SMALL_STRONG, theme.ink)
+    }
+}
+
+priv fn over(mut v: native.View<phone.Msg>, theme: phone.kit.Theme, name: str) {
+    let is_slim = v.env.keyboard > 0.0
+    v.row("rest", native.Style { align: .Center, gap: 12.0, padding_x: 16.0, padding_y: if is_slim { 2.0 } else { 10.0 }, background: theme.wash(theme.done), border_top: 1.0, border_color: theme.line }) { v =>
+        phone.kit.icon(mut v, "icon", .Timer, if is_slim { 20.0 } else { 28.0 }, theme.done)
+        v.col("words", native.Style { flex: 1.0, dir: if is_slim { .Row } else { .Column }, align: if is_slim { .Center } else { .Stretch }, gap: if is_slim { 8.0 } else { 0.0 } }) { v =>
+            phone.kit.say(mut v, "over", "Rest over", phone.kit.STRONG, theme.done)
+            v.col("name", native.Style { shrink: 1.0 }) { v =>
+                v.label("Rest · $name")
+                phone.kit.say(mut v, "text", name, phone.kit.NOTE, theme.ink, .Auto, 1)
+            }
+        }
+        phone.kit.tool(mut v, theme, "dismiss", phone.kit.Tool { label: "Dismiss rest", icon: .Check, look: .Done, size: if is_slim { 40.0 } else { 48.0 } }, .Rest(.End))
+    }
+}

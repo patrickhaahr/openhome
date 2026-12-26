@@ -1,0 +1,51 @@
+namespace phone.history
+
+priv const TALLEST_ROW: f32 = 64.0
+priv const AROUND: f32 = 232.0
+priv const REST_BAR: f32 = 64.0
+
+pub fn ordering(records: phone.journal.Journal, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entries: Vec<phone.journal.CorrectedEntry>, order: Order) {
+    let taken = v.env.top + v.env.bottom + AROUND + if records.timer.is_some() { REST_BAR } else { 0.0 }
+    let row = std.f32.min(TALLEST_ROW, (v.env.height - taken) / entries.len().to_f32())
+    v.col("order", native.Style { flex: 1.0, align: .Center, padding_x: MARGIN, padding_top: 20.0 }) { v =>
+        v.col("column", native.Style { flex: 1.0, width_pct: 100.0, max_width: phone.kit.WIDEST, gap: 14.0 }) { v =>
+            phone.kit.say(mut v, "hint", "Drag an Exercise to its place.", phone.kit.BODY, theme.soft)
+            v.col("rows", native.Style { height: row * entries.len().to_f32() }) { v =>
+                for at in 0..entries.len() { carried_row(records, mut v, theme, entries[at], at, row, order) }
+            }
+            phone.kit.button(mut v, theme, "done", phone.kit.Button { label: "Done", icon: .Some(.Check), look: .Main }, .History(.Order { is_on: false }))
+        }
+    }
+}
+
+priv fn carried_row(records: phone.journal.Journal, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, entry: phone.journal.CorrectedEntry, at: u64, row: f32, order: Order) {
+    let carried = if order.carried is .Some(carried) && carried.entry == entry.key { carried.hand } else { native.Hand {} }
+    let rest = at.to_f32() * row
+    let top = v.spring_held("top-${entry.key}", carried, rest, native.SNAPPY)
+    let lift = v.spring("lift-${entry.key}", if carried.held { 1.0 } else { 0.0 }, native.SNAPPY)
+    let style = native.Style {
+        position: .Absolute
+        top: 0.0
+        left: 0.0
+        right: 0.0
+        height: row * 0.88
+        move_y: top
+        z: if lift > 0.01 { 1.0 } else { 0.0 }
+        scale: 1.0 + lift * 0.025
+        padding_left: 16.0
+        padding_right: 14.0
+        gap: 12.0
+        align: .Center
+        radius: 18.0
+        background: theme.raised.mix(theme.accent, lift * 0.12)
+        border_width: 1.0
+        border_color: theme.line.mix(theme.accent, std.num.clamp(lift, 0.0, 1.0))
+    }
+    v.row("row-${entry.key}", style) { v =>
+        v.on_drag { drag => .History(.Carry { entry: entry.key, row, drag }) }
+        phone.kit.say(mut v, "place", "${at + 1}", phone.kit.STRONG, theme.accent)
+        v.col("name", native.Style { flex: 1.0 }) { v => phone.kit.say(mut v, "text", records.exercise_name(entry.exercise), phone.kit.STRONG, theme.ink, .Auto, 1) }
+        phone.kit.say(mut v, "sets", phone.words.count(entry.sets.len(), "Set"), phone.kit.NOTE, theme.soft)
+        phone.kit.icon(mut v, "handle", .Guide, 20.0, theme.soft)
+    }
+}

@@ -1,0 +1,321 @@
+namespace phone.rest
+
+priv const DEFAULT_REST: i64 = 150
+priv const A_MINUTE: f32 = 60_000.0
+
+test "complete exercise runs one default rest that vibrates once at its deadline" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        p.repeat_last()
+        assert p.sees("Rest timer for Squat")
+        assert p.sees("Rest 2:30")
+        p.tap("Complete Exercise")
+
+        assert p.sees("Rest · Squat")
+        assert p.rests_for(DEFAULT_REST)
+        p.wait(A_MINUTE)
+        assert p.rests_for(90)
+
+        p.tap("Home")
+        assert p.sees("Rest · Squat")
+        assert p.rests_for(90)
+        p.tap("Open Profile")
+        assert p.sees("Rest · Squat")
+        p.back()
+        p.tap("Workout")
+        assert p.screen.told("alarm").len() == 1
+
+        p.wait(91_000.0)
+        assert p.sees("Rest over")
+        assert p.screen.told("alarm").len() == 1
+        assert p.alarm() == .Some(phone.trial.NOON + 500 + 150_000)
+
+        p.tap("Home")
+        p.tap("Workout")
+        p.relaunch()
+        assert p.sees("Rest over")
+        p.tap("Resume Workout")
+        assert p.sees("Rest over")
+        assert p.screen.told("alarm").is_empty()
+
+        p.go_to("Squat")
+        p.tap("Complete Exercise")
+        assert p.sees("Rest over")
+
+        p.tap("Dismiss rest")
+        assert p.has_no_rest()
+        p.relaunch()
+        assert p.has_no_rest()
+        assert p.screen.told("alarm").is_empty()
+    }
+}
+
+test "confirming a set runs a rest while unchecking or editing does not" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        p.repeat_last()
+        p.write("Squat set 1 reps", "6")
+        assert p.has_no_rest()
+
+        p.confirm("Squat set 1")
+        assert p.sees("Rest · Squat")
+        assert p.rests_for(DEFAULT_REST)
+        p.tap("Skip rest")
+        assert p.has_no_rest()
+
+        p.tap("Squat set 1 performed")
+        assert !p.has_confirmed("Squat set 1")
+        assert p.has_no_rest()
+
+        p.confirm("Squat set 1")
+        p.wait(A_MINUTE)
+        assert p.rests_for(90)
+        p.write("Squat set 1 reps", "7")
+        assert p.rests_for(90)
+
+        p.confirm("Squat set 2")
+        assert p.rests_for(DEFAULT_REST)
+
+        p.tap("Skip rest")
+        p.wait(200_000.0)
+        assert p.has_no_rest()
+        assert p.alarm().is_none()
+    }
+}
+
+test "an adjusted duration is remembered for that exercise alone" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        p.repeat_last()
+        p.tap("More rest for Squat")
+        assert p.sees("Rest 2:45")
+        p.tap("More rest for Squat")
+        assert p.sees("Rest 3:00")
+        p.confirm("Squat set 1")
+        assert p.rests_for(180)
+
+        p.tap("Less rest")
+        assert p.sees("Rest 2:45")
+        assert p.rests_for(165)
+        p.tap("Less rest for Squat")
+        assert p.sees("Rest 2:30")
+        assert p.rests_for(150)
+        p.tap("More rest")
+        assert p.sees("Rest 2:45")
+
+        p.go_to("Pull-Up")
+        assert p.sees("Rest 2:30")
+        p.confirm("Pull-Up set 1")
+        assert p.rests_for(DEFAULT_REST)
+
+        p.relaunch()
+        p.tap("Resume Workout")
+        p.go_to("Squat")
+        assert p.sees("Rest 2:45")
+
+        p.tap("Discard Workout")
+        p.tap("Discard")
+        p.repeat_last()
+        assert p.sees("Rest 2:45")
+        p.tap("Complete Exercise")
+        assert p.rests_for(165)
+    }
+}
+
+test "turning rest off applies to that exercise until turned back on" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        p.repeat_last()
+        p.confirm("Squat set 1")
+        p.tap("Turn off rest for Squat")
+        assert p.has_no_rest()
+        assert p.sees("Rest off")
+        assert !p.is_on("Rest timer for Squat")
+
+        p.confirm("Squat set 2")
+        assert p.has_no_rest()
+        p.relaunch()
+        p.tap("Resume Workout")
+        p.go_to("Squat")
+        assert p.sees("Rest off")
+        p.confirm("Squat set 3")
+        assert p.has_no_rest()
+        p.wait(200_000.0)
+        assert p.alarm().is_none()
+
+        p.go_to("Pull-Up")
+        p.confirm("Pull-Up set 1")
+        assert p.sees("Rest · Pull-Up")
+        assert p.rests_for(DEFAULT_REST)
+
+        p.go_to("Squat")
+        p.flip("Rest timer for Squat", true)
+        assert p.is_on("Rest timer for Squat")
+        assert p.sees("Rest 2:30")
+        assert p.sees("Rest · Pull-Up")
+        p.tap("Squat set 3 performed")
+        assert !p.has_confirmed("Squat set 3")
+        p.confirm("Squat set 3")
+        assert p.sees("Rest · Squat")
+    }
+}
+
+test "the bar leaves a correcting form usable" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        p.repeat_last()
+        p.tap("Complete Exercise")
+        assert p.rests_for(DEFAULT_REST)
+        p.back()
+        p.tap("History")
+        p.tap("Usual session")
+        p.tap("Edit Workout")
+        assert p.sees("Squat set 1 reps")
+        assert p.sees("Rest · Squat")
+        assert !p.screen.has("shell/tabs")
+
+        p.write("Squat set 1 reps", "6")
+        p.tap("Save Changes")
+        assert p.sees("Rest · Squat")
+        assert p.sees("Usual session")
+        assert p.sees_part("6 reps")
+        assert p.rests_for(DEFAULT_REST)
+    }
+}
+
+test "a restart continues the deadline instead of starting over" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        p.repeat_last()
+        p.tap("Complete Exercise")
+        let deadline = p.alarm()
+        p.wait(A_MINUTE)
+        assert p.rests_for(90)
+
+        p.relaunch()
+        assert p.sees("Rest · Squat")
+        assert p.rests_for(90)
+        assert p.alarm() == deadline
+
+        p.wait(91_000.0)
+        assert p.sees("Rest over")
+        assert p.screen.told("alarm").len() == 1
+        p.relaunch()
+        assert p.sees("Rest over")
+        assert p.screen.told("alarm").is_empty()
+    }
+}
+
+test "a rest ending with the process gone still vibrates once" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        p.repeat_last()
+        p.tap("Complete Exercise")
+        assert p.rests_for(DEFAULT_REST)
+
+        p.leave()
+        assert p.alarm() == .Some(p.screen.now + DEFAULT_REST * 1000)
+        p.screen.now += (DEFAULT_REST + 1) * 1000
+
+        p.relaunch()
+        assert p.sees("Rest over")
+        assert p.screen.told("alarm").is_empty()
+    }
+}
+
+test "a rest that ended while force stopped is shown over without vibrating" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        p.repeat_last()
+        p.tap("Complete Exercise")
+        assert p.rests_for(DEFAULT_REST)
+
+        p.screen.now += 1_000_000
+        p.relaunch()
+
+        assert p.sees("Rest over")
+        assert p.screen.told("alarm").is_empty()
+    }
+}
+
+test "ending the workout ends its rest" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        p.repeat_last()
+        p.tap("Complete Exercise")
+        assert p.rests_for(DEFAULT_REST)
+        p.tap("Discard Workout")
+        p.tap("Discard")
+        assert p.has_no_rest()
+        assert p.alarm().is_none()
+
+        p.repeat_last()
+        p.complete("Pull-Up")
+        p.tap("Complete Exercise")
+        assert p.rests_for(DEFAULT_REST)
+        p.tap("Finish Workout")
+        assert p.sees("History")
+        assert p.has_no_rest()
+
+        p.wait(200_000.0)
+        assert p.alarm().is_none()
+    }
+}
+
+test "merging the exercise keeps its rest and remembered duration" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = in_the_gym()
+        let _ = phone.trial.seed_exercise("Ring Row")
+        p.set_wifi(false)
+        p.tap("Library")
+        assert p.sees("Search Exercises")
+        p.tap("Create Exercise")
+        p.write("Name", "Ring Row")
+        p.tap("Calisthenics")
+        p.tap("Save Exercise")
+        assert p.sees("Ring Row")
+        p.back()
+
+        p.tap("Start Empty")
+        assert p.sees("Active Workout")
+        p.add("Ring Row")
+        p.tap("More rest for Ring Row")
+        assert p.sees("Rest 2:45")
+        p.write("Ring Row set 1 reps", "8")
+        p.confirm("Ring Row set 1")
+        assert p.sees("Rest · Ring Row")
+
+        p.set_wifi(true)
+        p.back()
+        assert p.sees_part("OpenHome already has an Exercise with this name")
+        p.tap("Fix Exercise")
+        p.tap("Use OpenHome's Exercise")
+        assert p.sees("Synced with OpenHome")
+
+        assert p.sees("Rest · Ring Row")
+        p.tap("Resume Workout")
+        assert p.sees("Rest timer for Ring Row")
+        assert p.sees("Rest 2:45")
+        let deadline = p.alarm()
+        p.wait(166_000.0)
+        assert p.sees("Rest over")
+        assert p.alarm() == deadline
+    }
+}
+
+priv fn in_the_gym() -> phone.trial.Phone needs { http.App } {
+    phone.trial.empty_library()
+    let squat = phone.trial.seed_exercise("Squat")
+    let pull_up = phone.trial.seed_exercise("Pull-Up")
+    let _ = phone.trial.seed_workout("2026-03-02", .Some("Usual session"), [
+        phone.trial.entry(squat, 0, [phone.trial.reps(1, 5, .Some(100.0)), phone.trial.reps(2, 5, .Some(100.0)), phone.trial.reps(3, 5, .Some(100.0))])
+        phone.trial.entry(pull_up, 1, [phone.trial.reps(1, 8)])
+    ])
+    let p = phone.trial.Phone.new()
+    p.connect()
+    p
+}
+
+priv fn phone.trial.Phone.rests_for(p: phone.trial.Phone, seconds: i64) -> bool { p.sees(phone.words.clock(seconds)) }
+
+priv fn phone.trial.Phone.has_no_rest(p: phone.trial.Phone) -> bool { !p.screen.has("shell/rest") && p.lacks("Rest over") }

@@ -1,0 +1,318 @@
+namespace phone.history
+
+priv const SYNCED: str = "Synced with OpenHome"
+priv const WAITING_FOR_WIFI: str = "Saved on device · Waiting for Wi-Fi"
+priv const CANT_REACH: str = "Saved on device · Can't reach OpenHome, will retry"
+priv const REFUSED: str = "Saved on device · OpenHome refused this change"
+priv const TAKEN_NAME: str = "OpenHome already has an Exercise with this name"
+priv const CREATE: str = "POST /api/workouts"
+priv const EDIT: str = "PATCH /api/workouts"
+priv const TODAY: str = "2026-12-24"
+priv const PULL_DAY: str = "2026-03-02 Pull day (Felt heavy) r4: Pull-Up (Wide grip) 8 (Slow), 6 +10.0 kg @8; Planche Hold 20 s"
+priv const LATER_SESSION: str = "2026-03-05 Later session r0: Pull-Up 5"
+
+test "correction on mobile data survives a restart then reaches axum once on wifi" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.set_wifi(false)
+        p.open_from_history("Pull day")
+        assert p.sees("Felt heavy")
+        p.tap("Edit Workout")
+
+        p.tap("Mon, 2 Mar 2026")
+        p.tap("Sat, 7 Mar 2026")
+        p.tap("Set date")
+        assert p.sees("Sat, 7 Mar 2026")
+        p.write("Name (optional)", "Pull day corrected")
+        p.write("Notes (optional)", "")
+
+        p.write("Pull-Up set 1 reps", "9")
+        p.write("Pull-Up set 1 added kg", "12,5")
+        p.write("Pull-Up set 1 RPE", "8")
+        p.tap("Remove Pull-Up set 2")
+        p.tap("Add set to Pull-Up")
+        p.write("Pull-Up set 2 reps", "7")
+        p.write("Planche Hold set 1 seconds", "25")
+        p.tap("Move Planche Hold up")
+        p.tap("Add Exercise")
+        assert p.sees("Search Exercises")
+        p.tap("Squat")
+        p.write("Squat set 1 reps", "5")
+        p.tap("Save Changes")
+
+        assert p.sees("Pull day corrected")
+        assert p.sees(WAITING_FOR_WIFI)
+        assert p.lacks("Felt heavy")
+        assert p.sees("9 reps · +12.5 kg")
+        p.back()
+        for words in ["History", "2 Workouts on this device", "Sat, 7 Mar 2026"] { assert p.sees(words) }
+        p.back()
+        assert p.sees("Last Workout")
+
+        p.relaunch()
+        assert p.sees("Pull day corrected")
+        p.open_from_history("Pull day corrected")
+        for words in [WAITING_FOR_WIFI, "25 s · Bodyweight", "7 reps · Bodyweight", "5 reps · Bodyweight"] { assert p.sees(words) }
+        p.wait(4000.0)
+        assert p.edit_deliveries().is_empty()
+        p.back()
+        p.back()
+        assert p.sees("Last Workout")
+
+        p.set_wifi(true)
+        assert p.sees(SYNCED)
+        assert stored() == [LATER_SESSION, "2026-03-07 Pull day corrected r5: Planche Hold 25 s; Pull-Up (Wide grip) 9 +12.5 kg @8 (Slow), 7; Squat 5"]
+        assert p.edit_deliveries() == [5]
+        assert p.workout_deliveries().is_empty()
+    }
+}
+
+test "corrections before the create synced never become a second workout" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.set_wifi(false)
+        p.log_workout("Gym offline", "Pull-Up")
+        p.tap("Gym offline")
+        p.rename("Gym offline", "Once")
+        p.relaunch()
+        p.open_from_history("Once")
+        p.tap("Edit Workout")
+        p.write("Name (optional)", "Twice")
+        p.write("Pull-Up set 1 reps", "9")
+        p.tap("Save Changes")
+        assert p.sees("9 reps · Bodyweight")
+
+        p.set_wifi(true)
+        assert p.sees(SYNCED)
+        assert newly_stored() == ["$TODAY Twice r2: Pull-Up 9"]
+        assert p.commit_order() == ["workout:Gym offline", "edit:Twice"]
+        assert p.workout_deliveries().len() == 1
+    }
+}
+
+test "a correction behind a committed create with a lost response ends as one workout" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.fail(CREATE, .Lost)
+        p.log_workout("Lossy session", "Pull-Up")
+        assert p.sees(CANT_REACH)
+        assert newly_stored().len() == 1
+
+        p.tap("Lossy session")
+        p.rename("Lossy session", "Corrected session")
+        assert p.sees(CANT_REACH)
+        assert p.edit_deliveries().is_empty()
+
+        p.heal()
+        p.tap("Sync now")
+        assert p.sees(SYNCED)
+        assert newly_stored() == ["$TODAY Corrected session r1: Pull-Up 8"]
+        let deliveries = p.workout_deliveries()
+        assert deliveries.len() > 1
+        assert deliveries.view_of().all({ delivery => delivery == deliveries[0] })
+    }
+}
+
+test "a lost edit response retries its revision and a newer correction stays on top" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.fail(EDIT, .Lost)
+        p.open_from_history("Pull day")
+        p.rename("Pull day", "First try")
+        assert p.sees(CANT_REACH)
+        assert stored()[0].contains("First try (Felt heavy) r5")
+
+        p.rename("First try", "Second try")
+        assert stored()[0].contains("Second try (Felt heavy) r6")
+
+        p.relaunch()
+        assert p.sees(CANT_REACH)
+        assert p.edit_deliveries().view_of().any({ revision => revision == 6 })
+        p.wait(31_000.0)
+        assert [revision for revision in p.edit_deliveries() if revision == 6].len() >= 2
+        assert stored()[0].contains("Second try (Felt heavy) r6")
+
+        p.heal()
+        p.tap("Sync now")
+        assert p.sees(SYNCED)
+        let deliveries = p.edit_deliveries()
+        assert deliveries[0] == 5
+        assert deliveries[deliveries.len() - 1] == 6
+        for at in 1..deliveries.len() { assert deliveries[at] >= deliveries[at - 1] }
+        assert stored()[0].contains("Second try (Felt heavy) r6")
+        assert stored().len() == 2
+    }
+}
+
+test "correcting a refused create delivers one corrected workout" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.fail(CREATE, .Answers { status: 422, body: r#"{"error":"Exercise not found","status":422}"# })
+        p.log_workout("Refused session", "Pull-Up")
+        assert p.sees(REFUSED)
+
+        p.set_wifi(false)
+        p.back()
+        p.create_exercise("Repair Row")
+        p.tap("History")
+        p.tap("Refused session")
+        p.tap("Edit Workout")
+        p.write("Name (optional)", "Accepted session")
+        p.tap("Add Exercise")
+        p.write("Search Exercises", "Repair Row")
+        p.tap("Repair Row")
+        p.write("Repair Row set 1 reps", "12")
+        p.tap("Save Changes")
+
+        p.heal()
+        p.set_wifi(true)
+        assert p.sees(SYNCED)
+        assert newly_stored() == ["$TODAY Accepted session r0: Pull-Up 8; Repair Row 12"]
+        assert [exercise.name.clone() for exercise in phone.trial.on_the_server().exercises if exercise.name == "Repair Row"].len() == 1
+        assert p.edit_deliveries().is_empty()
+    }
+}
+
+test "an edit of a workout deleted elsewhere is refused without holding up the queue" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        let pull_day = [workout.header.id for workout in phone.trial.on_the_server().workouts if workout.header.date == "2026-03-02"][0]
+        assert app.delete("/api/workouts/$pull_day").status == 204
+        p.set_wifi(false)
+        p.open_from_history("Pull day")
+        p.rename("Pull day", "Gone elsewhere")
+        p.back()
+        p.back()
+        p.log_workout("Queued behind it", "Pull-Up")
+
+        p.set_wifi(true)
+        assert p.scroll_to(REFUSED)
+        assert newly_stored() == ["$TODAY Queued behind it r0: Pull-Up 8"]
+        p.relaunch()
+        p.open_from_history("Gone elsewhere")
+        assert p.sees(REFUSED)
+        p.tap("Sync now")
+        assert p.sees(REFUSED)
+        assert p.sees("8 reps · Bodyweight")
+        assert newly_stored().len() == 1
+    }
+}
+
+test "a queued correction follows its exercise when it merges into the row holding open homes id" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        let pull_up = [exercise.id for exercise in phone.trial.on_the_server().exercises if exercise.name == "Pull-Up"][0]
+        assert app.patch("/api/exercises/$pull_up", r#"{"name":"Ring Row","muscle_group":"back"}"#).status == 200
+        p.set_wifi(false)
+        p.create_exercise("Ring Row")
+        p.log_workout("Merged session", "Ring Row")
+        p.tap("Merged session")
+        p.tap("Edit Workout")
+        p.write("Ring Row set 1 reps", "9")
+        p.tap("Save Changes")
+        assert p.sees("9 reps · Bodyweight")
+        p.back()
+        p.back()
+
+        p.set_wifi(true)
+        assert p.sees_part(TAKEN_NAME)
+        p.tap("OpenHome already has an Exercise with this name. Tap to rename or use it.")
+        p.tap("Use OpenHome's Exercise")
+        assert p.sees(SYNCED)
+        assert newly_stored() == ["$TODAY Merged session r1: Ring Row 9"]
+        assert [workout.exercises[0].exercise.id for workout in phone.trial.on_the_server().workouts if workout.header.name == .Some("Merged session")] == [pull_up]
+        assert p.edit_deliveries() == [1]
+    }
+}
+
+test "a correction that is open while its exercise merges is saved with the exercise that stays" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.set_wifi(false)
+        p.create_exercise("Ring Row")
+        p.log_workout("Merged session", "Ring Row")
+        let pull_up = [exercise.id for exercise in phone.trial.on_the_server().exercises if exercise.name == "Pull-Up"][0]
+        assert app.patch("/api/exercises/$pull_up", r#"{"name":"Ring Row"}"#).status == 200
+        p.set_wifi(true)
+        p.back()
+        p.set_wifi(false)
+        p.tap("OpenHome already has an Exercise with this name. Tap to rename or use it.")
+        p.tap("Use OpenHome's Exercise")
+        p.open_from_history("Merged session")
+        p.tap("Edit Workout")
+        p.write("Ring Row set 1 reps", "9")
+
+        p.set_wifi(true)
+        assert p.written_in("Ring Row set 1 reps") == "9"
+        p.tap("Save Changes")
+        assert p.sees(SYNCED)
+        assert newly_stored() == ["$TODAY Merged session r1: Ring Row 9"]
+    }
+}
+
+test "only valid changes save and back asks before dropping them then returns to history" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = connected()
+        p.open_from_history("Pull day")
+        let detail = "8 reps · Bodyweight"
+        assert p.sees(detail)
+
+        p.tap("Edit Workout")
+        p.back()
+        assert p.sees(detail)
+        p.tap("Edit Workout")
+        p.tap("Save Changes")
+        assert p.sees(detail)
+
+        p.tap("Edit Workout")
+        p.write("Pull-Up set 1 RPE", "11")
+        assert p.sees("RPE must be 1 to 10")
+        p.tap("Save Changes")
+        assert p.sees("Fix the marked Sets to save.")
+        p.write("Pull-Up set 1 RPE", "")
+        p.write("Pull-Up set 1 reps", "")
+        p.tap("Save Changes")
+        assert p.sees("Enter reps to confirm")
+        p.write("Pull-Up set 1 reps", "9")
+
+        p.tap("Remove Pull-Up")
+        p.tap("Remove Planche Hold")
+        p.tap("Save Changes")
+        assert p.sees("A Workout needs at least one Set.")
+
+        p.back()
+        assert p.sees("Discard your changes?")
+        p.tap("Keep editing")
+        assert p.sees("Save Changes")
+        p.back()
+        p.tap("Discard changes")
+
+        assert p.sees(detail)
+        assert p.lacks("Save Changes")
+        p.back()
+        assert p.sees("History")
+        assert p.sees("Pull day")
+
+        p.wait(4000.0)
+        assert p.edit_deliveries().is_empty()
+        assert stored() == [PULL_DAY, LATER_SESSION]
+        p.back()
+        assert p.sees("Last Workout")
+    }
+}
+
+priv fn connected() -> phone.trial.Phone needs { http.App } {
+    phone.trial.empty_library()
+    let pull_up = phone.trial.seed_exercise("Pull-Up")
+    let planche = phone.trial.seed_exercise("Planche Hold")
+    let _ = phone.trial.seed_exercise("Squat")
+    let slow = fitness.NewSet { notes: .Some("Slow"), ..phone.trial.reps(1, 8) }
+    let wide = fitness.NewEntry { notes: .Some("Wide grip"), ..phone.trial.entry(pull_up, 0, [slow, phone.trial.reps(2, 6, .Some(10.0), .Some(8))]) }
+    let pull_day = phone.trial.seed_workout("2026-03-02", .Some("Pull day"), [wide, phone.trial.entry(planche, 1, [phone.trial.hold(1, 20)])], .Some("Felt heavy"))
+    assert app.patch("/api/workouts/$pull_day", "{\"client_revision\":4}").status == 200
+    let _ = phone.trial.seed_workout("2026-03-05", .Some("Later session"), [phone.trial.entry(pull_up, 0, [phone.trial.reps(1, 5)])])
+    assert stored() == [PULL_DAY, LATER_SESSION]
+    let p = phone.trial.Phone.new()
+    p.connect()
+    p
+}

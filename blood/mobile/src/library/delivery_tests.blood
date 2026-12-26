@@ -1,0 +1,234 @@
+namespace phone.library
+
+priv const WAITING_FOR_WIFI: str = "Saved on device · Waiting for Wi-Fi"
+priv const WAITING_FOR_EXERCISE: str = "Saved on device · Waiting for its Exercise to sync"
+priv const SYNCED: str = "Synced with OpenHome"
+priv const NAME_TAKEN: str = "OpenHome already has an Exercise with this name"
+priv const TAP_TO_FIX: str = "OpenHome already has an Exercise with this name. Tap to rename or use it."
+priv const RING_ROW: str = "Ring Row"
+priv const EXERCISES: str = "POST /api/exercises"
+priv const WORKOUTS: str = "POST /api/workouts"
+priv const SETTLED_MS: f32 = 4000.0
+
+test "exercise created offline is usable at once and syncs before its workout on wifi" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.set_wifi(false)
+        p.create_ring_row_offline()
+        assert p.sees("5 Exercises in your Library")
+
+        p.tap("Start Empty")
+        assert p.sees("Active Workout")
+        p.name_workout("Basement session")
+        p.tap("Add Exercise")
+        p.write("Search Exercises", "Sissy Squat")
+        assert p.sees("No matching Exercises")
+        p.tap("Create Exercise")
+        p.tap("Gym")
+        p.tap("Save and add to Workout")
+        p.log_one_set("Sissy Squat")
+        p.back()
+        p.tap("Resume Workout")
+
+        p.tap("Add Exercise")
+        p.write("Search Exercises", "ring")
+        p.tap(RING_ROW)
+        p.log_one_set(RING_ROW)
+
+        p.relaunch()
+        assert p.sees("6 Exercises in your Library")
+        p.tap("Resume Workout")
+        assert p.has_confirmed("$RING_ROW set 1")
+        p.go_to("Sissy Squat")
+        assert p.has_confirmed("Sissy Squat set 1")
+
+        p.tap("Finish Workout")
+        assert p.sees(WAITING_FOR_WIFI)
+        assert p.sees_part("Sissy Squat · $RING_ROW · 2 Sets")
+        p.relaunch()
+        p.open_library()
+        assert p.sees("gym")
+        p.write("Search Exercises", "ring row")
+        assert p.sees("calisthenics · back · rings")
+        assert p.sees(WAITING_FOR_WIFI)
+        p.wait(SETTLED_MS)
+        assert p.requests("POST").is_empty()
+
+        p.set_wifi(true)
+        p.back()
+        assert p.sees(SYNCED)
+        let ring_row = stored(RING_ROW)
+        assert ring_row.len() == 1
+        assert ring_row[0].category == "calisthenics"
+        assert ring_row[0].muscle_group == .Some("back")
+        assert ring_row[0].equipment == .Some("rings")
+        let sissy_squat = stored("Sissy Squat")
+        assert sissy_squat.len() == 1
+        assert sissy_squat[0].category == "gym"
+        assert sissy_squat[0].muscle_group == .None
+        assert p.requests("POST") == [EXERCISES, EXERCISES, WORKOUTS]
+        assert p.bodies(EXERCISES)[0].contains(RING_ROW)
+        assert p.bodies(EXERCISES)[1].contains("Sissy Squat")
+        assert exercises_in("Basement session") == [sissy_squat[0].id, ring_row[0].id]
+
+        p.relaunch()
+        p.tap("History")
+        p.tap("Basement session")
+        assert p.sees(RING_ROW)
+        assert p.sees("Sissy Squat")
+        assert p.requests("POST").len() == 3
+    }
+}
+
+test "lost exercise response retries as one exercise and its workout follows once after a restart" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        p.fail(EXERCISES, .Lost)
+        p.fail(WORKOUTS, .Answers { status: 500, body: r#"{"error":"broken","status":500}"# })
+        p.open_library()
+        p.tap("Create Exercise")
+        p.write("Name", RING_ROW)
+        p.tap("Calisthenics")
+        p.tap("Save Exercise")
+        p.back()
+        p.log_workout("Lossy session", RING_ROW)
+        p.back()
+        assert p.sees("Saved on device · Can't reach OpenHome, will retry")
+        assert stored(RING_ROW).len() == 1
+        assert p.bodies(WORKOUTS).is_empty()
+
+        p.heal()
+        p.fail(WORKOUTS, .Answers { status: 500, body: r#"{"error":"broken","status":500}"# })
+        p.relaunch()
+        assert p.sees("Saved on device · OpenHome had a problem, will retry")
+        assert stored(RING_ROW).len() == 1
+        let sent = p.bodies(EXERCISES)
+        assert sent.len() >= 2
+        assert sent.view_of().all({ body => body == sent[0] })
+
+        p.heal()
+        p.relaunch()
+        assert p.sees(SYNCED)
+        assert stored(RING_ROW).len() == 1
+        assert p.bodies(EXERCISES).len() == sent.len()
+        assert exercises_in("Lossy session") == [stored(RING_ROW)[0].id]
+    }
+}
+
+test "refused exercise keeps its workout queued lets others sync and renaming delivers both" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        let _ = phone.trial.seed_exercise(RING_ROW, "gym", .Some("back"))
+        p.set_wifi(false)
+        p.create_ring_row_offline()
+        p.log_workout("Blocked session", RING_ROW)
+        p.back()
+        p.log_workout("Free session", "Pull-Up")
+        p.set_wifi(true)
+        p.back()
+
+        assert p.sees_part(NAME_TAKEN)
+        assert [workout.header.name.clone() for workout in phone.trial.on_the_server().workouts] == [Option.Some("Free session")]
+        assert p.bodies(WORKOUTS).len() == 1
+
+        p.relaunch()
+        assert p.sees("Last Workout")
+        assert p.sees("2 Workouts on this device")
+        p.tap("History")
+        assert p.sees(WAITING_FOR_EXERCISE)
+        p.tap("Blocked session")
+        assert p.sees("8 reps · Bodyweight")
+        p.back()
+        p.back()
+        let attempts = p.bodies(EXERCISES).len()
+        p.wait(SETTLED_MS)
+        assert p.bodies(EXERCISES).len() == attempts
+
+        p.tap(TAP_TO_FIX)
+        assert p.sees("Fix Exercise")
+        p.write("Name", "Pull-Up")
+        p.tap("Save and sync again")
+        assert p.sees("Pull-Up is already in your Library")
+        p.write("Name", "Ring Row Wide")
+        p.tap("Save and sync again")
+
+        assert p.sees(SYNCED)
+        let renamed = stored("Ring Row Wide")
+        assert renamed.len() == 1
+        assert exercises_in("Blocked session") == [renamed[0].id]
+        assert stored(RING_ROW).len() == 1
+        assert stored(RING_ROW)[0].category == "gym"
+        p.tap("History")
+        p.tap("Blocked session")
+        assert p.sees("Ring Row Wide")
+    }
+}
+
+test "taken name can use open homes exercise without a duplicate" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        let theirs = phone.trial.seed_exercise(RING_ROW, "gym", .Some("back"), .Some("rings"))
+        let before = std.json.encode(phone.trial.on_the_server().exercises)
+        p.set_wifi(false)
+        p.create_ring_row_offline()
+        p.log_workout("Linked session", RING_ROW)
+        p.set_wifi(true)
+        p.back()
+
+        assert p.sees_part(NAME_TAKEN)
+        p.tap(TAP_TO_FIX)
+        p.tap("Use OpenHome's Exercise")
+
+        assert p.sees(SYNCED)
+        assert std.json.encode(phone.trial.on_the_server().exercises) == before
+        assert exercises_in("Linked session") == [theirs]
+        p.open_library()
+        p.write("Search Exercises", "ring")
+        assert p.sees("gym · back · rings")
+        assert p.lacks(WAITING_FOR_WIFI)
+    }
+}
+
+test "using open homes exercise merges into the local row that already holds it" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let p = set_up()
+        let pull_up = stored("Pull-Up")[0].id
+        assert app.patch("/api/exercises/$pull_up", r#"{"name":"Ring Row"}"#).status == 200
+        p.set_wifi(false)
+        p.create_ring_row_offline()
+        p.log_workout("Merged session", RING_ROW)
+        p.set_wifi(true)
+        p.back()
+
+        assert p.sees_part(NAME_TAKEN)
+        p.tap(TAP_TO_FIX)
+        p.tap("Use OpenHome's Exercise")
+
+        assert p.sees(SYNCED)
+        assert exercises_in("Merged session") == [pull_up]
+        assert p.sees("4 Exercises in your Library")
+        p.tap("History")
+        p.tap("Merged session")
+        assert p.sees(RING_ROW)
+    }
+}
+
+priv fn phone.trial.Phone.create_ring_row_offline(mut p: phone.trial.Phone) needs { http.App } {
+    p.open_library()
+    p.tap("Create Exercise")
+    p.write("Name", RING_ROW)
+    p.tap("Calisthenics")
+    p.write("Muscle group (optional)", "back")
+    p.write("Equipment (optional)", "rings")
+    p.tap("Save Exercise")
+    assert p.sees(RING_ROW)
+    p.back()
+}
+
+priv fn stored(name: str) -> Vec<fitness.Exercise> needs { http.App } { [exercise.clone() for exercise in phone.trial.on_the_server().exercises if exercise.name == name] }
+
+priv fn exercises_in(workout: str) -> Vec<i64> needs { http.App } {
+    let found = [other.clone() for other in phone.trial.on_the_server().workouts if other.header.name == .Some(workout.clone())]
+    assert found.len() == 1
+    [entry.exercise.id for entry in found[0].exercises]
+}

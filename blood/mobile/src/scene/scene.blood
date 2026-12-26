@@ -1,0 +1,42 @@
+namespace phone.scene
+
+@derive(Copy, Eq)
+pub enum Floor { Living, Gym }
+
+@derive(Copy)
+pub struct Gym { pub days: [f32; 7], pub today: u32, pub plates: u32 }
+
+@derive(Copy)
+pub struct Living { pub glow: Option<Glow>, pub is_lit: bool, pub is_december: bool }
+
+@derive(Copy)
+pub struct Glow { pub left: native.Color, pub right: native.Color }
+
+pub struct Glimpse { pub width: f32, pub height: f32, pub floor: Floor, pub sky: Sky, pub gym: Gym, pub living: Living }
+
+priv const FLOORBOARDS: f32 = 38.0
+priv const STAIRS: native.Motion = native.Motion { stiffness: 90.0, damping: 18.5 }
+
+priv fn draw_joists<Msg>(mut v: native.View<Msg>, stage: Stage, daylight: f32) {
+    let shade = 0.5 - 0.2 * daylight
+    let slab = native.Style { top: stage.height, height: FLOORBOARDS, ..stage.whole() }
+    v.space("plaster", native.Style { background: stage.ink(0xe8dcc8).mix(NIGHT, shade), gradient_to: stage.ink(0xc4b49c).mix(NIGHT, shade), ..slab })
+    let _ = v.svg_begin("joists", native.Svg { vb_width: DRAWN_WIDTH, vb_height: FLOORBOARDS, fit: .Slice }, slab)
+    v.path("ends", "M18 10h30v20h-30zM87 10h30v20h-30zM156 10h30v20h-30zM225 10h30v20h-30zM294 10h30v20h-30zM363 10h30v20h-30z", fill(stage.ink(0xa9764c).mix(NIGHT, shade)))
+    v.close()
+}
+
+pub fn draw<Msg>(mut v: native.View<Msg>, key: str, glimpse: Glimpse) {
+    let lamplit = Stage.of(glimpse, glimpse.sky.inside.mix(native.WHITE, 0.4))
+    let tubelit = Stage.of(glimpse, native.WHITE)
+    let below: f32 = if glimpse.floor == .Gym { 1.0 } else { 0.0 }
+    let storey = glimpse.height + FLOORBOARDS
+    draw_group(mut v, key, native.Style { width: glimpse.width, height: glimpse.height, overflow: .Hidden }) { v =>
+        let stairs = v.spring("stairs", below, STAIRS)
+        draw_group(mut v, "house", native.Style { move_y: -stairs * storey, height: storey + glimpse.height, ..tubelit.whole() }) { v =>
+            draw_group(mut v, "living-room", native.Style { overflow: .Hidden, ..lamplit.whole() }) { v => draw_living_room(mut v, lamplit, glimpse.sky, glimpse.living, (stairs == below) == (glimpse.floor == .Living)) }
+            draw_joists(mut v, tubelit, glimpse.sky.daylight)
+            draw_group(mut v, "gym", native.Style { top: storey, overflow: .Hidden, ..tubelit.whole() }) { v => draw_gym(mut v, tubelit, glimpse.sky, glimpse.gym) }
+        }
+    }
+}

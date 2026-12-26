@@ -1,0 +1,92 @@
+namespace phone.scene
+
+const DRAWN_WIDTH: f32 = 411.0
+const DRAWN_HEIGHT: f32 = 230.0
+const FRONT: f32 = 34.0
+const NIGHT: native.Color = native.rgb(0x0b1020)
+
+@derive(Copy)
+struct Stage { width: f32, height: f32, scale: f32, left: f32, light: native.Color, opacity: f32 = native.UNSET }
+
+@derive(Copy)
+struct Finish { end: Option<u32> = .None, radius: f32 = 0.0, turn: f32 = 0.0, slide: f32 = 0.0, opacity: f32 = 1.0 }
+
+fn Stage.of(glimpse: Glimpse, light: native.Color) -> Stage {
+    let scale = std.num.min(glimpse.width / DRAWN_WIDTH, glimpse.height / DRAWN_HEIGHT)
+    Stage { width: glimpse.width, height: glimpse.height, scale, left: (glimpse.width - DRAWN_WIDTH * scale) * 0.5, light }
+}
+
+fn Stage.place(stage: Stage, x: f32, y: f32, w: f32, h: f32) -> native.Style {
+    native.Style {
+        position: .Absolute
+        left: stage.left + x * stage.scale
+        top: stage.height + (y - FRONT) * stage.scale
+        width: w * stage.scale
+        height: h * stage.scale
+        opacity: stage.opacity
+    }
+}
+
+fn Stage.faded(stage: Stage, opacity: f32) -> Stage { Stage { opacity, ..stage } }
+
+fn Stage.whole(stage: Stage) -> native.Style { native.Style { position: .Absolute, left: 0.0, top: 0.0, width: stage.width, height: stage.height } }
+
+priv fn dimmed(color: native.Color, light: native.Color, shift: u32) -> u32 { (((color.argb >> shift) & 255) * ((light.argb >> shift) & 255) / 255) << shift }
+
+fn Stage.ink(stage: Stage, hex: u32) -> native.Color {
+    let color = native.rgb(hex)
+    native.Color { argb: 0xff00_0000 | dimmed(color, stage.light, 16) | dimmed(color, stage.light, 8) | dimmed(color, stage.light, 0) }
+}
+
+fn Stage.fill(stage: Stage, hex: u32) -> native.Shape { fill(stage.ink(hex)) }
+
+fn Stage.stroke(stage: Stage, hex: u32, width: f32) -> native.Shape { stroke(stage.ink(hex), width) }
+
+fn fill(color: native.Color) -> native.Shape { native.Shape { fill: .Solid(color) } }
+
+fn stroke(color: native.Color, width: f32) -> native.Shape { native.Shape { fill: .None, stroke: .Solid(color), stroke_width: width, stroke_cap: .Round, stroke_join: .Round } }
+
+fn draw_box<Msg>(mut v: native.View<Msg>, stage: Stage, key: str, x: f32, y: f32, w: f32, h: f32, hex: u32, finish: Finish = Finish {}) {
+    v.space(key, native.Style {
+        background: stage.ink(hex)
+        gradient_to: if finish.end is .Some(end) { stage.ink(end) } else { native.CLEAR }
+        radius: finish.radius * stage.scale
+        rotate: finish.turn
+        move_x: finish.slide * stage.scale
+        opacity: finish.opacity
+        ..stage.place(x, y, w, h)
+    })
+}
+
+@inline
+fn draw_group<Msg>(mut v: native.View<Msg>, key: str, style: native.Style, body: |mut native.View<Msg>| -> ()) {
+    let _ = v.begin(key, native.V_VIEW, style)
+    defer v.close()
+    if !v.skips() { body(mut v) }
+}
+
+@inline
+fn draw_shapes<Msg>(mut v: native.View<Msg>, stage: Stage, key: str, x: f32, y: f32, w: f32, h: f32, shapes: |mut native.View<Msg>| -> ()) {
+    let _ = v.svg_begin(key, native.Svg { min_x: x, min_y: y, vb_width: w, vb_height: h }, stage.place(x, y, w, h))
+    defer v.close()
+    if !v.skips() { shapes(mut v) }
+}
+
+fn draw_glow<Msg>(mut v: native.View<Msg>, stage: Stage, key: str, x: f32, y: f32, radius: f32, color: native.Color, strength: f32) {
+    v.icon(key, "asset:glow.png", color, native.Style { opacity: strength, ..stage.place(x - radius, y - radius, radius * 2.0, radius * 2.0) })
+}
+
+fn draw_walls<Msg>(mut v: native.View<Msg>, stage: Stage, wall: (u32, u32), floor: (u32, u32), daylight: f32) {
+    let seam = stage.height - (FRONT + 13.0) * stage.scale
+    let across = native.Style { position: .Absolute, left: 0.0, width: stage.width }
+    v.space("wall", native.Style { top: 0.0, height: seam, background: stage.ink(wall.0), gradient_to: stage.ink(wall.1), ..across })
+    v.space("skirting", native.Style { top: seam - 9.0 * stage.scale, height: 9.0 * stage.scale, background: stage.ink(wall.0).mix(native.WHITE, 0.26), gradient_to: stage.ink(wall.1).mix(native.WHITE, 0.16), ..across })
+    v.space("floor", native.Style { top: seam, height: stage.height - seam, background: stage.ink(floor.0), gradient_to: stage.ink(floor.1), ..across })
+    draw_glow(mut v, stage, "haze", DRAWN_WIDTH * 0.58, -112.0, 190.0, native.WHITE, 0.12 + 0.14 * daylight)
+}
+
+fn draw_shade<Msg>(mut v: native.View<Msg>, stage: Stage, dusk: f32) {
+    v.image("corners", "asset:corners.png", .Stretch, stage.whole())
+    v.space("dusk", native.Style { background: NIGHT, opacity: dusk, ..stage.whole() })
+    v.icon("hush-behind-words", "asset:glow.png", NIGHT, native.Style { position: .Absolute, left: -75.0, top: -80.0, width: 310.0, height: 310.0, opacity: 0.5 })
+}

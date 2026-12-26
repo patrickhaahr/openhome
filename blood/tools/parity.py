@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parents[2]
 RUST_TEST = re.compile(r"#\[(?:tokio::)?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)")
 PYTHON_TEST = re.compile(r"^    def test_(\w+)\(", re.MULTILINE)
 VITEST_TEST = re.compile(r'\b(?:test|it)(?:\.each\(.*?\))?\(\s*["`]((?:[^"`\\]|\\.)*)["`]', re.DOTALL)
+KOTLIN_TEST = re.compile(r"@Test\s+fun\s+(\w+)\(")
+CAPITAL = re.compile(r"(?<!^)([A-Z])")
 BLOOD_TEST = re.compile(r'^test "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 RUST_PACKAGES = ("api", "cli", "mcp")
 ADAPTER_TESTS = ("api", "adapter")
@@ -31,6 +33,11 @@ def script_tests() -> dict[str, list[str]]:
 
 def dashboard_tests() -> dict[str, list[str]]:
     return named_tests(sorted((ROOT / "dashboard/tests").rglob("*.test.ts*")), VITEST_TEST)
+
+
+def phone_tests() -> dict[str, list[str]]:
+    found = named_tests(sorted((ROOT / "mobile/e2e/src").rglob("*Test.kt")), KOTLIN_TEST)
+    return {path: [CAPITAL.sub(r" \1", name).lower() for name in names] for path, names in found.items()}
 
 
 def tested_package(test: Path) -> str:
@@ -67,5 +74,5 @@ def report(package: str, sources: dict[str, list[str]], only: str) -> int:
 
 
 only = sys.argv[1] if len(sys.argv) > 1 else ""
-suites = {package: rust_tests(package) for package in RUST_PACKAGES} | {"gates": script_tests(), "dashboard": dashboard_tests()}
+suites = {package: rust_tests(package) for package in RUST_PACKAGES} | {"gates": script_tests(), "dashboard": dashboard_tests(), "mobile": phone_tests()}
 sys.exit(1 if sum([report(package, sources, only) for package, sources in suites.items()]) else 0)

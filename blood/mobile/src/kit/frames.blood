@@ -1,0 +1,93 @@
+namespace phone.kit
+
+pub const WIDEST: f32 = 600.0
+priv const BAND: f32 = 56.0
+priv const SHADE: native.Color = native.Color { argb: 0x4a0b_1020 }
+priv const NIGHT: native.Color = native.rgb(0x141927)
+priv const LIP: f32 = 28.0
+
+pub fn page(mut v: native.View<phone.Msg>, theme: Theme, title: str, corner: |mut native.View<phone.Msg>| -> (), content: |mut native.View<phone.Msg>| -> ()) { noted_page(mut v, theme, title, "", corner, content) }
+
+pub fn noted_page(mut v: native.View<phone.Msg>, theme: Theme, title: str, note: str, corner: |mut native.View<phone.Msg>| -> (), content: |mut native.View<phone.Msg>| -> ()) {
+    v.col("page", native.Style { flex: 1.0, background: theme.wall }) { v =>
+        v.row("band", native.Style { height: v.env.top + BAND + LIP, padding_top: v.env.top, padding_bottom: LIP, padding_x: 12.0, gap: 10.0, align: .Center }) { v =>
+            band_tool(mut v, "back", "Back", .Left, .Back)
+            v.col("title", native.Style { flex: 1.0 }) { v =>
+                head(mut v, "words", title, HEADING, native.WHITE, .Auto, 2)
+                if !note.is_empty() { say(mut v, "note", note, NOTE, native.WHITE.fade(0.85), .Auto, 1) }
+            }
+            corner(mut v)
+        }
+        sheet(mut v, theme, content)
+    }
+}
+
+pub fn picture_height(env: native.Env) -> f32 { env.top + std.num.clamp(env.height * 0.24, 150.0, 230.0) }
+
+pub fn sheet_edge() -> native.Style { native.Style { margin_top: 0.0 - LIP, radius_top_left: LIP, radius_top_right: LIP } }
+
+pub fn room(mut v: native.View<phone.Msg>, theme: Theme, title: str, corner: |mut native.View<phone.Msg>| -> (), content: |mut native.View<phone.Msg>| -> ()) {
+    v.col("page", native.Style { flex: 1.0 }) { v =>
+        v.row("band", native.Style { height: picture_height(v.env), padding_top: v.env.top + 10.0, padding_left: 20.0, padding_right: 14.0, align: .Start, justify: .Between }) { v =>
+            v.col("words", native.Style { flex: 1.0 }) { v => if !title.is_empty() { head(mut v, "title", title, TITLE, native.WHITE) } }
+            v.row("corner", native.Style { gap: 8.0 }) { v => corner(mut v) }
+        }
+        sheet(mut v, theme, { v => body(mut v, "body", content) })
+    }
+}
+
+pub fn band_tool(mut v: native.View<phone.Msg>, key: str, label: str, picture: Icon, msg: phone.Msg) {
+    v.col(key, native.Style { width: 44.0, height: 44.0, radius: 22.0, align: .Center, justify: .Center, background: SHADE, press_background: native.WHITE.fade(0.25), press_scale: 0.92 }) { v =>
+        pressable(mut v, label, msg, true)
+        icon(mut v, "icon", picture, 22.0, native.WHITE)
+    }
+}
+
+pub fn band_button(mut v: native.View<phone.Msg>, theme: Theme, key: str, button: Button, msg: phone.Msg) {
+    let is_lit = button.look is .Main
+    let ink = if is_lit { NIGHT } else { native.WHITE }
+    v.row(key, native.Style { height: 48.0, radius: 24.0, padding_x: 16.0, gap: 7.0, align: .Center, background: if is_lit { native.WHITE } else { SHADE }, press_background: if is_lit { native.WHITE.mix(theme.accent, 0.3) } else { native.WHITE.fade(0.25) }, press_scale: 0.95 }) { v =>
+        pressable(mut v, button.label, msg, button.is_on)
+        if button.icon is .Some(picture) { icon(mut v, "icon", picture, 18.0, ink) }
+        say(mut v, "text", if button.shown.is_empty() { button.label.clone() } else { button.shown.clone() }, SMALL_STRONG, ink, .Auto, 1)
+    }
+}
+
+pub fn body(mut v: native.View<phone.Msg>, key: str, content: |mut native.View<phone.Msg>| -> ()) {
+    v.scroll(key, native.Style { flex: 1.0, align: .Center, padding_x: 18.0, padding_top: 20.0, padding_bottom: 36.0 }) { v =>
+        v.col("column", native.Style { width_pct: 100.0, max_width: WIDEST, gap: 14.0 }) { v => content(mut v) }
+    }
+}
+
+pub fn card(mut v: native.View<phone.Msg>, theme: Theme, key: str, content: |mut native.View<phone.Msg>| -> ()) {
+    v.col(key, native.Style { padding: 16.0, gap: 10.0, radius: 22.0, background: theme.raised, border_width: 1.0, border_color: theme.line }) { v => content(mut v) }
+}
+
+pub fn section(mut v: native.View<phone.Msg>, theme: Theme, key: str, title: str) { v.col(key, native.Style { padding_top: 8.0, padding_left: 2.0 }) { v => head(mut v, "words", title, HEADING, theme.ink) } }
+
+pub fn empty(mut v: native.View<phone.Msg>, theme: Theme, key: str, picture: Icon, title: str, text: str) {
+    v.col(key, native.Style { align: .Center, padding_y: 28.0, padding_x: 20.0, gap: 8.0 }) { v =>
+        v.col("picture", native.Style { width: 76.0, height: 76.0, radius: 38.0, align: .Center, justify: .Center, background: theme.wash(theme.accent) }) { v => icon(mut v, "icon", picture, 36.0, theme.accent) }
+        head(mut v, "title", title, HEADING, theme.ink, .Center)
+        if !text.is_empty() { say(mut v, "text", text, BODY, theme.soft, .Center) }
+    }
+}
+
+pub fn sync_line(mut v: native.View<phone.Msg>, theme: Theme, key: str, status: phone.sync.Status, has_button: bool) {
+    let (picture, ink) = match status {
+        .Synced => (Icon.CloudDone, theme.done)
+        .Syncing => (Icon.CloudUp, theme.soft)
+        .Refused => (Icon.Warn, theme.alarm)
+        .Retrying { .. } => if status.needs_the_user() { (Icon.Warn, theme.alarm) } else { (Icon.CloudWait, theme.soft) }
+        _ => (Icon.CloudWait, theme.soft)
+    }
+    v.row(key, native.Style { align: .Center, gap: 8.0 }) { v =>
+        icon(mut v, "icon", picture, 18.0, ink)
+        v.col("words", native.Style { flex: 1.0 }) { v => say(mut v, "text", status.text(), NOTE, if status is .Synced { theme.soft } else { ink }) }
+        if has_button && (status is .Refused || status is .Retrying { .. }) { button(mut v, theme, "sync-now", Button { label: "Sync now", icon: .Some(.Refresh), is_small: true }, .SyncNow) }
+    }
+}
+
+priv fn sheet(mut v: native.View<phone.Msg>, theme: Theme, content: |mut native.View<phone.Msg>| -> ()) {
+    v.col("sheet", native.Style { flex: 1.0, overflow: .Hidden, background: theme.paper, ..sheet_edge() }) { v => content(mut v) }
+}

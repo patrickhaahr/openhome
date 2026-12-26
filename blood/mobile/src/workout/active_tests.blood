@@ -1,0 +1,279 @@
+namespace phone.workout
+
+test "workout logged and finished on mobile data stays queued then syncs once on wifi" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, past) = set_up()
+        p.set_wifi(false)
+
+        p.tap("Start Empty")
+        assert p.sees("Saved on device")
+        p.tap(TODAY)
+        p.tap("Wed, 23 Dec 2026")
+        p.tap("Set date")
+        assert p.sees("Wed, 23 Dec 2026")
+        p.tap("Add name or notes")
+        p.write("Name (optional)", "Gym offline")
+        p.write("Notes (optional)", "No signal in the basement")
+        p.tap("Done")
+
+        p.add("Pull-Up")
+        p.add("Planche Hold")
+        p.add("Squat")
+
+        p.go_to("Pull-Up")
+        p.write("Pull-Up set 1 reps", "8")
+        p.write("Pull-Up set 1 added kg", "12,5")
+        p.write("Pull-Up set 1 RPE", "8")
+        p.confirm("Pull-Up set 1")
+        p.tap("Add set to Pull-Up")
+        p.write("Pull-Up set 2 reps", "6")
+        p.confirm("Pull-Up set 2")
+        p.tap("Pull-Up set 2 performed")
+        assert !p.has_confirmed("Pull-Up set 2")
+
+        p.go_to("Planche Hold")
+        p.write("Planche Hold set 1 seconds", "20")
+        p.confirm("Planche Hold set 1")
+
+        p.go_to("Squat")
+        p.write("Squat set 1 reps", "5")
+        p.tap("Log Squat as Hold")
+        assert p.written_in("Squat set 1 seconds") == ""
+        p.tap("Log Squat as Reps")
+        assert p.written_in("Squat set 1 reps") == "5"
+
+        p.tap("Home")
+        assert p.sees("Full TV remote")
+        p.tap("Workout")
+        p.go_to("Pull-Up")
+        assert p.written_in("Pull-Up set 1 reps") == "8"
+        p.back()
+        assert p.sees("Last Workout")
+        assert p.lacks("Start Empty")
+
+        p.relaunch()
+        p.tap("Resume Workout")
+        assert p.sees("Wed, 23 Dec 2026")
+        assert p.sees("Gym offline")
+        assert p.written_in("Pull-Up set 1 added kg") == "12,5"
+        assert p.has_confirmed("Pull-Up set 1")
+        assert p.written_in("Pull-Up set 2 reps") == "6"
+        assert !p.has_confirmed("Pull-Up set 2")
+        p.go_to("Planche Hold")
+        assert p.has_confirmed("Planche Hold set 1")
+        p.go_to("Squat")
+        assert !p.has_confirmed("Squat set 1")
+
+        p.tap("Finish Workout")
+        assert p.sees("Finish with unchecked Sets?")
+        assert p.sees("Pull-Up: 1 unchecked Set")
+        assert p.sees("Squat: 1 unchecked Set")
+        p.tap("Return to logging")
+        p.go_to("Pull-Up")
+        assert !p.has_confirmed("Pull-Up set 2")
+        p.tap("Finish Workout")
+        p.tap("Omit and finish")
+
+        assert p.sees("Gym offline")
+        assert p.sees("Saved on device · Waiting for Wi-Fi")
+        assert p.sees_part("Pull-Up · Planche Hold · 2 Sets")
+        assert deliveries(p).is_empty()
+
+        p.relaunch()
+        p.tap("History")
+        assert p.sees("Saved on device · Waiting for Wi-Fi")
+        p.tap("Gym offline")
+        for words in ["Saved on device · Waiting for Wi-Fi", "No signal in the basement", "8 reps · +12.5 kg", "20 s · Bodyweight"] { assert p.sees(words) }
+        assert p.lacks("6 reps · Bodyweight")
+        assert p.lacks("Squat")
+        p.wait(4000.0)
+        assert deliveries(p).is_empty()
+
+        p.set_wifi(true)
+        assert p.sees("Synced with OpenHome")
+        let stored = added_to([past])
+        assert stored.header.date == "2026-12-23"
+        assert stored.header.name == .Some("Gym offline")
+        assert stored.header.notes == .Some("No signal in the basement")
+        assert performance(stored) == ["Pull-Up 1: 8 reps, 12.5 kg, null s, RPE 8", "Planche Hold 1: null reps, null kg, 20 s, RPE null"]
+        assert deliveries(p).len() == 1
+
+        p.relaunch()
+        assert p.sees("2 Workouts on this device")
+        assert p.sees("Synced with OpenHome")
+    }
+}
+
+test "committed create with a lost response retries as the same workout across a client restart" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, past) = set_up()
+        p.fail("POST /api/workouts", .Lost)
+        p.log_one_confirmed_pull_up()
+        p.wait(4000.0)
+        assert deliveries(p).is_empty()
+
+        p.tap("Finish Workout")
+        assert p.sees("Saved on device · Can't reach OpenHome, will retry")
+        let _ = added_to([past])
+
+        p.relaunch()
+        assert p.sees("Saved on device · Can't reach OpenHome, will retry")
+        let _ = added_to([past])
+        assert deliveries(p).len() >= 2
+
+        p.heal()
+        p.tap("Sync now")
+        assert p.sees("Synced with OpenHome")
+        let _ = added_to([past])
+        for body in deliveries(p) { assert body == deliveries(p)[0] }
+        assert p.sees("2 Workouts on this device")
+    }
+}
+
+test "axum unreachable on wifi keeps the workout queued across restart then recovers" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, past) = set_up()
+        p.fail("POST /api/workouts", .Dropped)
+        p.log_one_confirmed_pull_up()
+        p.tap("Finish Workout")
+        assert p.sees("Saved on device · Can't reach OpenHome, will retry")
+
+        p.relaunch()
+        p.tap("History")
+        assert p.sees("Saved on device · Can't reach OpenHome, will retry")
+        assert workouts_on_the_server() == [past]
+
+        p.fail("POST /api/workouts", .Answers { status: 500, body: r#"{"error":"broken","status":500}"# })
+        p.back()
+        p.tap("Sync now")
+        assert p.sees("Saved on device · OpenHome had a problem, will retry")
+
+        p.heal()
+        p.tap("Sync now")
+        assert p.sees("Synced with OpenHome")
+        let _ = added_to([past])
+    }
+}
+
+test "refused workout stays on device with an actionable status until retried" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, past) = set_up()
+        p.fail("POST /api/workouts", .Answers { status: 400, body: r#"{"error":"refused","status":400}"# })
+        p.log_one_confirmed_pull_up()
+        p.tap("Finish Workout")
+        assert p.sees("Saved on device · OpenHome refused this change")
+
+        p.relaunch()
+        assert p.sees("Saved on device · OpenHome refused this change")
+        assert p.sees("2 Workouts on this device")
+        let attempts = deliveries(p).len()
+        p.wait(4000.0)
+        assert deliveries(p).len() == attempts
+
+        p.heal()
+        p.tap("Sync now")
+        assert p.sees("Synced with OpenHome")
+        let _ = added_to([past])
+    }
+}
+
+test "performed set and exercise removal require confirmation" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, past) = set_up()
+        p.log_one_confirmed_pull_up()
+        p.tap("Add set to Pull-Up")
+        p.write("Pull-Up set 2 reps", "6")
+        p.confirm("Pull-Up set 2")
+
+        p.tap("Remove last set of Pull-Up")
+        assert p.sees("Remove the last set?")
+        assert p.hides_the_page_from_screen_readers()
+        p.tap("Keep logging")
+        assert !p.hides_the_page_from_screen_readers()
+        assert p.written_in("Pull-Up set 2 reps") == "6"
+        assert p.has_confirmed("Pull-Up set 2")
+        p.tap("Remove last set of Pull-Up")
+        p.tap("Remove set")
+        assert p.lacks("Pull-Up set 2 reps")
+        assert p.written_in("Pull-Up set 1 reps") == "8"
+        assert p.has_confirmed("Pull-Up set 1")
+
+        p.add("Planche Hold")
+        p.write("Planche Hold set 1 seconds", "20")
+        p.confirm("Planche Hold set 1")
+        p.tap("Remove Planche Hold")
+        assert p.sees("Remove Planche Hold?")
+        p.tap("Keep logging")
+        assert p.written_in("Planche Hold set 1 seconds") == "20"
+        assert p.has_confirmed("Planche Hold set 1")
+        p.tap("Remove Planche Hold")
+        p.tap("Remove exercise")
+        assert p.exercise_order() == ["Pull-Up"]
+        assert p.written_in("Pull-Up set 1 reps") == "8"
+        assert p.has_confirmed("Pull-Up set 1")
+
+        p.tap("Finish Workout")
+        p.tap("Pull-Up · 1 Set")
+        assert p.sees("8 reps · Bodyweight")
+        assert p.sees("Synced with OpenHome")
+        assert performance(added_to([past])) == ["Pull-Up 1: 8 reps, null kg, null s, RPE null"]
+    }
+}
+
+test "only a valid set can be confirmed and nothing unconfirmed is ever recorded" {
+    provide { app.Machine, sql.sqlite.Open(app.MAIN, trusted: true), web.Health.Routes, fitness.Fitness.Routes, web.RequireKey(app.KEY) } {
+        let (p, past) = set_up()
+        p.tap("Start Empty")
+        p.add("Pull-Up")
+
+        p.tap("Pull-Up set 1 performed")
+        assert p.sees("Enter reps to confirm")
+        assert !p.has_confirmed("Pull-Up set 1")
+
+        p.write("Pull-Up set 1 reps", "8")
+        p.write("Pull-Up set 1 RPE", "11")
+        assert p.sees("RPE must be 1 to 10")
+        p.tap("Pull-Up set 1 performed")
+        assert !p.has_confirmed("Pull-Up set 1")
+
+        p.tap("Finish Workout")
+        assert p.sees("No confirmed Sets")
+        assert p.lacks("Omit and finish")
+        p.tap("Return to logging")
+
+        p.write("Pull-Up set 1 RPE", "9")
+        p.confirm("Pull-Up set 1")
+        p.write("Pull-Up set 1 reps", "")
+        assert !p.has_confirmed("Pull-Up set 1")
+
+        p.tap("Discard Workout")
+        assert p.sees("Discard this Workout?")
+        p.tap("Keep logging")
+        assert p.sees("Active Workout")
+        p.tap("Discard Workout")
+        p.tap("Discard")
+        assert p.sees("Start Empty")
+        assert p.sees("1 Workout on this device")
+        assert workouts_on_the_server() == [past]
+    }
+}
+
+priv fn set_up() -> (phone.trial.Phone, i64) needs { http.App } {
+    phone.trial.empty_library()
+    let _ = phone.trial.seed_exercise("Pull-Up")
+    let planche = phone.trial.seed_exercise("Planche Hold")
+    let _ = phone.trial.seed_exercise("Squat", "gym")
+    let past = phone.trial.seed_workout("2026-01-05", .Some("Earlier session"), [phone.trial.entry(planche, 0, [phone.trial.hold(1, 15)])])
+    let p = phone.trial.Phone.new()
+    p.connect()
+    (p, past)
+}
+
+priv fn phone.trial.Phone.log_one_confirmed_pull_up(mut p: phone.trial.Phone) needs { http.App } {
+    p.tap("Start Empty")
+    p.add("Pull-Up")
+    p.write("Pull-Up set 1 reps", "8")
+    p.confirm("Pull-Up set 1")
+}
+
+priv fn workouts_on_the_server() -> Vec<i64> needs { http.App } { [workout.header.id for workout in phone.trial.on_the_server().workouts] }

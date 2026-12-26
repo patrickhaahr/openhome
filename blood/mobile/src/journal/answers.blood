@@ -1,0 +1,87 @@
+namespace phone.journal
+
+pub fn Journal.settle_change(mut journal: Journal, change: i64, standing: Standing) {
+    let at = journal.changes.find_index({ other => other.id == change }) ?? return
+    journal.set_standing(at, standing)
+}
+
+pub fn Journal.forget_change(mut journal: Journal, change: i64) { journal.drop_changes({ other => other.id == change }) }
+
+pub fn Journal.delay_pending(mut journal: Journal, delay: Delay) {
+    for at in 0..journal.changes.len() {
+        if journal.changes[at].is_pending() { journal.set_standing(at, .Pending { delay: .Some(delay) }) }
+    }
+}
+
+pub fn Journal.accept_workout(mut journal: Journal, workout: i64, server_id: i64) {
+    let at = journal.workouts.find_index({ other => other.id == workout }) ?? return
+    journal.workouts[at].server_id = .Some(server_id)
+    journal.touch(.Workout, workout)
+}
+
+pub fn Journal.accept_weight(mut journal: Journal, weight: BodyWeight) { journal.keep_weight(weight) }
+
+pub fn Journal.accept_exercise(mut journal: Journal, exercise: i64, server: fitness.Exercise) -> bool {
+    let category = Category.parse(server.category) ?? return false
+    let details = Details { name: server.name.clone(), category, muscle_group: server.muscle_group.clone(), equipment: server.equipment.clone() }
+    let holder = journal.exercises.find_index({ other => other.server_id == .Some(server.id) })
+    let kept = if holder is .Some(at) { journal.exercises[at].id } else { exercise }
+    if kept != exercise { journal.merge_exercise(exercise, kept) }
+    if journal.exercises.find_index({ other => other.id == kept }) is .Some(at) { journal.exercises[at].server_id = .Some(server.id) }
+    journal.describe_exercise(kept, details)
+    true
+}
+
+priv fn Journal.merge_exercise(mut journal: Journal, from: i64, into: i64) {
+    for at in 0..journal.workouts.len() {
+        if journal.workouts[at].log.replace_exercise(from, into) { journal.touch(.Workout, journal.workouts[at].id) }
+    }
+    if journal.active is .Some(active) && active.entries.view_of().any({ entry => entry.exercise == from }) {
+        let workout = active.clone()
+        for at in 0..workout.entries.len() {
+            if workout.entries[at].exercise == from { workout.entries[at].exercise = into }
+        }
+        journal.active = .Some(workout)
+        journal.touch(.Active, 0)
+    }
+    if journal.rests.find_index({ rest => rest.exercise == from }) is .Some(at) {
+        let rest = journal.rests[at]
+        journal.rests.retain({ other => other.exercise != from })
+        journal.touch(.Rest, from)
+        journal.keep_rest(Rest { exercise: into, ..rest })
+    }
+    if journal.timer is .Some(timer) && timer.exercise == from { journal.set_timer(.Some(RestTimer { exercise: into, ..timer })) }
+    for at in 0..journal.changes.len() {
+        let what = journal.changes[at].what.with_exercise_replaced(from, into) ?? continue
+        journal.changes[at].what = what
+        journal.touch(.Change, journal.changes[at].id)
+    }
+    journal.merge = .Some(Merge { from, into })
+    journal.exercises.retain({ exercise => exercise.id != from })
+    journal.touch(.Exercise, from)
+}
+
+priv fn Log.replace_exercise(mut log: Log, from: i64, into: i64) -> bool {
+    let is_changed = false
+    for at in 0..log.entries.len() {
+        if log.entries[at].exercise == from {
+            log.entries[at].exercise = into
+            is_changed = true
+        }
+    }
+    is_changed
+}
+
+priv fn What.with_exercise_replaced(what: What, from: i64, into: i64) -> Option<What> {
+    match what {
+        .CreateWorkout { workout, log } => {
+            let moved = log.clone()
+            if moved.replace_exercise(from, into) { .Some(.CreateWorkout { workout, log: moved }) } else { .None }
+        }
+        .EditWorkout { workout, revision, log } => {
+            let moved = log.clone()
+            if moved.replace_exercise(from, into) { .Some(.EditWorkout { workout, revision, log: moved }) } else { .None }
+        }
+        _ => .None
+    }
+}

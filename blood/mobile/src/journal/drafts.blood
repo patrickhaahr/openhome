@@ -1,0 +1,109 @@
+namespace phone.journal
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Measure { Reps, Hold, RepsAndHold }
+
+@derive(Eq, std.Json)
+pub struct SetDraft { pub measure: Measure = .Reps, pub reps: str = "", pub weight_kg: str = "", pub seconds: str = "", pub rpe: str = "" }
+
+@derive(Copy, Eq)
+pub enum SetField { Reps, AddedWeight, Seconds, Rpe }
+
+@derive(Eq)
+pub enum SetProblem { Missing { field: SetField, text: str }, Wrong { field: SetField, text: str } }
+
+pub fn Measure.uses_reps(measure: Measure) -> bool { !(measure is .Hold) }
+
+pub fn Measure.uses_seconds(measure: Measure) -> bool { !(measure is .Reps) }
+
+pub fn Measure.fields(measure: Measure) -> Vec<SetField> {
+    match measure {
+        .Reps => [.Reps, .AddedWeight, .Rpe]
+        .Hold => [.Seconds, .AddedWeight, .Rpe]
+        .RepsAndHold => [.Reps, .Seconds, .AddedWeight, .Rpe]
+    }
+}
+
+pub fn SetProblem.text(problem: SetProblem) -> str {
+    match problem {
+        .Missing { text, .. } => text.clone()
+        .Wrong { text, .. } => text.clone()
+    }
+}
+
+pub fn SetProblem.field(problem: SetProblem) -> SetField {
+    match problem {
+        .Missing { field, .. } => field
+        .Wrong { field, .. } => field
+    }
+}
+
+pub fn SetDraft.check(draft: SetDraft) -> LoggedSet fails { SetProblem } {
+    let reps: Option<i64> = if draft.measure.uses_reps() { amount(draft.reps, .Reps, "reps", "Reps")? } else { .None }
+    let duration_seconds: Option<i64> = if draft.measure.uses_seconds() { amount(draft.seconds, .Seconds, "seconds", "Seconds")? } else { .None }
+    let weight_kg: Option<f64> = if draft.weight_kg.trim().is_empty() { .None } else { .Some(positive_decimal(draft.weight_kg) ?? fail .Wrong { field: .AddedWeight, text: "Added Weight must be above 0, or blank for bodyweight" }) }
+    let rpe: Option<i64> = if draft.rpe.trim().is_empty() { .None } else { .Some(whole_number(draft.rpe, 1, 10) ?? fail .Wrong { field: .Rpe, text: "RPE must be 1 to 10" }) }
+    LoggedSet { reps, weight_kg, duration_seconds, rpe, notes: .None }
+}
+
+pub fn SetDraft.is_valid(draft: SetDraft) -> bool { (try draft.check()) is .Ok(_) }
+
+pub fn SetDraft.text(draft: SetDraft, field: SetField) -> str {
+    match field {
+        .Reps => draft.reps.clone()
+        .AddedWeight => draft.weight_kg.clone()
+        .Seconds => draft.seconds.clone()
+        .Rpe => draft.rpe.clone()
+    }
+}
+
+pub fn SetDraft.edited(draft: SetDraft, field: SetField, move text: str) -> SetDraft {
+    match field {
+        .Reps => SetDraft { reps: text, ..draft.clone() }
+        .AddedWeight => SetDraft { weight_kg: text, ..draft.clone() }
+        .Seconds => SetDraft { seconds: text, ..draft.clone() }
+        .Rpe => SetDraft { rpe: text, ..draft.clone() }
+    }
+}
+
+pub fn LoggedSet.measure(set: LoggedSet) -> Measure {
+    if set.duration_seconds.is_none() { return .Reps }
+    if set.reps.is_some() { .RepsAndHold } else { .Hold }
+}
+
+pub fn LoggedSet.draft(set: LoggedSet) -> SetDraft {
+    let weight = set.weight_kg ?? 0.0
+    SetDraft {
+        measure: set.measure()
+        reps: written(set.reps)
+        weight_kg: if weight == 0.0 { "" } else { plain_number(weight) }
+        seconds: written(set.duration_seconds)
+        rpe: written(set.rpe)
+    }
+}
+
+pub fn plain_number(value: f64) -> str {
+    let text = "$value"
+    if text.ends_with(".0") { text[..text.len() - 2].clone() } else { text }
+}
+
+fn positive_decimal(text: str) -> Option<f64> {
+    let value = std.num.parse_f64(text.trim().replace(",", ".")) ?? return .None
+    if value.is_finite() && value > 0.0 { .Some(value) } else { .None }
+}
+
+fn whole_number(text: str, least: i64, most: i64) -> Option<i64> {
+    let value = std.num.parse_i64(text.trim()) ?? return .None
+    if value >= least && value <= most { .Some(value) } else { .None }
+}
+
+priv fn amount(text: str, field: SetField, label: str, unit: str) -> Option<i64> fails { SetProblem } {
+    if text.trim().is_empty() { fail .Missing { field, text: "Enter $label to confirm" } }
+    .Some(whole_number(text, 1, i64.MAX) ?? fail .Wrong { field, text: "$unit must be a whole number above 0" })
+}
+
+priv fn written(value: Option<i64>) -> str {
+    let number = value ?? return ""
+    "$number"
+}

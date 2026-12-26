@@ -1,0 +1,36 @@
+namespace phone.home
+
+fn backlight_page(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    phone.kit.page(mut v, theme, "Advanced Backlight", { _v => }) { v =>
+        phone.kit.body(mut v, "body") { v =>
+            backlight_head(s, mut v, theme, [.Bedtime, .Profile])
+            bedtime_card(s, mut v, theme)
+            profile_card(s, mut v, theme)
+            facts(s, mut v, theme)
+        }
+    }
+}
+
+priv fn profile_card(s: phone.State, mut v: native.View<phone.Msg>, theme: phone.kit.Theme) {
+    let light = s.home.light
+    let (words, ink) = if light.reading is .Some(reading) { if reading.status.setup is .Ready { ("Ready", theme.done) } else { ("Setup required", theme.alarm) } } else { ("Unknown — refresh status", theme.alarm) }
+    phone.kit.card(mut v, theme, "profile") { v =>
+        v.row("head", native.Style { align: .Center, gap: 12.0 }) { v =>
+            phone.kit.badge(mut v, theme, "badge", .Tv)
+            v.col("words", native.Style { flex: 1.0 }) { v =>
+                phone.kit.head(mut v, "title", "TV Sync setup", phone.kit.HEADING, theme.ink)
+                v.col("state", native.Style {}) { v =>
+                    v.label("Profile: $words")
+                    phone.kit.say(mut v, "text", words, phone.kit.SMALL_STRONG, ink)
+                }
+            }
+        }
+        phone.kit.say(mut v, "about-capture", "Capture saves the controller's current TV Sync settings. Activate TV Sync on the controller first. Off remains available in everyday controls during setup.", phone.kit.NOTE, theme.soft)
+        profile_button(light, mut v, theme, .Capture, "Capture TV Sync profile", .Capture)
+        phone.kit.say(mut v, "about-recovery", "Recovery uses the server's private backup. OpenHome checks that it is valid and belongs to the configured controller. Saving a profile does not confirm light output; restoration remains server-owned.", phone.kit.NOTE, theme.soft)
+        profile_button(light, mut v, theme, .Backup, "Recover TV Sync backup", .Restore)
+        told_here(light, mut v, theme, .Profile)
+    }
+}
+
+priv fn profile_button(light: Backlight, mut v: native.View<phone.Msg>, theme: phone.kit.Theme, source: ProfileSource, label: str, picture: phone.kit.Icon) { phone.kit.button(mut v, theme, label, phone.kit.Button { label: label.clone(), icon: .Some(picture), is_on: !light.is_busy() }, starting(.Some(.SaveProfile { source }))) }

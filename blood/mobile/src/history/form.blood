@@ -1,0 +1,106 @@
+namespace phone.history
+
+@derive(Copy)
+pub struct Carried { pub entry: i64, pub from: f32, pub hand: native.Hand }
+
+@derive(Copy)
+pub struct Order { pub carried: Option<Carried> = .None }
+
+pub struct Form {
+    pub workout: i64
+    pub original: phone.journal.Correction
+    pub draft: phone.journal.Correction
+    pub problem: Option<phone.journal.CorrectionProblem> = .None
+    pub shows_missing: bool = false
+    pub order: Option<Order> = .None
+}
+
+pub enum Edit {
+    Name { text: str }
+    Notes { text: str }
+    Set { entry: i64, set: i64, field: phone.journal.SetField, text: str }
+    Measure { entry: i64, measure: phone.journal.Measure }
+    AddSet { entry: i64 }
+    RemoveSet { entry: i64, set: i64 }
+    Move { entry: i64, by: i64 }
+    RemoveEntry { entry: i64 }
+}
+
+pub fn Form.of(records: phone.journal.Journal, workout: i64) -> Option<Form> {
+    let original = records.correction(workout) ?? return .None
+    .Some(Form { workout, draft: original.clone(), original })
+}
+
+pub fn Form.is_changed(form: Form) -> bool { form.draft != form.original }
+
+pub fn Form.saved_set(form: Form, set: i64) -> Option<phone.journal.SetDraft> {
+    for entry in form.original.entries {
+        for other in entry.sets { if other.key == set { return .Some(other.draft.clone()) } }
+    }
+    .None
+}
+
+pub fn Form.edit(mut form: Form, change: Edit) -> Option<native.Haptic> {
+    form.problem = .None
+    match change {
+        .Name { text } => {
+            form.draft.name = text.clone()
+            .None
+        }
+        .Notes { text } => {
+            form.draft.notes = text.clone()
+            .None
+        }
+        .Set { entry, set, field, text } => {
+            form.draft.edit_set(entry, set, field, text)
+            .None
+        }
+        .Measure { entry, measure } => {
+            form.draft.set_measure(entry, measure)
+            .Some(.Select)
+        }
+        .AddSet { entry } => {
+            form.draft.add_set(entry)
+            .Some(.Light)
+        }
+        .RemoveSet { entry, set } => {
+            form.draft.remove_set(entry, set)
+            .Some(.Light)
+        }
+        .Move { entry, by } => {
+            form.draft.move_entry(entry, by)
+            .Some(.Select)
+        }
+        .RemoveEntry { entry } => {
+            form.draft.remove_entry(entry)
+            .Some(.Light)
+        }
+    }
+}
+
+pub fn Form.arrange(mut form: Form, is_on: bool) -> Option<native.Haptic> {
+    form.order = if is_on { .Some(Order {}) } else { .None }
+    .Some(.Light)
+}
+
+pub fn Form.carry(mut form: Form, entry: i64, row: f32, drag: native.Drag) -> Option<native.Haptic> {
+    let order = form.order ?? return .None
+    let at = form.draft.entries.find_index({ other => other.key == entry }) ?? return .None
+    let from = if order.carried is .Some(carried) && carried.entry == entry && !(drag.phase is .Start) { carried.from } else { at.to_f32() * row }
+    form.order = .Some(Order { carried: .Some(Carried { entry, from, hand: drag.down(from) }) })
+    let last = form.draft.entries.len().to_f32() - 1.0
+    let to = std.f32.round(std.f32.clamp((from + drag.y) / row, 0.0, last)).to_i64()
+    let left = to - at.to_i64()
+    if left == 0 { return .None }
+    form.problem = .None
+    for _step in 0..std.num.max(left, -left) { form.draft.move_entry(entry, if left < 0 { -1 } else { 1 }) }
+    .Some(.Select)
+}
+
+pub fn problem_text(problem: phone.journal.CorrectionProblem) -> str {
+    match problem {
+        .InvalidSets => "Fix the marked Sets to save."
+        .NoSetsLeft => "A Workout needs at least one Set."
+        .WorkoutGone => "This Workout isn't saved on this device."
+    }
+}
