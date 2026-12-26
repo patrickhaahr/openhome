@@ -16,7 +16,7 @@ It should not replace the current stack. Blood is pre-alpha, its cryptography is
 | CLI | 50 of 50 | nested `help` commands, proxy support |
 | MCP adapter | 52 of 52 | the stateless 2026-07-28 protocol, an early event before an answer |
 | Repository checks | 23 of 23 | – |
-| Dashboard | 124 of 413 | the 289 tests that render React. Its 13 pages are drawn anew instead, with 320 tests of their own; [what they leave out](#known-differences-from-the-current-programs) |
+| Dashboard | 193 of 413 | 220 tests that render React pages. The 13 pages are drawn anew, and 257 tests of its own cover them; [what they leave out](#known-differences-from-the-current-programs) |
 | Android app | 0 of 69 | all of it: every test drives its screens on a device |
 | ESP32 firmware, TV code | – | Blood has no target for them |
 
