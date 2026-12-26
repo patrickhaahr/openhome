@@ -1,0 +1,46 @@
+namespace panel.cabinet
+
+test "binder search discards answers for a code that has changed" {
+    let screen = open(0)?
+    screen.press("Add a card")?
+    screen.tell(.Binder(.Code("OP01-003")))
+    screen.press("Find it")?
+    screen.tell(.Binder(.Code("OP01-004")))
+    screen.answer("GET", "/api/binder/cards?card_code=OP01-003", 200, std.json.encode(cards.Search { card_code: "OP01-003", cards: [card(3, 700)?] }))?
+    assert !screen.names().contains("Card 3 OP01-003")
+}
+
+test "binder search lists every printing of a card code" {
+    let screen = open(0)?
+    screen.press("Add a card")?
+    screen.tell(.Binder(.Code("OP01-003")))
+    screen.press("Find it")?
+    let variants: Vec<cards.Card> = []
+    for index in 0..20u64 {
+        let variant = card(3, 700)?
+        variant.printing.id = "OP01-003_p$index"
+        variants.push(move variant)
+    }
+    screen.answer("GET", "/api/binder/cards?card_code=OP01-003", 200, std.json.encode(cards.Search { card_code: "OP01-003", cards: variants }))?
+    screen.press("Card 3 OP01-003_p19")?
+    assert !screen.button("Put it in the binder")?.is_disabled
+}
+
+test "binder addition sends the chosen owner and accepts up to 999 copies" {
+    let screen = open(0)?
+    screen.press("Add a card")?
+    screen.tell(.Binder(.Code("OP01-003")))
+    screen.press("Find it")?
+    screen.answer("GET", "/api/binder/cards?card_code=OP01-003", 200, std.json.encode(cards.Search { card_code: "OP01-003", cards: [card(3, 700)?] }))?
+    screen.press("Card 3 OP01-003")?
+    screen.press("Bo")?
+    for count in ["", "0", "1000", "1.5", "-1"] {
+        screen.tell(.Binder(.Copies(count.clone())))
+        assert screen.button("Put it in the binder")?.is_disabled
+    }
+    screen.tell(.Binder(.Copies("999")))
+    assert screen.button("One more")?.is_disabled
+    screen.press("Put it in the binder")?
+    let body = screen.open_errand("POST", ENTRIES).get()?.body.get()?
+    assert body.starts_with(r#"{"owner_id":"bo","card_id":"OP01-003","quantity":999,"language":"en""#)
+}

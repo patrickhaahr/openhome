@@ -1,0 +1,44 @@
+namespace panel.cabinet
+
+priv fn phone() -> panel.tests.Screen fails { NotFound } {
+    let screen = panel.tests.Screen.open(.Binder, ui.Size { w: 390.0, h: 844.0 })?
+    screen.answer("GET", "/api/household-users", 200, r#"[{"id":"ada","name":"Ada"},{"id":"bo","name":"Bo"}]"#)?
+    screen.answer("GET", ENTRIES, 200, holdings(1, 1)?)?
+    screen.pass(1)
+    screen
+}
+
+priv fn fits(screen: panel.tests.Screen, label: str) -> bool {
+    let index = screen.names().find_index({ name => name == label }) ?? return false
+    let place = screen.places()[index]
+    place.x >= 16.0 && place.x + place.w <= 374.0 && place.w >= 44.0 && place.h >= 44.0
+}
+
+test "phone binder keeps the note button on paper" {
+    let screen = phone()?
+    screen.press("Card 0")?
+    assert fits(screen, "Write a note")
+    let location = screen.names().find_index({ name => name == "Write a note" }).get()?
+    assert screen.places()[location].w >= panel.kit.button_width("Write a note")
+    screen.press("Write a note")?
+    assert fits(screen, "Keep")
+}
+
+test "a lifted card lists its counter life attribute and types" {
+    let screen = open(0)?
+    screen.tell(.Binder(.Check))
+    let read = std.json.decode<binder.Entries>(holdings(1, 1)?)?
+    read.entries[0].card.printing.counter_amount = .Some("1000")
+    read.entries[0].card.printing.life = .Some("5")
+    read.entries[0].card.printing.attribute = .Some("Strike")
+    read.entries[0].card.printing.sub_types = .Some("Navy / Scientist")
+    screen.answer("GET", ENTRIES, 200, std.json.encode(read))?
+    screen.press("Card 0")?
+    assert screen.shows("Counter 1000") && screen.shows("Life 5")
+    assert screen.shows("Attribute Strike") && screen.shows("Types Navy / Scientist")
+}
+
+test "the phone gives each card a full touch target" {
+    let screen = phone()?
+    assert fits(screen, "Card 0")
+}

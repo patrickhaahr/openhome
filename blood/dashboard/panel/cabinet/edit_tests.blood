@@ -1,0 +1,44 @@
+namespace panel.cabinet
+
+priv const NEXT_ENTRY: str = "/api/household-users/ada/binder/entries/entry-1"
+
+test "binder edits belong to the card even when it is back in its pocket" {
+    let screen = open(2)?
+    screen.press("Card 0")?
+    screen.press("One more")?
+    screen.press("Put the card back")?
+    screen.press("Card 1")?
+    screen.press("One more")?
+    screen.answer("PATCH", FIRST, 422, r#"{"error":"Too many"}"#)?
+    assert !screen.shows("Too many") && screen.button("One more")?.is_disabled
+    screen.press("Put the card back")?
+    screen.press("Card 0")?
+    assert screen.shows("Not saved. Too many")
+    screen.press("Take this card out")?
+    screen.press("Take it out")?
+    screen.press("Put the card back")?
+    screen.press("Card 1")?
+    screen.answer("DELETE", FIRST, 204, "")?
+    assert screen.button("One more")?.is_disabled
+    screen.answer("PATCH", NEXT_ENTRY, 200, "{}")?
+    assert !screen.button("One more")?.is_disabled
+}
+
+test "binder edits keep a rejected note for another try on the same card" {
+    let screen = open(2)?
+    screen.press("Card 0")?
+    screen.press("Write a note")?
+    screen.tell(.Binder(.Note("From Bo")))
+    screen.press("Keep")?
+    screen.answer("PATCH", FIRST, 422, r#"{"error":"Try later"}"#)?
+    assert screen.shows("From Bo")
+    screen.press("Put the card back")?
+    screen.press("Card 1")?
+    assert !screen.shows("From Bo")
+    screen.press("Put the card back")?
+    screen.press("Card 0")?
+    screen.press("Keep")?
+    assert screen.open_errand("PATCH", FIRST).get()?.body == .Some(r#"{"note":"From Bo"}"#)
+    screen.answer("PATCH", FIRST, 200, "{}")?
+    assert !screen.names().contains("Keep")
+}

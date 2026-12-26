@@ -7,7 +7,7 @@ priv const CORNER_STRIPS: u32 = 6
 
 priv fn Table.fitting(stage: panel.Stage) -> Table {
     if stage.is_tall {
-        let high = stage.h * 0.4
+        let high = stage.h * if stage.w < 450.0 { 0.33 } else { 0.4 }
         let wide = high * CARD_ASPECT
         let plate_w = std.num.min(stage.w - 32.0, 560.0)
         return Table { card: ui.Rect.new((stage.w - wide) * 0.5, 40.0, wide, high), plate: ui.Rect.new((stage.w - plate_w) * 0.5, high + 64.0, plate_w, stage.h - high - 80.0) }
@@ -68,71 +68,88 @@ priv fn facts_of(entry: binder.BinderEntry) -> str {
     facts.push(std.text.trim("${printing.color ?? ""} ${panel.kit.lowered(printing.card_type ?? "")}"))
     if printing.cost is .Some(cost) { facts.push("cost $cost") }
     if printing.power is .Some(power) { facts.push("power $power") }
+    if printing.counter_amount is .Some(counter) { facts.push("Counter $counter") }
+    if printing.life is .Some(life) { facts.push("Life $life") }
+    if printing.attribute is .Some(attribute) { facts.push("Attribute $attribute") }
+    if printing.sub_types is .Some(types) { facts.push("Types $types") }
     std.text.join(facts.filter({ fact => fact != "" }), " · ")
 }
 
-priv fn draw_history(mut v: ui.View<panel.Msg>, cabinet: Cabinet, theme: panel.kit.Theme, room: f32) {
-    let history = cabinet.prices.value() ?? return
+priv fn draw_history(mut v: ui.View<panel.Msg>, cabinet: Cabinet, id: str, theme: panel.kit.Theme, room: f32) {
+    let history = cabinet.prices.at(id) ?? return
+    if history.card_id != id { return }
     let worths = observed_worths(history, cabinet.currency)
     if worths.len() < 2 { return }
     let (first, days) = (worths[0].day, worths[worths.len() - 1].day - worths[0].day)
-    panel.kit.sketch(mut v, "history", room, 74.0, { mut pen =>
-        let plot = panel.kit.Plot.around(6.0, 10.0, room - 12.0, 54.0, [point.worth for point in worths])
-        let points: Vec<ui.canvas.Pt> = [ui.canvas.Pt { x: plot.across((point.day - first).to_f32() / days.to_f32()), y: plot.level(point.worth) } for point in worths]
-        for (from, to) in unbroken(worths) {
-            if from == to { pen.disc(points[from].x, points[from].y, 3.4, 3.4, theme.accent) } else { panel.kit.draw_trend(mut pen, plot, points.view_of()[from..to + 1], theme.accent, 0.18) }
-        }
-    })
+    v.stack("chart", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 74.0 } }) { mut v =>
+        panel.kit.sketch(mut v, "history", room, 74.0, { mut pen =>
+            let plot = panel.kit.Plot.around(6.0, 10.0, room - 12.0, 54.0, [point.worth for point in worths])
+            let points: Vec<ui.canvas.Pt> = [ui.canvas.Pt { x: plot.across((point.day - first).to_f32() / days.to_f32()), y: plot.level(point.worth) } for point in worths]
+            for (from, to) in unbroken(worths) {
+                if from == to { pen.disc(points[from].x, points[from].y, 3.4, 3.4, theme.accent) } else { panel.kit.draw_trend(mut pen, plot, points.view_of()[from..to + 1], theme.accent, 0.18) }
+            }
+        })
+    }
     v.describe(0, "Price history with ${worths.len()} prices")
 }
 
 priv fn draw_note(mut v: ui.View<panel.Msg>, cabinet: Cabinet, entry: binder.BinderEntry, theme: panel.kit.Theme, room: f32, ability: panel.kit.Ability) {
-    if cabinet.lifted.note is .Some(text) {
+    if cabinet.edit().note is .Some(text) {
         v.row("note-edit", ui.Box { gap: 10.0, align: .End }) { mut v =>
             panel.kit.field(mut v, "note", "Note", text, theme, room - 100.0, { move text => .Binder(.Note(move text)) })
             panel.kit.button(mut v, "keep-note", "Keep", .Soft, theme, .Binder(.KeepNote), ability, 90.0)
         }
         return
     }
-    if entry.note is .Some(note) { panel.kit.paragraph(mut v, "note-text", "“$note”", panel.kit.BODY.sized(16.0), theme.ink, room, 3) }
+    if entry.note is .Some(note) { panel.kit.paragraph(mut v, "note-text", "“$note”", panel.kit.BODY.sized(16.0), theme.ink, room) }
     let languages: [panel.kit.Choice<panel.Msg>; 2] = [
         panel.kit.choice("English", entry.language == .En, .Binder(.Speak(.En)))
         panel.kit.choice("Japanese", entry.language == .Ja, .Binder(.Speak(.Ja)))
     ]
     let written = if entry.note is .Some(note) { note.clone() } else { "" }
-    v.row("manner", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        panel.kit.segments(mut v, "spoken", languages, theme, 210.0)
-        panel.kit.button(mut v, "write", if written == "" { "Write a note" } else { "Change note" }, .Soft, theme, .Binder(.Note(written.clone())), ability)
+    let label = if written == "" { "Write a note" } else { "Change note" }
+    if room < 220.0 + panel.kit.button_width(label) {
+        panel.kit.segments(mut v, "spoken", languages, theme, room)
+        panel.kit.button(mut v, "write", label, .Soft, theme, .Binder(.Note(written.clone())), ability, room)
+    } else {
+        v.row("manner", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            panel.kit.segments(mut v, "spoken", languages, theme, 210.0)
+            panel.kit.button(mut v, "write", label, .Soft, theme, .Binder(.Note(written.clone())), ability)
+        }
     }
 }
 
 priv fn draw_plate(mut v: ui.View<panel.Msg>, cabinet: Cabinet, entry: binder.BinderEntry, people: panel.People, theme: panel.kit.Theme, plate: ui.Rect) {
     let printing = entry.card.printing
     let room = plate.w - 48.0
-    let ability: panel.kit.Ability = if cabinet.deed.is_doing() { .Busy } else { .Ready }
+    let ability: panel.kit.Ability = if cabinet.edit().deed.is_doing() { .Busy } else { .Ready }
     let paper = v.style(ui.Style { bg: .Some(theme.paper), radius: 28.0, shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.35, clip_children: true })
-    v.scroll("plate", ui.Box { w: .Fixed { pt: plate.w }, h: .Fixed { pt: plate.h }, gap: 14.0, pad: ui.Insets.all(24.0), style: paper }) { mut v =>
+    v.scroll("plate", ui.Box { w: .Fixed { pt: plate.w }, h: .Fixed { pt: plate.h }, gap: if plate.w < 400.0 { 10.0 } else { 14.0 }, pad: ui.Insets.all(24.0), style: paper }) { mut v =>
         v.row("head", ui.Box { gap: 10.0 }) { mut v =>
             v.col("names", ui.Box { w: .Fixed { pt: room - 56.0 }, gap: 3.0 }) { mut v =>
                 panel.kit.paragraph(mut v, "name", printing.name, panel.kit.HEADING.sized(25.0), theme.ink, room - 56.0, 3)
-                panel.kit.say(mut v, "code", "${printing.id} · ${printing.set_name ?? ""}", panel.kit.NOTE, theme.soft, room - 56.0)
+                panel.kit.paragraph(mut v, "code", "${printing.id} · ${printing.set_name ?? printing.set_id ?? ""}", panel.kit.NOTE, theme.soft, room - 56.0)
             }
             panel.kit.icon_button(mut v, "back", "Put the card back", .Close, theme, .Binder(.PutBack))
         }
-        panel.kit.paragraph(mut v, "facts", facts_of(entry), panel.kit.NOTE, theme.soft, room, 2)
-        if printing.text is .Some(text) { panel.kit.paragraph(mut v, "text", text, panel.kit.BODY.sized(16.0), theme.ink, room, 5) }
-        let is_priced = entry.card.valuation.card_value.is_some()
-        panel.kit.say(mut v, "price", price_words(entry.card, cabinet.currency), if is_priced { panel.kit.FIGURE.sized(34.0) } else { panel.kit.STRONG }, if is_priced { theme.ink } else { theme.soft }, room)
-        if entry.card.valuation.card_value is .Some(value) { panel.kit.say(mut v, "seen", "Market price of ${panel.kit.short_date(value.observed_on)}${if value.stale { ", an old one" } else { "" }}", panel.kit.NOTE, theme.soft, room) }
-        draw_history(mut v, cabinet, theme, room)
+        panel.kit.paragraph(mut v, "facts", facts_of(entry), panel.kit.NOTE, theme.soft, room)
+        if printing.text is .Some(text) { panel.kit.paragraph(mut v, "text", text, panel.kit.BODY.sized(16.0), theme.ink, room) }
+        if entry.language == .Ja {
+            panel.kit.say(mut v, "unpriced", "No price for a Japanese card", panel.kit.STRONG, theme.soft, room)
+        } else {
+            let is_priced = entry.card.valuation.card_value.is_some()
+            panel.kit.say(mut v, "price", price_words(entry.card, cabinet.currency), if is_priced { panel.kit.FIGURE.sized(34.0) } else { panel.kit.STRONG }, if is_priced { theme.ink } else { theme.soft }, room)
+            if entry.card.valuation.card_value is .Some(value) { panel.kit.say(mut v, "seen", "Market price of ${panel.kit.short_date(value.observed_on)}${if value.stale { ", an old one" } else { "" }}", panel.kit.NOTE, theme.soft, room) }
+            draw_history(mut v, cabinet, printing.id, theme, room)
+        }
         draw_note(mut v, cabinet, entry, theme, room, ability)
-        if cabinet.deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        if cabinet.edit().deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
         if cabinet.lifted.is_leaving {
             panel.kit.draw_doubt(mut v, "Take this card out of ${people.name(entry.owner_id)}’s binder for good?", "Take it out", theme, room, ability, panel.Msg.Binder(.Doubt(false)), panel.Msg.Binder(.Remove))
         } else {
             v.row("ways", ui.Box { w: .Fixed { pt: room }, gap: 12.0, align: .Center }) { mut v =>
                 draw_count(mut v, entry.quantity, { count => .Binder(.Own { count }) }, theme, ability)
-                panel.kit.say(mut v, "owned", "in the binder", panel.kit.NOTE, theme.soft)
+                if room >= 340.0 { panel.kit.say(mut v, "owned", "in the binder", panel.kit.NOTE, theme.soft) }
                 v.space()
                 panel.kit.icon_button(mut v, "doubt", "Take this card out", .Bin, theme, .Binder(.Doubt(true)), ability, .Alarm)
             }
@@ -143,7 +160,7 @@ priv fn draw_plate(mut v: ui.View<panel.Msg>, cabinet: Cabinet, entry: binder.Bi
 priv fn Cabinet.pocket_of(cabinet: Cabinet, owner: str, id: str, content: ui.Rect) -> Option<ui.Rect> {
     let read = cabinet.read.value()?
     let place = cabinet.owned(owner).find_index({ index => read.entries[index].id == id })?
-    if place / (2 * POCKETS) != cabinet.spread { return .None }
+    if place / (2 * POCKETS) != cabinet.spread(owner) { return .None }
     let spot = Book.fitting(ui.Size { w: content.w, h: content.h }).pocket(place % (2 * POCKETS))
     .Some(ui.Rect.new(content.x + spot.x, content.y + BOOK_TOP + spot.y, spot.w, spot.h))
 }

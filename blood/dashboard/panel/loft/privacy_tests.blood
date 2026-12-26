@@ -1,0 +1,20 @@
+namespace panel.loft
+
+test "only the slideshow asks for capture details" {
+    let screen = panel.tests.Screen.open(.Photos)?
+    assert screen.count("GET", "/api/photos/on-this-day?page=0") == 1
+    assert !screen.asked.any({ request => request.path.contains("slideshow=true") })
+    screen.tell(.Photos(.Open(.AllPhotos)))
+    assert screen.count("GET", "/api/photos/all?page=0") == 1
+    screen.tell(.Photos(.Open(.Album(id(ALBUM)?))))
+    assert screen.count("GET", "/api/photos/albums/$ALBUM?page=0") == 1
+}
+
+test "the phone viewer shows the full anniversary without location or clock time" {
+    let screen = panel.tests.Screen.open(.Photos, ui.Size { w: 390.0, h: 844.0 })?
+    screen.answer("GET", TODAY, 200, r#"{"state":"ready","photos":{"date":"06-01","photo_count":1,"items":[{"album":"5eed0000-0000-4000-8001-000000000001","asset":"5eed0000-0000-4000-8000-000000000001","year":2024,"years_ago":2,"taken_at":"2024-06-01T22:17:00","location":"Lyon, France"}],"page":0,"next_page":null}}"#)?
+    screen.pass(1)
+    screen.press("Photo 1 from 2 years ago")?
+    assert screen.shows("1 June 2024") && screen.shows("2 years ago")
+    assert !screen.shows("Lyon") && !screen.shows("22:17")
+}

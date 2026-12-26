@@ -1,0 +1,14 @@
+namespace panel.loft
+
+test "arrow keys step through photos and Escape returns to the wall" {
+    let screen = open([summary("Coast", 2)?])?
+    screen.answer("GET", FIRST, 200, page(0, 2, 2)?)?
+    screen.press("Photo 1 ")?
+    screen.step(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_RIGHT)
+    assert screen.home.loft.viewer.index == 1
+    screen.step(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_LEFT)
+    assert screen.home.loft.viewer.index == 0
+    screen.step(ui.engine.EV_KEY, 0, 27)
+    screen.pass(1)
+    assert !screen.home.loft.viewer.is_open && screen.names().contains("Photo 1 ")
+}

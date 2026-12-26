@@ -6,11 +6,18 @@ priv const PLAY_MS: i64 = 6_000
 priv const LET_GO: f32 = 90.0
 
 @derive(Copy, Eq, Show)
-pub enum Ask { Albums, Page { view: dashboard.photos.View, page: u64 } }
+pub enum Ask {
+    Albums
+    Page { view: dashboard.photos.View, page: u64 }
+    SlideDay
+    SlideAlbum { id: photos.Id, page: u64 }
+}
 
 @derive(Copy, Eq, Show)
 pub enum Msg {
     Check
+    RetryPage(u64)
+    RetryPreview(u64)
     Open(dashboard.photos.View)
     Back
     Turn(i64)
@@ -28,6 +35,8 @@ pub struct Shelf { pub albums: Vec<photos.AlbumSummary> }
 pub struct Viewer {
     pub is_open: bool = false
     pub index: u64 = 0
+    pub waiting: Option<u64> = .None
+    pub rehanging: Option<u64> = .None
     pub swipe: panel.kit.Swipe = panel.kit.Swipe {}
     pub drop: f32 = 0.0
     pub playing_since: Option<i64> = .None
@@ -36,6 +45,7 @@ pub struct Viewer {
 pub struct Loft {
     pub day: Option<calendar.Day> = .None
     pub albums: panel.mail.Feed<Shelf> = .Nothing
+    pub anniversaries: Roll = Roll { view: .OnThisDay }
     pub memories: Roll = Roll { view: .OnThisDay }
     pub wall: Roll = Roll { view: .AllPhotos }
     pub is_on_wall: bool = false
@@ -47,13 +57,15 @@ pub struct Loft {
 pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
     match ask {
         .Albums => panel.mail.Letter { path: "/api/photos/albums" }
-        .Page { view: .AllPhotos, page } => panel.mail.Letter { path: "/api/photos/all?page=$page&slideshow=true" }
-        .Page { view: .OnThisDay, page } => panel.mail.Letter { path: "/api/photos/on-this-day?page=$page&slideshow=true" }
-        .Page { view: .Album(id), page } => panel.mail.Letter { path: "/api/photos/albums/${id.text()}?page=$page&slideshow=true" }
+        .SlideDay => panel.mail.Letter { path: "/api/photos/on-this-day?page=0&slideshow=true" }
+        .SlideAlbum { id, page } => panel.mail.Letter { path: "/api/photos/albums/${id.text()}?page=$page&slideshow=true" }
+        .Page { view: .AllPhotos, page } => panel.mail.Letter { path: "/api/photos/all?page=$page" }
+        .Page { view: .OnThisDay, page } => panel.mail.Letter { path: "/api/photos/on-this-day?page=$page" }
+        .Page { view: .Album(id), page } => panel.mail.Letter { path: "/api/photos/albums/${id.text()}?page=$page" }
     }
 }
 
-pub fn Loft.shown(loft: Loft) -> view Roll { if loft.is_on_wall { loft.wall } else { loft.memories } }
+pub fn Loft.shown(loft: Loft) -> view Roll { if loft.is_on_wall && loft.wall.view != .OnThisDay { loft.wall } else { loft.anniversaries } }
 
 pub fn Loft.album(loft: Loft, view: dashboard.photos.View) -> Option<photos.AlbumSummary> {
     let .Album(id) = view else { return .None }
@@ -65,15 +77,19 @@ pub fn Loft.album(loft: Loft, view: dashboard.photos.View) -> Option<photos.Albu
 pub fn Loft.keep_day(mut loft: Loft, today: calendar.Day, mut mail: panel.mail.Mail) {
     if loft.day == .Some(today) { return }
     if loft.day.is_some() {
-        let ask: panel.Ask = .Photos(.Page { view: .OnThisDay, page: 0 })
+        if loft.shown().view == .OnThisDay {
+            loft.viewer = Viewer {}
+            loft.first = 0
+        }
         loft.memories = Roll { view: .OnThisDay }
-        mail.renew(ask)
+        mail.renew(.Photos(.SlideDay))
+        loft.anniversaries.discard(.OnThisDay, mut mail)
     }
     loft.day = .Some(today)
 }
 
 pub fn Loft.needs(loft: Loft, is_near: bool) -> Vec<panel.mail.Need> {
-    let needs = loft.memories.needs(1)
+    let needs = loft.anniversaries.needs(1)
     if !is_near { return needs }
     needs.push(panel.mail.Need { ask: .Photos(.Albums), every_s: 3600 })
     needs.append_move(loft.shown().needs(std.num.max(loft.first + 2 * TILES, loft.viewer.index + 3)))
@@ -82,7 +98,7 @@ pub fn Loft.needs(loft: Loft, is_near: bool) -> Vec<panel.mail.Need> {
 
 pub fn Loft.wants(loft: Loft, is_near: bool) -> Vec<str> {
     let wanted: Vec<str> = []
-    for index in 0..PRINTS { if loft.memories.item(index) is .Some(item) { wanted.push(picture_url(item, "thumbnail")) } }
+    for index in 0..PRINTS { if loft.anniversaries.item(index) is .Some(item) { wanted.push(picture_url(item, "thumbnail")) } }
     if !is_near { return wanted }
     let roll = loft.shown()
     if loft.is_on_wall {
@@ -93,7 +109,7 @@ pub fn Loft.wants(loft: Loft, is_near: bool) -> Vec<str> {
     if loft.viewer.is_open {
         for index in loft.viewer.index.saturating_sub(1)..loft.viewer.index + 2 {
             if roll.item(index) is .Some(item) {
-                wanted.push(picture_url(item, "preview"))
+                if loft.viewer.rehanging != .Some(index) { wanted.push(picture_url(item, "preview")) }
                 wanted.push(picture_url(item, "thumbnail"))
             }
         }
@@ -109,13 +125,13 @@ pub fn cover_url(album: photos.AlbumSummary) -> Option<str> {
 pub fn Loft.prints(loft: Loft, frames: panel.mail.Frames) -> Vec<panel.house.Photo> {
     let prints: Vec<panel.house.Photo> = []
     for index in 0..PRINTS {
-        let item = loft.memories.item(index) ?? continue
+        let item = loft.anniversaries.item(index) ?? continue
         if frames.at(picture_url(item, "thumbnail")) is .Some(hung) { prints.push(panel.house.Photo { slot: hung.slot, aspect: hung.aspect }) }
     }
     prints
 }
 
-pub fn Loft.sign(loft: Loft) -> str { if loft.memories.total == 0 { "" } else { "${loft.memories.total} from this day" } }
+pub fn Loft.sign(loft: Loft) -> str { if loft.anniversaries.total == 0 { "" } else { "${loft.anniversaries.total} from this day" } }
 
 priv fn Loft.open(mut loft: Loft, view: dashboard.photos.View) {
     if loft.wall.view != view { loft.wall = Roll { view } }
@@ -130,11 +146,15 @@ pub fn Loft.hear(mut loft: Loft, ask: Ask, answer: panel.mail.Answer, now_ms: i6
             let is_first = loft.albums.value().is_none()
             loft.albums.hear(answer, now_ms)
             let shelf = loft.albums.value() ?? return
-            if is_first && dashboard.photos.choose_view(shelf.albums, .None) is .Some(only) { loft.open(only) }
+            if is_first && !loft.is_on_wall && dashboard.photos.choose_view(shelf.albums, .None) is .Some(only) { loft.open(only) }
         }
+        .SlideAlbum { .. } => ()
+        .SlideDay => loft.memories.hear(0, answer)
         .Page { view, page } => {
-            if view == loft.memories.view && page == 0 { loft.memories.hear(answer) }
-            if view == loft.wall.view { loft.wall.hear(answer) }
+            if view == .OnThisDay { loft.anniversaries.hear(page, answer) } else if view == loft.wall.view { loft.wall.hear(page, answer) }
+            if loft.viewer.is_open && loft.shown().view == view && loft.viewer.waiting is .Some(next) && next / PAGE == page {
+                let _ = loft.step(1)
+            }
         }
     }
 }
@@ -143,19 +163,25 @@ priv fn moved(from: u64, by: i64, step: u64) -> u64 { if by < 0 { from.saturatin
 
 priv fn Loft.turn(mut loft: Loft, by: i64) {
     let next = moved(loft.first, by, TILES)
-    if by != 0 && next < loft.wall.total { loft.first = next }
+    if by != 0 && next < loft.shown().total { loft.first = next }
 }
 
 priv fn Loft.step(mut loft: Loft, by: i64) -> bool {
-    if by == 0 { return false }
+    if by == 0 || !loft.viewer.is_open { return false }
     let next = moved(loft.viewer.index, by, 1)
-    if next == loft.viewer.index || loft.shown().item(next).is_none() { return false }
+    loft.viewer.waiting = .None
+    if next == loft.viewer.index || next >= loft.shown().total { return false }
+    if loft.shown().item(next).is_none() {
+        if by > 0 { loft.viewer.waiting = .Some(next) }
+        return false
+    }
     loft.viewer.index = next
     if loft.is_on_wall { loft.first = next / TILES * TILES }
     true
 }
 
 pub fn Loft.beat(mut loft: Loft, now_ms: i64) {
+    loft.viewer.rehanging = .None
     let since = loft.viewer.playing_since ?? return
     if !loft.viewer.is_open || now_ms - since < PLAY_MS { return }
     loft.viewer.playing_since = if loft.step(1) { .Some(now_ms) } else { .None }
@@ -163,8 +189,15 @@ pub fn Loft.beat(mut loft: Loft, now_ms: i64) {
 
 pub fn Loft.on(mut loft: Loft, msg: Msg, now_ms: i64, mut mail: panel.mail.Mail) {
     match msg {
-        .Check => for need in loft.needs(true) { mail.renew(need.ask) }
-        .Open(view) => loft.open(view)
+        .Check => mail.renew(.Photos(.Albums))
+        .RetryPage(page) => {
+            if loft.shown().view == .OnThisDay { loft.anniversaries.retry(page, mut mail) } else { loft.wall.retry(page, mut mail) }
+        }
+        .RetryPreview(index) => if loft.viewer.is_open && loft.viewer.index == index { loft.viewer.rehanging = .Some(index) }
+        .Open(view) => {
+            if loft.wall.view != view && loft.wall.view != .OnThisDay { loft.wall.discard(view, mut mail) }
+            loft.open(view)
+        }
         .Back => loft.is_on_wall = false
         .Turn(by) => loft.turn(by)
         .Sweep(stroke) => loft.turn(loft.swipe.follow(stroke))
@@ -184,6 +217,7 @@ pub fn Loft.on(mut loft: Loft, msg: Msg, now_ms: i64, mut mail: panel.mail.Mail)
         }
         .Play(is_on) => loft.viewer.playing_since = if is_on { .Some(now_ms) } else { .None }
         .Shut => {
+            loft.viewer.waiting = .None
             loft.viewer.is_open = false
             loft.viewer.playing_since = .None
         }

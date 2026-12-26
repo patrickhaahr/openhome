@@ -2,16 +2,18 @@ namespace panel.loft
 
 pub const PAGE: u64 = photos.PAGE_SIZE
 
+pub struct Failed { pub number: u64, pub failure: panel.mail.Failure }
+
 pub struct Roll {
     pub view: dashboard.photos.View
     pub total: u64 = 0
-    pub failure: Option<panel.mail.Failure> = .None
+    pub failures: Vec<Failed> = []
     priv pages: Vec<dashboard.photos.Wall> = []
 }
 
 pub fn Roll.is_read(roll: Roll) -> bool { !roll.pages.is_empty() }
 
-pub fn Roll.is_settled(roll: Roll) -> bool { roll.is_read() || roll.failure.is_some() }
+pub fn Roll.is_settled(roll: Roll) -> bool { roll.is_read() || !roll.failures.is_empty() }
 
 pub fn Roll.item(roll: Roll, index: u64) -> Option<dashboard.photos.WallItem> {
     let page = roll.pages.find({ page => page.page == index / PAGE })?
@@ -20,26 +22,43 @@ pub fn Roll.item(roll: Roll, index: u64) -> Option<dashboard.photos.WallItem> {
 
 pub fn Roll.needs(roll: Roll, until: u64) -> Vec<panel.mail.Need> {
     let last = if roll.is_read() { std.num.min(until, std.num.max(roll.total, 1)) } else { 1 }
-    [panel.mail.Need { ask: .Photos(.Page { view: roll.view, page }), every_s: 3600 } for page in 0..(last + PAGE - 1) / PAGE]
+    [panel.mail.Need { ask: .Photos(.Page { view: roll.view, page }), every_s: 3600 } for page in 0..std.num.min((last + PAGE - 1) / PAGE, roll.pages.len() + 1)]
+}
+
+pub fn Roll.discard(mut roll: Roll, view: dashboard.photos.View, mut mail: panel.mail.Mail) {
+    for page in 0..roll.pages.len() + 1 { mail.renew(.Photos(.Page { view: roll.view, page })) }
+    roll = Roll { view }
 }
 
 priv fn read_page(view: dashboard.photos.View, answer: panel.mail.Answer) -> dashboard.photos.Wall fails { panel.mail.Failure } {
     match view {
         .AllPhotos => dashboard.photos.Wall.of_all(answer.read<photos.Ready<photos.Page<photos.MergedPhoto>>>()?.photos)
         .OnThisDay => dashboard.photos.Wall.of_day(answer.read<photos.Ready<photos.OnThisDayPage>>()?.photos)
-        .Album(id) => dashboard.photos.Wall.of_album(id, answer.read<photos.Ready<photos.AlbumPage>>()?.photos)
+        .Album(id) => {
+            let album = answer.read<photos.Ready<photos.AlbumPage>>()?.photos
+            if album.album.id != id { fail .Garbled }
+            dashboard.photos.Wall.of_album(id, album)
+        }
     }
 }
 
-pub fn Roll.hear(mut roll: Roll, answer: panel.mail.Answer) {
+pub fn Roll.retry(mut roll: Roll, number: u64, mut mail: panel.mail.Mail) {
+    if !roll.failures.any({ failed => failed.number == number }) { return }
+    roll.failures.retain({ failed => failed.number != number })
+    let ask = panel.Ask.Photos(.Page { view: roll.view, page: number })
+    if !mail.is_open(ask) { mail.renew(ask) }
+}
+
+pub fn Roll.hear(mut roll: Roll, number: u64, answer: panel.mail.Answer) {
+    roll.failures.retain({ failed => failed.number != number })
     match try read_page(roll.view, answer) {
+        .Ok(wall) if wall.page != number || (wall.items.is_empty() && wall.total > 0) => roll.failures.push(Failed { number, failure: .Garbled })
         .Ok(wall) => {
-            roll.failure = .None
             roll.total = wall.total
             roll.pages.retain({ page => page.page != wall.page })
             roll.pages.push(dashboard.photos.Wall { items: wall.items.clone(), page: wall.page, next: wall.next, total: wall.total })
         }
-        .Err(failure) => roll.failure = .Some(failure.clone())
+        .Err(failure) => roll.failures.push(Failed { number, failure: failure.clone() })
     }
 }
 

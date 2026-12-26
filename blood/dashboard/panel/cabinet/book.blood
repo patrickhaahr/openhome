@@ -5,7 +5,7 @@ pub const BOOK_TOP: f32 = 124.0
 pub const CORNER: f32 = 0.05
 priv const COVER: f32 = 9.0
 priv const SPINE: f32 = 18.0
-priv const EDGE: f32 = 9.0
+priv const EDGE: f32 = 8.0
 priv const POCKET_GAP: f32 = 6.0
 priv const PAGER: f32 = 62.0
 priv const RING: f32 = 13.0
@@ -54,12 +54,14 @@ pub fn draw_card(mut pen: panel.pen.Pen, card: cards.Card, frames: panel.mail.Fr
 
 priv fn draw_badge(mut pen: panel.pen.Pen, entry: binder.BinderEntry, spot: ui.Rect) {
     if entry.quantity > 1 {
-        pen.disc(spot.x + spot.w - 9.0, spot.y + 9.0, 12.0, 12.0, panel.pen.rgb(0x2a1a22))
-        pen.write("${entry.quantity}", spot.x + spot.w - 9.0, spot.y + 9.0, 13.0, panel.type.STRONG_FACE, panel.pen.rgb(0xffe2a8), .Center)
+        let width = std.num.min(spot.w, std.num.max(24.0, panel.kit.LABEL.width("${entry.quantity}") + 8.0))
+        pen.box(spot.x + spot.w - width + 2.0, spot.y - 2.0, width, 22.0, panel.pen.rgb(0x2a1a22), panel.pen.Look { radius: 11.0 })
+        pen.write("${entry.quantity}", spot.x + spot.w - width * 0.5 + 2.0, spot.y + 9.0, panel.kit.LABEL.fitting("${entry.quantity}", width - 4.0).size, panel.type.STRONG_FACE, panel.pen.rgb(0xffe2a8), .Center)
     }
     if entry.language == .Ja {
-        pen.box(spot.x + 4.0, spot.y + 4.0, 24.0, 15.0, panel.pen.rgb(0xfffaf0), panel.pen.Look { radius: 4.0 })
-        pen.write("JA", spot.x + 16.0, spot.y + 11.5, 11.0, panel.type.STRONG_FACE, panel.pen.rgb(0xa92c37), .Center)
+        let top = if spot.w < 55.0 { spot.y + spot.h - 19.0 } else { spot.y + 4.0 }
+        pen.box(spot.x + 4.0, top, 24.0, 15.0, panel.pen.rgb(0xfffaf0), panel.pen.Look { radius: 4.0 })
+        pen.write("JA", spot.x + 16.0, top + 7.5, 11.0, panel.type.STRONG_FACE, panel.pen.rgb(0xa92c37), .Center)
     }
 }
 

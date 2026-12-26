@@ -1,0 +1,14 @@
+namespace panel.cabinet
+
+test "phone binder keeps both quantity buttons on paper in either language" {
+    let screen = phone()?
+    screen.press("Add a card")?
+    screen.tell(.Binder(.Code("OP01-003")))
+    screen.press("Find it")?
+    screen.answer("GET", "/api/binder/cards?card_code=OP01-003", 200, std.json.encode(cards.Search { card_code: "OP01-003", cards: [card(3, 700)?] }))?
+    screen.press("Card 3 OP01-003")?
+    for name in ["English", "Japanese"] {
+        screen.press(name)?
+        assert fits(screen, "One more") && fits(screen, "One fewer")
+    }
+}

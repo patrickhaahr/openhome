@@ -1,0 +1,44 @@
+namespace panel.cabinet
+
+priv const HISTORY: str = "/api/binder/cards/OP01-000/prices"
+
+test "binder prices follow the printing across late answers and repeat lifts" {
+    let screen = open(2)?
+    screen.press("Card 0")?
+    screen.press("Put the card back")?
+    screen.press("Card 1")?
+    screen.answer("GET", HISTORY, 200, r#"{"card_id":"OP01-000","prices":[{"observed_on":"2026-05-01","usd":1.0,"eur":0.9,"dkk":7.0,"rate_date":"2026-05-01"},{"observed_on":"2026-05-31","usd":2.0,"eur":1.8,"dkk":14.0,"rate_date":"2026-05-31"}]}"#)?
+    assert !screen.story().contains("Price history with 2 prices")
+    screen.answer("GET", "/api/binder/cards/OP01-001/prices", 200, r#"{"card_id":"OP01-001","prices":[]}"#)?
+    screen.press("Put the card back")?
+    screen.press("Card 0")?
+    assert screen.story().contains("Price history with 2 prices")
+    assert screen.count("GET", HISTORY) == 0
+}
+
+test "binder prices are never requested for a Japanese card" {
+    let screen = open(0)?
+    screen.tell(.Binder(.Check))
+    let read = std.json.decode<binder.Entries>(holdings(1, 1)?)?
+    read.entries[0].language = .Ja
+    screen.answer("GET", ENTRIES, 200, std.json.encode(read))?
+    screen.press("Card 0, Japanese")?
+    assert screen.count("GET", HISTORY) == 0
+    assert screen.shows("No price for a Japanese card") && !screen.shows("Market price")
+}
+
+test "binder pages stay in bounds when changing person or losing the last spread" {
+    let screen = open(20)?
+    let read = std.json.decode<binder.Entries>(holdings(20, 1)?)?
+    read.entries[0].owner_id = "bo"
+    screen.tell(.Binder(.Check))
+    screen.answer("GET", ENTRIES, 200, std.json.encode(read))?
+    screen.press("Next pages")?
+    screen.press("Bo")?
+    assert screen.shows("Pages 1 and 2 of 2") && screen.names().contains("Card 0")
+    screen.press("Ada")?
+    screen.press("Next pages")?
+    screen.tell(.Binder(.Check))
+    screen.answer("GET", ENTRIES, 200, holdings(1, 1)?)?
+    assert screen.shows("Pages 1 and 2 of 2") && screen.names().contains("Card 0")
+}

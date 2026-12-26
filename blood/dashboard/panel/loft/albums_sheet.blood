@@ -19,7 +19,7 @@ priv fn draw_memories(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.
         panel.kit.sketch(mut v, "prints", width, height, { mut pen =>
             pen.curve([-30.0, rope(0.0), width * 0.5, 2.0 * rope(0.5) - rope(0.0), width + 30.0, rope(0.0)], 2.4, panel.pen.rgb(0x9b7350))
             for index in 0..PRINTS {
-                let item = loft.memories.item(index) ?? continue
+                let item = loft.anniversaries.item(index) ?? continue
                 if is_away && loft.viewer.index == index { continue }
                 let spot = print_spot(index, width)
                 let swing = 0.028 * std.f32.sin(theme.seconds * 0.9 + index.to_f32() * 1.7) + [-0.03f32, 0.02, -0.015, 0.035][index]
@@ -27,14 +27,14 @@ priv fn draw_memories(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.
             }
         })
         for index in 0..PRINTS {
-            let item = loft.memories.item(index) ?? continue
+            let item = loft.anniversaries.item(index) ?? continue
             let spot = print_spot(index, width)
             v.stack_ix(index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y, right: 0.0, bottom: 0.0 } }) { mut v =>
                 panel.kit.glass(mut v, "look", "Photo ${index + 1} from ${age_words(item, today)}", spot.w, spot.h, 6.0, theme.ink, .Photos(.Look(index)))
             }
         }
     }
-    if loft.memories.total > PRINTS { panel.kit.button(mut v, "all-memories", "All ${loft.memories.total} from this day", .Soft, theme, .Photos(.Open(.OnThisDay))) }
+    if loft.anniversaries.total > PRINTS { panel.kit.button(mut v, "all-memories", "All ${loft.anniversaries.total} from this day", .Soft, theme, .Photos(.Open(.OnThisDay))) }
 }
 
 priv fn draw_pile(mut pen: panel.pen.Pen, covers: [Option<panel.mail.Hung>], w: f32, h: f32, theme: panel.kit.Theme) {
@@ -61,7 +61,7 @@ priv fn draw_plate(mut v: ui.View<panel.Msg>, index: u64, title: str, note: str,
         v.col("plate", ui.Box { gap: 5.0 }) { mut v =>
             panel.kit.sketch(mut v, "pile", w, h, { mut pen => draw_pile(mut pen, covers, w, h, theme) })
             panel.kit.say(mut v, "title", title, panel.kit.STRONG.sized(16.0), theme.ink, w)
-            panel.kit.say(mut v, "note", note, panel.kit.NOTE.sized(13.5), theme.soft, w)
+            panel.kit.paragraph(mut v, "note", note, panel.kit.NOTE.sized(13.5), theme.soft, w)
         }
         v.decorative()
         if opens is .Some(view) { panel.kit.glass(mut v, "open", title, w, h + 48.0, 10.0, theme.ink, .Photos(.Open(view))) }
@@ -98,7 +98,7 @@ pub fn draw(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, to
         draw_wall(mut v, loft, frames, theme, room)
         return
     }
-    if loft.memories.total > 0 { draw_memories(mut v, loft, frames, today, theme, room.w) }
+    if loft.anniversaries.total > 0 { draw_memories(mut v, loft, frames, today, theme, room.w) }
     panel.kit.draw_waiting(mut v, loft.albums, "Opening the albums…", theme, room.w, .Photos(.Check))
     if loft.albums.value() is .Some(shelf) { draw_albums(mut v, loft, shelf.albums, frames, theme, room.w) }
 }

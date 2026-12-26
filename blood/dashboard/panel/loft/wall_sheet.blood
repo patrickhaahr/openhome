@@ -17,7 +17,7 @@ priv fn draw_tiles(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Fra
                 if std.f32.abs(shift) >= 1.0 { continue }
                 for index in page * TILES..(page + 1) * TILES {
                     let spot = grid.spot(index)
-                    let item = loft.wall.item(index) ?? continue
+                    let item = loft.shown().item(index) ?? continue
                     if away == .Some(index) { continue }
                     let lag = if shift < 0.0 { 1.0 - spot.x / room.w } else { spot.x / room.w }
                     let slip = shift * (room.w + 60.0) * (1.0 + 0.35 * lag)
@@ -27,7 +27,7 @@ priv fn draw_tiles(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Fra
         })
         let touched = if loft.swipe.dx == 0.0 { theme.ink } else { ui.Color.clear() }
         for index in loft.first..loft.first + TILES {
-            let item = loft.wall.item(index) ?? continue
+            let item = loft.shown().item(index) ?? continue
             let spot = grid.spot(index)
             v.stack_ix(index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: spot.x, top: spot.y, right: 0.0, bottom: 0.0 } }) { mut v =>
                 panel.kit.swipe_glass(mut v, "look", "Photo ${index + 1} ${date_words(item)}", spot.w, spot.h, 12.0, touched, panel.Msg.Photos(.Look(index)), { stroke => .Photos(.Sweep(stroke)) })
@@ -37,12 +37,12 @@ priv fn draw_tiles(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Fra
 }
 
 priv fn Loft.wall_title(loft: Loft) -> (str, str) {
-    let count = "${panel.kit.grouped(loft.wall.total.to_i64())} photos"
-    match loft.wall.view {
+    let count = "${panel.kit.grouped(loft.shown().total.to_i64())} photos"
+    match loft.shown().view {
         .AllPhotos => ("Every photo", count)
         .OnThisDay => ("On this day", count)
         .Album(_) => {
-            let album = loft.album(loft.wall.view) ?? return ("Photos", count)
+            let album = loft.album(loft.shown().view) ?? return ("Photos", count)
             let span = dashboard.photos.month_span(album.first_month, album.last_month)
             (album.name.clone(), if span is .Some(months) { "$count · $months" } else { count })
         }
@@ -56,26 +56,27 @@ fn draw_wall(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, t
         v.col("names", ui.Box { gap: 1.0 }) { mut v =>
             panel.kit.say(mut v, "title", title, panel.kit.HEADING, theme.ink, room.w - 70.0)
             v.describe_heading()
-            if loft.wall.is_read() { panel.kit.say(mut v, "note", note, panel.kit.NOTE, theme.soft, room.w - 70.0) }
+            if loft.shown().is_read() { panel.kit.say(mut v, "note", note, panel.kit.NOTE, theme.soft, room.w - 70.0) }
         }
     }
-    if loft.wall.failure is .Some(failure) {
-        panel.kit.notice(mut v, "failure", .Warning, failure.words(), theme, room.w)
-        panel.kit.button(mut v, "again", "Try again", .Strong, theme, .Photos(.Check))
+    if !loft.shown().failures.is_empty() {
+        let failed = loft.shown().failures[0]
+        panel.kit.notice(mut v, "failure", .Warning, failed.failure.words(), theme, room.w)
+        panel.kit.button(mut v, "again", "Try again", .Strong, theme, .Photos(.RetryPage(failed.number)))
     }
-    if !loft.wall.is_read() {
-        if loft.wall.failure is .None { panel.kit.say(mut v, "asking", "Hanging the photos…", panel.kit.BODY, theme.soft, room.w) }
+    if !loft.shown().is_read() {
+        if loft.shown().failures.is_empty() { panel.kit.say(mut v, "asking", "Hanging the photos…", panel.kit.BODY, theme.soft, room.w) }
         return
     }
-    if loft.wall.total == 0 {
+    if loft.shown().total == 0 {
         panel.kit.say(mut v, "none", "There are no photos here yet.", panel.kit.BODY, theme.soft, room.w)
         return
     }
     draw_tiles(mut v, loft, frames, theme, room)
-    let pages = (loft.wall.total + TILES - 1) / TILES
+    let pages = (loft.shown().total + TILES - 1) / TILES
     v.row("pager", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: panel.kit.TOUCH }, align: .Center, gap: 14.0 }) { mut v =>
         panel.kit.icon_button(mut v, "earlier", "Previous photos", .Back, theme, .Photos(.Turn(-1)), if loft.first > 0 { .Ready } else { .Off })
         panel.kit.say(mut v, "page", "${loft.first / TILES + 1} of $pages", panel.kit.STRONG, theme.ink, room.w - 120.0, .Center)
-        panel.kit.icon_button(mut v, "later", "More photos", .Forward, theme, .Photos(.Turn(1)), if loft.first + TILES < loft.wall.total { .Ready } else { .Off })
+        panel.kit.icon_button(mut v, "later", "More photos", .Forward, theme, .Photos(.Turn(1)), if loft.first + TILES < loft.shown().total { .Ready } else { .Off })
     }
 }

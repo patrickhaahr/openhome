@@ -1,0 +1,14 @@
+namespace panel.cabinet
+
+test "arrow keys turn pages until a card is lifted and Escape puts it back" {
+    let screen = open(20)?
+    screen.step(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_RIGHT)
+    assert screen.shows("Pages 3 and 4 of 4")
+    screen.step(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_LEFT)
+    assert screen.shows("Pages 1 and 2 of 4")
+    screen.press("Card 0")?
+    screen.step(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_RIGHT)
+    screen.step(ui.engine.EV_KEY, 0, 27)
+    screen.pass(1)
+    assert !screen.home.cabinet.lifted.is_up && screen.shows("Pages 1 and 2 of 4")
+}

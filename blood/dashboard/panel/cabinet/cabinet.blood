@@ -11,6 +11,7 @@ pub enum Ask {
     Prices { card: str }
     Search { code: str }
     Save(panel.mail.Letter)
+    Change { id: str, letter: panel.mail.Letter }
 }
 
 @derive(Eq)
@@ -33,7 +34,8 @@ pub enum Msg {
     Search
     Take(str)
     Language(binder.Language)
-    Copies(i64)
+    Copies(str)
+    Owner(str)
     Save
     Drop
 }
@@ -42,7 +44,8 @@ pub struct CardDraft {
     pub code: str = ""
     pub card: str = ""
     pub language: binder.Language = .En
-    pub copies: i64 = 1
+    pub copies: str = "1"
+    pub owner: str
     pub stamp: str = ""
 }
 
@@ -62,20 +65,24 @@ pub struct Lifted {
     pub entry: str = ""
     pub is_up: bool = false
     pub is_leaving: bool = false
-    pub note: Option<str> = .None
     pub tilt: ui.canvas.Pt = ui.canvas.Pt { x: 0.0, y: 0.0 }
     pub is_held: bool = false
+}
+
+pub struct Edit {
+    pub id: str
+    pub note: Option<str> = .None
+    pub deed: panel.mail.Deed<Option<str>> = .Rest
 }
 
 pub struct Cabinet {
     pub read: panel.mail.Feed<binder.Entries> = .Nothing
     pub currency: Currency = .Dkk
-    pub spread: u64 = 0
+    pub wanted_spread: u64 = 0
     pub swipe: panel.kit.Swipe = panel.kit.Swipe {}
     pub lifted: Lifted = Lifted {}
-    pub priced: str = ""
-    pub prices: panel.mail.Feed<prices.PriceHistory> = .Nothing
-    pub deed: panel.mail.Deed<str> = .Rest
+    pub prices: panel.mail.Pages<str, prices.PriceHistory> = panel.mail.Pages.new()
+    pub edits: Vec<Edit> = []
     pub form: panel.mail.Form<CardDraft> = .Closed
     pub finds: panel.mail.Feed<cards.Search> = .Nothing
 }
@@ -85,7 +92,7 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
         .Entries => panel.mail.Letter { path: "/api/binder/entries" }
         .Prices { card } => panel.mail.Letter { path: "/api/binder/cards/$card/prices" }
         .Search { code } => panel.mail.Letter { path: "/api/binder/cards?card_code=${panel.mail.encoded(code)}" }
-        .Save(letter) => letter.clone()
+        .Save(letter) | .Change { letter, .. } => letter.clone()
     }
 }
 
@@ -103,6 +110,8 @@ pub fn Cabinet.entry(cabinet: Cabinet, id: str) -> Option<view binder.BinderEntr
 
 pub fn Cabinet.spreads(cabinet: Cabinet, owner: str) -> u64 { std.num.max((cabinet.owned(owner).len() + 2 * POCKETS - 1) / (2 * POCKETS), 1) }
 
+pub fn Cabinet.spread(cabinet: Cabinet, owner: str) -> u64 { std.num.min(cabinet.wanted_spread, cabinet.spreads(owner) - 1) }
+
 pub fn Cabinet.sign(cabinet: Cabinet) -> str {
     let read = cabinet.read.value() ?? return ""
     let count: i64 = 0
@@ -112,15 +121,16 @@ pub fn Cabinet.sign(cabinet: Cabinet) -> str {
 
 pub fn Cabinet.needs(cabinet: Cabinet, is_near: bool) -> Vec<panel.mail.Need> {
     let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Binder(.Entries), every_s: 3600 }]
-    if is_near && cabinet.lifted.is_up && cabinet.entry(cabinet.lifted.entry) is .Some(entry) { needs.push(panel.mail.Need { ask: .Binder(.Prices { card: entry.card.printing.id.clone() }), every_s: 3600 }) }
+    if is_near && cabinet.lifted.is_up && cabinet.entry(cabinet.lifted.entry) is .Some(entry) && entry.language == .En { needs.push(panel.mail.Need { ask: .Binder(.Prices { card: entry.card.printing.id.clone() }), every_s: 3600 }) }
     needs
 }
 
 pub fn Cabinet.wants(cabinet: Cabinet, owner: str) -> Vec<str> {
     let read = cabinet.read.value() ?? return []
     let owned = cabinet.owned(owner)
-    let first = cabinet.spread.saturating_sub(1) * 2 * POCKETS
-    let wanted = [picture_url(read.entries[owned[place]].card) for place in std.num.min(first, owned.len())..std.num.min((cabinet.spread + 2) * 2 * POCKETS, owned.len())]
+    let spread = cabinet.spread(owner)
+    let first = spread.saturating_sub(1) * 2 * POCKETS
+    let wanted = [picture_url(read.entries[owned[place]].card) for place in std.num.min(first, owned.len())..std.num.min((spread + 2) * 2 * POCKETS, owned.len())]
     if cabinet.finds.value() is .Some(finds) { for card in finds.cards { wanted.push(picture_url(card)) } }
     wanted
 }
@@ -128,40 +138,64 @@ pub fn Cabinet.wants(cabinet: Cabinet, owner: str) -> Vec<str> {
 pub fn Cabinet.hear(mut cabinet: Cabinet, ask: Ask, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
     match ask {
         .Entries => cabinet.read.hear(answer, now_ms)
-        .Search { .. } => cabinet.finds.hear(answer, now_ms)
-        .Prices { card } => {
-            if cabinet.priced != card {
-                cabinet.priced = card.clone()
-                cabinet.prices = .Nothing
-            }
-            cabinet.prices.hear(answer, now_ms)
+        .Search { code } => if cabinet.form is .Open { draft, .. } && draft.query() == code {
+            cabinet.finds.hear(answer, now_ms)
         }
-        .Save(letter) => {
-            if letter.method == "POST" { cabinet.form.settle(answer) } else {
-                if cabinet.deed is .Doing(id) { cabinet.deed = panel.mail.Deed.after(id, answer.outcome()) }
-                if letter.method == "DELETE" && answer.is_ok() { cabinet.lifted.is_up = false }
-            }
+        .Prices { card } => cabinet.prices.hear(card, answer, now_ms)
+        .Save(_) => {
+            cabinet.form.settle(answer)
+            mail.renew(.Binder(.Entries))
+        }
+        .Change { id, letter } => {
+            let index = cabinet.edits.find_index({ edit => edit.id == id }) ?? return
+            let .Doing(sent) = cabinet.edits[index].deed else { return }
+            if answer.is_ok() {
+                let removed = letter.method == "DELETE"
+                if removed && cabinet.lifted.entry == id { cabinet.lifted.is_up = false }
+                if removed || cabinet.edits[index].note == sent {
+                    let _ = cabinet.edits.remove(index) ?? return
+                } else { cabinet.edits[index].deed = .Rest }
+            } else { cabinet.edits[index].deed = .Failed { what: sent.clone(), failure: answer.failure() } }
             mail.renew(.Binder(.Entries))
         }
     }
 }
 
 priv fn Cabinet.turn(mut cabinet: Cabinet, by: i64, owner: str) {
-    if by < 0 { cabinet.spread = cabinet.spread.saturating_sub(1) }
-    if by > 0 && cabinet.spread + 1 < cabinet.spreads(owner) { cabinet.spread += 1 }
+    let spread = cabinet.spread(owner)
+    if by < 0 { cabinet.wanted_spread = spread.saturating_sub(1) }
+    if by > 0 && spread + 1 < cabinet.spreads(owner) { cabinet.wanted_spread = spread + 1 }
 }
 
-priv fn Cabinet.change(mut cabinet: Cabinet, method: str, body: Option<str>, mut mail: panel.mail.Mail) {
-    if cabinet.deed.is_doing() { return }
-    let entry = cabinet.entry(cabinet.lifted.entry) ?? return
+pub fn Cabinet.edit(cabinet: Cabinet) -> Edit {
+    cabinet.edits.find({ edit => edit.id == cabinet.lifted.entry }) ?? Edit { id: cabinet.lifted.entry.clone() }
+}
+
+priv fn Cabinet.record(mut cabinet: Cabinet, move edit: Edit) {
+    cabinet.edits.retain({ other => other.id != edit.id })
+    cabinet.edits.push(move edit)
+}
+
+priv fn Cabinet.change(mut cabinet: Cabinet, method: str, body: Option<str>, mut mail: panel.mail.Mail, note: Option<str> = .None) {
+    let edit = cabinet.edit()
+    if edit.deed.is_doing() { return }
+    let entry = cabinet.entry(edit.id) ?? return
     let path = "/api/household-users/${entry.owner_id}/binder/entries/${entry.id}"
-    let id = entry.id.clone()
-    let _ = mail.send(.Binder(.Save(panel.mail.Letter { path, method: method.clone(), body: body.clone() })))
-    cabinet.deed = .Doing(move id)
+    let letter = panel.mail.Letter { path, method: method.clone(), body: body.clone() }
+    let _ = mail.send(.Binder(.Change { id: edit.id.clone(), letter }))
+    edit.deed = .Doing(note.clone())
+    cabinet.record(move edit)
 }
 
-priv fn CardDraft.send(draft: CardDraft, owner: str, mut mail: panel.mail.Mail) {
-    let body = CardBody { owner_id: owner.clone(), card_id: draft.card.clone(), quantity: draft.copies, language: draft.language, request_id: "" }
+pub fn CardDraft.query(draft: CardDraft) -> str { std.text.trim(draft.code).upper() }
+
+pub fn CardDraft.quantity(draft: CardDraft) -> Option<i64> {
+    let count = std.num.parse_i64(std.text.trim(draft.copies)) ?? return .None
+    if count >= 1 && count <= 999 { .Some(count) } else { .None }
+}
+
+priv fn CardDraft.send(draft: CardDraft, quantity: i64, mut mail: panel.mail.Mail) {
+    let body = CardBody { owner_id: draft.owner.clone(), card_id: draft.card.clone(), quantity, language: draft.language, request_id: "" }
     body.request_id = panel.mail.identity(draft.stamp, std.json.encode(body))
     let _ = mail.send(.Binder(.Save(panel.mail.Letter { path: "/api/binder/entries", method: "POST", body: .Some(std.json.encode(body)) })))
 }
@@ -175,7 +209,6 @@ pub fn Cabinet.on(mut cabinet: Cabinet, msg: Msg, owner: str, stamp: str, mut ma
         .Lift(id) => {
             cabinet.swipe = panel.kit.Swipe {}
             cabinet.lifted = Lifted { entry: id.clone(), is_up: true }
-            cabinet.deed = .Rest
         }
         .Tilt(stroke) => {
             cabinet.lifted.is_held = stroke.hold != .End
@@ -184,32 +217,48 @@ pub fn Cabinet.on(mut cabinet: Cabinet, msg: Msg, owner: str, stamp: str, mut ma
         .PutBack => cabinet.lifted.is_up = false
         .Own { count } => if count > 0 { cabinet.change("PATCH", .Some(std.json.encode(Copies { quantity: count })), mut mail) }
         .Speak(language) => cabinet.change("PATCH", .Some(std.json.encode(Spoken { language })), mut mail)
-        .Note(text) => cabinet.lifted.note = .Some(text.clone())
-        .KeepNote => if cabinet.lifted.note is .Some(text) {
+        .Note(text) => {
+            let edit = cabinet.edit()
+            edit.note = .Some(text.clone())
+            cabinet.record(move edit)
+        }
+        .KeepNote => if cabinet.edit().note is .Some(text) {
             let note = std.text.trim(text)
-            cabinet.change("PATCH", .Some(std.json.encode(Noted { note: if note == "" { .None } else { .Some(note.clone()) } })), mut mail)
-            cabinet.lifted.note = .None
+            cabinet.change("PATCH", .Some(std.json.encode(Noted { note: if note == "" { .None } else { .Some(note.clone()) } })), mut mail, .Some(text.clone()))
         }
         .Doubt(is_leaving) => cabinet.lifted.is_leaving = is_leaving
         .Remove => cabinet.change("DELETE", .None, mut mail)
-        .Add => {
+        .Add => if !cabinet.form.is_saving() {
             cabinet.finds = .Nothing
-            cabinet.form.open(CardDraft { stamp: stamp.clone() })
+            cabinet.form.open(CardDraft { stamp: stamp.clone(), owner: owner.clone() })
         }
-        .Drop => cabinet.form.close()
-        .Code(text) => cabinet.form.edit({ mut draft =>
-            draft.code = text.clone()
-            draft.card = ""
-        })
-        .Search => if cabinet.form.draft() is .Some(draft) && draft.code != "" {
+        .Drop => if cabinet.form is .Open { draft, .. } {
+            mail.renew(.Binder(.Search { code: draft.query() }))
             cabinet.finds = .Nothing
-            let _ = mail.send(.Binder(.Search { code: std.text.trim(draft.code).upper() }))
+            cabinet.form.close()
         }
-        .Take(id) => cabinet.form.edit({ mut draft => draft.card = id.clone() })
+        .Code(text) => if cabinet.form is .Open { draft, .. } {
+            mail.renew(.Binder(.Search { code: draft.query() }))
+            cabinet.finds = .Nothing
+            cabinet.form.edit({ mut draft =>
+                draft.code = text.clone()
+                draft.card = ""
+            })
+        }
+        .Search => if cabinet.form is .Open { draft, .. } && draft.query() != "" {
+            let code = draft.query()
+            cabinet.finds = .Nothing
+            cabinet.form.edit({ mut draft => draft.card = "" })
+            let _ = mail.send(.Binder(.Search { code }))
+        }
+        .Take(id) => if cabinet.finds.value() is .Some(found) && found.cards.any({ card => card.printing.id == id }) {
+            cabinet.form.edit({ mut draft => draft.card = id.clone() })
+        }
+        .Owner(id) => cabinet.form.edit({ mut draft => draft.owner = id.clone() })
         .Language(language) => cabinet.form.edit({ mut draft => draft.language = language })
-        .Copies(copies) => cabinet.form.edit({ mut draft => draft.copies = std.num.clamp(copies, 1, 999) })
-        .Save => if cabinet.form is .Open { draft, .. } && draft.card != "" {
-            draft.send(owner, mut mail)
+        .Copies(copies) => cabinet.form.edit({ mut draft => draft.copies = copies.clone() })
+        .Save => if cabinet.form is .Open { draft, .. } && draft.card != "" && draft.owner != "" && draft.quantity() is .Some(quantity) {
+            draft.send(quantity, mut mail)
             cabinet.form.save()
         }
     }

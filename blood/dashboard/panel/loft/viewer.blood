@@ -22,16 +22,13 @@ priv fn draw_shown(mut pen: panel.pen.Pen, item: dashboard.photos.WallItem, fram
 }
 
 priv fn draw_caption(mut v: ui.View<panel.Msg>, item: dashboard.photos.WallItem, today: calendar.Day, stage: panel.Stage, alpha: f32) {
-    let place = item.location ?? ""
-    let when = date_words(item)
-    let age = age_words(item, today)
-    let tail = std.text.join([text.clone() for text in [if place == "" { "" } else { when.clone() }, age] if text != ""], " · ")
-    let head = if place == "" { when } else { place }
-    if head == "" && tail == "" { return }
+    let year = item.year ?? return
+    let leap_day = today.month() == 2 && today.day_of_month() == 28 && today.plus(1).month() == 3 && calendar.Day.from_ymd(year, 2, 29).is_some()
+    let date = if leap_day { "$year" } else { "${today.day_of_month()} ${panel.kit.month(today)} $year" }
     v.stack("caption-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 28.0, top: stage.h - 92.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: alpha }) }) { mut v =>
         v.col("caption", ui.Box { gap: 2.0 }) { mut v =>
-            panel.kit.say(mut v, "head", head, panel.kit.HEADING.sized(26.0), panel.pen.rgb(0xffffff), stage.w - 260.0)
-            panel.kit.say(mut v, "tail", tail, panel.kit.BODY, panel.pen.rgb(0xffffff, 0.86), stage.w - 260.0)
+            panel.kit.say(mut v, "head", date, panel.kit.HEADING.sized(26.0), panel.pen.rgb(0xffffff), stage.w - 56.0)
+            panel.kit.say(mut v, "tail", age_words(item, today), panel.kit.BODY, panel.pen.rgb(0xffffff, 0.86), stage.w - 56.0)
         }
     }
 }
@@ -48,7 +45,18 @@ priv fn draw_controls(mut v: ui.View<panel.Msg>, loft: Loft, stage: panel.Stage)
     let is_playing = viewer.playing_since.is_some()
     at_place(mut v, "play-place", stage.w - 130.0, 24.0, { mut v => panel.kit.icon_button(mut v, "play", if is_playing { "Pause" } else { "Play the photos" }, if is_playing { .Pause } else { .Play }, theme, .Photos(.Play(!is_playing))) })
     if viewer.index > 0 { at_place(mut v, "back-place", 24.0, middle, { mut v => panel.kit.icon_button(mut v, "back", "Previous photo", .Back, theme, .Photos(.Step(-1))) }) }
-    if loft.shown().item(viewer.index + 1).is_some() { at_place(mut v, "next-place", stage.w - 70.0, middle, { mut v => panel.kit.icon_button(mut v, "next", "Next photo", .Forward, theme, .Photos(.Step(1))) }) }
+    if viewer.index + 1 < loft.shown().total { at_place(mut v, "next-place", stage.w - 70.0, middle, { mut v => panel.kit.icon_button(mut v, "next", "Next photo", .Forward, theme, .Photos(.Step(1))) }) }
+}
+
+priv fn draw_retry(mut v: ui.View<panel.Msg>, stage: panel.Stage, words: str, action: Msg) {
+    let width = std.num.min(stage.w - 48.0, 330.0)
+    let theme = panel.kit.Theme.of(.Photos, 1.0)
+    at_place(mut v, "retry-place", (stage.w - width) * 0.5, stage.h - 250.0, { mut v =>
+        panel.kit.card(mut v, "retry", theme, width, { mut v, room =>
+            panel.kit.paragraph(mut v, "reason", words, panel.kit.STRONG, theme.ink, room)
+            panel.kit.button(mut v, "again", "Try again", .Strong, theme, .Photos(action), .Ready, room)
+        })
+    })
 }
 
 pub fn draw_viewer(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, today: calendar.Day, stage: panel.Stage, content: ui.Rect) {
@@ -78,6 +86,16 @@ pub fn draw_viewer(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Fra
         v.on_drag({ event => .Some(.Photos(.Pull(panel.kit.stroke_of(event)))) })
         if roll.item(viewer.index) is .Some(item) { draw_caption(mut v, item, today, stage, openness) }
         draw_controls(mut v, loft, stage)
+        let next = viewer.index + 1
+        if next < roll.total && roll.item(next).is_none() && roll.failures.any({ failed => failed.number == next / PAGE }) {
+            draw_retry(mut v, stage, "Could not load the next photos.", .RetryPage(next / PAGE))
+        } else if roll.item(viewer.index) is .Some(item) && frames.is_lost(picture_url(item, "preview")) {
+            draw_retry(mut v, stage, "Could not load this photo.", .RetryPreview(viewer.index))
+        } else if viewer.waiting.is_some() {
+            at_place(mut v, "loading", 28.0, stage.h - 142.0, { mut v =>
+                panel.kit.say(mut v, "loading-next", "Loading the next photo…", panel.kit.STRONG, panel.pen.rgb(0xffffff), stage.w - 56.0)
+            })
+        }
     }
     v.describe_dialog()
 }

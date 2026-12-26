@@ -25,7 +25,7 @@ pub struct Slideshow {
 
 pub fn preview(item: dashboard.photos.WallItem) -> str { panel.loft.picture_url(item, "preview") }
 
-priv fn page_ask(page: dashboard.idle.DeckPage) -> panel.loft.Ask { .Page { view: .Album(page.album), page: page.page } }
+priv fn page_ask(page: dashboard.idle.DeckPage) -> panel.loft.Ask { .SlideAlbum { id: page.album, page: page.page } }
 
 pub fn Slide.showing(slide: Slide, now_ms: i64) -> f32 { panel.heaven.eased(0.0, 1.0, (now_ms - slide.since_ms).to_f32() / FADE_MS.to_f32()) }
 
@@ -100,6 +100,7 @@ pub fn Slideshow.beat(mut show: Slideshow, loft: panel.loft.Loft, frames: panel.
 
 pub fn Slideshow.needs(show: Slideshow) -> Vec<panel.mail.Need> {
     let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Photos(.Albums), every_s: 3600 }]
+    needs.push(panel.mail.Need { ask: .Photos(.SlideDay), every_s: 3600 })
     let deck = show.deck ?? return needs
     if show.step is .Choosing && deck.unread() is .Some(page) { needs.push(panel.mail.Need { ask: .Photos(page_ask(page)), every_s: 0 }) }
     needs
@@ -120,6 +121,7 @@ pub fn Slideshow.hear(mut show: Slideshow, ask: panel.loft.Ask, answer: panel.ma
     let deck = std.mem.replace(mut show.deck, Option<dashboard.idle.Deck>.None) ?? return
     if deck.unread() is .Some(page) && page_ask(page) == ask {
         match try answer.read<photos.Ready<photos.AlbumPage>>() {
+            .Ok(ready) if ready.photos.album.id != page.album || ready.photos.page != page.page => return show.pause(now_ms)
             .Ok(ready) => deck.fill(dashboard.photos.Wall.of_album(page.album, ready.photos).items)
             .Err(.Refused { status, .. }) if status < 500 => deck.fill([])
             .Err(_) => return show.pause(now_ms)

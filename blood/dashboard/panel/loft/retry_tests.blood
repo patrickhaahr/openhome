@@ -1,0 +1,42 @@
+namespace panel.loft
+
+test "viewer retries just the missing preview" {
+    let screen = open([summary("Coast", 2)?])?
+    screen.answer("GET", FIRST, 200, page(0, 2, 2)?)?
+    screen.press("Photo 1 ")?
+    let this_one = "/photo-media/$ALBUM/${asset(0)?.text()}/preview"
+    let other = "/photo-media/$ALBUM/${asset(1)?.text()}/preview"
+    screen.hang(this_one, .None)?
+    screen.hang(other, .None)?
+    assert screen.shows("Could not load this photo.")
+    screen.press("Try again")?
+    assert !screen.home.frames.is_lost(this_one) && screen.home.frames.is_lost(other)
+    screen.hang(this_one, .Some(1.0))?
+    assert !screen.names().contains("Try again")
+}
+
+test "viewer retries the missing page and finishes the waiting step once" {
+    let screen = open([summary("Coast", 62)?])?
+    screen.answer("GET", FIRST, 200, page(0, 60, 62)?)?
+    screen.tell(.Photos(.Look(59)))
+    screen.pass(1)
+    screen.press("Next photo")?
+    screen.answer("GET", SECOND, 503, "{}")?
+    assert screen.home.loft.viewer.index == 59 && screen.shows("Could not load the next photos.")
+    screen.press("Try again")?
+    assert screen.count("GET", FIRST) == 0 && screen.count("GET", SECOND) == 1
+    screen.answer("GET", SECOND, 200, page(1, 2, 62)?)?
+    assert screen.home.loft.viewer.index == 60
+    screen.press("Next photo")?
+    assert screen.home.loft.viewer.index == 61
+}
+
+test "viewer cancels the waiting step when going back" {
+    let screen = open([summary("Coast", 62)?])?
+    screen.answer("GET", FIRST, 200, page(0, 60, 62)?)?
+    screen.tell(.Photos(.Look(59)))
+    screen.tell(.Photos(.Step(1)))
+    screen.tell(.Photos(.Step(-1)))
+    screen.answer("GET", SECOND, 200, page(1, 2, 62)?)?
+    assert screen.home.loft.viewer.index == 58
+}

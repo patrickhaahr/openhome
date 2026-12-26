@@ -1,0 +1,9 @@
+namespace panel.loft
+
+test "phone albums show the full date range" {
+    let screen = panel.tests.Screen.open(.Photos, ui.Size { w: 390.0, h: 844.0 })?
+    let albums = [summary("Coast", 49)?, summary("Garden", 67)?]
+    screen.answer("GET", "/api/photos/albums", 200, std.json.encode(Shelf { albums: [album.clone() for album in albums] }))?
+    screen.pass(1)
+    assert screen.shows("49 · Dec 2024 – Feb 2025")
+}

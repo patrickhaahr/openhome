@@ -1,9 +1,9 @@
 namespace panel.loft
 
 priv const ALBUM: str = "5eed0000-0000-4000-8001-000000000001"
-priv const TODAY: str = "/api/photos/on-this-day?page=0&slideshow=true"
-priv const FIRST: str = "/api/photos/albums/5eed0000-0000-4000-8001-000000000001?page=0&slideshow=true"
-priv const SECOND: str = "/api/photos/albums/5eed0000-0000-4000-8001-000000000001?page=1&slideshow=true"
+priv const TODAY: str = "/api/photos/on-this-day?page=0"
+priv const FIRST: str = "/api/photos/albums/5eed0000-0000-4000-8001-000000000001?page=0"
+priv const SECOND: str = "/api/photos/albums/5eed0000-0000-4000-8001-000000000001?page=1"
 
 priv fn id(text: str) -> photos.Id fails { NotFound } {
     let id: Option<photos.Id> = try photos.Id.parse(text)
@@ -45,7 +45,6 @@ test "the wall loads more on request and the viewer steps across pages with one 
     screen.tell(.Photos(.Step(1)))
     assert screen.home.loft.viewer.index == 59
     screen.answer("GET", SECOND, 200, page(1, 2, 62)?)?
-    screen.press("Next photo")?
     assert screen.home.loft.viewer.index == 60 && screen.home.loft.first == 4 * TILES
     assert screen.home.loft.wants(true).contains("/photo-media/$ALBUM/${asset(60)?.text()}/preview")
 }
