@@ -124,6 +124,10 @@ priv fn title_of(name: str, values: [Option<f64>], picked: Option<u64>, span: Sp
 fn draw_trends(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
     let reaches: [(str, i64); 3] = [("2 weeks", 14), ("30 days", 30), ("90 days", 90)]
     panel.kit.segments(mut v, "reach", [panel.kit.choice(label, bedroom.reach == days, panel.Msg.Recovery(.Reach(days))) for (label, days) in reaches], theme, width)
+    panel.kit.page(mut v, "${bedroom.reach} days") { mut v => draw_span(mut v, bedroom, today, theme, width) }
+}
+
+fn draw_span(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
     let span = bedroom.span(today)
     if bedroom.points.feed(span) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "", theme, width, .Recovery(.Check)) } else { panel.kit.say(mut v, "asking", "Reading the nights…", panel.kit.BODY, theme.soft, width) }
     if bedroom.points.at(span).is_none() { return }

@@ -85,6 +85,10 @@ priv fn draw_weights(mut v: ui.View<panel.Msg>, body: Body, today: calendar.Day,
     let reaches: [(str, Reach); 4] = [("1 month", .Month), ("3 months", .Quarter), ("1 year", .Year), ("All", .All)]
     panel.kit.segments(mut v, "reach", [panel.kit.choice(label, body.reach == reach, panel.Msg.Gym(.Reach(reach))) for (label, reach) in reaches], theme, width)
     let from = body.reach.from(today)
+    panel.kit.page(mut v, if from is .Some(day) { "since $day" } else { "ever" }) { mut v => draw_history(mut v, body, from, today, theme, width) }
+}
+
+priv fn draw_history(mut v: ui.View<panel.Msg>, body: Body, from: Option<calendar.Day>, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
     if body.weights.feed(from) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "", theme, width, .Gym(.Check)) } else { panel.kit.say(mut v, "asking", "Reading the scale…", panel.kit.BODY, theme.soft, width) }
     if body.weights.at(from).is_none() { return }
     let history = body.history(today)

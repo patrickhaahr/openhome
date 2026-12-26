@@ -70,6 +70,11 @@ fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.Peopl
     let owner = people.one()
     let ability: panel.kit.Ability = if library.reader(owner) is .Some(reader) && reader.deed.is_doing() { .Busy } else { .Ready }
     people.draw_adding(mut v, theme, width, false, library.addition(owner), ability)
+    panel.kit.page(mut v, "of $owner") { mut v => draw_shelf(mut v, library, people, ability, frames, theme, width) }
+}
+
+fn draw_shelf(mut v: ui.View<panel.Msg>, library: Library, people: panel.People, ability: panel.kit.Ability, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let owner = people.one()
     let .Some(feed) = library.read.feed(owner) else {
         panel.kit.say(mut v, "asking", if owner == "" { "No readers yet." } else { "Reading the shelf…" }, panel.kit.BODY, theme.soft, width)
         return

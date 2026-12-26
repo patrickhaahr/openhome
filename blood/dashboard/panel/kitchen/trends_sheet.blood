@@ -132,6 +132,10 @@ fn draw_trends(mut v: ui.View<panel.Msg>, kitchen: Kitchen, today: calendar.Day,
     let ways: [(str, nutrition.Aggregation); 3] = [("By day", .Day), ("By week", .Week), ("By month", .Month)]
     let groups = [panel.kit.choice(label, kitchen.by == by, panel.Msg.Kitchen(.Group(by))) for (label, by) in ways]
     panel.kit.segments(mut v, "group", groups, theme, width)
+    panel.kit.page(mut v, "${kitchen.reach} days") { mut v => draw_span(mut v, kitchen, today, theme, width) }
+}
+
+fn draw_span(mut v: ui.View<panel.Msg>, kitchen: Kitchen, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
     let span = kitchen.trend(today)
     if kitchen.spans.feed(span) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "", theme, width, .Kitchen(.Check)) } else { panel.kit.say(mut v, "asking", "Reading the logbook…", panel.kit.BODY, theme.soft, width) }
     let summary = kitchen.spans.at(span) ?? return

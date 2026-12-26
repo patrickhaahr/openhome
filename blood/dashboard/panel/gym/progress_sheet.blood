@@ -110,11 +110,15 @@ fn draw_progress(mut v: ui.View<panel.Msg>, wall: Wall, today: calendar.Day, the
     }
     let periods: [(str, i64); 3] = [("4 weeks", 28), ("3 months", 91), ("12 months", 365)]
     panel.kit.segments(mut v, "period", [panel.kit.choice(label, wall.days == days, panel.Msg.Gym(.Period(days))) for (label, days) in periods], theme, width)
-    let query = wall.query(today)
-    let span = query.span
     let buttons: Vec<panel.kit.Key<panel.Msg>> = [panel.kit.key("Choose exercises", .Soft, .Gym(.Choose(.Open)))]
     if !wall.ids.is_empty() { buttons.push(panel.kit.key("Most recent", .Soft, .Gym(.Choose(.Reset)))) }
     panel.kit.keys(mut v, "choose", buttons, theme, width)
+    panel.kit.page(mut v, "${wall.days} days") { mut v => draw_period(mut v, wall, today, theme, width) }
+}
+
+fn draw_period(mut v: ui.View<panel.Msg>, wall: Wall, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    let query = wall.query(today)
+    let span = query.span
     if wall.lines.feed(query) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "", theme, width, .Gym(.Check)) } else { panel.kit.say(mut v, "asking", "Reading the progress…", panel.kit.BODY, theme.soft, width) }
     let progress = wall.lines.at(query) ?? return
     let climbs = climbs(progress)
