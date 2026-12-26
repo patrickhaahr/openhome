@@ -1,12 +1,12 @@
 # OpenHome in Blood, compared with Rust and React
 
-Measured on 25 December 2026 with Blood 0.0.23, on an AMD Ryzen 9 9950X3D whose desktop stayed in use. All data is synthetic. A number is the median of alternating runs, with the lowest and highest in brackets.
+Measured on 25 and 26 December 2026 with Blood 0.0.23, on an AMD Ryzen 9 9950X3D whose desktop stayed in use. All data is synthetic. A number is the median of alternating runs, with the lowest and highest in brackets.
 
 ## Verdict
 
 The whole backend works in Blood: every test of the API, the CLI, the MCP adapter and the repository checks is ported and passes, and after the same writes both API servers hold the same rows. Blood builds a release 6 times faster from nothing and 23 times faster after an edit, answers single requests about as fast as the Rust server does today, and uses one set of types from the API to the browser. A tuned Rust build would answer faster. It starts with as much memory as the Rust server and needs less from the first requests on.
 
-It should not replace the current stack. Blood is pre-alpha, its cryptography is unaudited, a new release can break yesterday's code, and most of the Dashboard and the whole Android app would have to be rewritten. The four improvements to the current code further down are worth more today.
+It should not replace the current stack. Blood is pre-alpha, its cryptography is unaudited, a new release can break yesterday's code, and the whole Android app would have to be rewritten. The Dashboard has a design of its own, a house drawn by Blood's UI engine with a room for each area, and has not run on the household's iPad yet. The four improvements to the current code further down are worth more today.
 
 ## What is ported
 
@@ -16,7 +16,7 @@ It should not replace the current stack. Blood is pre-alpha, its cryptography is
 | CLI | 50 of 50 | nested `help` commands, proxy support |
 | MCP adapter | 52 of 52 | the stateless 2026-07-28 protocol, an early event before an answer |
 | Repository checks | 23 of 23 | – |
-| Dashboard | 124 of 413 | the 289 tests that render React. Only the AdGuard panel and the Connection page exist; 63 ported functions are reached by tests alone |
+| Dashboard | 124 of 413 | the 289 tests that render React. Its 13 pages are drawn anew instead, with 319 tests of their own; [what they leave out](#known-differences-from-the-current-programs) |
 | Android app | 0 of 69 | all of it: every test drives its screens on a device |
 | ESP32 firmware, TV code | – | Blood has no target for them |
 
@@ -42,9 +42,10 @@ It should not replace the current stack. Blood is pre-alpha, its cryptography is
 | Slowest 1 % with 8 clients | 113 ms (104–124) | 35 ms (35–39) | 5 |
 | MCP adapter: start, idle memory | 2.5 ms (2.2–8.5), 8.9 MiB | 0.5 ms (0.4–3.6), 5.8 MiB | 11 |
 | 230 MCP tool calls, each side with its own API | 261 ms | 273 ms | 1 |
-| Dashboard server: start, memory | 109 ms (102–127), 94 MiB | 3 ms, 9 MiB | 7 |
-| `/server` page: state visible, buttons work | 50, 108 ms | 61, 62 ms | 7 |
-| `/server` page: transferred | 1,220 KB | 364 KB | 7 |
+| Dashboard server: start, memory at the start and after a visit to all 13 pages | 104 ms (98–135), 94, 161 MiB | 2 ms (1–2), 6, 12 MiB | 7 |
+| `/server` as the first page: state visible, buttons work | 72 ms (65–108), 125 ms (117–131) | 204 ms (194–409), 208 ms (196–411) | 7 |
+| `/server` again: buttons work | 80 ms (65–86) | 176 ms (159–367) | 7 |
+| Program sent for the first page, for all 13 | 1,214, 4,820 KB | 1,583, 1,630 KB | 7 |
 
 No request failed in any run. The answers were compared apart from the timing: of 272 reads 263 are identical and 9 differ in the framework's wording; of 918 writes 825 are identical, 81 differ in the framework's wording, 10 differ in the ways listed below and 2 are not ported. After the writes all rows of the three databases are the same.
 
@@ -56,11 +57,11 @@ No request failed in any run. The answers were compared apart from the timing: o
 - **Memory.** The first version grew from 33 to 150 MiB, three times as much as Rust, and this report blamed the page caches. They were the smaller part. Requests went round all 32 workers, and each one kept a heap and a stack of its own; pages of 2 MiB and caches of up to 8 MiB per connection added to it. Now a request goes to the worker that rested last, all threads share two heaps on small pages, a connection caches 250 KiB, and a thread hands back its stack and what the heaps no longer use before it rests. libavif is loaded with the first photo. `just blood-api` records which functions a run uses and links them side by side: 4 MiB less at the start, 1 MiB later. All of it costs about 6 % of the reads per second with 8 clients.
 - **Builds.** Rust compiles 397 packages with link-time optimisation in one unit, for a small binary. Blood compiles 26 and brings its standard library compiled. Recording the order of the functions for a release adds 25 s.
 - **Tests.** Only 16 of Blood's 57 seconds run tests. The rest builds the test programs again, also when nothing changed, because it remembers results only for tests without a database.
-- **The page.** The React server sends its files uncompressed. Compressed they would be 356 KB, as much as Blood's. Its page also has two host controls, the navigation and its own fonts.
+- **The pages.** The React server sends each page already drawn and loads the code of the others when they are opened. The house comes as one module, 1,464 KB compressed, which draws its first picture in the browser: the first page takes longer, over a slow network by more, and every other room opens without another download. The React server sends its files uncompressed; compressed they would be 355 KB for the first page and 1,257 KB for all 13.
 
 ## What Blood gave
 
-- **One set of types.** The Dashboard server reads the API's answers with the API's own types, such as `adguard.Protection` and `calendar.Day`, and the panel in the browser uses the Dashboard server's. Renaming two fields of `adguard.Protection` stopped the build in `dashboard/adguard/adguard.blood`. The TypeScript Dashboard describes the same answers a second time in zod schemas, where a mismatch shows only at run time.
+- **One set of types.** The Dashboard reads the API's answers with the API's own types, such as `adguard.Protection` and `calendar.Day`, on its server and in the browser. Renaming two fields of `adguard.Protection` stopped the build in `dashboard/adguard/adguard.blood`. The TypeScript Dashboard describes the same answers a second time in zod schemas, where a mismatch shows only at run time.
 - **Tests without machinery.** Time, randomness, network, files and Bluetooth are services that a test replaces. No API test opens a port or writes a file, and all but six run on a clock that moves only when the code under test sleeps.
 - **Mistakes the compiler refused:** a background task nobody waited for, a worker thread that read the environment, a package that used a capability it had not asked for, native code outside its package, and a database handle in a shared service.
 - **One tool** builds, tests, formats, lints, profiles and manages packages.
@@ -68,10 +69,10 @@ No request failed in any run. The answers were compared apart from the timing: o
 ## What it cost
 
 - OpenHome needs things Blood lacks. AVIF, UDP broadcasts and local sockets need C code or native symbols, an AdGuard with a self-signed certificate cannot be used, and SQL has no `WITH RECURSIVE` or `json_group_array`.
-- The compiler has bugs. Some correct code fails to compile or link, and a failure in a forked task can hang a test run. [The guide](AGENTS.md) lists 42 traps.
+- The compiler has bugs. Some correct code fails to compile or link, and a failure in a forked task can hang a test run. [The guide](AGENTS.md) lists 44 traps.
 - Moving from 0.0.22 to 0.0.23 met three changed APIs, and the browser began to cut off text that it had squeezed in before.
-- There is as much code as before: 255,000 tokens for the API, CLI and MCP adapter without tests, in Rust 256,000. It takes 23,000 lines instead of 37,000 because the lines are longer.
-- The browser toolkit paints on a canvas. A screen reader hears only what the panel puts into words itself, every letter is measured as equally wide, and one panel costs 313 KB of compressed WebAssembly.
+- There is as much code as before: 255,000 tokens for the API, CLI and MCP adapter without tests, in Rust 256,000. It takes 23,000 lines instead of 37,000 because the lines are longer. The Dashboard grew from 247,000 tokens to 317,000, because every wall, tree and cloud is drawn in code.
+- The browser toolkit draws and animates quickly, but it paints on a canvas and leaves much of a page to its user. The house brings its own WebGL renderer because the household's iPad has no WebGPU, and its own letter widths, finger scrolling, walk with Tab and the arrow keys, addresses and text for screen readers: 1,500 lines of JavaScript and CSS and several of its Blood packages.
 
 ## What the port found in the current code
 
@@ -116,7 +117,9 @@ The port keeps the behaviour of the current programs where a test or a compariso
 
 **Repository checks.** Only ASCII spaces are trimmed. The repository root comes from git in the current folder.
 
-**Dashboard.** An answer must fit the API's types where zod was lenient. An infrared discovery that fails is one failure for both remotes. `connect` without a token is refused before the API is asked. A demo day that does not exist stays unchanged where TypeScript throws. Chess positions need all six parts, and illegal moves are refused where TypeScript plays any move. The panel gives up on an unanswered request after 12 s, or 40 s for a change, has a light palette only and shows a pending change as dimmed buttons.
+**Dashboard.** An answer must fit the API's types where zod was lenient. An infrared discovery that fails is one failure for both remotes. `connect` without a token is refused before the API is asked. A demo day that does not exist stays unchanged where TypeScript throws. Chess positions need all six parts, and illegal moves are refused where TypeScript plays any move. The house gives up on an unanswered request after 45 s.
+
+The house leaves out these parts of the current pages: the CSV imports from Goodreads and IMDb, correcting a title's details by hand, the choice between a flat map and 3D buildings, and photo places outside the slideshow. A draft does not survive a reload of the page. A link opens a room and its tab, but not one day, album or exercise. The themes of a chess puzzle are a hint. It needs WebGL 2 and WebAssembly SIMD.
 
 The port also keeps some bugs of the original on purpose, so that both can be compared:
 
@@ -128,5 +131,5 @@ The port also keeps some bugs of the original on purpose, so that both can be co
 
 - The production machine. All numbers are from x86-64; an ARM build of the port was not tried.
 - Bluetooth, the BF700 scale and D-Bus with real devices. Their code is tested against a simulated radio.
-- The panel in Safari or on an iPad, with WebGPU, with touch and with a screen reader.
+- The house on an iPad and with a screen reader. In WebKit 17.4 and 27.2 on Linux, the engine of Safari, every room was drawn, and taps, typing, dragging and the keyboard were tried in 17.4; swipes of a finger were tried in Chromium only. Its sign-ins at AniList and Trakt, posters from TMDB and real map tiles were not reached; the tests and the synthetic API stand in for them.
 - `just nix-check`, and any use in production.
