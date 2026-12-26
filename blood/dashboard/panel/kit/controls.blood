@@ -111,8 +111,8 @@ pub fn segments<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, choices: [Choice<
     for choice in choices { letters = letters.fitting(choice.label, each - 10.0) }
     let track = v.style(ui.Style { bg: .Some(theme.pressed), radius: 23.0 })
     v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: TOUCH }, style: track }) { mut v =>
-        if chosen is .Some(index) {
-            let left = v.spring("thumb", 4.0 + each * index.to_f32(), ui.motion.MORPH)
+        let left = if chosen is .Some(index) { v.spring("thumb", 4.0 + each * index.to_f32(), ui.motion.MORPH) } else { -each }
+        if chosen.is_some() {
             let thumb = v.style(ui.Style { bg: .Some(theme.accent), radius: 19.0 })
             v.stack("thumb", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
                 v.rect("pill", ui.Box { w: .Fixed { pt: each }, h: .Fill, style: thumb })
@@ -122,12 +122,13 @@ pub fn segments<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, choices: [Choice<
         v.row("choices", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             for index in 0..count {
                 let choice = choices[index]
+                let covered = std.num.clamp(1.0 - std.f32.abs(left - 4.0 - each * index.to_f32()) / each, 0.0, 1.0)
                 let words = v.style(ui.Style {
                     font: ui.Font.aligned(letters.size, letters.face, .Center)
                     text_trim: .Cap
                     skip_text_measure: true
                     bg: .Some(ui.Color.clear())
-                    color: .Some(if choice.is_chosen { theme.on_accent } else { theme.ink })
+                    color: .Some(theme.ink.mix_srgb(theme.on_accent, covered))
                     radius: 19.0
                 })
                 v.button_box(choice.label, choice.label, .Fixed { pt: each }, .Fill, words, choice.msg.clone())
