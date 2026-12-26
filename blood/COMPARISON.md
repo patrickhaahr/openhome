@@ -16,7 +16,7 @@ It should not replace the current stack. Blood is pre-alpha, its cryptography is
 | CLI | 50 of 50 | nested `help` commands, proxy support |
 | MCP adapter | 52 of 52 | the stateless 2026-07-28 protocol, an early event before an answer |
 | Repository checks | 23 of 23 | – |
-| Dashboard | 124 of 413 | the 289 tests that render React. Its 13 pages are drawn anew instead, with 319 tests of their own; [what they leave out](#known-differences-from-the-current-programs) |
+| Dashboard | 124 of 413 | the 289 tests that render React. Its 13 pages are drawn anew instead, with 320 tests of their own; [what they leave out](#known-differences-from-the-current-programs) |
 | Android app | 0 of 69 | all of it: every test drives its screens on a device |
 | ESP32 firmware, TV code | – | Blood has no target for them |
 
@@ -42,10 +42,10 @@ It should not replace the current stack. Blood is pre-alpha, its cryptography is
 | Slowest 1 % with 8 clients | 113 ms (104–124) | 35 ms (35–39) | 5 |
 | MCP adapter: start, idle memory | 2.5 ms (2.2–8.5), 8.9 MiB | 0.5 ms (0.4–3.6), 5.8 MiB | 11 |
 | 230 MCP tool calls, each side with its own API | 261 ms | 273 ms | 1 |
-| Dashboard server: start, memory at the start and after a visit to all 13 pages | 104 ms (98–135), 94, 161 MiB | 2 ms (1–2), 6, 12 MiB | 7 |
-| `/server` as the first page: state visible, buttons work | 72 ms (65–108), 125 ms (117–131) | 204 ms (194–409), 208 ms (196–411) | 7 |
-| `/server` again: buttons work | 80 ms (65–86) | 176 ms (159–367) | 7 |
-| Program sent for the first page, for all 13 | 1,214, 4,820 KB | 1,583, 1,630 KB | 7 |
+| Dashboard server: start, memory at the start and after a visit to all 13 pages | 118 ms (100–127), 101, 167 MiB | 2 ms (1–2), 6, 12 MiB | 7 |
+| `/server` as the first page: state visible, buttons work | 70 ms (68–72), 117 ms (116–123) | 201 ms (182–202), 202 ms (194–204) | 7 |
+| `/server` again: buttons work | 83 ms (70–84) | 174 ms (163–183) | 7 |
+| Program sent for the first page, for all 13 | 1,214, 4,820 KB | 1,587, 1,634 KB | 7 |
 
 No request failed in any run. The answers were compared apart from the timing: of 272 reads 263 are identical and 9 differ in the framework's wording; of 918 writes 825 are identical, 81 differ in the framework's wording, 10 differ in the ways listed below and 2 are not ported. After the writes all rows of the three databases are the same.
 
@@ -57,7 +57,7 @@ No request failed in any run. The answers were compared apart from the timing: o
 - **Memory.** The first version grew from 33 to 150 MiB, three times as much as Rust, and this report blamed the page caches. They were the smaller part. Requests went round all 32 workers, and each one kept a heap and a stack of its own; pages of 2 MiB and caches of up to 8 MiB per connection added to it. Now a request goes to the worker that rested last, all threads share two heaps on small pages, a connection caches 250 KiB, and a thread hands back its stack and what the heaps no longer use before it rests. libavif is loaded with the first photo. `just blood-api` records which functions a run uses and links them side by side: 4 MiB less at the start, 1 MiB later. All of it costs about 6 % of the reads per second with 8 clients.
 - **Builds.** Rust compiles 397 packages with link-time optimisation in one unit, for a small binary. Blood compiles 26 and brings its standard library compiled. Recording the order of the functions for a release adds 25 s.
 - **Tests.** Only 16 of Blood's 57 seconds run tests. The rest builds the test programs again, also when nothing changed, because it remembers results only for tests without a database.
-- **The pages.** The React server sends each page already drawn and loads the code of the others when they are opened. The house comes as one module, 1,464 KB compressed, which draws its first picture in the browser: the first page takes longer, over a slow network by more, and every other room opens without another download. The React server sends its files uncompressed; compressed they would be 355 KB for the first page and 1,257 KB for all 13.
+- **The pages.** The React server sends each page already drawn and loads the code of the others when they are opened. The house comes as one module, 1,468 KB compressed, which draws its first picture in the browser: the first page takes longer, over a slow network by more, and every other room opens without another download. The React server sends its files uncompressed; compressed they would be 355 KB for the first page and 1,257 KB for all 13.
 
 ## What Blood gave
 
@@ -71,7 +71,7 @@ No request failed in any run. The answers were compared apart from the timing: o
 - OpenHome needs things Blood lacks. AVIF, UDP broadcasts and local sockets need C code or native symbols, an AdGuard with a self-signed certificate cannot be used, and SQL has no `WITH RECURSIVE` or `json_group_array`.
 - The compiler has bugs. Some correct code fails to compile or link, and a failure in a forked task can hang a test run. [The guide](AGENTS.md) lists 44 traps.
 - Moving from 0.0.22 to 0.0.23 met three changed APIs, and the browser began to cut off text that it had squeezed in before.
-- There is as much code as before: 255,000 tokens for the API, CLI and MCP adapter without tests, in Rust 256,000. It takes 23,000 lines instead of 37,000 because the lines are longer. The Dashboard grew from 247,000 tokens to 317,000, because every wall, tree and cloud is drawn in code.
+- There is as much code as before: 255,000 tokens for the API, CLI and MCP adapter without tests, in Rust 256,000. It takes 23,000 lines instead of 37,000 because the lines are longer. The Dashboard grew from 247,000 tokens to 318,000 because every wall, tree and cloud is drawn in code.
 - The browser toolkit draws and animates quickly, but it paints on a canvas and leaves much of a page to its user. The house brings its own WebGL renderer because the household's iPad has no WebGPU, and its own letter widths, finger scrolling, walk with Tab and the arrow keys, addresses and text for screen readers: 1,500 lines of JavaScript and CSS and several of its Blood packages.
 
 ## What the port found in the current code
