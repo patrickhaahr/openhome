@@ -60,7 +60,7 @@ priv fn draw(failure: Option<dashboard.ConnectionFailure>, checked_at: calendar.
         <p role="status" class="$signal">${outcome.label}</p>
         <p class="muted">Last checked <time datetime="${checked_at.text()}">$when</time></p>
         <p><a class="plate" href="/connection">Check again</a></p>
-        <p class="muted">The API key stays on the dashboard server. It is never saved on this iPad.</p>
+        <p class="muted">The API key stays on the dashboard server. It is never saved on this screen.</p>
         $advice
         """
 }

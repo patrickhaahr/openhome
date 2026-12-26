@@ -6,7 +6,7 @@ Measured on 25 and 26 December 2026 with Blood 0.0.23, on an AMD Ryzen 9 9950X3D
 
 The whole backend works in Blood: every test of the API, the CLI, the MCP adapter and the repository checks is ported and passes, and after the same writes both API servers hold the same rows. Blood builds a release 6 times faster from nothing and 23 times faster after an edit, answers single requests about as fast as the Rust server does today, and uses one set of types from the API to the browser. A tuned Rust build would answer faster. It starts with as much memory as the Rust server and needs less from the first requests on.
 
-It should not replace the current stack. Blood is pre-alpha, its cryptography is unaudited, a new release can break yesterday's code, and the whole Android app would have to be rewritten. The Dashboard has a design of its own, a house drawn by Blood's UI engine with a room for each area, and has not run on the household's iPad yet. The four improvements to the current code further down are worth more today.
+It should not replace the current stack. Blood is pre-alpha, its cryptography is unaudited, a new release can break yesterday's code, and the whole Android app would have to be rewritten. The Dashboard has a design of its own, a house drawn by Blood's UI engine with a room for each area. It runs in ordinary browsers, but not yet on the digital photo frame, whose browser has only WebGL 1. The four improvements to the current code further down are worth more today.
 
 ## What is ported
 
@@ -72,7 +72,7 @@ No request failed in any run. The answers were compared apart from the timing: o
 - The compiler has bugs. Some correct code fails to compile or link, and a failure in a forked task can hang a test run. [The guide](AGENTS.md) lists 44 traps.
 - Moving from 0.0.22 to 0.0.23 met three changed APIs, and the browser began to cut off text that it had squeezed in before.
 - There is as much code as before: 255,000 tokens for the API, CLI and MCP adapter without tests, in Rust 256,000. It takes 23,000 lines instead of 37,000 because the lines are longer. The Dashboard grew from 247,000 tokens to 318,000 because every wall, tree and cloud is drawn in code.
-- The browser toolkit draws and animates quickly, but it paints on a canvas and leaves much of a page to its user. The house brings its own WebGL renderer because the household's iPad has no WebGPU, and its own letter widths, finger scrolling, walk with Tab and the arrow keys, addresses and text for screen readers: 1,500 lines of JavaScript and CSS and several of its Blood packages.
+- The browser toolkit draws and animates quickly, but it paints on a canvas and leaves much of a page to its user. The house brings its own WebGL renderer because Blood's needs WebGPU, which many browsers lack, and its own letter widths, finger scrolling, walk with Tab and the arrow keys, addresses and text for screen readers: 1,500 lines of JavaScript and CSS and several of its Blood packages.
 
 ## What the port found in the current code
 
@@ -131,5 +131,5 @@ The port also keeps some bugs of the original on purpose, so that both can be co
 
 - The production machine. All numbers are from x86-64; an ARM build of the port was not tried.
 - Bluetooth, the BF700 scale and D-Bus with real devices. Their code is tested against a simulated radio.
-- The house on an iPad and with a screen reader. In WebKit 17.4 and 27.2 on Linux, the engine of Safari, every room was drawn, and taps, typing, dragging and the keyboard were tried in 17.4; swipes of a finger were tried in Chromium only. Over a plain `http://` address of a home network, where browsers switch off what needs a secure address, the house opened and saved a change in all three. Posters from TMDB, map tiles from OpenStreetMap and covers from Hardcover and AniList were loaded from the real servers; a cover from Metron and the sign-ins at AniList and Trakt were not reached, and the tests and the synthetic API stand in for them.
+- The house on the digital photo frame and with a screen reader. In WebKit 17.4 and 27.2 on Linux, the engine of Safari, every room was drawn, and taps, typing, dragging and the keyboard were tried in 17.4; swipes of a finger were tried in Chromium only. Over a plain `http://` address of a home network, where browsers switch off what needs a secure address, the house opened and saved a change in all three. Posters from TMDB, map tiles from OpenStreetMap and covers from Hardcover and AniList were loaded from the real servers; a cover from Metron and the sign-ins at AniList and Trakt were not reached, and the tests and the synthetic API stand in for them.
 - `just nix-check`, and any use in production.
