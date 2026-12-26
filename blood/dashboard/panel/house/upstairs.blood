@@ -155,7 +155,8 @@ pub fn draw_cabinet(mut pen: panel.pen.Pen, mood: Mood, note: str) {
             draw_card(mut pen, page + (index % 3).to_f32() * 10.6, -44.0 + ((index % 9) / 3).to_f32() * 15.0, 9.4, index * 5 + 2)
         }
         let shine = std.f32.rem_euclid(mood.seconds * 0.12, 1.0) * 110.0 - 50.0
-        if shine < 34.0 && shine > -36.0 { pen.polygon([shine, 1.0, shine + 6.0, -45.0, shine + 12.0, -45.0, shine + 6.0, 1.0], ink(0xffffff, 0.22), panel.pen.Look { finish: .Light }) }
+        let from_the_edge = std.num.min(shine + 35.0, 23.0 - shine) * 0.1
+        if from_the_edge > 0.0 { pen.polygon([shine, 1.0, shine + 6.0, -45.0, shine + 12.0, -45.0, shine + 6.0, 1.0], ink(0xffffff, 0.22 * std.num.min(from_the_edge, 1.0)), panel.pen.Look { finish: .Light }) }
     }
     draw_plant(mut pen, mood, 142.0, 0.82, (0xd9a441, 0xa8742c))
     write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Binder", note, CHALK)
