@@ -1,70 +1,6 @@
 namespace backlight
 
-@derive(Copy, Eq, Ord)
-pub struct ClockTime { priv minute_of_day: u16 }
-
-@derive(Eq, std.Json)
-@std.Json(deny_unknown_fields: true)
-pub struct Bedtime {
-    pub enabled: bool
-    pub start: ClockTime
-    pub end: ClockTime
-    pub brightness: Brightness
-}
-
-@derive(std.Json)
-@std.Json(deny_unknown_fields: true)
-pub struct BedtimeUpdate {
-    pub enabled: std.FieldPatch<bool> = .Unchanged
-    pub start: std.FieldPatch<str> = .Unchanged
-    pub end: std.FieldPatch<str> = .Unchanged
-    pub brightness: std.FieldPatch<Brightness> = .Unchanged
-}
-
 pub struct Evaluation { pub selection: Selection, pub next_transition: Option<calendar.Moment> }
-
-impl std.Json for ClockTime {
-    fn to_json(time: ClockTime, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, time.text()) }
-
-    fn from_json(bytes: [u8], mut at: u64) -> ClockTime fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
-
-    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> ClockTime fails { std.json.Bad } {
-        let start = std.json.skip_ws(bytes, at)
-        let text = std.json.get_str(bytes, mut at)?
-        ClockTime.parse(text) ?? fail std.json.Bad { at: start, field: .None, expected: "an HH:MM time", found: .Str }
-    }
-
-    fn absent() -> ClockTime fails { std.json.Bad } {
-        fail std.json.Bad { at: 0, field: .None, expected: "an HH:MM time", found: .Missing }
-    }
-}
-
-priv fn two_digits(text: str, limit: u16) -> Option<u16> {
-    let digits = text.trim_start()
-    if digits.is_empty() || digits.len() > 2 || !std.bytes.of_str(digits).all({ byte => byte >= '0' && byte <= '9' }) { return .None }
-    let value = std.num.parse_u16(digits) ?? return .None
-    if value < limit { .Some(value) } else { .None }
-}
-
-pub fn ClockTime.parse(text: str) -> Option<ClockTime> {
-    let parts = std.text.split(text, ":")
-    if parts.len() != 2 { return .None }
-    let hour = two_digits(parts[0], 24) ?? return .None
-    let minute = two_digits(parts[1], 60) ?? return .None
-    .Some(ClockTime { minute_of_day: hour * 60 + minute })
-}
-
-priv fn padded(value: u16) -> str { if value < 10 { "0$value" } else { "$value" } }
-
-pub fn ClockTime.at(minute_of_day: u16) -> ClockTime { ClockTime { minute_of_day: minute_of_day % 1440 } }
-
-pub fn ClockTime.minutes(time: ClockTime) -> u16 { time.minute_of_day }
-
-pub fn ClockTime.text(time: ClockTime) -> str { "${padded(time.minute_of_day / 60)}:${padded(time.minute_of_day % 60)}" }
-
-pub fn BedtimeUpdate.is_empty(update: BedtimeUpdate) -> bool {
-    update.enabled is .Unchanged && update.start is .Unchanged && update.end is .Unchanged && update.brightness is .Unchanged
-}
 
 priv fn field<T: std.Clone>(patch: std.FieldPatch<T>, current: T) -> T fails { web.Failure } {
     match patch {
@@ -94,7 +30,7 @@ pub fn Bedtime.updated(bedtime: Bedtime, update: BedtimeUpdate) -> Bedtime fails
 
 priv fn Bedtime.covers(bedtime: Bedtime, moment: calendar.Moment) -> bool {
     let local = moment.local().time
-    let time = ClockTime { minute_of_day: local.hour.to_u16() * 60 + local.minute.to_u16() }
+    let time = ClockTime.at(local.hour.to_u16() * 60 + local.minute.to_u16())
     if bedtime.start < bedtime.end { time >= bedtime.start && time < bedtime.end } else { time >= bedtime.start || time < bedtime.end }
 }
 

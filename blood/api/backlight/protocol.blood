@@ -1,18 +1,6 @@
 namespace backlight
 
 @derive(Copy, Eq, std.Json)
-pub struct Observation {
-    pub power: bool
-    pub brightness: u8
-    pub mode: ObservedMode
-    pub observed_at: calendar.Moment
-}
-
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "kebab-case")
-pub enum ObservedMode { TvSync, Color, Other }
-
-@derive(Copy, Eq, std.Json)
 pub struct Inactivity {
     pub enabled: bool
     pub mode: InactivityMode

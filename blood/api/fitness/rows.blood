@@ -1,0 +1,7 @@
+namespace fitness
+
+@derive impl sql.Row for Exercise;
+@derive impl sql.Row for WorkoutHeader;
+@derive impl sql.Row for ExerciseRef;
+@derive impl sql.Row for BodyWeight;
+@derive impl sql.Row for Profile;

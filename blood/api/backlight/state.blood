@@ -1,21 +1,5 @@
 namespace backlight
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "kebab-case")
-pub enum Setup { Incomplete, Ready }
-
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "kebab-case")
-pub enum Reachability { Unconfigured, Unknown, Reachable, Unreachable }
-
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "kebab-case")
-pub enum Command { Pending, Acknowledged, Failed }
-
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "kebab-case")
-pub enum Recovery { Pending, Retrying, Recovered, ProfileRequired }
-
 pub struct State {
     pub target: Target
     pub revision: u64
@@ -36,23 +20,6 @@ pub enum Event {
     NotDispatched { revision: u64 }
     ProfileMissing
     ProfileSaved(Profile)
-}
-
-@derive(std.Json)
-pub struct Status {
-    pub effects: Vec<EffectInfo>
-    pub setup: Setup
-    pub reachability: Reachability
-    pub intended: Selection
-    pub acknowledged: Option<Selection>
-    pub observed: Option<Observation>
-    pub stale: bool
-    pub command: Command
-    pub recovery: Recovery
-    pub bedtime: Bedtime
-    pub control_source: ControlSource
-    pub override_expires_at: Option<calendar.Moment>
-    pub next_transition: Option<calendar.Moment>
 }
 
 pub fn State.new(target: Target, profile: Option<Profile>, configured: bool) -> State {

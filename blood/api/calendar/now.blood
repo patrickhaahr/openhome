@@ -1,0 +1,5 @@
+namespace calendar
+
+pub fn Moment.now() -> Moment needs { std.sys.Clock } { from_ns(std.time.wall_ns()) }
+
+pub fn today() -> Day needs { std.sys.Clock } { Moment.now().day() }

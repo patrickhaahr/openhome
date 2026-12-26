@@ -1,43 +1,5 @@
 namespace fitness
 
-@derive(std.Json, sql.Row)
-pub struct WorkoutHeader {
-    pub id: i64
-    pub date: str
-    pub name: Option<str>
-    pub notes: Option<str>
-    @std.Json(omit_empty: true) pub client_revision: Option<i64>
-}
-
-@derive(std.Json)
-pub struct Workout {
-    @std.Json(flatten: true) pub header: WorkoutHeader
-    pub exercises: Vec<Entry>
-}
-
-@derive(std.Json)
-pub struct Entry {
-    pub id: i64
-    pub order_index: i64
-    pub notes: Option<str>
-    pub exercise: ExerciseRef
-    pub sets: Vec<LoggedSet>
-}
-
-@derive(std.Json, sql.Row)
-pub struct ExerciseRef { pub id: i64, pub name: str, pub category: str }
-
-@derive(std.Json)
-pub struct LoggedSet {
-    pub id: i64
-    pub set_number: i64
-    pub reps: Option<i64>
-    pub weight_kg: Option<f64>
-    pub duration_seconds: Option<i64>
-    pub rpe: Option<i64>
-    pub notes: Option<str>
-}
-
 @derive(sql.Row)
 priv struct EntryRow {
     id: i64

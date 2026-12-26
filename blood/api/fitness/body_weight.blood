@@ -1,20 +1,5 @@
 namespace fitness
 
-@derive(std.Json, sql.Row)
-pub struct BodyWeight {
-    pub id: i64
-    pub date: str
-    pub weight_kg: f64
-    @std.Json(raw: true, omit_empty: true) pub composition: str
-}
-
-@derive(std.Json)
-priv struct NewBodyWeight {
-    @std.Json(omit_empty: true) request_id: Option<str>
-    date: str
-    weight_kg: f64
-}
-
 pub fn body_weights(history: History) -> Vec<BodyWeight> needs { sql.Db } fails { web.Failure } {
     db.all(sql"SELECT id, date, weight_kg, COALESCE(bf700_composition, '') AS composition FROM body_weight
         WHERE (${history.from} IS NULL OR date >= ${history.from}) AND (${history.to} IS NULL OR date <= ${history.to})

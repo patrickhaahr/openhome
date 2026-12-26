@@ -57,19 +57,3 @@ impl std.Json for Day {
         fail std.json.Bad { at: 0, field: .None, expected: "a YYYY-MM-DD date", found: .Missing }
     }
 }
-
-impl sql.Param for Day {
-    fn write_sql(day: Day, mut b: sql.QueryBuilder) { b.push_to_val(day) }
-}
-
-impl sql.ToVal for Day {
-    fn to_val(day: Day) -> sql.Val fails { sql.Error } { sql.text(day.text()) }
-}
-
-impl sql.FromVal for Day {
-    fn from_val(value: sql.Val) -> Day fails { sql.Error } {
-        let .Text(text) = value else { fail .Decode }
-        let .Some(day) = Day.parse(text) else { fail .Decode }
-        day
-    }
-}

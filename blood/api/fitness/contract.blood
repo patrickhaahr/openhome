@@ -1,0 +1,129 @@
+namespace fitness
+
+@derive(std.Json)
+pub struct Exercise {
+    pub id: i64
+    pub name: str
+    pub category: str
+    pub muscle_group: Option<str>
+    pub equipment: Option<str>
+}
+
+@derive(std.Json)
+pub struct NewExercise {
+    @std.Json(omit_empty: true) pub request_id: Option<str>
+    pub name: str
+    pub category: str
+    @std.Json(omit_empty: true) pub muscle_group: Option<str>
+    @std.Json(omit_empty: true) pub equipment: Option<str>
+}
+
+@derive(std.Json)
+pub struct WorkoutHeader {
+    pub id: i64
+    pub date: str
+    pub name: Option<str>
+    pub notes: Option<str>
+    @std.Json(omit_empty: true) pub client_revision: Option<i64>
+}
+
+@derive(std.Json)
+pub struct Workout {
+    @std.Json(flatten: true) pub header: WorkoutHeader
+    pub exercises: Vec<Entry>
+}
+
+@derive(std.Json)
+pub struct Entry {
+    pub id: i64
+    pub order_index: i64
+    pub notes: Option<str>
+    pub exercise: ExerciseRef
+    pub sets: Vec<LoggedSet>
+}
+
+@derive(std.Json)
+pub struct ExerciseRef { pub id: i64, pub name: str, pub category: str }
+
+@derive(std.Json)
+pub struct LoggedSet {
+    pub id: i64
+    pub set_number: i64
+    pub reps: Option<i64>
+    pub weight_kg: Option<f64>
+    pub duration_seconds: Option<i64>
+    pub rpe: Option<i64>
+    pub notes: Option<str>
+}
+
+@derive(std.Json)
+pub struct NewSet {
+    pub set_number: i64
+    @std.Json(omit_empty: true) pub reps: Option<i64>
+    @std.Json(omit_empty: true) pub weight_kg: Option<f64>
+    @std.Json(omit_empty: true) pub duration_seconds: Option<i64>
+    @std.Json(omit_empty: true) pub rpe: Option<i64>
+    @std.Json(omit_empty: true) pub notes: Option<str>
+}
+
+@derive(std.Json)
+pub struct NewEntry {
+    pub exercise_id: i64
+    pub order_index: i64
+    @std.Json(omit_empty: true) pub notes: Option<str>
+    pub sets: Vec<NewSet>
+}
+
+@derive(std.Json)
+pub struct NewWorkout {
+    @std.Json(omit_empty: true) pub request_id: Option<str>
+    pub date: str
+    @std.Json(omit_empty: true) pub name: Option<str>
+    @std.Json(omit_empty: true) pub notes: Option<str>
+    pub exercises: Vec<NewEntry>
+}
+
+@derive(std.Json)
+pub struct WorkoutEdit {
+    pub client_revision: Option<i64>
+    pub date: Option<str>
+    pub name: std.FieldPatch<str> = .Unchanged
+    pub notes: std.FieldPatch<str> = .Unchanged
+    pub exercises: Option<Vec<NewEntry>>
+}
+
+@derive(std.Json)
+pub struct BodyWeight {
+    pub id: i64
+    pub date: str
+    pub weight_kg: f64
+    @std.Json(raw: true, omit_empty: true) pub composition: str
+}
+
+@derive(std.Json)
+pub struct NewBodyWeight {
+    @std.Json(omit_empty: true) pub request_id: Option<str>
+    pub date: str
+    pub weight_kg: f64
+}
+
+@derive(std.Json)
+pub struct Profile {
+    pub height_cm: Option<f64>
+    pub sex: Option<str>
+    pub hr_max_bpm: Option<i64>
+    pub birth_date: Option<str>
+    @std.Json(omit_empty: true) pub client_revision: Option<i64>
+}
+
+@derive(std.Json)
+pub struct ProfileEdit {
+    pub client_revision: Option<i64>
+    pub height_cm: std.FieldPatch<f64> = .Unchanged
+    pub sex: std.FieldPatch<str> = .Unchanged
+    pub hr_max_bpm: std.FieldPatch<i64> = .Unchanged
+    pub birth_date: std.FieldPatch<str> = .Unchanged
+}
+
+@derive(std.Json)
+pub struct Snapshot { pub exercises: Vec<Exercise>, pub workouts: Vec<Workout>, pub body_weight: Vec<BodyWeight>, pub profile: Profile }

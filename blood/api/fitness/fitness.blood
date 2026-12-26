@@ -1,8 +1,5 @@
 namespace fitness
 
-@derive(std.Json)
-priv struct Snapshot { exercises: Vec<Exercise>, workouts: Vec<Workout>, body_weight: Vec<BodyWeight>, profile: Profile }
-
 priv fn snapshot() -> Snapshot needs { sql.Db } fails { web.Failure } {
     Snapshot { exercises: exercises(.None, .None)?, workouts: workouts(ALL)?, body_weight: body_weights(ALL)?, profile: profile()? }
 }

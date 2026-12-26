@@ -1,23 +1,5 @@
 namespace fitness
 
-@derive(std.Json, sql.Row)
-pub struct Profile {
-    pub height_cm: Option<f64>
-    pub sex: Option<str>
-    pub hr_max_bpm: Option<i64>
-    pub birth_date: Option<str>
-    @std.Json(omit_empty: true) pub client_revision: Option<i64>
-}
-
-@derive(std.Json)
-priv struct ProfileEdit {
-    client_revision: Option<i64>
-    height_cm: std.FieldPatch<f64> = .Unchanged
-    sex: std.FieldPatch<str> = .Unchanged
-    hr_max_bpm: std.FieldPatch<i64> = .Unchanged
-    birth_date: std.FieldPatch<str> = .Unchanged
-}
-
 pub fn profile() -> Profile needs { sql.Db } fails { web.Failure } {
     db.opt<Profile>(sql"SELECT height_cm, sex, hr_max_bpm, birth_date, client_revision FROM profile WHERE id = 1")?
         ?? Profile { height_cm: .None, sex: .None, hr_max_bpm: .None, birth_date: .None, client_revision: .None }

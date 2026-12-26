@@ -1,25 +1,7 @@
 namespace fitness
 
-@derive(std.Json, sql.Row)
-pub struct Exercise {
-    pub id: i64
-    pub name: str
-    pub category: str
-    pub muscle_group: Option<str>
-    pub equipment: Option<str>
-}
-
 @derive(http.Query)
 priv struct ExerciseFilter { category: Option<str>, muscle_group: Option<str> }
-
-@derive(std.Json)
-priv struct NewExercise {
-    @std.Json(omit_empty: true) request_id: Option<str>
-    name: str
-    category: str
-    @std.Json(omit_empty: true) muscle_group: Option<str>
-    @std.Json(omit_empty: true) equipment: Option<str>
-}
 
 @derive(std.Json)
 priv struct ExerciseEdit {

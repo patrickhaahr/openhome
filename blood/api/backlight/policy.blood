@@ -6,10 +6,6 @@ pub struct Override { pub selection: Selection, pub expires_at: Option<calendar.
 @derive(Copy, Eq)
 pub enum Control { Automatic, Manual(Override) }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "kebab-case")
-pub enum ControlSource { Automatic, Manual }
-
 pub struct Policy { pub bedtime: Bedtime, pub control: Control }
 
 pub struct Target {

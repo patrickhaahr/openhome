@@ -1,41 +1,5 @@
 namespace fitness
 
-@derive(std.Json)
-priv struct NewSet {
-    set_number: i64
-    @std.Json(omit_empty: true) reps: Option<i64>
-    @std.Json(omit_empty: true) weight_kg: Option<f64>
-    @std.Json(omit_empty: true) duration_seconds: Option<i64>
-    @std.Json(omit_empty: true) rpe: Option<i64>
-    @std.Json(omit_empty: true) notes: Option<str>
-}
-
-@derive(std.Json)
-priv struct NewEntry {
-    exercise_id: i64
-    order_index: i64
-    @std.Json(omit_empty: true) notes: Option<str>
-    sets: Vec<NewSet>
-}
-
-@derive(std.Json)
-priv struct NewWorkout {
-    @std.Json(omit_empty: true) request_id: Option<str>
-    date: str
-    @std.Json(omit_empty: true) name: Option<str>
-    @std.Json(omit_empty: true) notes: Option<str>
-    exercises: Vec<NewEntry>
-}
-
-@derive(std.Json)
-priv struct WorkoutEdit {
-    client_revision: Option<i64>
-    date: Option<str>
-    name: std.FieldPatch<str> = .Unchanged
-    notes: std.FieldPatch<str> = .Unchanged
-    exercises: Option<Vec<NewEntry>>
-}
-
 priv fn require_valid_sets(entries: Vec<NewEntry>) fails { web.Failure } {
     for entry in entries {
         for logged in entry.sets {

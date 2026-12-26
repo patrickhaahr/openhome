@@ -1,8 +1,5 @@
 namespace backlight
 
-@derive(std.Json)
-pub struct EffectInfo { pub id: Effect, pub name: str, pub description: str }
-
 pub fn catalog() -> Vec<EffectInfo> {
     [
         EffectInfo { id: .Forest, name: "Forest", description: "Leafy greens and warm highlights." }

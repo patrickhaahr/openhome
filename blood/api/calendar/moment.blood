@@ -17,8 +17,6 @@ priv fn from_ns(ns: i64) -> Moment {
     Moment { seconds, nanos: (ns - seconds * 1_000_000_000).to_u32() }
 }
 
-pub fn Moment.now() -> Moment needs { std.sys.Clock } { from_ns(std.time.wall_ns()) }
-
 pub fn Moment.from_unix(seconds: i64) -> Option<Moment> {
     if seconds < FIRST_SECOND || seconds > LAST_SECOND { return .None }
     .Some(Moment { seconds, nanos: 0 })
@@ -91,8 +89,6 @@ pub fn Day.start(day: Day) -> Moment {
     let midnight = day.since_epoch() * SECONDS_PER_DAY
     Moment { seconds: midnight - copenhagen_offset(midnight - 3600), nanos: 0 }
 }
-
-pub fn today() -> Day needs { std.sys.Clock } { Moment.now().day() }
 
 impl std.Show for Moment {
     fn show(moment: Moment, mut out: str) { out.push(moment.text()) }
