@@ -1,0 +1,23 @@
+namespace panel.heaven
+
+priv const DAYS: [str; 4] = ["2026-12-26T03:16:00Z", "2026-06-21T22:30:00Z", "2026-03-20T12:00:00Z", "2026-09-30T18:45:00Z"]
+
+test "the way to an hour leads back to that hour" {
+    for clock in DAYS {
+        let now = panel.tests.moment(clock)?.unix().to_f64()
+        for hours in [-13.2f32, -4.4, -0.1, 0.0, 0.3, 7.93, 13.2, 47.0] { assert std.f32.abs(hours_along(now, way_to(now, hours)) - hours) < 0.02 }
+    }
+}
+
+test "the way between night and noon leads mostly through dawn or dusk" {
+    for (clock, hours) in [("2026-12-26T03:16:00Z", 7.93f32), ("2026-06-21T22:30:00Z", 11.7), ("2026-12-26T11:12:00Z", 13.0), ("2026-03-20T22:00:00Z", -10.8)] {
+        let now = panel.tests.moment(clock)?.unix().to_f64()
+        let whole = way_to(now, hours)
+        let twilight = 0u64
+        for step in 0..200u64 {
+            let altitude = sun_at(now + hours_along(now, whole * step.to_f32() / 200.0).to_f64() * 3600.0).altitude
+            if altitude > -11.0 && altitude < 7.0 { twilight += 1 }
+        }
+        assert twilight > 150
+    }
+}

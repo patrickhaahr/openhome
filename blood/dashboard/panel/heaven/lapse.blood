@@ -1,0 +1,31 @@
+namespace panel.heaven
+
+priv const STEP: f32 = 0.25
+priv const WEIGHT_OF_DAWN: f32 = 18.0
+
+priv fn stretch(now: f64, hours: f32) -> f32 {
+    let altitude = sun_at(now + hours.to_f64() * 3600.0).altitude
+    STEP * (1.0 + WEIGHT_OF_DAWN * (eased(-12.0, -8.0, altitude) - eased(4.0, 8.0, altitude)))
+}
+
+pub fn way_to(now: f64, hours: f32) -> f32 {
+    let side: f32 = if hours < 0.0 { -1.0 } else { 1.0 }
+    let (at, way) = (0.0f32, 0.0f32)
+    while at < hours * side {
+        way += stretch(now, (at + STEP * 0.5) * side) * std.num.min((hours * side - at) / STEP, 1.0)
+        at += STEP
+    }
+    way * side
+}
+
+pub fn hours_along(now: f64, way: f32) -> f32 {
+    let side: f32 = if way < 0.0 { -1.0 } else { 1.0 }
+    let (at, left) = (0.0f32, way * side)
+    while left > 0.0 {
+        let next = stretch(now, (at + STEP * 0.5) * side)
+        if next >= left { return (at + STEP * left / next) * side }
+        left -= next
+        at += STEP
+    }
+    at * side
+}

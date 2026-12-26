@@ -129,7 +129,8 @@ priv fn Home.air(home: Home, mut v: ui.View<Msg>) -> panel.heaven.Air {
 priv fn Home.sky_second(home: Home, mut v: ui.View<Msg>) -> f64 {
     let now = home.now_ms().to_f64() / 1000.0
     let (ahead, pace) = if home.outlook.preview() is .Some(hour) { (((hour.starts_at.unix().to_f64() - now) / 3600.0).to_f32(), ui.motion.DRIFT) } else { (home.daylight.hours_ahead(home.now()), LAPSE) }
-    now + v.spring("hours-ahead", ahead, pace).to_f64() * 3600.0
+    let way = v.spring("way-ahead", panel.heaven.way_to(now, ahead), pace)
+    now + panel.heaven.hours_along(now, way).to_f64() * 3600.0
 }
 
 priv fn Camera.gliding(mut v: ui.View<Msg>, to: Camera) -> Camera {
