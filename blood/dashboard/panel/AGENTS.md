@@ -12,8 +12,14 @@ The Dashboard is a house in cross-section under the real sky of Copenhagen; each
 | `panel.pen`, `panel.type` | shapes as marks for one shader, and the width of every letter of the fonts |
 
 - The panel touches neither the network nor the page. Its `Outbox` names the requests to send, the pictures to load and the words to speak; `page.js` acts on it and answers with a `PageWord` as JSON.
-- `page.js` runs Blood's own browser host with `render.js` in place of its renderer, which needs WebGPU. A mark's shape travels in the flags of a `TriInst` (`pen.blood`, `shaders.js`).
-- Look at a change in WebKit too, the engine of Safari: `nix build nixpkgs#playwright-driver.components.webkit` builds one for Playwright's `executablePath` (`pw_run.sh`). The module needs WebAssembly SIMD (Safari 16.4) and WebGL 2.
+- `page.js` runs Blood's own browser host with `render.js` in place of its renderer, which needs WebGPU. A mark's shape travels in the flags of a `TriInst` (`pen.blood`, `marks.js`).
+- The renderer uses WebGL 1 in every browser, because the digital photo frame has nothing newer (WebView of Chrome 106, 512 MB of memory, 16-bit numbers in its fragment shaders). JavaScript turns every mark into triangles: `marks.js` shapes them, `clip.js` cuts them at the clip, `mesh.js` holds them and `planes.js` puts them in order. The five shaders only mix a colour, noise and a picture, so a pixel costs little.
+- That browser has no antialiasing. Each shape therefore fades from half a pixel inside its edge to half a pixel outside, and a mark says in its flags which of its edges are outer ones (`SOFT_LEFT` to `SOFT_END`). An edge without its flag looks like stairs.
+- `fill_path` draws a shape as a fan around the mean of its corners. When that point lies beyond an edge, the edge moves and looks like stairs: split the shape in two.
+- A picture that looks the same as the last one is not drawn at all, and triangles before the first changed layer are kept. So nothing may change while the house stands still: `sky_second` counts whole minutes for `is_calm`. `page.js` sets that where WebGL 2 is missing, as a sign of a weak machine.
+- `pictures.js` shrinks a picture to at most 256 pixels a side, 512 on a sharp screen, to spare graphics memory. An address that ends in `/preview` or `#close-up` keeps the size of the screen.
+- Look at a change in the frame's browser too: start Chromium 106 (it comes with Playwright 1.26) with `--disable-webgl2` at 1280 × 800 and 1024 × 600, and on Linux with `--use-gl=egl` and `MESA_GLES_VERSION_OVERRIDE=2.0`, which also takes antialiasing away. It runs much faster than the frame.
+- Look at a change in WebKit too, the engine of Safari: `nix build nixpkgs#playwright-driver.components.webkit` builds one for Playwright's `executablePath` (`pw_run.sh`). The module needs WebAssembly SIMD (Safari 16.4) and WebGL.
 - WebKit uses a preloaded file only for a request with the same mode, credentials and headers, so `load` in `render.js` asks in the way of the link in `site.blood`. With `crossorigin` on that link Safari downloads the module twice.
 - While the house rests, `page.js` asks `feel_surface` about every touch and key and swallows the one that wakes it.
 - Give the data of a `PageWord` named fields: a positional payload is `{"Name":{"0":..}}` in JSON.
