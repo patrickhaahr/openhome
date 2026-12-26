@@ -10,6 +10,10 @@ pub enum Tone { Strong, Soft, Alarm }
 @derive(Copy, Eq, Show)
 pub enum Ability { Ready, Busy, Off }
 
+pub fn Ability.when(ability: Ability, is_whole: bool) -> Ability { if is_whole { ability } else { .Off } }
+
+pub fn Ability.lets<Msg>(ability: Ability, move msg: Msg) -> Option<Msg> { if ability == .Ready { .Some(msg) } else { .None } }
+
 pub fn sketch<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, draw: |mut panel.pen.Pen| -> ()) {
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         if v.is_probe { return }

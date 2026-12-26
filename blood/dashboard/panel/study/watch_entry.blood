@@ -42,12 +42,13 @@ fn draw_entry(mut v: ui.View<panel.Msg>, programme: Programme, draft: WatchDraft
             }
             .Remove => panel.kit.draw_doubt(mut v, "Remove “${entry.title}” for good?", "Remove for good", theme, room, ability, panel.Msg.Study(.Watch(.View(.Details))), panel.Msg.Study(.Watch(.Delete)))
             .Dates => {
-                panel.kit.field(mut v, "added", "Added (YYYY-MM-DD)", draft.added, theme, room, { move text => .Study(.Watch(.Added(move text))) })
+                let saving = ability.when(draft.valid_dates(entry))
+                panel.kit.field(mut v, "added", "Added (YYYY-MM-DD)", draft.added, theme, room, { move text => .Study(.Watch(.Added(move text))) }, saving.lets(.Study(.Watch(.Save))))
                 if entry.status == .Completed {
-                    panel.kit.field(mut v, "completed", "Finished (YYYY-MM-DD)", draft.completed, theme, room, { move text => .Study(.Watch(.Completed(move text))) })
+                    panel.kit.field(mut v, "completed", "Finished (YYYY-MM-DD)", draft.completed, theme, room, { move text => .Study(.Watch(.Completed(move text))) }, saving.lets(.Study(.Watch(.Save))))
                 }
                 if !draft.valid_dates(entry) { panel.kit.paragraph(mut v, "hint", "Check the dates. The finish can’t come before the start.", panel.kit.NOTE, theme.alarm, room) }
-                panel.kit.button(mut v, "save", "Save dates", .Strong, theme, .Study(.Watch(.Save)), if draft.valid_dates(entry) { ability } else { .Off })
+                panel.kit.button(mut v, "save", "Save dates", .Strong, theme, .Study(.Watch(.Save)), saving)
                 panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Study(.Watch(.View(.Details))), ability)
             }
             .Episodes | .Recording { .. } => draw_episodes(mut v, draft, programme.record(entry), theme, room)
@@ -62,12 +63,13 @@ priv fn draw_episodes(mut v: ui.View<panel.Msg>, draft: WatchDraft, history: Opt
         if current.episode < last { panel.kit.button(mut v, "stop", "Stop after this one", .Soft, theme, .Study(.Watch(.Stop))) }
     } else {
         let half = (room - 10.0) * 0.5
+        let logging = panel.kit.Ability.Ready.when(next_episode(draft, history, false).is_some())
         v.row("numbers", ui.Box { gap: 10.0 }) { mut v =>
-            panel.kit.field(mut v, "season", "Season", draft.season, theme, half, { move text => .Study(.Watch(.Season(move text))) })
-            panel.kit.field(mut v, "episode", "Episode", draft.episode, theme, half, { move text => .Study(.Watch(.Episode(move text))) })
+            panel.kit.field(mut v, "season", "Season", draft.season, theme, half, { move text => .Study(.Watch(.Season(move text))) }, logging.lets(.Study(.Watch(.Log(false)))))
+            panel.kit.field(mut v, "episode", "Episode", draft.episode, theme, half, { move text => .Study(.Watch(.Episode(move text))) }, logging.lets(.Study(.Watch(.Log(false)))))
         }
         panel.kit.paragraph(mut v, "hint", "Up to here marks every episode from 1 to this one in this season. Use season 0 for specials.", panel.kit.NOTE, theme.soft, room)
-        panel.kit.button(mut v, "one", "Log episode", .Strong, theme, .Study(.Watch(.Log(false))), if next_episode(draft, history, false).is_some() { .Ready } else { .Off })
+        panel.kit.button(mut v, "one", "Log episode", .Strong, theme, .Study(.Watch(.Log(false))), logging)
         panel.kit.button(mut v, "all", "Up to here", .Soft, theme, .Study(.Watch(.Log(true))), if next_episode(draft, history, true).is_some() { .Ready } else { .Off })
         panel.kit.button(mut v, "back", "Back to title", .Soft, theme, .Study(.Watch(.View(.Details))))
     }

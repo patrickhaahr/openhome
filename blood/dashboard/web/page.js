@@ -23,7 +23,8 @@ const TOUCHES = {
   contextmenu: 3,
 }
 const REPEATED = 3
-const KEYS = ["Tab", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
+const KEYS = ["Tab", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter"]
+const WRITING_KEYS = ["Tab", "Enter"]
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -35,6 +36,7 @@ const surface = document.querySelector("#surface")
 const access = document.querySelector("#access")
 const error = document.querySelector("#error")
 const story = document.querySelector("#story")
+const isTouched = matchMedia("(pointer: coarse)")
 
 let house
 let pointer = OUTSIDE
@@ -123,12 +125,16 @@ function pressKey(event) {
   const { defaultPrevented, isComposing, altKey, ctrlKey, metaKey } = event
   if (defaultPrevented || isComposing || altKey || ctrlKey || metaKey) return
   const key = KEYS.indexOf(event.key)
-  const isInText = event.target.tagName === "INPUT" && event.key !== "Tab"
-  if (key < 0 || isInText) return
+  const isOurs =
+    event.target.tagName === "INPUT"
+      ? WRITING_KEYS.includes(event.key)
+      : event.key !== "Enter"
+  if (key < 0 || !isOurs) return
   const { wasm, handle } = house
   if (!wasm.key_surface(handle, nowNs(), key, event.shiftKey)) return
   event.preventDefault()
   wake()
+  if (event.key === "Enter" && isTouched.matches) event.target.blur()
 }
 
 function tell(message) {
@@ -184,9 +190,11 @@ function arrive() {
   history.replaceState(null, "", location.pathname)
 }
 
-function hideSecrets() {
-  for (const input of access.querySelectorAll("input:not([type=password])"))
+function furnishFields() {
+  for (const input of access.querySelectorAll("input")) {
+    input.enterKeyHint = "done"
     if (SECRET.test(input.ariaLabel)) input.type = "password"
+  }
 }
 
 async function fetched({ method, path, body }) {
@@ -259,7 +267,7 @@ start({ captureScroll: true }).then((host) => {
   document
     .querySelector("#back")
     .addEventListener("webglcontextlost", reopen)
-  new MutationObserver(hideSecrets).observe(access, {
+  new MutationObserver(furnishFields).observe(access, {
     attributeFilter: ["aria-label"],
     childList: true,
     subtree: true,

@@ -130,9 +130,10 @@ priv fn draw_ways(mut v: ui.View<panel.Msg>, counter: Counter, status: integrati
     match counter.desk {
         .Parting(parting) if parting == provider => panel.kit.draw_doubt(mut v, "Disconnect $name? OpenHome keeps the history.", "Disconnect", theme, room, ability, panel.Msg.Post(.Services(.Open(.Clear))), panel.Msg.Post(.Services(.Run(.Disconnect { provider }))))
         .Token(asked) if asked == provider => {
-            panel.kit.field(mut v, "token", "$name API token", counter.secret, theme, room, { move text => .Post(.Services(.Secret(move text))) })
+            let sending = ability.when(counter.secret != "")
+            panel.kit.field(mut v, "token", "$name API token", counter.secret, theme, room, { move text => .Post(.Services(.Secret(move text))) }, sending.lets(.Post(.Services(.SendToken))))
             v.row("answers", ui.Box { gap: 10.0 }) { mut v =>
-                panel.kit.button(mut v, "send", "Test and connect", .Strong, theme, .Post(.Services(.SendToken)), if counter.secret == "" { .Off } else { ability })
+                panel.kit.button(mut v, "send", "Test and connect", .Strong, theme, .Post(.Services(.SendToken)), sending)
                 panel.kit.button(mut v, "drop", "Cancel", .Soft, theme, .Post(.Services(.Open(.Clear))), ability)
             }
         }
@@ -162,7 +163,7 @@ priv fn draw_locked(mut v: ui.View<panel.Msg>, counter: Counter, name: str, word
         }
         panel.kit.heading(mut v, "title", "Verify as $name", theme, room)
         panel.kit.paragraph(mut v, "how", "The private code from the household administrator opens the services for 15 minutes.", panel.kit.NOTE, theme.soft, room)
-        panel.kit.field(mut v, "code", "Member verification code", counter.secret, theme, room, { move text => .Post(.Services(.Secret(move text))) })
+        panel.kit.field(mut v, "code", "Member verification code", counter.secret, theme, room, { move text => .Post(.Services(.Secret(move text))) }, ability.when(counter.secret != "").lets(.Post(.Services(.Verify))))
         if words != "" { panel.kit.paragraph(mut v, "words", words, panel.kit.STRONG, theme.alarm, room) }
         panel.kit.button(mut v, "send", if counter.is_busy() { "Verifying…" } else { "Verify member" }, .Strong, theme, .Post(.Services(.Verify)), if counter.secret == "" && !counter.is_busy() { .Off } else { ability }, 170.0)
     })

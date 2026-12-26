@@ -16,21 +16,23 @@ fn draw_reading_edit(mut v: ui.View<panel.Msg>, reader: Reader, draft: ReadingDr
             .Progress(entry) => {
                 panel.kit.paragraph(mut v, "title", book_title(entry), panel.kit.HEADING, theme.ink, room)
                 panel.kit.paragraph(mut v, "place", place_words(entry), panel.kit.NOTE, theme.soft, room)
-                panel.kit.field(mut v, "number", panel.kit.capital(entry.unit), draft.text, theme, room, { move text => .Study(.Reading(.Text(move text))) })
                 let valid = position(entry, draft.text).is_some()
+                let saving = ability.when(valid)
+                panel.kit.field(mut v, "number", panel.kit.capital(entry.unit), draft.text, theme, room, { move text => .Study(.Reading(.Text(move text))) }, saving.lets(.Study(.Reading(.Save))))
                 if !valid { panel.kit.paragraph(mut v, "limit", if entry.total is .Some(total) { "Enter a whole number from 0 to $total." } else { "Enter a whole number from 0 up." }, panel.kit.NOTE, theme.alarm, room) }
-                panel.kit.button(mut v, "save", "Save progress", .Strong, theme, .Study(.Reading(.Save)), if valid { ability } else { .Off })
+                panel.kit.button(mut v, "save", "Save progress", .Strong, theme, .Study(.Reading(.Save)), saving)
                 if entry.status == .Complete {
                     panel.kit.button(mut v, "restart", "Start again", .Soft, theme, .Study(.Reading(.Restart)), ability)
                 } else {
-                    panel.kit.button(mut v, "finish", "Finish book", .Soft, theme, .Study(.Reading(.Finish)), if valid { ability } else { .Off })
+                    panel.kit.button(mut v, "finish", "Finish book", .Soft, theme, .Study(.Reading(.Finish)), saving)
                 }
             }
             .Create(_) => {
                 panel.kit.heading(mut v, "title", "New reading list", theme, room)
-                panel.kit.field(mut v, "name", "List name", draft.text, theme, room, { move text => .Study(.Reading(.Text(move text))) })
                 let name = std.text.trim(draft.text)
-                panel.kit.button(mut v, "save", "Create list", .Strong, theme, .Study(.Reading(.Save)), if name == "" || name.char_count() > 500 { .Off } else { ability })
+                let saving = ability.when(name != "" && name.char_count() <= 500)
+                panel.kit.field(mut v, "name", "List name", draft.text, theme, room, { move text => .Study(.Reading(.Text(move text))) }, saving.lets(.Study(.Reading(.Save))))
+                panel.kit.button(mut v, "save", "Create list", .Strong, theme, .Study(.Reading(.Save)), saving)
             }
             .Order(list) => {
                 panel.kit.paragraph(mut v, "title", list.name, panel.kit.HEADING, theme.ink, room)

@@ -2,7 +2,7 @@ namespace panel.kit
 
 priv const PAPER_SLIP: u32 = 0xfffdf8
 priv const EVENING_SLIP: u32 = 0xe9e2d2
-pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, theme: Theme, width: f32, send: |move str| -> Msg) {
+pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, theme: Theme, width: f32, send: |move str| -> Msg, move enter: Option<Msg> = .None) {
     let style = v.style(ui.Style {
         font: ui.Font.sized(17.0, panel.type.BODY)
         color: .Some(panel.pen.rgb(0x1d2433))
@@ -14,6 +14,7 @@ pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, theme: 
     v.col(key, ui.Box { w: .Fixed { pt: width }, gap: 6.0 }) { mut v =>
         say(mut v, "label", label, LABEL, theme.soft, width)
         v.field("value", label, value, ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: TOUCH }, style }, send)
+        if enter is .Some(msg) { v.on_key(.Enter, ui.Mods {}, msg) }
     }
 }
 

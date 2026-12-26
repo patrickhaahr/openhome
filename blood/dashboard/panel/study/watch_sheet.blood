@@ -78,6 +78,7 @@ priv fn draw_find(mut v: ui.View<panel.Msg>, index: u64, find: tmdb.Metadata, fr
 
 priv fn draw_addition(mut v: ui.View<panel.Msg>, programme: Programme, draft: WatchDraft, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
     let ability: panel.kit.Ability = if programme.form.is_saving() { .Busy } else { .Ready }
+    let named = ability.when(std.text.trim(draft.title) != "")
     panel.kit.card(mut v, "addition", theme, width, { mut v, room =>
         if draft.entry is .Some(entry) {
             panel.kit.paragraph(mut v, "head", "Find a match for ${entry.title} · ${people.name(entry.owner_id)}", panel.kit.HEADING, theme.ink, room)
@@ -89,9 +90,8 @@ priv fn draw_addition(mut v: ui.View<panel.Msg>, programme: Programme, draft: Wa
             ]
             panel.kit.segments(mut v, "kind", kinds, theme, room)
         }
-        panel.kit.field(mut v, "title", "Title", draft.title, theme, room, { move text => .Study(.Watch(.Title(move text))) })
+        panel.kit.field(mut v, "title", "Title", draft.title, theme, room, { move text => .Study(.Watch(.Title(move text))) }, named.lets(.Study(.Watch(.Search))))
         let linking = draft.entry.is_some()
-        let named: panel.kit.Ability = if std.text.trim(draft.title) == "" { .Off } else { ability }
         if draft.tmdb_id.is_some() { panel.kit.paragraph(mut v, "chosen", "Selected · ${draft.title}", panel.kit.BODY, theme.ink, room) }
         if programme.form.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
         panel.kit.button(mut v, "save", if linking { "Link title" } else { "Add it" }, .Strong, theme, .Study(.Watch(.Save)), if linking && draft.tmdb_id.is_none() { .Off } else { named })

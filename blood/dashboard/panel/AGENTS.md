@@ -19,6 +19,7 @@ The Dashboard is a house in cross-section under the real sky of Copenhagen; each
 - After a change, `mail.renew` what it touched: that also drops the answer of a read already on its way, which would bring the old state back. A `POST` that only asks is `is_quiet`, or it keeps the house awake like a change.
 - What this browser remembers is a `Keepsake`: the person, the currency and the light. It stays readable in `localStorage`, so nothing private belongs in it.
 - The browser hides what is typed into a field whose name ends in `code` or `token` (`page.js`).
+- Give `kit.field` the message that the return key sends, `saving.lets(msg)`: the one of the form's strong button, with the same ability (`ability.when(is_whole)`). A touched keyboard closes after it.
 - Text gets its size from `panel.type`, because the browser measures every letter as 7 points ([anomalyco/blood#2814](https://github.com/anomalyco/blood/issues/2814)): write with `kit.say`, which cuts a line that is too long, and with `kit.paragraph` for whatever must be read in full. `Letters.fitting` makes a line smaller before it is cut.
 - A phone shows the same rooms. Ask `kit.is_slim(width)` inside a sheet and `Stage.is_narrow` around the house, and look at 390 × 844 and 360 × 640 after a change.
 - Words over the sky change their ink with the dusk (`heaven.ink_over_sky`), and `heaven/veil.blood` lays shade or mist behind them until they can be read. `veil_tests.blood` proves it for every hour, so keep `Stage.words` as large as the words are.

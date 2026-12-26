@@ -67,8 +67,8 @@ pub fn feel_surface(handle: u64, now_ns: u64, touch: u32) -> bool {
 
 @export("key_surface")
 pub fn key_surface(handle: u64, now_ns: u64, key: u32, is_shifted: bool) -> bool {
-    let keys: [ui.KeyIn; 5] = [.Tab, .Left, .Right, .Up, .Down]
-    let key = keys[(key % 5).to_u64()]
+    let keys: [ui.KeyIn; 6] = [.Tab, .Left, .Right, .Up, .Down, .Enter]
+    let key = keys[(key % 6).to_u64()]
     on_state(handle, false, { mut state =>
         state.home.now_ns = now_ns
         press_key(mut state.surface, mut state.home, key, is_shifted)

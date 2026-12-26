@@ -55,7 +55,7 @@ priv fn draw_plan(mut v: ui.View<panel.Msg>, planner: Planner, plan: route_loop.
 }
 
 priv fn draw_blank(mut v: ui.View<panel.Msg>, planner: Planner, blank: Blank, label: str, value: str, theme: panel.kit.Theme, width: f32) {
-    panel.kit.field(mut v, label, label, value, theme, width, { move text => .Travel(.Loops(.Write { blank, text: move text })) })
+    panel.kit.field(mut v, label, label, value, theme, width, { move text => .Travel(.Loops(.Write { blank, text: move text })) }, panel.kit.Ability.Ready.when(!planner.is_busy()).lets(.Travel(.Loops(.Plan))))
 }
 
 priv fn draw_blanks(mut v: ui.View<panel.Msg>, planner: Planner, theme: panel.kit.Theme, each: f32) {

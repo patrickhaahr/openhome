@@ -1,0 +1,15 @@
+namespace panel.gym
+
+test "the return key saves what is written as soon as it is whole, and only once" {
+    let screen = body(THREE, KNOWN)?
+    screen.press("Log a weight")?
+    screen.focus("Weight in kg")?
+    screen.tell(.Gym(.Weigh(.Text(""))))
+    let _ = screen.press_key(.Enter)
+    assert screen.count("POST", POST_WEIGHT) == 0
+    screen.tell(.Gym(.Weigh(.Text("73,25"))))
+    let _ = screen.press_key(.Enter)
+    let _ = screen.press_key(.Enter)
+    assert screen.count("POST", POST_WEIGHT) == 1
+    assert sent(screen, "POST", POST_WEIGHT)?.contains(r#""weight_kg":73.25"#)
+}

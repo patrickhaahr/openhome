@@ -96,7 +96,7 @@ priv fn draw_history(mut v: ui.View<panel.Msg>, cabinet: Cabinet, id: str, theme
 priv fn draw_note(mut v: ui.View<panel.Msg>, cabinet: Cabinet, entry: binder.BinderEntry, theme: panel.kit.Theme, room: f32, ability: panel.kit.Ability) {
     if cabinet.edit().note is .Some(text) {
         v.row("note-edit", ui.Box { gap: 10.0, align: .End }) { mut v =>
-            panel.kit.field(mut v, "note", "Note", text, theme, room - 100.0, { move text => .Binder(.Note(move text)) })
+            panel.kit.field(mut v, "note", "Note", text, theme, room - 100.0, { move text => .Binder(.Note(move text)) }, ability.lets(.Binder(.KeepNote)))
             panel.kit.button(mut v, "keep-note", "Keep", .Soft, theme, .Binder(.KeepNote), ability, 90.0)
         }
         return
