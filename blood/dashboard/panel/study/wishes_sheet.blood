@@ -57,7 +57,7 @@ priv fn draw_wish_form(mut v: ui.View<panel.Msg>, wishes: Wishes, draft: WishDra
         if draft.original.is_none() {
             let lists = wishes.lists().filter({ list => list.id == draft.list || people.is_shown(list.owner_id) })
             let choices: Vec<panel.kit.Choice<panel.Msg>> = [panel.kit.choice("${people.name(list.owner_id)}: ${list.name}", draft.list == list.id, .Study(.Wishes(.List(list.id.clone())))) for list in lists]
-            draw_tags(mut v, choices, theme, room)
+            panel.kit.chips(mut v, "lists", choices, theme, room)
         }
         panel.kit.field(mut v, "link", "Link to a shop", draft.link, theme, room, { move text => .Study(.Wishes(.Link(move text))) })
         if draft.link != "" {
@@ -105,7 +105,7 @@ fn draw_wishes(mut v: ui.View<panel.Msg>, wishes: Wishes, people: panel.People, 
     }
     let lists = wishes.lists()
     v.row("top", ui.Box { align: .Center }) { mut v =>
-        v.stack("people-place", ui.Box { w: .Fixed { pt: width - 60.0 } }) { mut v => draw_people(mut v, people, theme, width - 60.0) }
+        v.stack("people-place", ui.Box { w: .Fixed { pt: width - 60.0 } }) { mut v => people.draw(mut v, theme, width - 60.0, true) }
         v.space()
         if lists.any({ list => people.is_shown(list.owner_id) }) { panel.kit.icon_button(mut v, "add", "Add a wish", .Plus, theme, .Study(.Wishes(.Add)), .Ready, .Strong) }
     }

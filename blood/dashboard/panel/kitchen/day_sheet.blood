@@ -92,11 +92,8 @@ fn draw_goal(mut v: ui.View<panel.Msg>, kitchen: Kitchen, day: Day, theme: panel
         if kitchen.is_aiming {
             panel.kit.paragraph(mut v, "from", "A new goal counts from today.", panel.kit.NOTE, theme.soft, room)
             let ways: [(nutrition.Direction, f64); 6] = [(.Lose, 0.75), (.Lose, 0.5), (.Lose, 0.25), (.Maintain, 0.0), (.LeanBulk, 0.1), (.LeanBulk, 0.25)]
-            for row in 0..3u64 {
-                v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
-                    for (direction, rate) in ways[row * 2..row * 2 + 2] { panel.kit.chip(mut v, (rate * 100.0).to_u64(), goal_words(direction, rate), direction == goal.direction && rate == goal.rate_kg_per_week, theme, .Kitchen(.Goal { direction, rate })) }
-                }
-            }
+            let goals: Vec<panel.kit.Choice<panel.Msg>> = [panel.kit.choice(goal_words(direction, rate), direction == goal.direction && rate == goal.rate_kg_per_week, .Kitchen(.Goal { direction, rate })) for (direction, rate) in ways]
+            panel.kit.chips(mut v, "goals", goals, theme, room)
         }
         match kitchen.deed {
             .Doing(what) => panel.kit.say(mut v, "saving", "Saving “$what”…", panel.kit.NOTE, theme.soft, room)

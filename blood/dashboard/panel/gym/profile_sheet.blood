@@ -33,11 +33,10 @@ fn draw_profile_editor(mut v: ui.View<panel.Msg>, body: Body, edit: ProfileEdit,
         panel.kit.field(mut v, "height", "Height in cm", edit.draft.height, theme, room, { move text => .Gym(.Configure(.Height(move text))) })
         v.col("sex", ui.Box { gap: 6.0 }) { mut v =>
             panel.kit.say(mut v, "label", "Sex", panel.kit.LABEL, theme.soft, room)
-            v.row("choices", ui.Box { gap: 8.0 }) { mut v =>
-                let choices: Vec<(str, str)> = [("Not set", ""), ("Male", "male"), ("Female", "female")]
-                if edit.original.sex != "" && !choices.any({ choice => choice.1 == edit.original.sex }) { choices.push(("“${edit.original.sex}”, not used for targets", edit.original.sex.clone())) }
-                for index in 0..choices.len() { panel.kit.chip(mut v, index, choices[index].0, edit.draft.sex == choices[index].1, theme, .Gym(.Configure(.Sex(choices[index].1.clone())))) }
-            }
+            let known: Vec<(str, str)> = [("Not set", ""), ("Male", "male"), ("Female", "female")]
+            if edit.original.sex != "" && !known.any({ sex => sex.1 == edit.original.sex }) { known.push(("“${edit.original.sex}”, not used for targets", edit.original.sex.clone())) }
+            let choices: Vec<panel.kit.Choice<panel.Msg>> = [panel.kit.choice(label, edit.draft.sex == sex, .Gym(.Configure(.Sex(sex.clone())))) for (label, sex) in known]
+            panel.kit.chips(mut v, "choices", choices, theme, room)
         }
         panel.kit.field(mut v, "heart", "Maximum heart rate", edit.draft.heart, theme, room, { move text => .Gym(.Configure(.Heart(move text))) })
         panel.kit.field(mut v, "born", "Birth date, as 1992-03-14", edit.draft.born, theme, room, { move text => .Gym(.Configure(.Born(move text))) })

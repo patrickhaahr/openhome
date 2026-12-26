@@ -74,11 +74,11 @@ priv fn draw_label(mut v: ui.View<panel.Msg>, status: integrations.Status, theme
         let words = room - STAMP_W - 18.0
         v.col("words", ui.Box { gap: 5.0 }) { mut v =>
             panel.kit.heading(mut v, "name", service_name(status.provider), theme, words)
-            panel.kit.say(mut v, "scope", scope_of(status.provider), panel.kit.NOTE, theme.soft, words)
+            panel.kit.paragraph(mut v, "scope", scope_of(status.provider), panel.kit.NOTE, theme.soft, words)
             draw_state(mut v, status, theme, words)
-            if last is .Some(last) { panel.kit.say(mut v, "last", "Last success $last", panel.kit.NOTE, theme.soft, words) }
+            if last is .Some(last) { panel.kit.paragraph(mut v, "last", "Last success $last", panel.kit.NOTE, theme.soft, words) }
             if status.expires_at is .Some(at) && calendar.Moment.from_unix(at) is .Some(moment) {
-                panel.kit.say(mut v, "expires", "Access until ${panel.kit.short_date(moment.day())}${if status.provider == .Trakt { ", renewed by itself" } else { "" }}", panel.kit.NOTE, theme.soft, words)
+                panel.kit.paragraph(mut v, "expires", "Access until ${panel.kit.short_date(moment.day())}${if status.provider == .Trakt { ", renewed by itself" } else { "" }}", panel.kit.NOTE, theme.soft, words)
             }
         }
     }

@@ -79,7 +79,10 @@ priv fn draw_editor(mut v: ui.View<panel.Msg>, form: panel.mail.Form<DateDraft>,
             panel.kit.choice("Every year", draft.kind == .Yearly, .Study(.Dates(.Kind(.Yearly))))
         ]
         panel.kit.segments(mut v, "kind", kinds, theme, room)
-        draw_people(mut v, people, theme, room, .Some(draft.person_ids.clone()))
+        if people.read.value() is .Some(users) {
+            let tags: Vec<panel.kit.Choice<panel.Msg>> = [panel.kit.choice(user.name, draft.person_ids.contains(user.id), .Study(.Dates(.Person(user.id.clone())))) for user in users.view_of()]
+            panel.kit.chips(mut v, "who", tags, theme, room)
+        }
         v.row("idle", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
             panel.kit.paragraph(mut v, "idle-label", "Show it when the house rests", panel.kit.BODY, theme.ink, room - 80.0)
             v.space()
@@ -104,7 +107,7 @@ fn draw_dates(mut v: ui.View<panel.Msg>, diary: Diary, people: panel.People, the
         draw_editor(mut v, diary.form, draft, people, theme, width)
         return
     }
-    draw_people(mut v, people, theme, width)
+    people.draw(mut v, theme, width, true)
     panel.kit.draw_waiting(mut v, diary.read, "Reading the dates…", theme, width, .Study(.Check))
     if diary.read.value().is_none() { return }
     let all = diary.sorted()

@@ -2,28 +2,6 @@ namespace panel.kit
 
 priv const PAPER_SLIP: u32 = 0xfffdf8
 priv const EVENING_SLIP: u32 = 0xe9e2d2
-priv const CHIP: f32 = 44.0
-
-pub fn chip_width(label: str) -> f32 { LABEL.sized(LABEL.size + 1.0).width(label).ceil() + 34.0 }
-
-pub fn chip<Msg>(mut v: ui.View<Msg>, index: u64, label: str, is_chosen: bool, theme: Theme, move msg: Msg) {
-    let style = v.style(ui.Style {
-        font: ui.Font.aligned(LABEL.size + 1.0, LABEL.face, .Center)
-        text_trim: .Cap
-        skip_text_measure: true
-        color: .Some(if is_chosen { theme.on_accent } else { theme.ink })
-        bg: .Some(if is_chosen { theme.accent } else { theme.raised })
-        pressed_bg: .Some(theme.pressed)
-        border_w: if is_chosen { 0.0 } else { 1.0 }
-        border: .Some(theme.line)
-        radius: CHIP * 0.5
-    })
-    v.stack_ix(index, ui.Box { w: .Hug, h: .Fixed { pt: CHIP } }) { mut v =>
-        v.button_box("chip", label, .Fixed { pt: chip_width(label) }, .Fixed { pt: CHIP }, style, move msg)
-        v.describe(chosen_flags(is_chosen), "")
-    }
-}
-
 pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, theme: Theme, width: f32, send: |move str| -> Msg) {
     let style = v.style(ui.Style {
         font: ui.Font.sized(17.0, panel.type.BODY)

@@ -2,6 +2,8 @@ namespace panel.kit
 
 priv const KEY_GAP: f32 = 10.0
 priv const CHIP_GAP: f32 = 8.0
+priv const CHIP_PAD: f32 = 34.0
+priv const CHIP: Letters = Letters { size: 15.0, face: panel.type.STRONG_FACE }
 
 @derive(Copy, Eq, Show)
 pub struct Span { pub from: u64, pub to: u64 }
@@ -34,11 +36,26 @@ pub fn keys<Msg: std.Clone>(mut v: ui.View<Msg>, name: str, keys: [Key<Msg>], th
     }
 }
 
+priv fn chip_width(label: str, room: f32) -> f32 { std.num.clamp(CHIP.width(label).ceil() + CHIP_PAD, TOUCH, room) }
+
+priv fn chip<Msg>(mut v: ui.View<Msg>, index: u64, label: str, is_chosen: bool, theme: Theme, room: f32, move msg: Msg) {
+    let width = chip_width(label, room)
+    let words = std.num.min(CHIP.width(label).ceil(), width - CHIP_PAD)
+    let height = std.num.max(TOUCH, CHIP.height() * panel.type.lines(label, CHIP.face, CHIP.size, words).len().to_f32() + 20.0)
+    let style = v.style(ui.Style { bg: .Some(if is_chosen { theme.accent } else { theme.raised }), border_w: if is_chosen { 0.0 } else { 1.0 }, border: .Some(theme.line), radius: TOUCH * 0.5 })
+    v.stack_ix(index, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style }) { mut v =>
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => paragraph(mut v, "words", label, CHIP, if is_chosen { theme.on_accent } else { theme.ink }, words) }
+        v.decorative()
+        glass(mut v, "chip", label, width, height, TOUCH * 0.5, theme.ink, move msg)
+        v.describe(chosen_flags(is_chosen), "")
+    }
+}
+
 pub fn chips<Msg: std.Clone>(mut v: ui.View<Msg>, name: str, choices: [Choice<Msg>], theme: Theme, width: f32) {
-    let rows = in_rows([chip_width(choice.label) for choice in choices], width, CHIP_GAP)
+    let rows = in_rows([chip_width(choice.label, width) for choice in choices], width, CHIP_GAP)
     v.col(name, ui.Box { gap: CHIP_GAP }) { mut v =>
         for row in 0..rows.len() {
-            v.row_ix(row, ui.Box { gap: CHIP_GAP }) { mut v => for index in rows[row].from..rows[row].to { chip(mut v, index, choices[index].label, choices[index].is_chosen, theme, choices[index].msg.clone()) } }
+            v.row_ix(row, ui.Box { gap: CHIP_GAP }) { mut v => for index in rows[row].from..rows[row].to { chip(mut v, index, choices[index].label, choices[index].is_chosen, theme, width, choices[index].msg.clone()) } }
         }
     }
 }
