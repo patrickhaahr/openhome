@@ -1,0 +1,80 @@
+namespace bloodshot.blood_work
+
+pub const COLUMN: str = "
+    c = bw_murk(p, t, float2(690.0f, 420.0f), 420.0f, 0.5f, 0.6f + 0.6f * u.params[1]);
+    const float lit = u.params[5];
+    const float2 q = p - float2(690.0f, 0.0f);
+    const float half_w = 41.0f;
+    const float tube = bw_box(float2(q.x, p.y - 291.0f), float2(half_w, 211.0f), 41.0f);
+    const float inside = clamp((-tube) * sc + 0.5f, 0.0f, 1.0f) * lit;
+    const float x = q.x / half_w;
+    const float top = u.params[0] + u.params[4] * sin(p.x * 0.09f + t * 9.0f) * 3.0f + x * x * -3.0f;
+    const float under = clamp((p.y - top) * sc + 0.5f, 0.0f, 1.0f);
+    const float curve = sqrt(max(1.0f - x * x, 0.0f));
+    const float gleam = exp(-(x + 0.52f) * (x + 0.52f) * 60.0f) + 0.45f * exp(-(x - 0.70f) * (x - 0.70f) * 160.0f);
+    const float swirl = bw_fbm(float2(p.x / 26.0f, p.y / 70.0f - t * 0.35f));
+    const float3 pale = float3(0.30f, 0.205f, 0.175f);
+    const float3 red = float3(0.85f, 0.030f, 0.020f);
+    const float3 body = mix(pale, red, u.params[1]) * (0.20f + 0.80f * curve) * (0.65f + 0.7f * swirl);
+    const float3 glass = float3(0.016f, 0.004f, 0.004f) + float3(0.035f, 0.012f, 0.011f) * (1.0f - curve);
+    float3 tone = mix(glass, body, under);
+    tone += mix(pale, red, u.params[1]) * 1.6f * exp(-abs(p.y - top) / 2.2f) * under;
+    tone += float3(0.36f, 0.22f, 0.20f) * gleam * (0.22f + 0.5f * under);
+    c = mix(c, tone, inside);
+    c += float3(0.32f, 0.16f, 0.14f) * exp(-tube * tube * 1.6f) * lit * 0.55f;
+    c += mix(pale, red, u.params[1]) * 0.12f * exp(-max(tube, 0.0f) / 26.0f) * (1.0f - inside) * smoothstep(top - 60.0f, top + 40.0f, p.y) * lit;
+    const float from = 482.0f - 370.0f;
+    if (p.x > 744.0f && p.x < 790.0f && p.y > from - 2.0f && p.y < 484.0f) {
+        const float v = (482.0f - p.y) / 370.0f * 16.0f;
+        const float n = floor(v + 0.5f);
+        const float d = abs(v - n) * 370.0f / 16.0f;
+        const bool tall = fract(n / 4.0f + 0.001f) < 0.01f;
+        if (p.x < (tall ? 776.0f : 760.0f)) c += float3(0.34f, 0.10f, 0.085f) * clamp((0.6f - d) * sc + 0.5f, 0.0f, 1.0f) * lit;
+    }
+    if (abs(q.x) < 74.0f) c += float3(0.60f, 0.42f, 0.36f) * clamp((0.7f - abs(p.y - u.params[3])) * sc + 0.5f, 0.0f, 1.0f) * u.params[2] * step(0.5f, fract(p.x / 7.0f));
+"
+
+pub struct Pressure { name: Word, figures: Figures, after: Word }
+
+pub fn Pressure.set() -> Pressure needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Pressure { name: Word.set("BLOOD PRESSURE", 300.0)?, figures: Figures.set(250.0)?, after: Word.set("12", 330.0)? }
+}
+
+priv fn held(t: u64) -> f32 {
+    let strokes: [(u64, f32); 3] = [(N14[5] - 40_000_000, 60.0), (N14[7] - 40_000_000, 50.0), (N14[9] - 40_000_000, 50.0)]
+    let sum: f32 = 0.0
+    for i in 0..3 { let (at, by) = strokes[i]; sum += by * spring(since(t, at), 2.3, 0.75) }
+    let open = since(t, N14[11] + 60_000_000)
+    if open > 0.0 { sum = mix(12.0, sum, std.f32.exp(0.0 - open * 6.0) * (1.0 - smooth((open - 0.45) / 0.2))) }
+    sum
+}
+
+pub fn Pressure.draw(w: Pressure, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    let start = N14[2] - 330_000_000
+    let open = N14[11] + 60_000_000
+    let mb = held(t)
+    let red = smooth(since(t, open) / 0.35)
+    let step = std.f32.abs(held(t + 30_000_000) - held(t))
+    let moving = step / 4.0
+    let lit = smooth(since(t, start) / 0.3)
+    stage.full_frame(s.column.stamp(pack([482.0 - mb / 160.0 * 370.0, red, red * lit, 112.0, clamp(moving, 0.12, 1.0), lit])), bloodshot.secs(t))
+    if t >= N14[5] - 60_000_000 && t < N14[12] {
+        let shown = "${(mb + 0.5).to_u64()}"
+        let ink = if red > 0.4 { Ink {} } else { PALE }
+        w.figures.draw(mut stage, v, s, shown, 40.0, 330.0, 1.0, ink, t, step / 0.03)
+    }
+    big(mut stage, v, s, w.after, 40.0, 330.0, Pose { at: N14[12], hz: 3.2, lag: 60_000_000 }, Ink {}, t)
+    sheet(mut stage, v)
+    let small = Print { size: 12.5, ink: if t < open { ASH } else { RED }, at: N14[3] }
+    print(mut stage, mut v, "what", "MIB HELD BY THE DASHBOARD'S SERVER", 44.0, 356.0, small, t)
+    print(mut stage, mut v, "when", "AFTER A VISIT TO ALL 13 PAGES", 44.0, 374.0, Print { ink: EMBER, at: N14[4], ..small }, t)
+    let more = Print { size: 12.5, ink: BONE, at: N14[11] }
+    print(mut stage, mut v, "api", "API AFTER 21,000 READS    50 → 35 MIB", 44.0, 430.0, more, t)
+    print(mut stage, mut v, "mcp", "MCP SERVER               8.9 → 5.8 MIB", 44.0, 450.0, Print { at: N14[11] + 150_000_000, ..more }, t)
+    for i in 0..5 {
+        let label = "${i * 40}"
+        print(mut stage, mut v, "scale$i", label, 786.0, 482.0 - i.to_f32() * 92.5 - 4.5, Print { size: 11.0, ink: ASH, at: start + i * 60_000_000, tight: true }, t)
+    }
+    stage.layer_end(v)
+    heading(mut stage, mut v, s, w.name, "5", PRESSURE, start, t)
+}

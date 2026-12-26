@@ -1,0 +1,266 @@
+namespace bloodshot.blood_work
+
+pub const FACE_TITLE: u8 = 16u8
+pub const FACE_POSTER: u8 = 17u8
+pub const FACE_MINCHO: u8 = 18u8
+pub const FACE_MONO: u8 = 19u8
+pub const FACE_WIDE: u8 = 20u8
+
+pub const W: f32 = 960.0
+pub const H: f32 = 540.0
+pub const NEVER: u64 = 3_600_000_000_000
+
+pub const GROUND: ui.Color = ui.Color.srgb(6u8, 2u8, 3u8, 1.0)
+pub const RED: ui.Color = ui.Color.srgb(255u8, 59u8, 42u8, 1.0)
+pub const EMBER: ui.Color = ui.Color.srgb(214u8, 78u8, 64u8, 1.0)
+pub const DEEP: ui.Color = ui.Color.srgb(172u8, 34u8, 30u8, 1.0)
+pub const BONE: ui.Color = ui.Color.srgb(232u8, 215u8, 205u8, 1.0)
+pub const ASH: ui.Color = ui.Color.srgb(150u8, 128u8, 120u8, 1.0)
+pub const WHITE: ui.Color = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+pub const BLACK: ui.Color = ui.Color.srgb(10u8, 3u8, 4u8, 1.0)
+pub const BLUE: ui.Color = ui.Color.srgb(64u8, 150u8, 255u8, 1.0)
+
+pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 { std.f32.max(lo, std.f32.min(hi, x)) }
+pub fn mix(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+pub fn smooth(x: f32) -> f32 { let u = clamp(x, 0.0, 1.0); u * u * (3.0 - 2.0 * u) }
+
+pub fn since(t: u64, at: u64) -> f32 {
+    if t >= at { bloodshot.secs(t - at) } else { 0.0 - bloodshot.secs(at - t) }
+}
+
+pub fn spring(s: f32, hz: f32, zeta: f32) -> f32 {
+    if s <= 0.0 { return 0.0 }
+    let w = 6.2831853 * hz
+    let decay = std.f32.exp(0.0 - zeta * w * s)
+    if zeta >= 0.999 { return 1.0 - decay * (1.0 + w * s) }
+    let wd = w * std.f32.sqrt(1.0 - zeta * zeta)
+    1.0 - decay * (std.f32.cos(wd * s) + zeta * w / wd * std.f32.sin(wd * s))
+}
+
+pub fn blow(s: f32, hz: f32, fade: f32) -> f32 {
+    if s < 0.0 { 0.0 } else { std.f32.exp(0.0 - s / fade) * std.f32.cos(6.2831853 * hz * s) }
+}
+
+pub struct Word {
+    pub text: str
+    pub layout: bloodshot.TextAnimatorLayout
+    pub width: f32
+    pub cap: f32
+}
+
+pub fn Word.set(text: str, size: f32, face: u8 = FACE_TITLE, tracking: f32 = 0.0) -> Word needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let style = bloodshot.TypeStyle.new(size, face, WHITE).tracking(tracking)
+    let host = bloodshot.SfText {}
+    let layout = host.animator_layout(text, style) catch {
+        e => fail bloodshot.err(bloodshot.ErrorKind.Host, "cannot shape '$text': $e")
+    }
+    let last = layout.clusters[layout.clusters.len() - 1]
+    let width = last.x + last.advance
+    let cap = if face == FACE_MINCHO { size * 0.80 } else { bloodshot.exact_font_metrics(size, face).cap_height }
+    Word { text: text.clone(), layout: move layout, width, cap }
+}
+
+@derive(Copy)
+pub struct Pose {
+    pub at: u64 = 0
+    pub lag: u64 = 28_000_000
+    pub hz: f32 = 2.6
+    pub zeta: f32 = 0.62
+    pub lift: f32 = 1.2
+    pub lean: f32 = 7.0
+    pub sag: f32 = 0.0
+    pub leave: u64 = NEVER
+    pub scale: f32 = 1.0
+    pub sink: bool = false
+    pub only: u32 = 0xFFFF_FFFFu32
+    pub dim: f32 = 1.0
+}
+
+pub fn Word.draw(word: Word, mut stage: bloodshot.Stage, x: f32, y: f32, p: Pose, t: u64) {
+    let n = std.num.min<u64>(word.layout.clusters.len(), 32)
+    let stack = Vec.with_capacity<bloodshot.TextAnimator>(n)
+    let picks = Vec.with_capacity<bloodshot.RangeSelector>(n)
+    let way: f32 = if p.sink { -1.0 } else { 1.0 }
+    for i in 0..n {
+        let c = word.layout.clusters[i]
+        let s = since(t, p.at + i * p.lag)
+        let u = spring(s, p.hz, p.zeta)
+        let out = clamp(since(t, p.leave + i * p.lag / 2) / 0.20, 0.0, 1.0)
+        let k = i.to_f32() / std.f32.max(1.0, (n - 1).to_f32())
+        let bow = p.sag * (2.0 * k - 1.0) * (2.0 * k - 1.0)
+        let picked = (p.only >> i.to_u32()) & 1u32 == 1u32
+        stack.push(bloodshot.TextAnimator {
+            sx: p.scale, sy: p.scale
+            tx: (p.scale - 1.0) * (c.x + c.advance * 0.5)
+            ty: (((1.0 - u) * p.lift - out * out * (p.lift + 0.1)) * way + bow) * word.cap * p.scale
+            rotate_deg: (1.0 - u) * p.lean * way
+            opacity: if picked { p.dim * clamp(s / 0.03, 0.0, 1.0) } else { 0.0 }
+        })
+        picks.push(bloodshot.RangeSelector { start: i.to_f32(), end: (i + 1).to_f32(), units: bloodshot.RangeUnits.Index })
+    }
+    if stage.animated_text(word.layout, x, y - word.layout.clusters[0].y, stack, picks, t) is .Some(_) { stage.record_dropped(1) }
+}
+
+pub fn big(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, s: Shaders, word: Word, x: f32, y: f32, p: Pose, ink: Ink, t: u64) {
+    if t < p.at || (p.leave != NEVER && since(t, p.leave) > 0.9) || p.only == 0u32 { return }
+    let cap = word.cap * p.scale
+    let top: f32 = if ink.slot { y - cap * 1.16 } else { -9999.0 }
+    let base: f32 = if ink.slot { y + cap * 0.20 } else { 9999.0 }
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity().faded(ink.fade))
+    word.draw(mut stage, x, y, p, t)
+    stage.shader(stage.canvas, s.ink_kind(y - cap, y, ink, top, base), bloodshot.secs(t), 1.0)
+    if ink.glow > 0.0 { stage.layer_effect(halo(ink, cap)) }
+    stage.layer_end(v)
+}
+
+priv fn same(a: str, b: str) -> u32 {
+    let bits: u32 = 0u32
+    for i in 0..std.num.min<u64>(std.num.min<u64>(a.len, b.len), 32) {
+        if a.byte(i) == b.byte(i) { bits = bits | (1u32 << i.to_u32()) }
+    }
+    bits
+}
+
+pub fn roll(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, s: Shaders, from: Word, to: Word, x: f32, y: f32, p: Pose, turn: u64, a: Ink, b: Ink, t: u64) {
+    let stay = same(from.text, to.text)
+    let old = Ink { slot: true, ..a }
+    let new = Ink { slot: true, ..b }
+    big(mut stage, v, s, from, x, y, Pose { leave: turn, only: 0xFFFF_FFFFu32 ^ stay, ..p }, old, t)
+    big(mut stage, v, s, to, x, y, Pose { at: turn + 60_000_000, only: 0xFFFF_FFFFu32 ^ stay, ..p }, new, t)
+    big(mut stage, v, s, from, x, y, Pose { only: stay, ..p }, if t < turn { old } else { new }, t)
+}
+
+@derive(Copy)
+pub struct Print {
+    pub size: f32 = 11.0
+    pub ink: ui.Color = RED
+    pub at: u64 = 0
+    pub leave: u64 = NEVER
+    pub rate: f32 = 90.0
+    pub anchor: f32 = 0.0
+    pub tight: bool = false
+}
+
+pub fn letters(text: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len { i = text.next_grapheme(i); n += 1 }
+    n
+}
+
+pub fn Print.width(p: Print, text: str) -> f32 { letters(text).to_f32() * p.size * (if p.tight { 0.6 } else { 0.7 }) }
+
+pub fn print(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, text: str, x: f32, y: f32, p: Print, t: u64) {
+    if t < p.at || t >= p.leave { return }
+    let want = (since(t, p.at) * p.rate).to_u64() + 1
+    let end: u64 = 0
+    let shown: u64 = 0
+    while end < text.len && shown < want { end = text.next_grapheme(end); shown += 1 }
+    let style = bloodshot.TypeStyle.new(p.size, if p.tight { FACE_MONO } else { FACE_WIDE }, p.ink)
+    stage.type_line(mut v, key, text[0..end], x - p.anchor * p.width(text), y - p.size * 0.28, style)
+}
+
+pub fn sheet(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>) { stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity()) }
+
+pub fn bar(mut stage: bloodshot.Stage, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, radius: f32 = 0.0) {
+    if w <= 0.0 || h <= 0.0 { return }
+    stage.light(ui.engine.quad(ui.Rect.new(x, y, w, h), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, radius, 0.0, ink, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+}
+
+pub fn frame(mut stage: bloodshot.Stage, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, line: f32 = 1.0, radius: f32 = 0.0) {
+    stage.light(ui.engine.quad(ui.Rect.new(x, y, w, h), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, radius, line, ui.Color.clear(), ink, 0.0, 0.0, 0.0, 1.0))
+}
+
+pub fn heading(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, word: Word, number: str, at: u64, shrink: u64, t: u64, tone: Ink = Ink {}, chart: ui.Color = EMBER) {
+    let u = spring(since(t, shrink), 2.4, 0.86)
+    let full = std.f32.min(860.0 / word.width, 300.0 / word.cap)
+    let small = 17.0 / word.cap
+    let k = std.f32.exp(mix(std.f32.ln(full), std.f32.ln(small), u))
+    let x = mix(480.0 - word.width * full * 0.5, 30.0, u)
+    let y = mix(270.0 + word.cap * full * 0.5, 46.0, u)
+    big(mut stage, v, s, word, x, y, Pose { at, lag: 18_000_000, hz: 3.4, scale: k }, Ink { glow: mix(1.0, 0.7, u) * tone.glow, ..tone }, t)
+    sheet(mut stage, v)
+    let quiet = Print { size: 9.0, ink: chart, at: shrink + 120_000_000, anchor: 1.0 }
+    print(mut stage, mut v, "chart", "OPENHOME · SAMPLE 351B175D · TEST ${number} OF 6", 930.0, 33.0, quiet, t)
+    stage.layer_end(v)
+}
+
+pub struct Figures {
+    pub glyphs: Vec<Word>
+    pub step: f32
+    pub narrow: f32
+    pub cap: f32
+}
+
+priv const FIGURES: str = "0123456789.,"
+
+pub fn Figures.set(size: f32, face: u8 = FACE_TITLE) -> Figures needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let glyphs = Vec.with_capacity<Word>(12)
+    let step: f32 = 0.0
+    for i in 0..12 {
+        let one = Word.set(FIGURES[i..i + 1].clone(), size, face)?
+        if i < 10 { step = std.f32.max(step, one.width) }
+        glyphs.push(move one)
+    }
+    let narrow = glyphs[10].width
+    let cap = glyphs[0].cap
+    Figures { glyphs: move glyphs, step, narrow, cap }
+}
+
+pub fn Figures.width(f: Figures, value: str) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..value.len { sum += if value.byte(i) >= 48u8 { f.step } else { f.narrow } }
+    sum
+}
+
+pub fn Figures.draw(f: Figures, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, s: Shaders, value: str, x: f32, y: f32, scale: f32, ink: Ink, t: u64, rate: f32 = 0.0) {
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity().faded(ink.fade))
+    let left = x
+    let still = t + 1_000_000_000
+    let changes = rate
+    for i in 1..value.len { if value.byte(i) >= 48u8 { changes *= 0.1 } }
+    for i in 0..value.len {
+        let b = value.byte(i)
+        let k = if b >= 48u8 { (b - 48u8).to_u64() } else if b == 46u8 { 10 } else { 11 }
+        let wide = if k < 10 { f.step } else { f.narrow }
+        let smear = if k < 10 { smooth((changes - 4.0) / 6.0) } else { 0.0 }
+        if smear > 0.0 {
+            for half in 0..5 {
+                let d = half * 2
+                f.glyphs[d].draw(mut stage, left + (wide - f.glyphs[d].width) * 0.5 * scale, y, Pose { hz: 60.0, scale, dim: 0.28 * smear }, still)
+            }
+        }
+        if smear < 1.0 { f.glyphs[k].draw(mut stage, left + (wide - f.glyphs[k].width) * 0.5 * scale, y, Pose { hz: 60.0, scale, dim: 1.0 - smear }, still) }
+        left += wide * scale
+        if k < 10 { changes *= 10.0 }
+    }
+    let cap = f.cap * scale
+    stage.shader(stage.canvas, s.ink_kind(y - cap, y, ink, -9999.0, 9999.0), bloodshot.secs(t), 1.0)
+    if ink.glow > 0.0 { stage.layer_effect(halo(ink, cap)) }
+    stage.layer_end(v)
+}
+
+priv fn halo(ink: Ink, cap: f32) -> bloodshot.gpu.LayerEffect {
+    bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow {
+        threshold: 0.05, knee: 0.04, tint: ui.Color { r: ink.halo.r, g: ink.halo.g, b: ink.halo.b, a: 0.5 * std.f32.min(ink.glow, 1.0) }
+        radius_px: 16.0 + 0.68 * cap, decay: 0.55, intensity: 1.1 * ink.glow, alpha_falloff: 1.0
+    })
+}
+
+pub fn tenths(value: f32) -> str {
+    let n = (std.f32.max(value, 0.0) * 10.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10}"
+}
+
+pub fn hundredths(value: f32) -> str {
+    let n = (std.f32.max(value, 0.0) * 100.0 + 0.5).to_u64()
+    let rest = n % 100
+    if rest < 10 { "${n / 100}.0$rest" } else { "${n / 100}.$rest" }
+}
+
+pub fn thousands(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = n % 1000
+    let pad = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    "${n / 1000},$pad$rest"
+}

@@ -1,0 +1,163 @@
+namespace hjem
+
+priv const WORKERS: u64 = 32
+priv const READERS: u64 = 4
+priv const SIDE_READERS: u64 = 2
+
+@derive(Eq, Show)
+pub enum StartFailure {
+    Missing(str)
+    Invalid(str)
+    Unusable(str)
+    Migration { path: str, failure: db.MigrationFailure }
+    Preparation(web.Failure)
+    Socket(std.sys.IoKind)
+    Serving(web.ServeFailure)
+}
+
+pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, http.Client, http.HostLookup }
+
+pub bundle Shared = { sockets.Lan, sockets.Local, photo.Encoder, cards.Turns, integrations.Secrets, integrations.Traffic, weather.Forecasts, departures.Boards, foods.Catalog, wishlist.Shops, photos.Library, route_loop.Planner, backlight.Device }
+pub bundle Backend = { Machine, Shared, memory.Native, sql.Db, db.Noop, db.Food, hosts.Hosts, puzzles.Puzzles, backlight.Backlight }
+
+priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+priv const PUBLIC_SHOPS: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true }
+
+priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend, web.Desk } fails { web.ServeFailure } {
+    provide {
+        web.Unrouted
+        fitness.Fitness.Routes
+        training.Training.Routes
+        recovery.Recovery.Routes
+        workout_detail.WorkoutDetail.Routes
+        web.Gzip.Large
+        web.Health.Routes
+        http.ClientFetch(HOME_NETWORK)
+        adguard.Resolver.Routes(settings.adguard.clone())
+        ir.Remote.Routes(settings.infrared.clone())
+        switchbot.Lights.Routes(settings.lights.clone())
+    } {
+        provide {
+            http.Client.Live
+            household.Household.Routes
+            dates.Dates.Routes
+            integrations.Providers.Routes(settings.providers.clone())
+            cards.Cards.Routes(cards.CATALOGUE)
+            binder.Binder.Routes(cards.CATALOGUE)
+            wishlist.Wishlists.Routes(settings.default_wishlist.clone())
+            watchlist.Watchlist.Routes(settings.movies.clone())
+            trakt.Tracking.Routes(settings.movies.clone())
+            reading.Library.Routes(settings.providers.clone())
+            reading_catalog.Catalog.Routes(settings.providers.clone())
+            reading_sync.Connections.Routes(settings.providers.clone())
+            weather.Forecasts.Routes
+            departures.Boards.Routes
+            hosts.Hosts.Routes
+            puzzles.Puzzles.Routes(settings.lichess.clone())
+            map.Origin.Routes(settings.map_origin)
+            route_loop.Planner.Routes
+            photos.Library.Routes
+            backlight.Backlight.Routes(settings.backlight_backup.clone())
+            foods.Foods.Routes
+            products.Products.Routes(products.PRODUCTION_URL)
+            supplements.Supplements.Routes
+            nutrition.Nutrition.Routes
+            meals.Meals.Routes
+            meal_logs.MealLogs.Routes(settings.meal_photos.clone())
+            web.RequireKey(settings.api_key)
+            noop_push.Receiver.Routes(settings.push_token.clone())
+        } {
+            web.serve(role, listener, stop)?
+        }
+    }
+    memory.give_back()
+}
+
+priv fn lanes(settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Backend, web.Desk } fails { web.ServeFailure } {
+    web.with_workers(stop, { => try lane(.Reactor, settings, listener, stop) }, { post => try lane(.Worker { post }, settings, listener, stop) })?
+}
+
+priv fn serve(settings: Settings) needs { Backend, std.sys.Signals } fails { StartFailure } {
+    let jobs = Jobs.prepare(settings) catch { failure => fail .Preparation(failure) }
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { error => fail .Socket(error.kind) }
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let listener = std.sys.Net.listen(settings.address, std.sys.ListenOptions { reuse_addr: true }) catch { error => fail .Socket(error.kind) }
+    defer { std.sys.Net.close(move listener) ?? () }
+    let stop = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move stop)
+    let bound = "${settings.address}"
+    std.Log.info("Listening", [.Str("address", bound)])
+    memory.give_back()
+    scope {
+        let serving = fork { provide { web.Desk.Staffed(WORKERS, web.PATIENCE_NS) } { lanes(settings, listener, stop)? } }
+        let background = fork { jobs.run() }
+        web.stop_on_signal(signals, stop)
+        let served = serving.join()
+        background.cancel()
+        if served is .Err(failure) { fail .Serving(failure) }
+    }
+    std.Log.info("Stopped")
+}
+
+priv fn prepare(path: str, readers: u64, migrations: [db.Migration]) needs { sql.Db, sql.sqlite.Sqlite } fails { StartFailure, sql.Error } {
+    db.migrate(migrations) catch { failure => fail .Migration { path: path.clone(), failure } }
+    db.bound_page_caches(readers)?
+}
+
+priv fn with_databases(settings: Settings) needs { Machine, Shared, memory.Native, std.sys.Env, std.sys.Signals } fails { StartFailure, sql.Error, std.os.Errno } {
+    provide { sql.sqlite.Open(settings.noop_database, readers: SIDE_READERS, trusted: true) } {
+        prepare(settings.noop_database, SIDE_READERS, db.NOOP)?
+        noop_push.initialize()?
+        provide { db.Noop.Current } {
+            provide { sql.sqlite.Open(settings.food_database, readers: SIDE_READERS, trusted: true) } {
+                prepare(settings.food_database, SIDE_READERS, db.FOOD)?
+                provide { db.Food.Current } {
+                    provide { sql.sqlite.Open(settings.database, readers: READERS, trusted: true) } {
+                        prepare(settings.database, READERS, db.MAIN)?
+                        scale.backfill() catch { failure => fail .Preparation(failure) }
+                        let machines = hosts.restored(hosts.configured()) catch { failure => fail .Preparation(failure) }
+                        let light = backlight.restore() catch { failure => fail .Preparation(failure) }
+                        provide { hosts.Hosts.Live(machines), puzzles.Puzzles.Live, backlight.Backlight.Live(move light) } { serve(settings)? }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn main() fails { StartFailure, sql.Error, std.os.Errno } {
+    provide { std.sys.Host, std.tasks.PoolTasks, memory.Native } {
+        memory.share_heaps_without_huge_pages()
+        provide {
+            DotEnv
+            std.Log.Null
+            log.Stderr(log.Stderr.Config { min_level: .Trace })
+            log.Filter.By(log.Filter.Spec.from_env("RUST_LOG"))
+            http.DnsLookup
+        } {
+            let settings = Settings.read()?
+            provide {
+                http.ClientFetch(HOME_NETWORK)
+                departures.Boards.Live(settings.departures.clone())
+                photos.Library.Live(settings.photos.clone())
+                route_loop.Planner.Live(settings.map_origin, settings.route_provider.clone())
+            } {
+                provide { http.ClientFetch(PUBLIC_SHOPS), wishlist.Shops.Current } {
+                    provide {
+                        http.Client.Live
+                        sockets.Native
+                        sockets.Lan.Live
+                        sockets.Local.Live
+                        backlight.Device.Bluetooth(settings.backlight)
+                        photo.Encoder.Live
+                        cards.Turns.Live
+                        integrations.Secrets.Files(settings.secrets.clone())
+                        integrations.Traffic.Live
+                        weather.Forecasts.Live(weather.OPEN_METEO, settings.weather)
+                        foods.Catalog.Live
+                    } { with_databases(settings)? }
+                }
+            }
+        }
+    }
+}

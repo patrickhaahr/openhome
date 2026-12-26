@@ -1,0 +1,94 @@
+namespace bloodshot.blood_work
+
+pub const WALL_HELP: str = "
+inline float4 bw_block(int i) {
+    if (i == 0) return float4(33572.0f, 20441.0f, 168.0f, 0.0f);
+    if (i == 1) return float4(2861.0f, 2162.0f, 15.0f, 174.0f);
+    if (i == 2) return float4(443.0f, 488.0f, 3.0f, 195.0f);
+    if (i == 3) return float4(38640.0f, 20126.0f, 194.0f, 204.0f);
+    return float4(9005.0f, 7256.0f, 46.0f, 404.0f);
+}
+"
+pub const WALL: str = "
+    c = bw_murk(p, t, float2(480.0f, 300.0f), 520.0f, 0.5f, 0.8f);
+    const float rise = u.params[0];
+    const float fall = u.params[1];
+    const float col = floor((p.x - 30.0f) / 2.0f);
+    const float fx = p.x - 30.0f - col * 2.0f - 1.0f;
+    float up = 506.0f - p.y;
+    for (int i = 0; i < 5; ++i) {
+        const float4 b = bw_block(i);
+        const float j = col - b.w;
+        if (j < 0.0f || j >= b.z) continue;
+        const uint cols = uint(b.z);
+        const uint before = uint(b.x) / cols + (uint(j) < uint(b.x) % cols ? 1u : 0u);
+        const uint after = uint(b.y) / cols + (uint(j) < uint(b.y) % cols ? 1u : 0u);
+        const uint gone = before > after ? before - after : 0u;
+        const uint shift = bm_hash32(uint(col) * 31u + 7u) % max(before, 1u);
+        const float wet = clamp(fall * 2.6f - col / 450.0f * 0.8f, 0.0f, 1.0f);
+        float kept = 0.0f;
+        float light = 0.0f;
+        const int rows = int(max(before, after));
+        for (int r = 0; r < 224; ++r) {
+            if (r >= rows) break;
+            const uint k = (uint(r) + shift) % before;
+            const bool leaves = r < int(before) && ((k + 1u) * gone) / before > (k * gone) / before;
+            const float mine = bw_rand(uint(col), uint(r));
+            float y = float(r) * 2.0f;
+            float heat = 0.0f;
+            if (r >= int(before)) {
+                const float s = fall - 0.75f - 0.25f * mine;
+                y = s < 0.0f ? -999.0f : max(y, 460.0f - 900.0f * s * s);
+            } else if (leaves) {
+                const float s = fall - 0.42f * mine - 0.10f * bw_rand(uint(col) / 6u, 3u);
+                if (s > 0.0f) { y = y - 640.0f * s * s; heat = 1.0f; }
+            } else {
+                const float s = (fall - 0.30f - 0.16f * bw_rand(uint(col) / 5u, 9u)) / 0.62f;
+                y = mix(y, kept * 2.0f, s <= 0.0f ? 0.0f : (s >= 1.0f ? 1.0f : s * s * (3.0f - 2.0f * s)));
+                kept += 1.0f;
+            }
+            const float grow = rise * 720.0f - 60.0f * bw_rand(uint(col) / 4u, 5u) - float(r) * 2.0f;
+            if (grow < 0.0f) continue;
+            const float d = abs(up - y - 1.0f);
+            const float on = clamp((0.72f - d) * sc + 0.5f, 0.0f, 1.0f);
+            light = max(light, on * (0.42f + 0.58f * mine + 0.8f * heat + 1.4f * exp(-grow * 0.06f)));
+        }
+        const float side = clamp((0.72f - abs(fx)) * sc + 0.5f, 0.0f, 1.0f);
+        const float3 pale = float3(0.300f, 0.190f, 0.160f);
+        const float3 red = float3(0.95f, 0.045f, 0.028f);
+        c = mix(c, mix(pale, red, wet), min(light * side, 1.0f)) + mix(pale, red, wet) * max(light - 1.0f, 0.0f) * side;
+    }
+    const float knock = bw_box(p - float2(u.params[4], u.params[5]), float2(u.params[6], u.params[7]), 26.0f);
+    c = mix(c, float3(0.0014f, 0.0004f, 0.0006f), u.params[8] * smoothstep(64.0f, -24.0f, knock));
+"
+
+pub struct Weight { name: Word, before: Word, after: Word, less: Word }
+
+pub fn Weight.set() -> Weight needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Weight { name: Word.set("WEIGHT", 300.0)?, before: Word.set("84,521", 210.0)?, after: Word.set("50,473", 210.0)?, less: Word.set("−40 %", 120.0)? }
+}
+
+pub fn Weight.draw(w: Weight, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    let start = N10[1] - 330_000_000
+    let turn = N10[7]
+    let fallen = N10[8] + 40_000_000
+    let veil = smooth(since(t, N10[1] - 200_000_000) / 0.25)
+    stage.full_frame(s.wall.stamp(pack([since(t, start), since(t, turn), 0.0, 0.0, 480.0, 312.0, 250.0, 82.0, veil])), bloodshot.secs(t))
+    let x = 480.0 - w.before.width * 0.5
+    roll(mut stage, v, s, w.before, w.after, x, 356.0, Pose { at: N10[1] - 40_000_000, lag: 40_000_000 }, fallen, PALE, Ink {}, t)
+    big(mut stage, v, s, w.less, 930.0 - w.less.width, 168.0, Pose { at: N10_END + 60_000_000, hz: 3.6 }, Ink {}, t)
+    sheet(mut stage, v)
+    let small = Print { size: 10.5, ink: ASH, at: start + 400_000_000, tight: true }
+    let names: [(str, str, str, f32); 5] = [
+        ("API", "33,572", "20,441", 30.0), ("MCP", "2,861", "2,162", 375.0), ("CLI", "443", "488", 413.0),
+        ("DASHBOARD", "38,640", "20,126", 438.0), ("PHONE", "9,005", "7,256", 838.0)]
+    for i in 0..5 {
+        let (name, before, after, left) = names[i]
+        print(mut stage, mut v, "part$i", name, left, 511.0, small, t)
+        if t < fallen { print(mut stage, mut v, "was$i", before, left, 523.5, small, t) }
+        else { print(mut stage, mut v, "now$i", after, left, 523.5, Print { ink: RED, at: fallen, ..small }, t) }
+    }
+    print(mut stage, mut v, "unit", "LINES OF CODE, WITHOUT TESTS", 480.0, 380.0, Print { size: 12.5, ink: if t < fallen { ASH } else { RED }, at: N10[4], anchor: 0.5 }, t)
+    stage.layer_end(v)
+    heading(mut stage, mut v, s, w.name, "1", WEIGHT, N10[1] - 330_000_000, t)
+}

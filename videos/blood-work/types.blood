@@ -1,0 +1,97 @@
+namespace bloodshot.blood_work
+
+pub const BAGS: str = "
+    c = bw_murk(p, t, float2(480.0f, 210.0f), 560.0f, 0.55f, 0.8f);
+    for (int k = 0; k < 3; ++k) {
+        if (u.params[k * 4 + 2] > 900.0f) continue;
+        const float s = u.params[k * 4 + 3];
+        const float2 q = bw_turn(p - float2(u.params[k * 4], -60.0f), -u.params[k * 4 + 1]) + float2(0.0f, u.params[k * 4 + 2]);
+        const float push = 1.0f + 0.06f * u.params[12 + k];
+        const float tall = 146.0f * s;
+        const float2 m = float2(q.x, q.y - 118.0f - tall) / push;
+        const float belly = 1.0f + 0.055f * sin(clamp((m.y + tall) / (2.0f * tall), 0.0f, 1.0f) * 3.1415927f) + 0.02f * m.y / tall;
+        const float bag = bw_box(float2(m.x / belly, m.y), float2(105.0f * s, tall), 26.0f * s);
+        const float strap = min(bw_seg(q, float2(0.0f, -80.0f), float2(0.0f, 108.0f)) - 1.2f, bw_box(float2(q.x, q.y - 116.0f), float2(15.0f * s, 9.0f * s), 3.0f));
+        const float foot = 118.0f + 2.0f * tall;
+        const float port = bw_box(float2(q.x, q.y - foot - 9.0f), float2(8.0f, 14.0f), 2.0f);
+        const float line = abs(q.x - 5.0f * sin(q.y * 0.022f + float(k))) - 2.6f;
+        const float hose = max(line, foot + 20.0f - q.y);
+        const float wet = -tall * 0.80f + 1.6f * sin(q.x * 0.08f + t * 2.6f + float(k)) + q.x * u.params[k * 4 + 1] * -2.2f;
+        const float swirl = bw_fbm(float2(q.x / 46.0f + float(k) * 7.0f, q.y / 62.0f - t * 0.12f));
+        const float x = m.x / (105.0f * s);
+        const float3 milk = float3(0.36f, 0.245f, 0.205f) * (0.45f + 0.85f * swirl) * (1.0f - 0.55f * x * x);
+        const float3 air = float3(0.030f, 0.0085f, 0.0085f);
+        const float full = clamp((m.y - wet) * sc + 0.5f, 0.0f, 1.0f);
+        float3 body = mix(air, milk, full) + float3(0.45f, 0.30f, 0.26f) * exp(-abs(m.y - wet) / 1.6f) * 0.6f;
+        body += float3(0.50f, 0.36f, 0.32f) * exp(-(x + 0.74f) * (x + 0.74f) * 130.0f) * 0.5f;
+        const float2 card = float2(m.x, m.y - tall * 0.12f);
+        const float label = bw_box(card, float2(82.0f, 88.0f) * s, 4.0f * s);
+        const float2 u8 = card / s;
+        const bool code = u8.y > 46.0f && u8.y < 74.0f && abs(u8.x) < 66.0f && bw_rand(uint(floor((u8.x + 70.0f) / 2.1f)), uint(k) + 60u) > 0.48f;
+        const bool seam = abs(u8.y + 56.0f) < 0.7f && abs(u8.x) < 66.0f;
+        body = mix(body, float3(0.74f, 0.60f, 0.52f) * ((code || seam) ? 0.055f : 0.94f + 0.06f * bw_noise(p * 0.7f)), clamp(-label * sc + 0.5f, 0.0f, 1.0f));
+        const float on = clamp(-bag * sc + 0.5f, 0.0f, 1.0f);
+        c += float3(0.18f, 0.075f, 0.060f) * exp(-max(bag, 0.0f) / 30.0f) * (1.0f - on) * 0.45f;
+        c = mix(c, body, on);
+        c += float3(0.60f, 0.43f, 0.37f) * exp(-bag * bag * 0.9f) * 0.75f;
+        c = mix(c, float3(0.25f, 0.16f, 0.14f), clamp(-min(strap, port) * sc + 0.5f, 0.0f, 1.0f) * (1.0f - on));
+        c = mix(c, float3(0.34f, 0.22f, 0.19f) * (0.6f + 0.4f * smoothstep(-2.6f, 1.0f, q.x)), clamp(-hose * sc + 0.5f, 0.0f, 1.0f) * smoothstep(392.0f, 350.0f, p.y));
+    }
+"
+
+pub struct Types { rust: Word, react: Word, kotlin: Word }
+
+pub fn Types.set() -> Types needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Types { rust: Word.set("RUST", 104.0)?, react: Word.set("REACT", 104.0)?, kotlin: Word.set("KOTLIN", 104.0)? }
+}
+
+pub fn Types.draw(w: Types, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    let drops: [u64; 3] = [TYPES + 60_000_000, N03[15] - 60_000_000, N03[19] - 60_000_000]
+    let named: [u64; 3] = [N03[14] - 40_000_000, N03[18] - 40_000_000, N03[23] - 40_000_000]
+    let calls: [u64; 3] = [N04[2], N04[3], N04[4]]
+    let sizes: [f32; 3] = [0.977, 1.0, 0.483]
+    let xs: [f32; 3] = [180.0, 480.0, 780.0]
+    let p: [f32; 16] = [0.0; 16]
+    for k in 0..3 {
+        let age = since(t, drops[k])
+        p[k * 4] = xs[k]
+        p[k * 4 + 1] = if age < 0.0 { 0.0 } else { 0.10 * std.f32.exp(0.0 - age * 0.75) * std.f32.sin(age * 4.2 + k.to_f32()) }
+        p[k * 4 + 2] = if age < 0.0 { 2000.0 } else { 640.0 * (1.0 - spring(age, 1.7, 0.60)) }
+        p[k * 4 + 3] = sizes[k]
+        p[12 + k] = blow(since(t, calls[k]), 1.6, 0.22)
+    }
+    stage.full_frame(s.bags.stamp(pack(p)), bloodshot.secs(t))
+    let ink = Print { ink: BLACK, anchor: 0.5, tight: true }
+    for k in 0..3 {
+        let sway = p[k * 4 + 1]
+        let up = p[k * 4 + 2]
+        let hung = bloodshot.gpu.LayerTransform.about(xs[k], -60.0).rotated(sway * 57.29578).moved(std.f32.sin(sway) * up, 0.0 - std.f32.cos(sway) * up)
+        stage.layer_begin(v, hung)
+        let mid = 58.0 + 146.0 * sizes[k] * 1.12
+        let z = sizes[k]
+        print(mut stage, mut v, "house$k", "OPENHOME", xs[k], mid - 72.0 * z, Print { size: 13.0 * z, ..ink }, t)
+        if k == 0 {
+            print(mut stage, mut v, "api", "API", xs[0], mid - 40.0, Print { at: N03[1], size: 19.0, ..ink }, t)
+            print(mut stage, mut v, "cli", "COMMAND LINE", xs[0], mid - 13.0, Print { at: N03[5], size: 19.0, ..ink }, t)
+            print(mut stage, mut v, "mcp", "MCP SERVER", xs[0], mid + 14.0, Print { at: N03[9], size: 19.0, ..ink }, t)
+        } else if k == 1 { print(mut stage, mut v, "web", "DASHBOARD", xs[1], mid - 13.0, Print { at: N03[16], size: 25.0, ..ink }, t) }
+        else { print(mut stage, mut v, "phone", "PHONE APP", xs[2], mid - 8.0, Print { at: N03[20], size: 13.0, ..ink }, t) }
+        stage.layer_end(v)
+    }
+    sheet(mut stage, v)
+    let lines = Print { size: 13.0, ink: ASH, anchor: 0.5 }
+    print(mut stage, mut v, "n0", "36,876 LINES", xs[0], 494.0, Print { at: named[0] + 200_000_000, ..lines }, t)
+    print(mut stage, mut v, "n1", "38,640 LINES", xs[1], 494.0, Print { at: named[1] + 200_000_000, ..lines }, t)
+    print(mut stage, mut v, "n2", "9,005 LINES", xs[2], 494.0, Print { at: named[2] + 200_000_000, ..lines }, t)
+    for k in 0..3 { print(mut stage, mut v, "type$k", "BLOOD TYPE", xs[k], 386.0, Print { size: 12.0, ink: RED, at: calls[k], anchor: 0.5 }, t) }
+    stage.layer_end(v)
+    let names: [f32; 3] = [w.rust.width, w.react.width, w.kotlin.width]
+    for k in 0..3 {
+        let scale = 1.0 + 0.10 * blow(since(t, calls[k]), 1.6, 0.18)
+        let pose = Pose { at: named[k], lag: 34_000_000, scale }
+        let x = xs[k] - names[k] * scale * 0.5
+        if k == 0 { big(mut stage, v, s, w.rust, x, 476.0, pose, PALE, t) }
+        else if k == 1 { big(mut stage, v, s, w.react, x, 476.0, pose, PALE, t) }
+        else { big(mut stage, v, s, w.kotlin, x, 476.0, pose, PALE, t) }
+    }
+}

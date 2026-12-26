@@ -1,9 +1,0 @@
-mod adguard;
-mod departures;
-mod health_check;
-mod important_dates;
-mod ir;
-mod map;
-mod puzzles;
-mod switchbot;
-mod weather;

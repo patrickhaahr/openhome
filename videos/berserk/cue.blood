@@ -1,0 +1,38 @@
+namespace bloodshot.berserk
+
+pub const BL_AT_IRON: u64 = 0
+pub const BL_AT_RUST: u64 = 400
+pub const BL_AT_TITLE: u64 = 480
+pub const BL_AT_ARMOUR: u64 = 640
+pub const BL_AT_LINES: u64 = 800
+pub const BL_AT_HORDE: u64 = 960
+pub const BL_AT_CRAB: u64 = 1200
+pub const BL_AT_FRAME: u64 = 1520
+pub const BL_AT_WEIGHT: u64 = 1680
+pub const BL_AT_START: u64 = 1800
+pub const BL_AT_TESTS: u64 = 1920
+pub const BL_AT_BLITZ: u64 = 2080
+pub const BL_AT_SCREAM: u64 = 2320
+pub const BL_AT_SILENCE: u64 = 2400
+pub const BL_AT_ALARM: u64 = 2560
+pub const BL_AT_GIANT: u64 = 2720
+pub const BL_AT_CLASH: u64 = 2960
+pub const BL_AT_CARD: u64 = 3080
+pub const BL_LENGTH: u64 = 3360
+
+pub const EC_AT_MASTER: u64 = 0
+pub const EC_AT_SLASH: u64 = 160
+pub const EC_AT_OPEN: u64 = 240
+pub const EC_AT_ROOMS: u64 = 400
+pub const EC_AT_LIVE: u64 = 1040
+pub const EC_AT_NUMBERS: u64 = 1280
+pub const EC_AT_PHONE: u64 = 1440
+pub const EC_AT_ECHO: u64 = 1600
+pub const EC_AT_HERMES: u64 = 1760
+pub const EC_AT_TVMODE: u64 = 2000
+pub const EC_AT_COMMANDS: u64 = 2160
+pub const EC_AT_ZAZA: u64 = 2480
+pub const EC_AT_ECLIPSE: u64 = 2640
+pub const EC_AT_WAKE: u64 = 2880
+pub const EC_AT_END: u64 = 3080
+pub const EC_LENGTH: u64 = 3240

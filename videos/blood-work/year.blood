@@ -1,0 +1,23 @@
+namespace bloodshot.blood_work
+
+pub struct Year { next: Word, now: Word, line: Word, day: Word }
+
+pub fn Year.set() -> Year needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Year {
+        next: Word.set("2027", 400.0)?, now: Word.set("2026", 400.0)?
+        line: Word.set("THE YEAR OF THE BLOOD REWRITE", 62.0)?, day: Word.set("26 DECEMBER", 62.0)?
+    }
+}
+
+pub fn Year.draw(w: Year, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    let back = N06[2]
+    let hot = 0.5 + 0.5 * spring(since(t, N05[2]), 1.2, 0.9) + 0.35 * blow(since(t, back), 1.0, 0.3)
+    stage.full_frame(s.murk.stamp(pack([480.0, 250.0, 520.0, 1.5, 1.5 * hot])), bloodshot.secs(t))
+    let x = 480.0 - w.next.width * 0.5
+    let pose = Pose { at: N05[2], lag: 150_000_000, hz: 2.8 }
+    let turned = Pose { sink: true, ..pose }
+    if t < back { big(mut stage, v, s, w.next, x, 360.0, pose, Ink { slot: true }, t) }
+    else { roll(mut stage, v, s, w.next, w.now, x, 360.0, turned, back, Ink {}, Ink {}, t) }
+    big(mut stage, v, s, w.line, 480.0 - w.line.width * 0.5, 446.0, Pose { at: N05[7], lag: 34_000_000, leave: back - 60_000_000 }, Ink { slot: true, glow: 0.7 }, t)
+    big(mut stage, v, s, w.day, 480.0 - w.day.width * 0.5, 446.0, Pose { at: back + 120_000_000, lag: 24_000_000 }, Ink { slot: true, glow: 0.7 }, t)
+}

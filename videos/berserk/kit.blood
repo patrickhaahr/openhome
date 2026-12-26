@@ -1,0 +1,231 @@
+namespace bloodshot.berserk
+
+pub const FULL: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: W, h: H }
+
+@derive(Copy)
+pub struct Shot { pub from: u64, pub count: u64 }
+
+pub fn Shot.at(s: Shot, i: f32) -> u64 {
+    let k = clamp(i, 0.0, (s.count - 1).to_f32()).to_u64()
+    (s.from + k) * 1_000_000_000 / 60 + 4_000_000
+}
+
+@derive(Copy)
+pub struct Clock { pub f: f32, pub n: f32 }
+
+@derive(Copy)
+pub struct Lens {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub turn: f32 = 0.0
+    pub zoom: f32 = 1.0
+    pub torn: bool = false
+    pub cuts: bloodshot.gpu.CustomParams = bloodshot.gpu.CustomParams { p: [0.0; 16] }
+}
+
+pub fn Lens.shaken(l: Lens, f: f32, at: f32, force: f32) -> Lens {
+    if f < at || f > at + 34.0 { return l }
+    let s = f - at
+    let e = force * std.f32.exp(0.0 - s / 6.0)
+    Lens {
+        x: l.x + e * std.f32.sin(s * 1.9 + at)
+        y: l.y + e * std.f32.cos(s * 2.3 + at * 1.7)
+        turn: l.turn + e * 0.055 * std.f32.sin(s * 1.6 + at * 0.6)
+        zoom: l.zoom + std.f32.abs(e) * 0.0032
+        ..l
+    }
+}
+
+pub fn Lens.place(l: Lens, cx: f32, cy: f32, tilt: f32 = 0.0, slant: f32 = 0.0, stretch: f32 = 1.0) -> bloodshot.gpu.LayerTransform {
+    let all = (l.turn + tilt) * 0.017453292
+    let own = l.turn * 0.017453292
+    let c = std.f32.cos(all) * l.zoom
+    let s = std.f32.sin(all) * l.zoom
+    let xx = c * stretch
+    let xy = 0.0 - s - c * slant
+    let yx = s * stretch
+    let yy = c - s * slant
+    let hx = cx - W * 0.5
+    let hy = cy - H * 0.5
+    let tx = W * 0.5 + l.x + l.zoom * (std.f32.cos(own) * hx - std.f32.sin(own) * hy) - xx * cx - xy * cy
+    let ty = H * 0.5 + l.y + l.zoom * (std.f32.sin(own) * hx + std.f32.cos(own) * hy) - yx * cx - yy * cy
+    bloodshot.gpu.LayerTransform.identity().with_affine(xx, xy, tx, yx, yy, ty)
+}
+
+pub fn Lens.tear(l: Lens, mut stage: bloodshot.Stage, k: Kernels) {
+    if l.torn { stage.shader(stage.canvas, k.rend.stamp(l.cuts), 0.0, 1.0) }
+}
+
+@derive(Copy)
+pub struct Cut { pub angle: f32, pub off: f32 = 0.0, pub gap: f32 = 0.0, pub slide: f32 = 0.0 }
+
+pub fn Lens.cut(l: Lens, cuts: [Cut], fall: f32 = 0.0, seed: f32 = 1.0, edge: f32 = 1.2) -> Lens {
+    let p = bloodshot.gpu.CustomParams.zero()
+    let n = std.num.min<u64>(cuts.len, 3)
+    p.p[0] = n.to_f32()
+    for i in 0..n {
+        p.p[1 + 4 * i] = cuts[i].angle * 0.017453292
+        p.p[2 + 4 * i] = cuts[i].off
+        p.p[3 + 4 * i] = cuts[i].gap
+        p.p[4 + 4 * i] = cuts[i].slide
+    }
+    p.p[13] = fall
+    p.p[14] = seed
+    p.p[15] = edge
+    Lens { torn: true, cuts: p, ..l }
+}
+
+pub fn open(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, lens: Lens) {
+    let rim = 1.0 + (std.f32.abs(lens.x) + std.f32.abs(lens.y)) / 300.0 + std.f32.abs(lens.turn) * 0.035
+    stage.layer_begin(v, Lens { zoom: std.f32.max(lens.zoom, 1.0) * (if lens.torn { 1.0 } else { rim }), ..lens }.place(W * 0.5, H * 0.5))
+}
+
+pub fn sheet(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, lens: Lens) { stage.layer_begin(v, lens.place(W * 0.5, H * 0.5)) }
+
+@derive(Copy)
+pub struct Stroke { pub at: f32, pub x: f32 = 480.0, pub y: f32 = 270.0, pub angle: f32 = -30.0, pub long: f32 = 1300.0 }
+
+pub fn strokes(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, k: Kernels, lens: Lens, all: [Stroke], f: f32) {
+    let p = bloodshot.gpu.CustomParams.zero()
+    for i in 0..3 { p.p[4 + 5 * i] = -1.0 }
+    let n: u64 = 0
+    let seed: f32 = 0.0
+    for i in 0..all.len {
+        let s = all[i]
+        if n < 3 && f >= s.at && f < s.at + 25.0 {
+            p.p[5 * n] = s.x
+            p.p[5 * n + 1] = s.y
+            p.p[5 * n + 2] = s.angle * 0.017453292
+            p.p[5 * n + 3] = s.long
+            p.p[5 * n + 4] = (f - s.at) / 60.0
+            seed = i.to_f32()
+            n += 1
+        }
+    }
+    if n == 0 { return }
+    p.p[15] = seed
+    stage.layer_begin(v, Lens { torn: false, ..lens }.place(W * 0.5, H * 0.5))
+    stage.shader(stage.canvas, k.blade.stamp(p), 0.0, 1.0)
+    stage.layer_end(v)
+}
+
+@derive(Copy)
+pub struct Rush {
+    pub x: f32 = 480.0
+    pub y: f32 = 270.0
+    pub free: f32 = 190.0
+    pub count: f32 = 150.0
+    pub thick: f32 = 0.55
+    pub ink: Tint = BLACK
+    pub might: f32 = 1.0
+    pub flat: bool = false
+    pub angle: f32 = 0.0
+    pub hold: f32 = 2.0
+}
+
+pub fn Rush.params(r: Rush, f: f32) -> bloodshot.gpu.CustomParams {
+    pack([r.x, r.y, r.free, r.count, r.thick, r.ink.r, r.ink.g, r.ink.b, boil(f, r.hold), r.might, if r.flat { 1.0 } else { 0.0 }, r.angle * 0.017453292])
+}
+
+pub fn rush(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, k: Kernels, lens: Lens, r: Rush, f: f32) {
+    if r.might <= 0.01 { return }
+    stage.layer_begin(v, lens.place(W * 0.5, H * 0.5))
+    stage.shader(stage.canvas, k.rush.stamp(r.params(f)), 0.0, 1.0)
+    lens.tear(mut stage, k)
+    stage.layer_end(v)
+}
+
+@derive(Copy)
+pub struct Impact {
+    pub level: f32 = 0.20
+    pub soft: f32 = 0.10
+    pub ink: Tint = BLACK
+    pub paper: Tint = BONE
+    pub all: f32 = 1.0
+    pub swap: bool = false
+    pub dot: f32 = 5.0
+    pub red: bool = false
+}
+
+pub fn Impact.params(i: Impact) -> bloodshot.gpu.CustomParams {
+    pack([i.level, i.soft, i.ink.r, i.ink.g, i.ink.b, i.paper.r, i.paper.g, i.paper.b, i.all, if i.swap { 1.0 } else { 0.0 }, i.dot, if i.red { 1.0 } else { 0.0 }])
+}
+
+@derive(Copy)
+pub struct Splash { pub x: f32 = 480.0, pub y: f32 = 270.0, pub size: f32, pub seed: f32 = 1.0, pub ink: Tint = BLOOD, pub fingers: f32 = 1.0, pub wipe: bool = false }
+
+pub fn Splash.params(s: Splash) -> bloodshot.gpu.CustomParams {
+    pack([s.x, s.y, s.size, s.seed, s.ink.r, s.ink.g, s.ink.b, s.fingers, if s.wipe { 1.0 } else { 0.0 }])
+}
+
+@derive(Copy)
+pub struct Paper { pub ink: Tint = BONE, pub dots: Tint = BLOOD, pub angle: f32 = 60.0, pub reach: f32 = 0.5, pub size: f32 = 9.0, pub seed: f32 = 1.0, pub stains: f32 = 0.0 }
+
+pub fn Paper.params(p: Paper) -> bloodshot.gpu.CustomParams {
+    pack([p.ink.r, p.ink.g, p.ink.b, p.dots.r, p.dots.g, p.dots.b, p.angle * 0.017453292, p.reach, p.size, p.seed, p.stains])
+}
+
+@derive(Copy)
+pub struct Kit { pub k: Kernels, pub reel: bloodshot.VideoPlate }
+
+pub fn Kit.film(kit: Kit, mut stage: bloodshot.Stage, s: Shot, i: f32) { stage.video(kit.reel, s.at(i), FULL, 1.0) }
+
+pub fn Kit.shot(kit: Kit, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, lens: Lens, s: Shot, i: f32, pull: f32 = 0.0, x: f32 = 480.0, y: f32 = 270.0) {
+    open(mut stage, v, lens)
+    kit.film(mut stage, s, i)
+    if pull > 0.004 { stage.shader(stage.canvas, kit.k.pull.stamp(pack([x, y, pull, pull * 26.0, pull * 0.5])), 0.0, 1.0) }
+    lens.tear(mut stage, kit.k)
+    stage.layer_end(v)
+}
+
+pub fn Kit.leave(kit: Kit, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, s: Shot, cuts: [Cut], f: f32, time: f32 = 14.0, seed: f32 = 1.0) {
+    if f >= time { return }
+    let u = dash(f, 0.0, time * 0.7)
+    let open_cuts = Vec.with_capacity<Cut>(3)
+    for c in cuts { open_cuts.push(Cut { angle: c.angle, off: c.off, gap: c.gap * u, slide: c.slide * u }) }
+    let lens = Lens {}.cut(open_cuts, f / 60.0 * 3.2, seed)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+    kit.film(mut stage, s, (s.count - 1).to_f32())
+    lens.tear(mut stage, kit.k)
+    stage.layer_end(v)
+}
+
+@derive(Copy)
+pub struct Tag {
+    pub at: f32 = 0.0
+    pub leave: f32 = NEVER
+    pub ground: Tint = BLACK
+    pub ink: Tint = BONE
+    pub scale: f32 = 1.0
+    pub anchor: f32 = 0.0
+    pub from: f32 = -1.0
+}
+
+pub fn tag(mut stage: bloodshot.Stage, word: Word, x: f32, y: f32, p: Tag, f: f32) {
+    if f < p.at || f >= p.leave { return }
+    let cap = word.cap * p.scale
+    let wide = word.width * p.scale
+    let pad = cap * 0.55
+    let slide = (1.0 - dash(f, p.at, 5.0)) * 420.0 * p.from
+    let left = x - p.anchor * wide + slide
+    bar(mut stage, left - pad, y - cap - pad * 0.72, wide + 2.0 * pad, cap + pad * 1.44, p.ground.ui())
+    word.tinted(mut stage, left, y, p.scale, p.ink)
+}
+
+pub fn Word.tinted(word: Word, mut stage: bloodshot.Stage, x: f32, y: f32, scale: f32, ink: Tint) {
+    let all = [bloodshot.TextAnimator { sx: scale, sy: scale, fill: .Some(ink.ui()) }]
+    let pick = [bloodshot.RangeSelector { start: 0.0, end: 100.0, units: bloodshot.RangeUnits.Percent }]
+    let n = word.layout.clusters.len()
+    if scale == 1.0 {
+        if stage.animated_text(word.layout, x, y - word.layout.clusters[0].y, all, pick, 0) is .Some(_) { stage.record_dropped(1) }
+        return
+    }
+    let stack = Vec.with_capacity<bloodshot.TextAnimator>(n)
+    let picks = Vec.with_capacity<bloodshot.RangeSelector>(n)
+    for i in 0..n {
+        let c = word.layout.clusters[i]
+        stack.push(bloodshot.TextAnimator { sx: scale, sy: scale, tx: (scale - 1.0) * (c.x + c.advance * 0.5), fill: .Some(ink.ui()) })
+        picks.push(bloodshot.RangeSelector { start: i.to_f32(), end: (i + 1).to_f32(), units: bloodshot.RangeUnits.Index })
+    }
+    if stage.animated_text(word.layout, x, y - word.layout.clusters[0].y, stack, picks, 0) is .Some(_) { stage.record_dropped(1) }
+}

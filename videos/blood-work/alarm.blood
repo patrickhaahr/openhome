@@ -1,0 +1,77 @@
+namespace bloodshot.blood_work
+
+pub const HEXES: str = "
+    const float blue = u.params[1];
+    const float cell = 47.0f;
+    const float2 g = float2(p.x / (cell * 1.5f), p.y / (cell * 1.7320508f));
+    float2 best = float2(0.0f, 0.0f);
+    float near = 9999.0f;
+    for (int i = -1; i < 2; ++i) {
+        for (int k = -1; k < 2; ++k) {
+            const float col = floor(g.x + 0.5f) + float(i);
+            const float odd = fract(col * 0.5f + 64.0f) > 0.25f ? 0.5f : 0.0f;
+            const float row = floor(g.y - odd + 0.5f) + float(k);
+            const float2 at = float2(col * cell * 1.5f, (row + odd) * cell * 1.7320508f);
+            const float d = length(p - at);
+            if (d < near) { near = d; best = at; }
+        }
+    }
+    const float2 a = abs(p - best);
+    const float hex = max(a.y, a.x * 0.8660254f + a.y * 0.5f) - cell * 0.8660254f + 2.2f;
+    const uint id = uint(int(best.x) * 7 + int(best.y) * 13 + 9000);
+    const float2 mid = (best - float2(480.0f, 270.0f)) / float2(480.0f, 270.0f);
+    const float far = max(abs(mid.x) * 1.02f, abs(mid.y) * 1.10f);
+    const float shown = step(0.80f, far) * step(1.15f - u.params[2], bw_rand(id, 81u) * 0.6f + 0.4f * (1.4f - far));
+    const float pulse = 0.55f + 0.45f * u.params[3];
+    const float lamp = (0.55f + 0.45f * bw_rand(id, 82u)) * pulse;
+    const float3 warm = float3(0.95f, 0.050f, 0.022f);
+    const float3 cold = float3(0.020f, 0.165f, 1.10f);
+    const float3 hue = mix(warm, cold, blue);
+    const float fill = clamp(-hex * sc + 0.5f, 0.0f, 1.0f);
+    const float rim = clamp((1.2f - abs(hex + 5.0f)) * sc + 0.5f, 0.0f, 1.0f);
+    c = float3(0.0014f, 0.0004f, 0.0007f) + hue * 0.018f * (1.0f - 0.8f * far);
+    c += hue * (fill * lamp * 0.52f * shown + rim * 0.30f * shown + clamp((0.6f - abs(hex + 1.0f)) * sc + 0.5f, 0.0f, 1.0f) * 0.022f * (1.0f - shown));
+    const float2 q = p - float2(480.0f, 270.0f);
+    c += hue * 0.055f * exp(-dot(q / float2(420.0f, 150.0f), q / float2(420.0f, 150.0f))) * pulse;
+    c *= 0.86f + 0.14f * step(0.5f, fract(p.y * 0.5f));
+"
+
+pub struct Alarm { kind: Word, colour: Word, sign: Word, warn: Word, name: Word, kanji: Word }
+
+pub fn Alarm.set() -> Alarm needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Alarm {
+        kind: Word.set("BLOOD TYPE:", 150.0, FACE_POSTER)?, colour: Word.set("BLUE", 380.0, FACE_POSTER)?
+        sign: Word.set("青", 330.0, FACE_MINCHO)?, warn: Word.set("非常事態", 74.0, FACE_MINCHO, 0.06)?
+        name: Word.set("ESP32", 420.0, FACE_POSTER)?, kanji: Word.set("使徒、接近中", 62.0, FACE_MINCHO, 0.10)?
+    }
+}
+
+priv const COLD: Ink = Ink { hot: ui.Color { r: 0.16, g: 0.52, b: 1.0, a: 1.0 }, cool: ui.Color { r: 0.02, g: 0.13, b: 0.92, a: 1.0 }, halo: ui.Color { r: 0.03, g: 0.18, b: 1.0, a: 1.0 } }
+
+pub fn Alarm.draw(w: Alarm, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    let turn = O01[2] - 40_000_000
+    let blue = smooth(since(t, turn) / 0.14)
+    let beat = 0.5 + 0.5 * std.f32.cos(since(t, ALARM) * 6.2831853 * 1.4)
+    stage.full_frame(s.hexes.stamp(pack([since(t, ALARM), blue, smooth(since(t, ALARM) / 0.5) * 1.15, beat])), bloodshot.secs(t))
+    let snap = Pose { lag: 0, hz: 6.5, zeta: 0.8, lift: 0.25, lean: 0.0 }
+    let named = O02[2] - 60_000_000
+    if t < named {
+        let ink = if t < turn { Ink {} } else { COLD }
+        if t < turn {
+            big(mut stage, v, s, w.warn, 480.0 - w.warn.width * 0.5, 210.0, Pose { at: ALARM, ..snap }, ink, t)
+            big(mut stage, v, s, w.kind, 480.0 - w.kind.width * 0.5, 380.0, Pose { at: O01[0] - 40_000_000, ..snap }, ink, t)
+        } else {
+            let punch = 1.0 + 0.14 * blow(since(t, turn), 0.0, 0.08)
+            let all = w.sign.width + 40.0 + w.colour.width * 0.86
+            big(mut stage, v, s, w.sign, 480.0 - all * 0.5, 392.0, Pose { at: turn, scale: punch, ..snap }, ink, t)
+            big(mut stage, v, s, w.colour, 480.0 - all * 0.5 + w.sign.width + 40.0, 394.0, Pose { at: turn, scale: 0.86 * punch, ..snap }, ink, t)
+        }
+        return
+    }
+    let calls: [u64; 5] = [O02[2], O02[3], O02[4], O02[5], O02[6]]
+    let scale = 545.0 / w.name.width
+    for i in 0..5 {
+        big(mut stage, v, s, w.name, 480.0 - w.name.width * scale * 0.5, 346.0, Pose { at: calls[i] - 50_000_000, scale, only: 1u32 << i.to_u32(), ..snap }, COLD, t)
+    }
+    big(mut stage, v, s, w.kanji, 480.0 - w.kanji.width * 0.5, 430.0, Pose { at: O02[5], ..snap }, COLD, t)
+}

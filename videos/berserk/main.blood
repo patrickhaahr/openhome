@@ -1,0 +1,117 @@
+namespace bloodshot.berserk
+
+priv const TRIANGLES: u64 = 49_152
+
+pub struct Rig {
+    pub kit: Kit
+    pub opening: Opening
+    pub battle: Battle
+    pub finale: Finale
+    pub house: House
+    pub night: Night
+    pub eclipse: bool
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        stage.layered_tri_limit = .Some(TRIANGLES)
+        stage.tris.reserve(TRIANGLES)
+        let root = v.style(ui.Style { bg: .Some(BLACK.ui()) })
+        v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            if r.eclipse { r.eclipse_film(sample, mut stage, mut v) } else { r.blodserk(sample, mut stage, mut v) }
+        }
+    }
+}
+
+priv fn clock(sample: bloodshot.Sample, at: u64) -> Clock {
+    let f = (sample.t_ns.to_f64() * 60.0 / 1.0e9 - at.to_f64()).to_f32()
+    Clock { f: std.f32.max(f, 0.0), n: (sample.frame - at).to_f32() }
+}
+
+fn Rig.blodserk(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    let n = sample.frame
+    let kit = r.kit
+    if n < BL_AT_RUST { r.opening.iron(mut stage, v, kit, clock(sample, BL_AT_IRON)) }
+    else if n < BL_AT_TITLE { r.opening.rust(mut stage, v, kit, clock(sample, BL_AT_RUST)) }
+    else if n < BL_AT_ARMOUR { r.opening.title(mut stage, v, kit, clock(sample, BL_AT_TITLE)) }
+    else if n < BL_AT_LINES { r.opening.armour(mut stage, v, kit, clock(sample, BL_AT_ARMOUR)) }
+    else if n < BL_AT_HORDE { r.battle.lines(mut stage, v, kit, clock(sample, BL_AT_LINES)) }
+    else if n < BL_AT_CRAB { r.battle.horde(mut stage, v, kit, clock(sample, BL_AT_HORDE)) }
+    else if n < BL_AT_FRAME { r.battle.crab(mut stage, v, kit, clock(sample, BL_AT_CRAB)) }
+    else if n < BL_AT_WEIGHT { r.battle.frame(mut stage, v, kit, clock(sample, BL_AT_FRAME)) }
+    else if n < BL_AT_START { r.battle.weight(mut stage, v, kit, clock(sample, BL_AT_WEIGHT)) }
+    else if n < BL_AT_TESTS { r.battle.start(mut stage, v, kit, clock(sample, BL_AT_START)) }
+    else if n < BL_AT_BLITZ { r.battle.tests(mut stage, v, kit, clock(sample, BL_AT_TESTS)) }
+    else if n < BL_AT_SCREAM { r.finale.blitz(mut stage, v, kit, clock(sample, BL_AT_BLITZ)) }
+    else if n < BL_AT_SILENCE { r.finale.scream(mut stage, v, kit, clock(sample, BL_AT_SCREAM)) }
+    else if n < BL_AT_ALARM { r.finale.silence(mut stage, v, kit, clock(sample, BL_AT_SILENCE)) }
+    else if n < BL_AT_GIANT { r.finale.alarm(mut stage, v, kit, clock(sample, BL_AT_ALARM)) }
+    else if n < BL_AT_CLASH { r.finale.giant(mut stage, v, kit, clock(sample, BL_AT_GIANT)) }
+    else if n < BL_AT_CARD { r.finale.clash(mut stage, v, kit, clock(sample, BL_AT_CLASH)) }
+    else { r.finale.card(mut stage, v, kit, clock(sample, BL_AT_CARD)) }
+}
+
+fn Rig.eclipse_film(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    let n = sample.frame
+    let kit = r.kit
+    if n < EC_AT_SLASH { r.house.master(mut stage, v, kit, clock(sample, EC_AT_MASTER)) }
+    else if n < EC_AT_OPEN { r.house.slash(mut stage, v, kit, clock(sample, EC_AT_SLASH)) }
+    else if n < EC_AT_ROOMS { r.house.open(mut stage, v, kit, clock(sample, EC_AT_OPEN)) }
+    else if n < EC_AT_LIVE { r.house.rooms(mut stage, v, kit, clock(sample, EC_AT_ROOMS)) }
+    else if n < EC_AT_NUMBERS { r.house.live(mut stage, v, kit, clock(sample, EC_AT_LIVE)) }
+    else if n < EC_AT_PHONE { r.house.numbers(mut stage, v, kit, clock(sample, EC_AT_NUMBERS)) }
+    else if n < EC_AT_ECHO { r.house.phone(mut stage, v, kit, clock(sample, EC_AT_PHONE)) }
+    else if n < EC_AT_HERMES { r.night.speaker(mut stage, v, kit, clock(sample, EC_AT_ECHO)) }
+    else if n < EC_AT_TVMODE { r.night.flight(mut stage, v, kit, clock(sample, EC_AT_HERMES)) }
+    else if n < EC_AT_COMMANDS { r.night.tvmode(mut stage, v, kit, clock(sample, EC_AT_TVMODE)) }
+    else if n < EC_AT_ZAZA { r.night.commands(mut stage, v, kit, clock(sample, EC_AT_COMMANDS)) }
+    else if n < EC_AT_ECLIPSE { r.night.zaza(mut stage, v, kit, clock(sample, EC_AT_ZAZA)) }
+    else if n < EC_AT_WAKE { r.night.eclipse(mut stage, v, kit, clock(sample, EC_AT_ECLIPSE)) }
+    else if n < EC_AT_END { r.night.wake(mut stage, v, kit, clock(sample, EC_AT_WAKE)) }
+    else { r.night.end(mut stage, v, kit, clock(sample, EC_AT_END)) }
+    let now = clock(sample, 0)
+    r.night.speech(mut stage, v, kit, now.f, now.n)
+}
+
+priv fn typefaces(root: str) -> Vec<bloodshot.FontSpec> needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let faces: [(u8, str); 7] = [(FACE_BIG, "anton.ttf"), (FACE_TITLE, "newrocker.ttf"), (FACE_SOUND, "reggae.ttf"), (FACE_TALE, "shippori.ttf"), (FACE_MONO, "mono.ttf"), (FACE_MINCHO, "mincho.ttf"), (FACE_POSTER, "poster.ttf")]
+    let specs = Vec.with_capacity<bloodshot.FontSpec>(7)
+    for i in 0..7 {
+        let (slot, file) = faces[i]
+        let spec = "$root/$file"
+        if !bloodshot.register_font_file(spec, slot) { fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot load the typeface $file") }
+        specs.push(bloodshot.FontSpec { slot, spec: move spec })
+    }
+    specs
+}
+
+pub fn berserk_scene(assets: str, eclipse: bool, plates: bloodshot.VideoPlate) -> bloodshot.Scene<Rig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let fonts = typefaces("$assets/fonts")?
+    let bank = bloodshot.gpu.ShaderTable {}
+    let k = Kernels.register(mut bank)?
+    let length = (if eclipse { EC_LENGTH } else { BL_LENGTH }) * 1_000_000_000 / 60
+    let seq = bloodshot.Seq.new()
+    seq.seek(length)
+    bloodshot.Scene<Rig> {
+        title: if eclipse { "Eclipse" } else { "Blodserk" }, duration_ns: length, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(8u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Rig { kit: Kit { k, reel: plates }, opening: Opening.set()?, battle: Battle.set()?, finale: Finale.set()?, house: House.set()?, night: Night.set()?, eclipse }
+        shaders: move bank
+        cuts: [], fonts: move fonts
+        auto_glide: false, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try {
+            let assets = std.sys.Env.var("BERSERK_ASSETS") ?? "assets/berserk"
+            let film = std.sys.Env.var("BERSERK_FILM") ?? "blodserk"
+            let reel = bloodshot.VideoSource.open("$assets/$film.mp4")?
+            defer reel.close()
+            bloodshot.run_cli(berserk_scene(assets, film == "eclipse", reel.plate())?)
+        } catch {
+            e => { std.sys.Stdio.eprintln("Berserk: ${e.detail}"); 1u8 }
+        }
+    }
+}

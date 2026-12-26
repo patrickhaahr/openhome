@@ -1,41 +1,61 @@
 {
-  description = "OpenHome packages and NixOS module";
-
+  description = "Hjem household services";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-
   outputs =
     { self, nixpkgs }:
     let
-      inherit (nixpkgs) lib;
-      systems = [
-        "x86_64-linux"
-        "aarch64-linux"
-        "aarch64-darwin"
-      ];
-      forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      packagesFor = pkgs: import ./nix/packages { inherit pkgs; };
-      supportedPackagesFor =
-        pkgs: lib.filterAttrs (_: lib.meta.availableOn pkgs.stdenv.hostPlatform) (packagesFor pkgs);
+      pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      arm = nixpkgs.legacyPackages.aarch64-linux;
+      blood = (pkgs.callPackage ./toolchain.nix { }).overrideAttrs {
+        dontFixup = false;
+        dontStrip = true;
+        nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+      };
+      compiler = pkgs.callPackage ./arm.nix { inherit arm; };
+      upstream = pkgs.fetchgit {
+        url = "https://github.com/anomalyco/blood.git";
+        rev = "f3fc22cb0beab5bef698feaf274a7d472deb61af";
+        leaveDotGit = true;
+        hash = "sha256-eNxZ25ZoEA/nlnlFVqb4+7qZLi2FkdHhwKRFcJazRBU=";
+      };
     in
     {
-      packages = forAllSystems (
-        pkgs:
-        let
-          packages = supportedPackagesFor pkgs;
-        in
-        packages // { default = packages.openhome; }
-      );
-
-      overlays.default = final: _: packagesFor final;
-
-      nixosModules.default = import ./nix/module self;
-
-      checks = forAllSystems (
-        pkgs:
-        supportedPackagesFor pkgs
-        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          module = import ./nix/tests/module.nix { inherit self pkgs; };
-        }
-      );
+      packages.x86_64-linux.hjem-arm64 = pkgs.stdenvNoCC.mkDerivation {
+        pname = "hjem-arm64";
+        version = self.shortRev or "dev";
+        src = self;
+        nativeBuildInputs = [
+          blood
+          pkgs.git
+          pkgs.python3
+          pkgs.lld
+          pkgs.clang
+        ];
+        dontStrip = true;
+        dontPatchELF = true;
+        buildPhase = ''
+          export HOME=$TMPDIR
+          export BLOOD_CC=${pkgs.lib.getExe (pkgs.callPackage ./compiler.nix { })}
+          (cd ${upstream} && blood build --std-store "$TMPDIR/std-store")
+          export BLOOD_STD_STORE=$TMPDIR/std-store
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=${upstream}
+          export BLOOD_PKG_OFFICIAL_REPO=$TMPDIR/official
+          git clone --quiet --no-hardlinks ${upstream} "$BLOOD_PKG_OFFICIAL_REPO"
+          git -C "$BLOOD_PKG_OFFICIAL_REPO" tag v${blood.version}
+          python3 mobile/tools/gather.py
+          blood pkg fetch
+          mkdir -p $out/bin $out/share/hjem/assets
+          for service in api dashboard mcp; do
+            BLOOD_CC=${pkgs.lib.getExe compiler} blood build "$service" --target aarch64-unknown-linux-gnu -o "$out/bin/hjem-$service"
+          done
+          BLOOD_CC=${pkgs.clang.cc}/bin/clang blood build panel.open_surface -o $out/share/hjem/assets/surface.wasm --target wasm32-unknown-unknown --emit cdylib --opt s
+        '';
+        installPhase = ''
+          cp --no-preserve=mode ${
+            pkgs.callPackage ./browser-host.nix { inherit blood; }
+          }/* $out/share/hjem/assets/
+          cp --no-preserve=mode dashboard/web/* $out/share/hjem/assets/
+        '';
+      };
     };
 }

@@ -1,0 +1,36 @@
+namespace bloodshot.blood_work
+
+pub struct Footnote { star: Word }
+
+pub fn Footnote.set() -> Footnote needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Footnote { star: Word.set("*", 900.0)? }
+}
+
+pub fn Footnote.draw(w: Footnote, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    stage.full_frame(s.murk.stamp(pack([200.0, 180.0, 380.0, 0.35, 0.5])), bloodshot.secs(t))
+    let dive = spring(since(t, PRINT + 60_000_000), 1.7, 0.95)
+    let k = std.f32.exp(mix(std.f32.ln(5.0), std.f32.ln(0.115), dive))
+    let x = mix(480.0 - w.star.width * 2.5, 52.0, dive)
+    let y = mix(480.0 + w.star.cap * 2.5, 118.0 + w.star.cap * 0.115, dive)
+    big(mut stage, v, s, w.star, x, y, Pose { at: 0, lag: 0, scale: k }, Ink { glow: mix(0.2, 1.0, dive) }, t)
+    let small = spring(since(t, N16[1] + 150_000_000), 1.5, 0.95)
+    let z = mix(0.30, 1.0, small)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.about(96.0, 124.0).scaled(z))
+    let text = Print { size: 26.0, ink: BONE, tight: true, rate: 60.0 }
+    print(mut stage, mut v, "a", "Most of that is one SQLite setting:", 96.0, 122.0, Print { at: PRINT + 420_000_000, rate: 120.0, ..text }, t)
+    print(mut stage, mut v, "b", "SQLITE_DEFAULT_MEMSTATUS=0", 96.0, 166.0, Print { size: 40.0, ink: RED, at: N16[6], ..text }, t)
+    let rows: [(str, str, f32, u64, u64); 3] = [
+        ("RUST", "1,111", 1111.0, N16[12] - 60_000_000, N16[12] - 60_000_000),
+        ("RUST, SAME SETTING", "4,148", 4148.0, N16[15], N16[17]),
+        ("BLOOD", "4,342", 4342.0, N16[12] - 60_000_000, N16[12] - 60_000_000)]
+    for i in 0..3 {
+        let (name, value, reads, shown, go) = rows[i]
+        let top = 270.0 + i.to_f32() * 62.0
+        let ink = if i == 2 { RED } else { BONE }
+        print(mut stage, mut v, "row$i", name, 96.0, top, Print { size: 15.0, ink, at: shown }, t)
+        let long = 640.0 * reads / 4342.0 * spring(since(t, go), 1.5, 0.85)
+        bar(mut stage, 96.0, top + 20.0, long, 15.0, if i == 2 { RED } else { BONE })
+        if t >= go { print(mut stage, mut v, "value$i", "$value/S", 96.0 + long + 14.0, top + 20.0, Print { size: 20.0, ink, at: go }, t) }
+    }
+    stage.layer_end(v)
+}

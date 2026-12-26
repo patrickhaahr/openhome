@@ -1,0 +1,79 @@
+namespace dashboard.connection
+
+priv const PATIENCE_MS: u64 = 4_000
+
+@derive(std.Json)
+priv struct Reported { status: str }
+
+pub struct Outcome { pub label: str, pub title: str, pub detail: str }
+
+priv fn check() needs { dashboard.Hjem } fails { dashboard.ConnectionFailure } {
+    let response = dashboard.Hjem.send(dashboard.Call { path: "/api/health", timeout_ms: PATIENCE_MS })?
+    let reported = response.json<Reported>() ?? fail .Unavailable
+    if !response.is_ok() || reported.status != "ok" { fail .Unavailable }
+}
+
+pub fn explained(failure: Option<dashboard.ConnectionFailure>) -> Outcome {
+    match failure {
+        .None => Outcome { label: "Connected", title: "Your home is connected.", detail: "Hjem accepted the API key and returned a healthy response." }
+        .Some(.MissingConfiguration) => Outcome {
+            label: "Setup needed", title: "Connect your home."
+            detail: "The dashboard needs a private server connection before it can reach Hjem."
+        }
+        .Some(.InvalidConfiguration) => Outcome {
+            label: "Check setup", title: "The connection needs a correction."
+            detail: "Ask the installer to check the server’s base URL and API key, then restart the dashboard."
+        }
+        .Some(.RejectedCredential) => Outcome {
+            label: "API key rejected", title: "Hjem rejected the API key."
+            detail: "Ask the installer to update the dashboard’s API key to match Hjem, then restart the dashboard."
+        }
+        .Some(.Unreachable) => Outcome {
+            label: "Unreachable", title: "We couldn’t reach your home."
+            detail: "Check that Hjem is running and the dashboard server has network access, then try again."
+        }
+        .Some(.Unavailable) => Outcome {
+            label: "Unavailable", title: "Hjem couldn’t confirm its health."
+            detail: "The server responded, but a healthy response wasn’t available. Check Hjem and try again."
+        }
+    }
+}
+
+priv fn setup() -> html.Html {
+    html"""
+        <section aria-labelledby="setup">
+        <h2 id="setup">For the installer</h2>
+        <p>Set these private environment variables on the dashboard server, then restart it and check again.</p>
+        <dl><dt><code>HJEM_API_URL</code><dd>API base URL<dt><code>API_KEY</code><dd>The key configured on the API</dl>
+        </section>
+        """
+}
+
+priv fn draw(failure: Option<dashboard.ConnectionFailure>, checked_at: calendar.Moment) -> html.Html {
+    let outcome = explained(failure)
+    let signal = if failure is .None { "signal connected" } else { "signal" }
+    let when = std.time.format_civil(checked_at.local(), "%e %b %Y, %T")
+    let advice: Option<html.Html> = if failure == .Some(.MissingConfiguration) { .Some(setup()) } else { .None }
+    html"""
+        <h1>${outcome.title}</h1>
+        <p>${outcome.detail}</p>
+        <p role="status" class="$signal">${outcome.label}</p>
+        <p class="muted">Last checked <time datetime="${checked_at.text()}">$when</time></p>
+        <p><a class="plate" href="/connection">Check again</a></p>
+        <p class="muted">The API key stays on the dashboard server. It is never saved on this screen.</p>
+        $advice
+        """
+}
+
+pub layer Routes: http.App needs { http.App, dashboard.Hjem, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        web.add_routes(mut b, [(.Get, "/connection")])?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_pattern() != .Some("/connection") { return http.App.handle(mut req) }
+        let failure: Option<dashboard.ConnectionFailure> = match try check() { .Ok(_) => .None, .Err(failure) => .Some(failure) }
+        dashboard.page("Connection", draw(failure, calendar.Moment.now()))
+    }
+}

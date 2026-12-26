@@ -1,0 +1,116 @@
+namespace bloodshot.berserk
+
+pub struct Opening {
+    it_was: Word, too_big: Word, to_be: Word, thick: Word, heavy: Word, and: Word, rough: Word, heap: Word
+    tale: Vec<Word>, but: Word, rusts: Word
+    title: Word, kana: Word, claim: Word
+    parts: Vec<Word>, tongues: Vec<Word>, blood: Word
+}
+
+pub fn Opening.set() -> Opening needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let tale = Vec.with_capacity<Word>(8)
+    let said: [str; 8] = ["それは", "コードと呼ぶには", "あまりにも大きすぎた", "分厚く", "重く", "そして大雑把すぎた", "それはまさに", "鉄塊だった"]
+    for i in 0..8 { tale.push(Word.set(said[i], 27.0, FACE_TALE)?) }
+    let parts = Vec.with_capacity<Word>(5)
+    let names: [str; 5] = ["API", "CLI", "MCP", "WEB", "PHONE"]
+    for i in 0..5 { parts.push(Word.set(names[i], 250.0)?) }
+    let tongues = Vec.with_capacity<Word>(5)
+    let before: [str; 5] = ["RUST", "RUST", "RUST", "REACT", "KOTLIN"]
+    for i in 0..5 { tongues.push(Word.set(before[i], 62.0)?) }
+    Opening {
+        it_was: Word.set("IT WAS", 60.0)?, too_big: Word.set("TOO BIG", 300.0)?, to_be: Word.set("TO BE CALLED CODE.", 128.0)?
+        thick: Word.set("TOO THICK.", 250.0)?, heavy: Word.set("TOO HEAVY.", 250.0)?, and: Word.set("AND", 60.0)?
+        rough: Word.set("FAR TOO ROUGH.", 178.0)?, heap: Word.set("A HEAP OF IRON.", 172.0)?
+        tale: move tale, but: Word.set("BUT IRON", 88.0)?, rusts: Word.set("RUSTS.", 236.0)?
+        title: Word.set("BLODSERK", 210.0, FACE_TITLE)?, kana: Word.set("ブラッドセルク", 30.0, FACE_SOUND)?
+        claim: Word.set("ONE HOUSE. FIVE PROGRAMS. REWRITTEN IN BLOOD.", 21.0, FACE_BIG, 0.06)?
+        parts: move parts, tongues: move tongues, blood: Word.set("BLOOD", 62.0)?
+    }
+}
+
+pub const LOUD: Press = Press { ink: BONE, drop: BLOOD, cast: 8.0, rim: 3.0 }
+
+priv fn column(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, k: Kernels, word: Word, x: f32, at: f32, leave: f32, f: f32) {
+    say(mut stage, v, k, Lens {}, word, x, 44.0, Pose { at, leave, lag: 1.5, time: 3.0, from: 1.4, down: true }, Press { rim: 1.8, rough: 0.25 }, f)
+}
+
+pub fn Opening.iron(w: Opening, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let lens = Lens {}.shaken(f, 160.0, 9.0).shaken(f, 208.0, 20.0).shaken(f, 259.0, 12.0).shaken(f, 359.0, 16.0)
+    let jolt = 0.12 * kick(f, 160.0, 3.0) + 0.16 * kick(f, 200.0, 3.0) + 0.12 * kick(f, 240.0, 3.0) + 0.10 * kick(f, 300.0, 3.0)
+    kit.shot(mut stage, v, lens, BL_IRON, c.n, jolt)
+    let k = kit.k
+    say(mut stage, v, k, lens, w.it_was, 88.0, 152.0, Pose { at: 10.0, leave: 84.0, out: 5.0, from: 1.3, anchor: 0.0, tilt: -5.0, slant: 0.16 }, LOUD, f)
+    say(mut stage, v, k, lens, w.too_big, 432.0, 404.0, Pose { at: 41.0, leave: 84.0, out: 6.0, lag: 1.0, from: 2.4, tilt: -5.0, slant: 0.16, fit: 740.0, scale: 1.0 + 0.0022 * (f - 41.0) }, LOUD, f)
+    say(mut stage, v, k, lens, w.to_be, 424.0, 352.0, Pose { at: 90.0, leave: 153.0, out: 6.0, lag: 1.0, from: 1.9, tilt: -5.0, slant: 0.16, fit: 720.0, scale: 1.0 + 0.0018 * (f - 90.0) }, LOUD, f)
+    say(mut stage, v, k, lens, w.thick, 480.0, 372.0, Pose { at: 160.0, leave: 197.0, out: 3.0, from: 1.6, time: 3.0, tilt: 4.0, slant: 0.10, fit: 830.0, stretch: 1.0 + 0.05 * dash(f, 160.0, 30.0) }, LOUD, f)
+    say(mut stage, v, k, lens, w.heavy, 480.0, 390.0, Pose { at: 200.0, leave: 236.0, out: 3.0, from: 1.0, drop: 2.6, time: 8.0, tilt: -3.0, fit: 830.0 }, LOUD, f)
+    say(mut stage, v, k, lens, w.and, 116.0, 182.0, Pose { at: 239.0, leave: 308.0, from: 1.4, anchor: 0.0, tilt: -4.0, slant: 0.16 }, LOUD, f)
+    say(mut stage, v, k, lens, w.rough, 480.0, 352.0, Pose { at: 259.0, leave: 309.0, out: 4.0, from: 1.9, tilt: -4.0, slant: 0.12, fit: 800.0 }, Press { wear: 0.40, rough: 2.2, seed: boil(f, 4.0), ..LOUD }, f)
+    say(mut stage, v, k, lens, w.it_was, 80.0, 404.0, Pose { at: 315.0, from: 1.3, anchor: 0.0, scale: 0.8 }, LOUD, f)
+    say(mut stage, v, k, lens, w.heap, 78.0, 506.0, Pose { at: 359.0, from: 2.0, lag: 0.8, anchor: 0.0, scale: 0.62 }, LOUD, f)
+    column(mut stage, v, k, w.tale[0], 914.0, 10.0, 157.0, f)
+    column(mut stage, v, k, w.tale[1], 878.0, 41.0, 157.0, f)
+    column(mut stage, v, k, w.tale[2], 842.0, 88.0, 157.0, f)
+    column(mut stage, v, k, w.tale[3], 914.0, 161.0, 200.0, f)
+    column(mut stage, v, k, w.tale[4], 914.0, 201.0, 236.0, f)
+    column(mut stage, v, k, w.tale[5], 914.0, 239.0, 310.0, f)
+    column(mut stage, v, k, w.tale[6], 914.0, 315.0, NEVER, f)
+    column(mut stage, v, k, w.tale[7], 878.0, 359.0, NEVER, f)
+}
+
+pub fn Opening.rust(w: Opening, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let lens = Lens {}.shaken(f, 30.0, 14.0).shaken(f, 52.0, 9.0)
+    if c.n < 50.0 { kit.shot(mut stage, v, lens, BL_RUST, c.n, 0.10 * kick(f, 30.0, 4.0)) }
+    else { kit.shot(mut stage, v, lens, BL_GRIP, c.n - 50.0, 0.12 * kick(f, 50.0, 3.0)) }
+    let gone = glide(f, 30.0, 15.0)
+    let crumbling = Press { wear: gone * 1.12, rough: 0.8 + 7.0 * gone, ..LOUD }
+    say(mut stage, v, kit.k, lens, w.but, 480.0, 214.0, Pose { at: 2.0, leave: 47.0, from: 1.0 }, crumbling, f)
+    say(mut stage, v, kit.k, lens, w.rusts, 480.0, 428.0, Pose { at: 24.0, leave: 47.0, from: 1.5, time: 3.0 }, crumbling, f)
+}
+
+pub fn Opening.title(w: Opening, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let lens = Lens {}.shaken(f, 0.0, 26.0).shaken(f, 80.0, 13.0).shaken(f, 140.0, 20.0)
+    open(mut stage, v, lens)
+    kit.film(mut stage, BL_TITLE, c.n)
+    let jolt = 0.26 * kick(f, 0.0, 4.0) + 0.08 * kick(f, 80.0, 3.0) + 0.16 * kick(f, 140.0, 5.0)
+    if jolt > 0.004 { stage.shader(stage.canvas, kit.k.pull.stamp(pack([480.0, 220.0, jolt, jolt * 30.0, jolt * 0.6])), 0.0, 1.0) }
+    if c.n < 2.0 || within(c.n, 80.0, 82.0) { stage.shader(stage.canvas, kit.k.impact.stamp(Impact { paper: if c.n < 2.0 { BLOOD } else { BONE } }.params()), 0.0, 1.0) }
+    stage.layer_end(v)
+    rush(mut stage, v, kit.k, lens, Rush { y: 200.0, free: 300.0, might: kick(f, 0.0, 9.0) }, f)
+    let lit = kick(f, 140.0, 14.0)
+    let slid = if f < 80.0 { 0.0 } else { 15.0 * dash(f, 80.0, 6.0) + 3.0 * glide(f, 90.0, 70.0) }
+    let ink = Press { ink: BONE.towards(EMBER, lit), drop: BLOOD, cast: 8.0, rim: 3.4, rough: 1.0, cut: -0.13, slid, glow: 1.3 * lit }
+    say(mut stage, v, kit.k, lens, w.title, 480.0, 470.0, Pose { at: 22.0, lag: 5.0, from: 2.6, time: 5.0, scale: std.f32.min(880.0 / w.title.width, 1.0) }, ink, f)
+    say(mut stage, v, kit.k, lens, w.claim, 480.0, 520.0, Pose { at: 96.0, lag: 0.35, from: 1.0, drop: 0.6 }, Press { rim: 2.0, rough: 0.4 }, f)
+    say(mut stage, v, kit.k, Lens {}, w.kana, 916.0, 60.0, Pose { at: 22.0, lag: 5.0, from: 1.6, down: true }, Press { rim: 2.0, drop: BLOOD, cast: 3.0 }, f)
+    strokes(mut stage, v, kit.k, lens, [Stroke { at: 78.0, x: 480.0, y: 412.0, angle: -7.5, long: 1500.0 }], f)
+}
+
+priv const PLACES: [(f32, f32); 5] = [(0.72, 296.0), (0.28, 296.0), (0.72, 296.0), (0.28, 296.0), (0.5, 432.0)]
+
+pub fn Opening.armour(w: Opening, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let i = std.num.min<u64>((c.n / 30.0).to_u64(), 4)
+    let at = i.to_f32() * 30.0
+    let f = c.f
+    let lens = Lens {}.shaken(f, at + 3.0, 17.0).shaken(f, at + 15.0, 7.0)
+    kit.shot(mut stage, v, lens, BL_ARMOUR, c.n, 0.12 * kick(f, at + 3.0, 3.0))
+    if c.n >= 150.0 { return }
+    let (side, y) = PLACES[i]
+    let x = side * W
+    let pale = i == 2
+    let dark = i == 0 || i == 3 || pale
+    let word = w.parts[i]
+    let big = Press { ink: if dark { BLACK } else { BONE }, drop: if pale { BLOOD } else if dark { EMBER } else { BLOOD }, cast: 7.0, rim: 0.0, rough: 1.2 }
+    say(mut stage, v, kit.k, lens, word, x, y, Pose { at: at + 3.0, from: 2.2, time: 4.0, lag: 0.8, tilt: -5.0, slant: 0.14 }, big, f)
+    let old = w.tongues[i]
+    let both = old.width + 26.0 + w.blood.width
+    let left = x - both * 0.5
+    let slid = if f < at + 15.0 { 0.0 } else { 12.0 * dash(f, at + 15.0, 4.0) }
+    let row = y + 74.0
+    say(mut stage, v, kit.k, lens, old, left, row, Pose { at: at + 7.0, from: 1.5, time: 3.0, anchor: 0.0, tilt: -5.0, slant: 0.14 }, Press { ink: if dark && i != 3 { BLACK } else { ASH }, cut: -0.42, slid, wear: 0.42 * dash(f, at + 15.0, 8.0) }, f)
+    say(mut stage, v, kit.k, lens, w.blood, left + old.width + 26.0, row, Pose { at: at + 17.0, from: 2.2, time: 3.0, anchor: 0.0, tilt: -5.0, slant: 0.14 }, Press { ink: if pale { BLOOD } else if dark { BONE } else { EMBER }, drop: BLACK, cast: 3.0 }, f)
+    strokes(mut stage, v, kit.k, lens, [Stroke { at: at + 13.0, x: left + old.width * 0.5, y: row - 26.0, angle: -24.0, long: 330.0 }], f)
+}

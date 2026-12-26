@@ -31,15 +31,5 @@
  "api/migrations/0035_price_refresh_state.up.sql": 5,
  "api/noop_migrations/20260925234639_receiver_state.up.sql": 4,
  "api/noop_migrations/20260925235820_append_streams.up.sql": 11,
- "api/noop_migrations/20260926001649_replace_window_streams.up.sql": 22,
- "cli/src/main.rs": 16,
- "mcp/src/binder.rs": 18,
- "mcp/src/important_dates.rs": 17,
- "mcp/src/nutrition.rs": 117,
- "mcp/src/patch.rs": 1,
- "mcp/src/training.rs": 16,
- "mcp/src/watchlist.rs": 11,
- "mcp/src/wishlist.rs": 25,
- "tv/launcher/OpenHome.qml": 1,
- "tv/runtime/privacy-hosts.sh": 21
+ "api/noop_migrations/20260926001649_replace_window_streams.up.sql": 22
 }

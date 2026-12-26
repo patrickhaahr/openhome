@@ -1,0 +1,72 @@
+namespace bloodshot.blood_work
+
+pub const BURST_HELP: str = "
+inline float bw_stem(int i) {
+    return i == 0 ? 146.0f : i == 1 ? 60.0f : i == 2 ? 252.0f : i == 3 ? 348.0f : i == 4 ? 424.0f : i == 5 ? 560.0f : i == 6 ? 690.0f : i == 7 ? 755.0f : 837.0f;
+}
+"
+
+pub const BURST: str = "
+    const float2 q0 = p + float2(u.params[4], u.params[1]);
+    const float s = u.params[0];
+    c = bw_murk(q0, t, float2(480.0f, 270.0f), 620.0f, 1.6f, 2.0f * exp(-max(s, 0.0f) * 1.2f) + 0.9f);
+    if (s > 0.0f) {
+        const float grow = 1.0f - exp(-2.6f * s);
+        float2 q = (q0 - float2(480.0f, 262.0f)) / float2(1.75f, 0.95f);
+        q += (float2(bw_fbm(q / 120.0f + float2(3.1f, t * 0.12f)), bw_fbm(q / 120.0f + float2(11.7f - t * 0.10f, 5.3f))) - 0.5f) * 420.0f * grow;
+        q += (float2(bw_fbm(q / 46.0f + 1.3f), bw_fbm(q / 46.0f + float2(7.9f, 2.2f))) - 0.5f) * 130.0f * grow;
+        const float reach = 60.0f + 290.0f * grow;
+        const float mass = smoothstep(reach, reach * 0.10f, length(q));
+        const float strand = pow(bw_fbm(q / 24.0f + 4.0f), 2.2f);
+        c += float3(0.40f, 0.0105f, 0.0125f) * mass * (0.12f + 1.5f * strand) * (0.45f + 0.55f * exp(-s * 1.6f));
+    }
+    const float d = u.params[3];
+    const float base = u.params[2];
+    if (d > 0.0f) {
+        for (int i = 0; i < 9; ++i) {
+            const uint n = uint(i);
+            const float g = d - (i == 0 ? 0.0f : 0.50f * bw_rand(n, 42u));
+            if (g <= 0.0f) continue;
+            const float x = bw_stem(i) + 0.9f * sin(q0.y * 0.045f + float(i) * 2.0f);
+            const float run = i == 0 ? 44.0f * g + 135.0f * g * g : (26.0f + 104.0f * bw_rand(n, 44u)) * (1.0f - exp(-2.2f * g));
+            const float from = base - 1.0f;
+            const float tip = from + run;
+            const float w = i == 0 ? 4.4f : 2.0f + 1.9f * bw_rand(n, 43u);
+            const float along = clamp((q0.y - from) / max(run, 1.0f), 0.0f, 1.0f);
+            const float wide = w * (0.40f + 0.75f * exp(-along * 6.0f));
+            const float thread = max(abs(q0.x - x) - wide, max(q0.y - tip, from - q0.y));
+            const float2 b = q0 - float2(x, tip - w * 0.8f);
+            const float bead = max(length(float2(b.x, b.y / (b.y < 0.0f ? 2.6f : 1.05f))) - w * 1.45f, from - q0.y);
+            const float h = clamp(0.5f + 0.5f * (bead - thread) / 5.0f, 0.0f, 1.0f);
+            const float e = mix(bead, thread, h) - 5.0f * h * (1.0f - h);
+            if (e > 46.0f) continue;
+            const float on = clamp(-e * sc + 0.5f, 0.0f, 1.0f);
+            const float axis = clamp((q0.x - x) / (w * 1.45f), -1.0f, 1.0f);
+            const float3 blood = float3(0.93f, 0.034f, 0.021f) * (0.50f + 0.60f * sqrt(1.0f - axis * axis)) + float3(0.55f, 0.24f, 0.19f) * exp(-(axis + 0.35f) * (axis + 0.35f) * 16.0f) * 0.55f;
+            c = mix(c, blood, on);
+            c += float3(0.24f, 0.0095f, 0.0065f) * exp(-max(e, 0.0f) / 9.0f) * (1.0f - on);
+        }
+    }
+    const float2 w0 = float2(q0.x - 146.0f, q0.y - u.params[5]);
+    const float2 wall = float2(abs(w0.x) - 19.0f, -w0.y);
+    c = bw_vessel(c, float2(w0.x + 128.0f, q0.y), length(max(wall, float2(0.0f, 0.0f))) + min(max(wall.x, wall.y), 0.0f), w0.x / 19.0f, 0.0f, 0.0f, sc, t);
+"
+
+pub struct Title { name: Word }
+
+pub fn Title.set() -> Title needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Title { name: Word.set("BLOOD WORK", 212.0)? }
+}
+
+pub fn Title.draw(w: Title, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    let land = TITLE + 90_000_000
+    let fall = std.f32.max(since(t, TRANSFUSION - 360_000_000), 0.0) / 0.36
+    let drop = 760.0 * fall * fall
+    let aside = 18.0 * smooth(fall)
+    let base: f32 = 338.0
+    stage.full_frame(s.burst.stamp(pack([since(t, land), drop, base, since(t, TITLE + 640_000_000), aside, 742.0])), bloodshot.secs(t))
+    let k = std.f32.min(880.0 / w.name.width, 1.0) * (1.0 + 0.09 * blow(since(t, land), 1.3, 0.20))
+    let fill = clamp(since(t, TITLE + 120_000_000) / 0.62, 0.0, 1.0)
+    let pose = Pose { at: TITLE, lag: 14_000_000, hz: 3.6, scale: k, sag: 0.02 }
+    big(mut stage, v, s, w.name, 480.0 - w.name.width * k * 0.5 - aside, base - drop, pose, Ink { level: smooth(fill), wave: 2.6 * (1.0 - fill), haze: 0.10, glow: 1.3 }, t)
+}

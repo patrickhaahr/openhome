@@ -1,0 +1,118 @@
+namespace bloodshot.blood_work
+
+pub const KNEE_HELP: str = "
+inline float bw_tent(float2 r, float2 h) {
+    const float2 q = float2(abs(r.x), r.y);
+    const float2 a = q - h * clamp(dot(q, h) / dot(h, h), 0.0f, 1.0f);
+    const float2 b = q - float2(h.x * clamp(q.x / h.x, 0.0f, 1.0f), h.y);
+    const float d = sqrt(min(dot(a, a), dot(b, b)));
+    const float inside = max(q.x * h.y - q.y * h.x, q.y - h.y);
+    return inside < 0.0f ? -d : d;
+}
+inline float2 bw_patient(float2 q, float hit, float kick) {
+    const float swing = kick > 0.0f ? 1.42f * sin(6.4f * kick) * exp(-1.9f * kick) : 0.0f;
+    const float jolt = kick > 0.0f ? 5.0f * sin(15.0f * kick) * exp(-5.0f * kick) : 0.0f;
+    float body = bw_box(q - float2(92.0f, 246.0f + jolt), float2(58.0f, 54.0f), 3.0f);
+    const float2 r = q - float2(92.0f, 136.0f + jolt);
+    body = min(body, bw_tent(r, float2(80.0f, 58.0f)));
+    body = min(body, bw_box(q - float2(126.0f, 158.0f + jolt), float2(8.0f, 22.0f), 1.0f));
+    const float2 hip = float2(128.0f, 306.0f);
+    const float2 knee = float2(196.0f, 310.0f);
+    const float2 ankle = knee + float2(sin(swing), cos(swing)) * 92.0f;
+    const float2 toe = ankle + float2(cos(swing), -sin(swing)) * 26.0f;
+    float limb = bw_seg(q, hip, knee) - 9.0f;
+    limb = min(limb, bw_seg(q, knee, ankle) - 7.5f);
+    limb = min(limb, bw_seg(q, ankle, toe) - 8.0f);
+    float d = min(body, limb);
+    const float wide = 1.0f + (kick > 0.0f ? 0.55f * exp(-2.0f * kick) : 0.0f);
+    float eye = bw_box(q - float2(72.0f, 236.0f + jolt), float2(9.0f, 11.0f * wide), 2.0f);
+    eye = min(eye, bw_box(q - float2(112.0f, 236.0f + jolt), float2(9.0f, 11.0f * wide), 2.0f));
+    eye = min(eye, bw_box(q - float2(92.0f, 276.0f + jolt), float2(6.0f + 5.0f * (wide - 1.0f), 4.0f + 14.0f * (wide - 1.0f)), 2.0f));
+    return float2(d, eye);
+}
+inline float bw_hammer(float2 q, float hit) {
+    const float lean = hit < 0.0f ? 1.25f * smoothstep(-0.02f, -0.34f, hit) + 0.03f : 0.03f + 0.62f * (1.0f - exp(-6.0f * hit));
+    const float2 pivot = float2(376.0f, 238.0f);
+    const float2 dir = float2(-cos(lean), sin(lean) * -1.0f);
+    const float2 g = q - pivot;
+    const float along = dot(g, float2(-0.866f, 0.5f) * cos(lean) + float2(-0.5f, -0.866f) * sin(lean));
+    const float across = dot(g, float2(-0.5f, -0.866f) * cos(lean) - float2(-0.866f, 0.5f) * sin(lean));
+    float d = bw_seg(float2(along, across), float2(0.0f, 0.0f), float2(158.0f, 0.0f)) - 3.4f;
+    const float2 h = float2(along - 160.0f, across);
+    const float head = max(abs(h.x) - 13.0f + 0.32f * h.y * (h.y > 0.0f ? 1.0f : -1.0f), abs(h.y) - 27.0f);
+    return min(d, head - 2.0f) + dir.x * 0.0f;
+}
+"
+pub const KNEE: str = "
+    c = bw_murk(p, t, float2(480.0f, 330.0f), 480.0f, 0.6f, 0.7f);
+    for (int k = 0; k < 2; ++k) {
+        const float lit = u.params[k * 4 + 3];
+        if (lit <= 0.0f) continue;
+        const float hit = u.params[k * 4 + 1];
+        const float kick = u.params[k * 4 + 2];
+        const float2 q = p - float2(u.params[k * 4], -30.0f);
+        const float open = smoothstep(-90.0f, -30.0f, q.x) * smoothstep(446.0f, 392.0f, q.x);
+        if (open <= 0.0f) continue;
+        const float3 rim = k == 0 ? float3(0.62f, 0.44f, 0.37f) : float3(1.10f, 0.060f, 0.036f);
+        const float3 skin = k == 0 ? float3(0.120f, 0.083f, 0.072f) : float3(0.30f, 0.0125f, 0.0105f);
+        const float2 who = bw_patient(q, hit, kick);
+        const float bench = min(bw_box(q - float2(84.0f, 325.0f), float2(104.0f, 7.0f), 2.0f), bw_box(q - float2(4.0f, 392.0f), float2(4.0f, 62.0f), 1.0f));
+        const float bench2 = min(bench, bw_box(q - float2(150.0f, 392.0f), float2(4.0f, 62.0f), 1.0f));
+        const float tool = bw_hammer(q, hit);
+        const float d = min(min(who.x, tool), bench2);
+        const float on = clamp(-d * sc + 0.5f, 0.0f, 1.0f);
+        const float edge = clamp((1.3f - abs(d + 1.0f)) * sc + 0.5f, 0.0f, 1.0f);
+        float3 fill = skin * (d == who.x ? 1.0f : 0.40f) * (0.75f + 0.5f * smoothstep(420.0f, 130.0f, p.y));
+        fill = mix(fill, rim * 1.5f, clamp(-who.y * sc + 0.5f, 0.0f, 1.0f) * (d == who.x ? 1.0f : 0.0f));
+        c = mix(c, fill, on * lit);
+        c += rim * (edge * 0.95f + 0.16f * exp(-max(d, 0.0f) / 9.0f) * (1.0f - on)) * lit * (on > 0.5f ? 1.0f : open);
+        if (hit > 0.0f) {
+            const float2 z = q - float2(212.0f, 326.0f);
+            const float ring = length(z) - 18.0f - 150.0f * (1.0f - exp(-3.6f * hit));
+            c += rim * (exp(-ring * ring / 7.0f) * exp(-3.4f * hit) * 1.1f + 1.6f * exp(-dot(z, z) / 240.0f) * exp(-14.0f * hit)) * lit;
+        }
+    }
+"
+
+pub struct Reflexes { name: Word, figures: Figures }
+
+pub fn Reflexes.set() -> Reflexes needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Reflexes { name: Word.set("REFLEXES", 300.0)?, figures: Figures.set(96.0)? }
+}
+
+priv const SLOW: f32 = 0.44
+priv const RUST_MS: f32 = 1.93
+priv const BLOOD_MS: f32 = 0.43
+
+pub fn Reflexes.draw(w: Reflexes, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    let start = N13[1] - 330_000_000
+    let first = N13[4]
+    let second = N13[7]
+    let again = t >= second - 420_000_000
+    let hit = if again { since(t, second) } else { since(t, first) }
+    let slide = smooth(since(t, second - 520_000_000) / 0.42)
+    let pale_x = mix(286.0, 60.0, slide)
+    let lit = smooth(since(t, start) / 0.25)
+    stage.full_frame(s.knee.stamp(pack([pale_x, hit, hit - RUST_MS * SLOW, lit, 512.0, since(t, second), since(t, second) - BLOOD_MS * SLOW, slide])), bloodshot.secs(t))
+    if t >= first {
+        let ms = clamp(hit / SLOW, 0.0, RUST_MS)
+        let at = if again && hit < 0.0 { RUST_MS } else { ms }
+        w.figures.draw(mut stage, v, s, hundredths(at), pale_x + 20.0, 508.0, 1.0, PALE, t)
+    }
+    if t >= second { w.figures.draw(mut stage, v, s, hundredths(clamp(hit / SLOW, 0.0, BLOOD_MS)), 532.0, 508.0, 1.0, Ink {}, t) }
+    sheet(mut stage, v)
+    let unit = Print { size: 22.0, ink: BONE, at: first, tight: true }
+    let wide = w.figures.width("1.93")
+    print(mut stage, mut v, "ms0", "ms", pale_x + 28.0 + wide, 491.0, unit, t)
+    print(mut stage, mut v, "ms1", "ms", 540.0 + wide, 491.0, Print { ink: RED, at: second, ..unit }, t)
+    let who = Print { size: 13.0, ink: ASH, at: first - 200_000_000 }
+    print(mut stage, mut v, "rust", "RUST", pale_x + 28.0 + wide, 470.0, who, t)
+    print(mut stage, mut v, "blood", "BLOOD", 540.0 + wide, 470.0, Print { ink: RED, at: second - 100_000_000, ..who }, t)
+    print(mut stage, mut v, "cli", "ANSWER OF THE COMMAND LINE, MEDIAN OF 1,500", 480.0, 84.0, Print { size: 12.5, ink: EMBER, at: first, anchor: 0.5 }, t)
+    let more = Print { size: 12.0, ink: BONE, at: N13[10], anchor: 1.0 }
+    print(mut stage, mut v, "mcp", "MCP START 2.5 → 0.5 MS", 930.0, 462.0, more, t)
+    print(mut stage, mut v, "api", "API READ 0.15 → 0.09 MS", 930.0, 480.0, Print { at: N13[11], ..more }, t)
+    print(mut stage, mut v, "web", "WEB START 107 → 2 MS", 930.0, 498.0, Print { at: N13[12], ..more }, t)
+    stage.layer_end(v)
+    heading(mut stage, mut v, s, w.name, "4", REFLEXES, start, t)
+}

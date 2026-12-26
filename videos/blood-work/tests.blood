@@ -1,0 +1,44 @@
+namespace bloodshot.blood_work
+
+pub struct Tests { count: Figures, note: Word }
+
+pub fn Tests.set() -> Tests needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Tests { count: Figures.set(46.0)?, note: Word.set("GREEN", 76.0)? }
+}
+
+pub fn Tests.draw(w: Tests, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    stage.full_frame(s.murk.stamp(pack([480.0, 260.0, 560.0, 0.9, 1.2])), bloodshot.secs(t))
+    let from = N17[1] - 80_000_000
+    let whole = since(N17[8], from)
+    let done: u64 = 0
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+    for i in 0..DOTS.len / 2 {
+        let x = DOTS[2 * i].to_f32() * 0.1
+        let y = DOTS[2 * i + 1].to_f32() * 0.1 + 6.0
+        let age = since(t, from) - whole * i.to_f32() / 764.0
+        if age < 0.0 {
+            frame(mut stage, x - 2.2, y - 2.2, 4.4, 4.4, ui.Color { a: 0.55, ..DEEP }, 0.7, 2.2)
+            continue
+        }
+        done += 1
+        let r = 3.65 * spring(age, 4.0, 0.45) + 3.0 * std.f32.exp(0.0 - age * 9.0)
+        bar(mut stage, x - r, y - r, r * 2.0, r * 2.0, RED, r)
+    }
+    stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow {
+        threshold: 0.05, knee: 0.04, tint: ui.Color { r: 1.0, g: 0.06, b: 0.04, a: 0.5 }, radius_px: 60.0, decay: 0.5, intensity: 1.2, alpha_falloff: 1.0
+    }))
+    stage.layer_end(v)
+    let green = N17[11] - 60_000_000
+    let label = "$done"
+    let counting = Ink { glow: 0.7, fade: 1.0 - smooth(since(t, green - 60_000_000) / 0.12) }
+    if t < green + 100_000_000 {
+        w.count.draw(mut stage, v, s, label, 480.0 - 14.0 - w.count.width(label), 506.0, 1.0, counting, t)
+        w.count.draw(mut stage, v, s, "764", 480.0 + 14.0, 506.0, 1.0, counting, t)
+    }
+    sheet(mut stage, v)
+    if t < green { bar(mut stage, 479.0, 472.0, 1.5, 36.0, DEEP) }
+    print(mut stage, mut v, "what", "API TESTS, PORTED BEFORE THE API", 480.0, 26.0, Print { size: 14.0, ink: BONE, at: N17[6], anchor: 0.5 }, t)
+    print(mut stage, mut v, "sorry", "THIS FILM HAS ONE COLOUR", 480.0, 512.0, Print { size: 11.0, ink: ASH, at: N18[0], anchor: 0.5 }, t)
+    stage.layer_end(v)
+    big(mut stage, v, s, w.note, 480.0 - w.note.width * 0.5, 498.0, Pose { at: green, lag: 24_000_000 }, Ink { slot: true }, t)
+}

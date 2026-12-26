@@ -1,0 +1,19 @@
+namespace dashboard.tests
+
+pub const KEY: str = "synthetic-dashboard-api-key"
+
+pub bundle Upstreamed = { app.Machine, http.Call.FromClient }
+
+pub layer InProcess: dashboard.Hjem needs { http.App } {
+    fn send(call: dashboard.Call) -> http.ClientResponse fails { dashboard.ConnectionFailure } {
+        provide { http.Call.Loopback, dashboard.Hjem.Live(dashboard.Connection.parse(.Some("http://hjem.test"), .Some(app.KEY))) } { dashboard.Hjem.send(call)? }
+    }
+}
+
+pub fn hjem() -> dashboard.Connection { dashboard.Connection.parse(.Some(app.UPSTREAM), .Some(KEY)) }
+
+pub fn sent() -> Vec<str> needs { app.Upstream } {
+    let received = app.Upstream.received()
+    assert received.all({ request => request.headers.get("Authorization") == .Some("Bearer $KEY") })
+    ["${request.method.name()} ${app.sent_target(request)}" for request in received]
+}

@@ -1,0 +1,43 @@
+namespace bloodshot.blood_work
+
+pub const WHITE_INK: Ink = Ink { glow: 0.0, hot: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, cool: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+
+pub struct Cards { kind: Word, blue: Word, plus: Word, not_yet: Word, episode: Word, title: Word, number: Word, name: Word, question: Word }
+
+pub fn Cards.set() -> Cards needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Cards {
+        kind: Word.set("血液型", 150.0, FACE_MINCHO)?, blue: Word.set("青", 400.0, FACE_MINCHO)?
+        plus: Word.set("C++", 470.0, FACE_POSTER)?, not_yet: Word.set("未移植", 250.0, FACE_MINCHO)?
+        episode: Word.set("第参拾弐話", 74.0, FACE_MINCHO)?, title: Word.set("組込、襲来", 205.0, FACE_MINCHO)?
+        number: Word.set("EPISODE:32", 66.0, FACE_POSTER)?, name: Word.set("EMBEDDED BLOOD,", 104.0, FACE_POSTER)?, question: Word.set("WHEN?", 104.0, FACE_POSTER)?
+    }
+}
+
+priv fn still(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, s: Shaders, word: Word, x: f32, y: f32, scale: f32, t: u64) {
+    big(mut stage, v, s, word, x, y, Pose { at: 0, lag: 0, lean: 0.0, scale }, WHITE_INK, t)
+}
+
+pub fn Cards.draw(w: Cards, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    stage.full_frame(s.murk.stamp(pack([0.0, 0.0, 1.0, 0.0, 0.0])), bloodshot.secs(t))
+    let title = N24[0] - 120_000_000
+    let step = (title - CARDS) / 3
+    if t < CARDS + step {
+        still(mut stage, v, s, w.kind, 74.0, 214.0, 1.0, t)
+        still(mut stage, v, s, w.blue, 886.0 - w.blue.width, 474.0, 1.0, t)
+        return
+    }
+    if t < CARDS + 2 * step { still(mut stage, v, s, w.plus, 480.0 - w.plus.width * 0.5, 270.0 + w.plus.cap * 0.5, 1.0, t); return }
+    if t < title { still(mut stage, v, s, w.not_yet, 480.0 - w.not_yet.width * 0.5, 270.0 + w.not_yet.cap * 0.45, 1.0, t); return }
+    still(mut stage, v, s, w.episode, 70.0, 112.0, 1.0, t)
+    still(mut stage, v, s, w.title, 66.0, 300.0, std.f32.min(828.0 / w.title.width, 1.0), t)
+    if t >= N24[0] {
+        still(mut stage, v, s, w.number, 72.0, 386.0, 1.0, t)
+        still(mut stage, v, s, w.name, 72.0, 473.0, 1.0, t)
+    }
+    if t >= N24[2] - 30_000_000 {
+        still(mut stage, v, s, w.question, 72.0 + w.name.width + 24.0, 473.0, 1.0, t)
+        sheet(mut stage, v)
+        print(mut stage, mut v, "issue", "ANOMALYCO/BLOOD ISSUE 3561, OPEN", 888.0, 508.0, Print { size: 11.0, ink: ASH, at: N24[2], anchor: 1.0 }, t)
+        stage.layer_end(v)
+    }
+}

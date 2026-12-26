@@ -1,0 +1,93 @@
+namespace bloodshot.blood_work
+
+pub const VEIN: str = "
+    const float go = u.params[0];
+    const float fast = u.params[1];
+    const float2 sway = float2(sin(go * 0.31f), cos(go * 0.23f)) * 0.10f;
+    float2 q = (p - float2(480.0f, 270.0f)) / 270.0f;
+    const float bend = 0.30f / (length(q) + 0.30f);
+    q -= sway * bend;
+    const float r = length(q) + 0.002f;
+    const float a = atan2(q.y, q.x);
+    const float z = 0.62f / r + go;
+    const float2 skin = float2(cos(a) * 1.9f + z * 0.55f, sin(a) * 1.9f + z * 0.83f);
+    const float calm = 1.0f - 0.92f * fast;
+    const float flesh = mix(0.50f, bw_fbm(skin * 1.7f), calm);
+    const float vein = calm * pow(1.0f - abs(2.0f * bw_fbm(skin * 0.9f + 7.0f) - 1.0f), 7.0f);
+    const float ring = 0.62f + 0.38f * calm * sin(z * 3.4f + 1.6f * flesh);
+    const float near = smoothstep(0.03f, 1.05f, r);
+    c = float3(0.20f, 0.0085f, 0.0100f) * (0.25f + 1.1f * flesh) * ring * near;
+    c += float3(0.36f, 0.018f, 0.014f) * vein * near;
+    c += float3(0.40f, 0.030f, 0.020f) * exp(-r * r * 9.0f) * (0.35f + 0.65f * fast);
+    const float streak = pow(bw_noise(float2(a * 26.0f, z * 0.17f)), 9.0f);
+    c += float3(0.80f, 0.075f, 0.045f) * streak * fast * near;
+    float front = 99.0f;
+    float3 cell = c;
+    float veil = 0.0f;
+    for (int i = 0; i < 64; ++i) {
+        const uint n = uint(i);
+        const float lane = bw_rand(n, 11u);
+        const float round_trip = fract(bw_rand(n, 12u) + go * 0.105f * (0.85f + 0.3f * lane));
+        const float dist = mix(7.0f, 0.24f, round_trip);
+        const float lap = floor(bw_rand(n, 12u) + go * 0.105f * (0.85f + 0.3f * lane));
+        const float dir = 6.2831853f * bw_rand(n + uint(lap) * 97u, 13u);
+        const float off = 0.30f + 0.52f * bw_rand(n + uint(lap) * 97u, 14u);
+        const float2 at = float2(cos(dir), sin(dir)) * off / dist;
+        const float size = 0.150f / dist;
+        const float2 d = bw_turn(q - at, 6.2831853f * bw_rand(n, 15u) + t * (bw_rand(n, 16u) - 0.5f) * 2.0f);
+        const float squash = 0.34f + 0.62f * abs(sin(6.2831853f * bw_rand(n, 17u) + t * (0.6f + bw_rand(n, 18u))));
+        const float2 e = float2(d.x, d.y / squash) / size;
+        const float l = length(e);
+        const float thick = length(float2(d.x, d.y / max(squash, 0.40f))) / size;
+        if (thick > 1.12f || dist > front) continue;
+        const float soft = 0.012f / size + 0.02f;
+        const float on = smoothstep(1.0f + soft, 1.0f - soft, l);
+        if (on < 0.02f) continue;
+        const float dent = 0.26f + 0.74f * smoothstep(0.10f, 0.66f, l) - 0.50f * smoothstep(0.78f, 1.0f, l);
+        const float2 s0 = e - float2(-0.45f, -0.50f);
+        const float3 blood = float3(0.90f, 0.036f, 0.024f) * dent + float3(0.8f, 0.24f, 0.17f) * exp(-dot(s0, s0) * 9.0f) * 0.5f;
+        const float deep = exp(-dist * 0.42f);
+        const float fade = smoothstep(mix(0.24f, 0.55f, fast), mix(0.62f, 1.60f, fast), dist);
+        if (on * fade > 0.5f) front = dist;
+        cell = mix(cell, mix(float3(0.030f, 0.0012f, 0.0014f), blood, deep), on * fade);
+        veil = max(veil, on * fade);
+    }
+    c = mix(c, cell, veil);
+    const float2 hush = (p - float2(480.0f, 285.0f)) / float2(430.0f, 175.0f);
+    c *= 0.62f * mix(1.0f, 0.10f, exp(-dot(hush, hush) * 1.3f) * u.params[3]);
+    c = mix(float3(0.0012f, 0.0003f, 0.0004f), c, u.params[2]);
+"
+
+pub struct Pulse { name: Word, figures: Figures, star: Word }
+
+pub fn Pulse.set() -> Pulse needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Pulse { name: Word.set("PULSE", 300.0)?, figures: Figures.set(250.0)?, star: Word.set("*", 230.0)? }
+}
+
+pub fn Pulse.draw(w: Pulse, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, s: Shaders, t: u64) {
+    let start = N15[1] - 330_000_000
+    let shift = N15[7]
+    let u = clamp(since(t, shift) / 0.95, 0.0, 1.0)
+    let past = std.f32.max(since(t, shift) - 0.95, 0.0)
+    let gained = 0.95 * (u * u * u - u * u * u * u * 0.5) + past
+    let slow: f32 = 1.6
+    let fast = slow * 4342.0 / 1111.0
+    let go = 20.0 + slow * since(t, PULSE) + (fast - slow) * gained
+    let share = smooth(u)
+    let shown = smooth(since(t, N15[2] - 100_000_000) / 0.2)
+    stage.full_frame(s.vein.stamp(pack([go, mix(0.12, 1.0, share), smooth(since(t, start) / 0.35), shown])), bloodshot.secs(t))
+    if t >= N15[2] - 60_000_000 {
+        let missing = 3231.0 * std.f32.exp(0.0 - std.f32.max(since(t, shift), 0.0) / 0.15)
+        let value = thousands((4342.5 - missing).to_u64())
+        let rate = if t > shift { missing / 0.15 } else { 0.0 }
+        let ink = if share > 0.35 { Ink {} } else { PALE }
+        let k = 1.0 + 0.05 * blow(since(t, N15[8]), 2.0, 0.25)
+        let wide = w.figures.width("4,342")
+        w.figures.draw(mut stage, v, s, value, 480.0 - wide * k * 0.5, 352.0, k, ink, t, rate)
+        big(mut stage, v, s, w.star, 480.0 + wide * 0.5 + 4.0, 366.0, Pose { at: N15[11] + 60_000_000, hz: 3.4 }, Ink {}, t)
+    }
+    sheet(mut stage, v)
+    print(mut stage, mut v, "what", "READS PER SECOND FROM THE API, 8 CLIENTS", 480.0, 402.0, Print { size: 14.0, ink: BONE, at: N15[4], anchor: 0.5 }, t)
+    stage.layer_end(v)
+    heading(mut stage, mut v, s, w.name, "6", PULSE, start, t, if t < start + 90_000_000 { Ink {} } else { Ink { glow: 0.0, ..PALE } }, BONE)
+}

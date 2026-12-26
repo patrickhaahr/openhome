@@ -1,0 +1,110 @@
+namespace bloodshot.blood_work
+
+priv const TRIANGLES: u64 = 16_384
+
+pub struct Rig {
+    pub shaders: Shaders
+    pub types: Types
+    pub year: Year
+    pub title: Title
+    pub transfusion: Transfusion
+    pub weight: Weight
+    pub bodies: Bodies
+    pub recovery: Recovery
+    pub reflexes: Reflexes
+    pub pressure: Pressure
+    pub pulse: Pulse
+    pub footnote: Footnote
+    pub tests: Tests
+    pub report: Report
+    pub effects: Effects
+    pub alarm: Alarm
+    pub cards: Cards
+    pub hospital: Hospital
+    pub visitor: Visitor
+    pub plates: bloodshot.VideoPlate
+}
+
+pub const LENGTH: str = "1,799"
+
+fn Rig.footage(r: Rig, mut stage: bloodshot.Stage, from: u64, start: u64, frame: u64) {
+    let now = std.num.max<u64>(bloodshot.frame_to_ns(frame, stage.output.fps) + 4_000_000, start)
+    stage.video(r.plates, from + now - start, ui.Rect.new(0.0, 0.0, W, H), 1.0)
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let s = r.shaders
+        stage.layered_tri_limit = .Some(TRIANGLES)
+        stage.tris.reserve(TRIANGLES)
+        let root = v.style(ui.Style { bg: .Some(GROUND) })
+        v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            if t >= TYPES && t < YEAR { r.types.draw(mut stage, mut v, s, t) }
+            else if t >= YEAR && t < TITLE { r.year.draw(mut stage, v, s, t) }
+            else if t >= TITLE && t < TRANSFUSION { r.title.draw(mut stage, v, s, t) }
+            else if t >= TRANSFUSION && t < REVIVED { r.transfusion.draw(mut stage, mut v, s, t) }
+            else if t >= WEIGHT && t < BODIES { r.weight.draw(mut stage, mut v, s, t) }
+            else if t >= BODIES && t < RECOVERY { r.bodies.draw(mut stage, mut v, s, t) }
+            else if t >= REFLEXES && t < PRESSURE { r.reflexes.draw(mut stage, mut v, s, t) }
+            else if t >= PRESSURE && t < PULSE { r.pressure.draw(mut stage, mut v, s, t) }
+            else if t >= PULSE && t < PRINT { r.pulse.draw(mut stage, mut v, s, t) }
+            else if t >= RECOVERY && t < REFLEXES { r.recovery.draw(mut stage, mut v, s, t) }
+            else if t >= PRINT && t < TESTS { r.footnote.draw(mut stage, mut v, s, t) }
+            else if t >= TESTS && t < REPORT { r.tests.draw(mut stage, mut v, s, t) }
+            else if t >= REPORT && t < EFFECTS { r.report.draw(mut stage, mut v, s, t) }
+            else if t >= EFFECTS && t < BLOODTYPE { r.effects.draw(mut stage, mut v, s, t) }
+            else if t >= ALARM && t < GIANT { r.alarm.draw(mut stage, mut v, s, t) }
+            else if t >= CARDS && t < SWITCH { r.cards.draw(mut stage, mut v, s, t) }
+            else if t < TYPES { r.footage(mut stage, REEL_PATIENT, PATIENT, sample.frame); r.hospital.patient(mut stage, mut v, s, t) }
+            else if t < WEIGHT { r.footage(mut stage, REEL_REVIVED, REVIVED, sample.frame); r.hospital.revived(mut stage, v, s, t) }
+            else if t < ALARM { r.footage(mut stage, REEL_BLOODTYPE, BLOODTYPE, sample.frame); r.hospital.bloodtype(mut stage, mut v, s, t) }
+            else if t < FIELD { r.footage(mut stage, REEL_GIANT, GIANT, sample.frame); r.visitor.giant(mut stage, v, s, t) }
+            else if t < CARDS { r.footage(mut stage, REEL_FIELD, FIELD, sample.frame); r.visitor.field(mut stage, mut v, s, t) }
+            else { r.footage(mut stage, REEL_SWITCH, SWITCH, sample.frame); r.visitor.switch(mut stage, mut v, s, t) }
+        }
+    }
+}
+
+priv fn typefaces(root: str) -> Vec<bloodshot.FontSpec> needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let faces: [(u8, str); 5] = [(FACE_TITLE, "title.ttf"), (FACE_POSTER, "poster.ttf"), (FACE_MINCHO, "mincho.ttf"), (FACE_MONO, "mono.ttf"), (FACE_WIDE, "wide.ttf")]
+    let specs = Vec.with_capacity<bloodshot.FontSpec>(5)
+    for i in 0..5 {
+        let (slot, file) = faces[i]
+        let spec = "$root/$file"
+        if !bloodshot.register_font_file(spec, slot) { fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot load the typeface $file") }
+        specs.push(bloodshot.FontSpec { slot, spec: move spec })
+    }
+    specs
+}
+
+pub fn blood_work_scene(assets: str, plates: bloodshot.VideoPlate) -> bloodshot.Scene<Rig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let fonts = typefaces("$assets/fonts")?
+    let bank = bloodshot.gpu.ShaderTable {}
+    let shaders = Shaders.register(mut bank)?
+    let seq = bloodshot.Seq.new()
+    seq.seek(END)
+    let cuts = Vec.with_capacity<u64>(CUTS.len)
+    for c in CUTS { cuts.push(c) }
+    bloodshot.Scene<Rig> {
+        title: "Blood Work", duration_ns: END, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(8u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Rig { shaders, types: Types.set()?, year: Year.set()?, title: Title.set()?, transfusion: Transfusion.set()?, weight: Weight.set()?, bodies: Bodies.set()?, recovery: Recovery.set()?, reflexes: Reflexes.set()?, pressure: Pressure.set()?, pulse: Pulse.set()?, footnote: Footnote.set()?, tests: Tests.set()?, report: Report.set()?, effects: Effects.set()?, alarm: Alarm.set()?, cards: Cards.set()?, hospital: Hospital.set()?, visitor: Visitor.set()?, plates }
+        shaders: move bank
+        cuts: move cuts, fonts: move fonts
+        auto_glide: false, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try {
+            let assets = std.sys.Env.var("BLOOD_WORK_ASSETS") ?? "assets/blood_work"
+            let reel = bloodshot.VideoSource.open("$assets/plates.mp4")?
+            defer reel.close()
+            bloodshot.run_cli(blood_work_scene(assets, reel.plate())?)
+        } catch {
+            e => { std.sys.Stdio.eprintln("Blood Work: ${e.detail}"); 1u8 }
+        }
+    }
+}

@@ -1,0 +1,22 @@
+namespace bloodshot.berserk
+
+pub const BL_IRON: Shot = Shot { from: 0, count: 400 }
+pub const BL_RUST: Shot = Shot { from: 400, count: 50 }
+pub const BL_GRIP: Shot = Shot { from: 450, count: 30 }
+pub const BL_TITLE: Shot = Shot { from: 480, count: 160 }
+pub const BL_ARMOUR: Shot = Shot { from: 640, count: 160 }
+pub const BL_LINES: Shot = Shot { from: 800, count: 160 }
+pub const BL_HORDE: Shot = Shot { from: 960, count: 240 }
+pub const BL_CRAB_RISE: Shot = Shot { from: 1200, count: 40 }
+pub const BL_FIGHT: Shot = Shot { from: 1240, count: 220 }
+pub const BL_CRAB_FALL: Shot = Shot { from: 1460, count: 60 }
+pub const BL_FRAME: Shot = Shot { from: 1520, count: 160 }
+pub const BL_WEIGHT: Shot = Shot { from: 1680, count: 120 }
+pub const BL_START: Shot = Shot { from: 1800, count: 120 }
+pub const BL_TESTS: Shot = Shot { from: 1920, count: 160 }
+pub const BL_POSES: Shot = Shot { from: 2080, count: 8 }
+pub const BL_SCREAM: Shot = Shot { from: 2088, count: 80 }
+pub const BL_SILENCE: Shot = Shot { from: 2168, count: 160 }
+pub const BL_GIANT: Shot = Shot { from: 2328, count: 240 }
+pub const BL_CLASH: Shot = Shot { from: 2568, count: 120 }
+pub const BL_SWITCH: Shot = Shot { from: 2688, count: 100 }

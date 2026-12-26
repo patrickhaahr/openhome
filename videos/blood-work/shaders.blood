@@ -1,0 +1,217 @@
+namespace bloodshot.blood_work
+
+priv const COMMON: str = "
+inline float bw_noise(float2 p) {
+    const float2 i = floor(p);
+    const float2 f = p - i;
+    const float2 w = f * f * (3.0f - 2.0f * f);
+    const uint ix = uint(int(i.x) + 40000);
+    const uint iy = uint(int(i.y) + 40000);
+    const float a = bm_u01(bm_hash32(ix * 7919u + iy * 104729u));
+    const float b = bm_u01(bm_hash32((ix + 1u) * 7919u + iy * 104729u));
+    const float c = bm_u01(bm_hash32(ix * 7919u + (iy + 1u) * 104729u));
+    const float d = bm_u01(bm_hash32((ix + 1u) * 7919u + (iy + 1u) * 104729u));
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+inline float bw_fbm(float2 p) {
+    float s = 0.0f;
+    float k = 0.5f;
+    for (int i = 0; i < 5; ++i) { s += k * bw_noise(p); p = p * 2.03f + float2(17.1f, 9.2f); k *= 0.5f; }
+    return s;
+}
+inline float bw_rand(uint a, uint b) { return bm_u01(bm_hash32(a * 7919u + b * 104729u + 13u)); }
+inline float bw_seg(float2 p, float2 a, float2 b) {
+    const float2 q = p - a;
+    const float2 d = b - a;
+    return length(q - d * clamp(dot(q, d) / max(dot(d, d), 0.0001f), 0.0f, 1.0f));
+}
+inline float bw_box(float2 p, float2 h, float r) {
+    const float2 q = abs(p) - h + float2(r, r);
+    return length(max(q, float2(0.0f, 0.0f))) + min(max(q.x, q.y), 0.0f) - r;
+}
+inline float bw_ease(float s) {
+    const float x = clamp(s, 0.0f, 1.0f);
+    const float y = 1.0f - x;
+    return 1.0f - y * y * y * y;
+}
+inline float2 bw_turn(float2 p, float a) { return float2(p.x * cos(a) - p.y * sin(a), p.x * sin(a) + p.y * cos(a)); }
+inline float3 bw_murk(float2 p, float t, float2 light, float radius, float clouds, float pool) {
+    const float2 q = p / 260.0f;
+    const float s = t * 0.05f;
+    const float2 warp = float2(bw_fbm(q + float2(s, 0.0f)), bw_fbm(q + float2(5.2f, 1.3f - s)));
+    const float ink = bw_fbm(q + 2.4f * warp + float2(-s, s * 0.6f));
+    const float cloud = smoothstep(0.40f, 0.86f, ink);
+    const float edge = smoothstep(1.25f, 0.30f, length((p - float2(480.0f, 270.0f)) / float2(560.0f, 330.0f)));
+    const float d = length((p - light) / float2(radius, radius * 0.62f));
+    return float3(0.0012f, 0.0003f, 0.0004f) + float3(0.030f, 0.0010f, 0.0026f) * cloud * clouds * edge
+        + float3(0.021f, 0.0007f, 0.0012f) * exp(-d * d * 1.8f) * pool;
+}
+"
+
+priv fn plate(name: str, body: str, help: str = "") -> bloodshot.gpu.CustomShaderSpec {
+    let msl = "${COMMON}${help}
+kernel void ${name}(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    const uint gx = u.x0 + gid.x;
+    const uint gy = u.y0 + gid.y;
+    if (gx >= u.w || gy >= u.h) return;
+    const uint at = gy * u.stride + gx;
+    const float sc = max(u.scale, 0.001f);
+    const float2 p = (float2(float(gx), float(gy)) + 0.5f) / sc;
+    const float t = u.time_s;
+    float3 c = bm_to_lin(float3(float(img[at].z), float(img[at].y), float(img[at].x)) / 255.0f);
+${body}
+    const float3 tone8 = bm_to_srgb(1.0f - exp(-c * 1.12f)) + (bm_ign(float2(float(gx), float(gy)) + 5.588f * float(uint(t * 60.0f) % 64u)) - 0.5f) / 255.0f * 1.6f;
+    img[at] = uchar4(uchar(clamp(tone8.z, 0.0f, 1.0f) * 255.0f + 0.5f), uchar(clamp(tone8.y, 0.0f, 1.0f) * 255.0f + 0.5f),
+                     uchar(clamp(tone8.x, 0.0f, 1.0f) * 255.0f + 0.5f), 255);
+}
+"
+    bloodshot.gpu.CustomShaderSpec { id: 0u32, name: name.clone(), entry: name.clone(), msl }
+}
+
+priv fn gleam(name: str, body: str) -> bloodshot.gpu.CustomShaderSpec {
+    let msl = "${COMMON}
+kernel void ${name}(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    const uint gx = u.x0 + gid.x;
+    const uint gy = u.y0 + gid.y;
+    if (gx >= u.w || gy >= u.h) return;
+    const float sc = max(u.scale, 0.001f);
+    const float2 p = (float2(float(gx), float(gy)) + 0.5f) / sc;
+    float3 c = float3(0.0f, 0.0f, 0.0f);
+${body}
+    const float3 lit = 1.0f - exp(-c);
+    const float cover = max(lit.x, max(lit.y, lit.z)) * 0.5f;
+    img[gy * u.stride + gx] = uchar4(uchar(lit.z * 255.0f + 0.5f), uchar(lit.y * 255.0f + 0.5f), uchar(lit.x * 255.0f + 0.5f), uchar(cover * 255.0f + 0.5f));
+}
+"
+    bloodshot.gpu.CustomShaderSpec { id: 0u32, name: name.clone(), entry: name.clone(), msl }
+}
+
+pub const INK: str = "
+kernel void blood_ink(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]],
+                      const device uchar4 *src [[buffer(2)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    const uint gx = u.x0 + gid.x;
+    const uint gy = u.y0 + gid.y;
+    if (gx >= u.w || gy >= u.h) return;
+    const uint at = gy * u.stride + gx;
+    const float a = float(src[at].w) / 255.0f;
+    if (a <= 0.0f) return;
+    const float sc = max(u.scale, 0.001f);
+    const float2 p = (float2(float(gx), float(gy)) + 0.5f) / sc;
+    const float top = u.params[0];
+    const float base = u.params[1];
+    const float v = clamp((p.y - top) / max(base - top, 0.001f), 0.0f, 1.0f);
+    const float amp = u.params[3];
+    const float wave = amp * (sin(p.x * 0.055f + u.time_s * 5.1f) + 0.6f * sin(p.x * 0.031f - u.time_s * 3.7f + 1.7f));
+    const float surface = mix(base + 2.0f * amp + 2.0f, top - 2.0f * amp - 2.0f, u.params[2]) + wave;
+    const float full = clamp((p.y - surface) * sc + 0.5f, 0.0f, 1.0f);
+    const uint r = 2u;
+    const uint l = gx > r ? gx - r : 0u;
+    const uint q = min(gx + r, u.w - 1u);
+    const uint n = gy > r ? gy - r : 0u;
+    const uint m = min(gy + r, u.h - 1u);
+    const float inner = min(min(float(src[gy * u.stride + l].w), float(src[gy * u.stride + q].w)),
+                            min(float(src[n * u.stride + gx].w), float(src[m * u.stride + gx].w))) / 255.0f;
+    const float rim = a * (1.0f - inner);
+    const float3 hi = float3(u.params[4], u.params[5], u.params[6]);
+    const float3 lo = float3(u.params[8], u.params[9], u.params[10]);
+    const float crest = exp(-max(p.y - surface, 0.0f) * 0.35f) * step(0.001f, amp);
+    const float3 blood = mix(mix(hi, lo, v), float3(1.0f, 0.66f, 0.55f), 0.6f * crest);
+    const float slot = clamp((p.y - u.params[11]) * sc + 0.5f, 0.0f, 1.0f) * clamp((u.params[12] - p.y) * sc + 0.5f, 0.0f, 1.0f);
+    const float cover = mix(max(rim * 0.9f, a * u.params[7]), a, full) * clamp(u.alpha, 0.0f, 1.0f) * slot;
+    const float3 c = mix(lo * 0.85f, blood, full) * cover;
+    img[at] = uchar4(uchar(clamp(c.z, 0.0f, 1.0f) * 255.0f + 0.5f), uchar(clamp(c.y, 0.0f, 1.0f) * 255.0f + 0.5f),
+                     uchar(clamp(c.x, 0.0f, 1.0f) * 255.0f + 0.5f), uchar(clamp(cover, 0.0f, 1.0f) * 255.0f + 0.5f));
+}
+"
+
+pub const WORN: str = "
+kernel void worn(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    const uint gx = u.x0 + gid.x;
+    const uint gy = u.y0 + gid.y;
+    if (gx >= u.w || gy >= u.h) return;
+    const uint at = gy * u.stride + gx;
+    const float a = float(img[at].w) / 255.0f;
+    if (a <= 0.0f) return;
+    const float2 p = float2(float(gx), float(gy)) / max(u.scale, 0.001f);
+    const float wear = smoothstep(0.30f, 0.52f, bw_fbm(p / 9.0f) + 0.22f * bw_fbm(p / 60.0f));
+    const float k = a * mix(0.22f, 1.0f, wear);
+    img[at] = uchar4(uchar(u.params[2] * k * 255.0f + 0.5f), uchar(u.params[1] * k * 255.0f + 0.5f), uchar(u.params[0] * k * 255.0f + 0.5f), uchar(k * 255.0f + 0.5f));
+}
+"
+
+pub const MURK: str = "
+    c = bw_murk(p, t, float2(u.params[0], u.params[1]), u.params[2], u.params[3], u.params[4]);
+"
+
+@derive(Copy)
+pub struct Shaders {
+    pub ink: bloodshot.gpu.ShaderId
+    pub murk: bloodshot.gpu.ShaderId
+    pub wall: bloodshot.gpu.ShaderId
+    pub ecg: bloodshot.gpu.ShaderId
+    pub dish: bloodshot.gpu.ShaderId
+    pub column: bloodshot.gpu.ShaderId
+    pub vein: bloodshot.gpu.ShaderId
+    pub knee: bloodshot.gpu.ShaderId
+    pub pills: bloodshot.gpu.ShaderId
+    pub hexes: bloodshot.gpu.ShaderId
+    pub worn: bloodshot.gpu.ShaderId
+    pub tube: bloodshot.gpu.ShaderId
+    pub burst: bloodshot.gpu.ShaderId
+    pub bags: bloodshot.gpu.ShaderId
+    pub barrier: bloodshot.gpu.ShaderId
+}
+
+pub fn Shaders.register(mut bank: bloodshot.gpu.ShaderTable) -> Shaders fails { bloodshot.Error } {
+    let ink = bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "blood_ink", entry: "blood_ink", msl: INK }
+    let worn = bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "worn", entry: "worn", msl: "${COMMON}${WORN}" }
+    Shaders {
+        ink: bank.add(move ink)?
+        murk: bank.add(plate("murk", MURK))?
+        wall: bank.add(plate("wall", WALL, WALL_HELP))?
+        ecg: bank.add(plate("ecg", ECG, ECG_HELP))?
+        dish: bank.add(plate("dish", DISH))?
+        column: bank.add(plate("column", COLUMN))?
+        vein: bank.add(plate("vein", VEIN))?
+        knee: bank.add(plate("knee", KNEE, KNEE_HELP))?
+        pills: bank.add(plate("pills", PILLS))?
+        hexes: bank.add(plate("hexes", HEXES))?
+        worn: bank.add(move worn)?
+        tube: bank.add(plate("tube", TUBE, TUBE_HELP))?
+        burst: bank.add(plate("burst", BURST, "${TUBE_HELP}${BURST_HELP}"))?
+        bags: bank.add(plate("bags", BAGS))?
+        barrier: bank.add(gleam("barrier", BARRIER))?
+    }
+}
+
+@derive(Copy)
+pub struct Ink {
+    pub level: f32 = 1.0
+    pub wave: f32 = 0.0
+    pub haze: f32 = 0.0
+    pub glow: f32 = 1.0
+    pub fade: f32 = 1.0
+    pub slot: bool = false
+    pub halo: ui.Color = ui.Color { r: 1.0, g: 0.06, b: 0.04, a: 1.0 }
+    pub hot: ui.Color = ui.Color { r: 1.0, g: 0.42, b: 0.29, a: 1.0 }
+    pub cool: ui.Color = ui.Color { r: 0.90, g: 0.11, b: 0.09, a: 1.0 }
+}
+
+pub const PALE: Ink = Ink { glow: 0.5, halo: ui.Color { r: 0.9, g: 0.42, b: 0.34, a: 1.0 }, hot: ui.Color { r: 0.93, g: 0.84, b: 0.78, a: 1.0 }, cool: ui.Color { r: 0.62, g: 0.50, b: 0.45, a: 1.0 } }
+
+pub fn Shaders.ink_kind(s: Shaders, top: f32, base: f32, ink: Ink, clip_top: f32, clip_base: f32) -> bloodshot.gpu.ShaderKind {
+    s.ink.stamp(bloodshot.gpu.CustomParams.zero()
+        .set(0, top).set(1, base).set(2, if ink.level >= 1.0 { 40.0 } else { ink.level }).set(3, ink.wave)
+        .set(4, ink.hot.r).set(5, ink.hot.g).set(6, ink.hot.b).set(7, ink.haze)
+        .set(8, ink.cool.r).set(9, ink.cool.g).set(10, ink.cool.b).set(11, clip_top).set(12, clip_base))
+}
+
+pub fn pack(values: [f32]) -> bloodshot.gpu.CustomParams {
+    let p = bloodshot.gpu.CustomParams.zero()
+    for i in 0..std.num.min<u64>(values.len, 16) { p.p[i] = values[i] }
+    p
+}

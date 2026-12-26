@@ -1,0 +1,8 @@
+namespace bloodshot.blood_work
+
+pub const REEL_PATIENT: u64 = 0
+pub const REEL_REVIVED: u64 = 9_600_000_000
+pub const REEL_BLOODTYPE: u64 = 11_833_333_333
+pub const REEL_GIANT: u64 = 20_100_000_000
+pub const REEL_FIELD: u64 = 27_116_666_667
+pub const REEL_SWITCH: u64 = 29_516_666_667

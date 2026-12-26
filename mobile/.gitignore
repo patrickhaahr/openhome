@@ -1,4 +1,7 @@
-.gradle/
-.kotlin/
-build/
-local.properties
+/.app/
+/.blood-native/
+/.expo/
+/android/
+/modules/hjem/android/build/
+/node_modules/
+/workspace.blood

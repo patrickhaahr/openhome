@@ -1,0 +1,222 @@
+namespace bloodshot.berserk
+
+pub struct Battle {
+    lines: Word, of_blood: Word, less: Word, zubah: Word
+    packages: Word, left: Word, count: Figures
+    changed: Word, boss: Word, seconds: Word, rust: Word, done: Word, slow: Word, osoi: Word, times: Word, faster: Word, kachin: Word
+    this_is: Word, one_frame: Word, sixtieth: Word, answers: Word, blood: Word, rust_word: Word
+    memory: Word, heavy: Word, light: Word, lighter: Word, don: Word
+    start: Word, starting: Word, already: Word, running: Word, old_ms: Word, new_ms: Word
+    tests: Word, passed: Word
+}
+
+pub fn Battle.set() -> Battle needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    Battle {
+        lines: Word.set("LINES OF CODE", 30.0, FACE_BIG, 0.03)?, of_blood: Word.set("LINES OF BLOOD", 30.0, FACE_BIG, 0.03)?
+        less: Word.set("-40 %", 190.0)?, zubah: Word.set("ズバッ", 170.0, FACE_SOUND)?
+        packages: Word.set("PACKAGES IT NEEDS", 30.0, FACE_BIG, 0.03)?, left: Word.set("ARE LEFT.", 96.0)?, count: Figures.set(170.0)?
+        changed: Word.set("ONE LINE CHANGED. BUILD IT AGAIN.", 30.0, FACE_BIG, 0.03)?, boss: Word.set("COMPILE TIME", 25.0, FACE_BIG, 0.10)?
+        seconds: Word.set("s", 64.0)?, rust: Word.set("RUST: 4 %", 30.0, FACE_BIG, 0.03)?, done: Word.set("BLOOD: DONE", 30.0, FACE_BIG, 0.03)?
+        slow: Word.set("TOO SLOW.", 150.0)?, osoi: Word.set("遅い", 150.0, FACE_TALE)?
+        times: Word.set("23×", 420.0)?, faster: Word.set("FASTER", 112.0)?, kachin: Word.set("カチン", 64.0, FACE_SOUND)?
+        this_is: Word.set("THIS IS", 62.0)?, one_frame: Word.set("ONE FRAME.", 250.0)?, sixtieth: Word.set("ONE FRAME: 1/60 OF A SECOND", 30.0, FACE_BIG, 0.03)?
+        answers: Word.set("ANSWERS FROM THE COMMAND LINE", 24.0, FACE_BIG, 0.03)?, blood: Word.set("BLOOD", 44.0)?, rust_word: Word.set("RUST", 44.0)?
+        memory: Word.set("DASHBOARD SERVER, MEMORY", 30.0, FACE_BIG, 0.03)?, heavy: Word.set("160 MiB", 290.0)?, light: Word.set("12 MiB", 290.0)?
+        lighter: Word.set("13 TIMES LIGHTER", 30.0, FACE_BIG, 0.03)?, don: Word.set("ドン", 150.0, FACE_SOUND)?
+        start: Word.set("DASHBOARD SERVER, START", 30.0, FACE_BIG, 0.03)?, starting: Word.set("STARTING", 40.0, FACE_BIG, 0.10)?
+        already: Word.set("ALREADY", 150.0)?, running: Word.set("RUNNING.", 150.0)?, old_ms: Word.set("107 ms", 120.0)?, new_ms: Word.set("2 ms", 210.0)?
+        tests: Word.set("TESTS OF THE API", 30.0, FACE_BIG, 0.03)?, passed: Word.set("ALL PASSED.", 140.0)?
+    }
+}
+
+pub const NEW: Tag = Tag { ground: BLOOD }
+
+pub fn flash(mut stage: bloodshot.Stage, kit: Kit, paper: Tint) {
+    stage.shader(stage.canvas, kit.k.impact.stamp(Impact { paper }.params()), 0.0, 1.0)
+}
+
+pub fn Battle.lines(w: Battle, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let lens = Lens {}.shaken(f, 60.0, 20.0).shaken(f, 76.0, 10.0).shaken(f, 100.0, 12.0)
+    open(mut stage, v, lens)
+    kit.film(mut stage, BL_LINES, c.n)
+    if within(c.n, 59.0, 61.0) { flash(mut stage, kit, BONE) }
+    stage.layer_end(v)
+    say(mut stage, v, kit.k, lens, w.zubah, 270.0, 210.0, Pose { at: 61.0, leave: 92.0, out: 4.0, lag: 1.5, from: 2.0, tilt: -14.0, stretch: 1.1 }, Press { ink: WHITE, drop: BLOOD, cast: 9.0, rim: 4.0 }, f)
+    say(mut stage, v, kit.k, lens, w.less, 246.0, 246.0, Pose { at: 120.0, from: 2.4, tilt: -6.0, slant: 0.14, fit: 390.0 }, LOUD, f)
+    sheet(mut stage, v, lens)
+    tag(mut stage, w.lines, 48.0, 66.0, Tag { at: 6.0, leave: 100.0 }, f)
+    tag(mut stage, w.of_blood, 48.0, 66.0, Tag { at: 102.0, ..NEW }, f)
+    stage.layer_end(v)
+    strokes(mut stage, v, kit.k, lens, [Stroke { at: 58.0, x: 480.0, y: 270.0, angle: -24.0, long: 1500.0 }], f)
+}
+
+priv const HACKS: [Stroke; 6] = [
+    Stroke { at: 58.0, x: 420.0, y: 280.0, angle: -18.0, long: 1300.0 }, Stroke { at: 98.0, x: 560.0, y: 250.0, angle: 24.0, long: 1300.0 }
+    Stroke { at: 138.0, x: 480.0, y: 300.0, angle: -52.0, long: 1200.0 }, Stroke { at: 158.0, x: 520.0, y: 250.0, angle: 8.0, long: 1500.0 }
+    Stroke { at: 178.0, x: 440.0, y: 270.0, angle: 58.0, long: 1200.0 }, Stroke { at: 198.0, x: 480.0, y: 280.0, angle: -4.0, long: 1700.0 }
+]
+priv const LEFT: [f32; 7] = [1086.0, 871.0, 655.0, 440.0, 224.0, 118.0, 26.0]
+
+pub fn Battle.horde(w: Battle, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let lens = Lens {}
+    let dead: u64 = 0
+    let last: f32 = 4.0
+    for h in HACKS {
+        lens = lens.shaken(f, h.at + 2.0, 12.0)
+        if f >= h.at + 2.0 { dead += 1; last = h.at + 2.0 }
+    }
+    open(mut stage, v, lens)
+    kit.film(mut stage, BL_HORDE, c.n)
+    if within(c.n, 60.0, 61.0) || within(c.n, 200.0, 202.0) { flash(mut stage, kit, if c.n < 100.0 { EMBER } else { BONE }) }
+    stage.layer_end(v)
+    kit.leave(mut stage, v, BL_LINES, [Cut { angle: -24.0, gap: 90.0, slide: 120.0 }], f, 15.0, 3.0)
+    let jump = 1.0 + 0.28 * kick(f, last, 3.0)
+    let ink = Press { ink: BONE.towards(EMBER, kick(f, last, 5.0)), drop: BLOOD, cast: 7.0, rim: 3.0, rough: 0.8 }
+    let over = f >= 206.0
+    if !over { w.count.say(mut stage, v, kit.k, lens, thousands(LEFT[dead]), 46.0, 190.0, Pose { at: 4.0, from: 2.0, anchor: 0.0, tilt: -4.0, slant: 0.12, scale: jump }, ink, f) }
+    w.count.say(mut stage, v, kit.k, lens, "26", 300.0, 330.0, Pose { at: 206.0, from: 2.2, anchor: 0.5, tilt: -4.0, slant: 0.12, scale: 1.6 }, LOUD, f)
+    say(mut stage, v, kit.k, lens, w.left, 440.0, 326.0, Pose { at: 212.0, from: 1.8, lag: 0.6, anchor: 0.0, tilt: -4.0, slant: 0.12 }, LOUD, f)
+    sheet(mut stage, v, lens)
+    tag(mut stage, w.packages, 48.0, 236.0, Tag { at: 10.0, leave: 206.0 }, f)
+    stage.layer_end(v)
+    strokes(mut stage, v, kit.k, lens, HACKS, f)
+}
+
+priv const FIGHT: f32 = 40.0
+priv const OVER: f32 = 238.0
+priv const FIRST: f32 = FIGHT + 6.0
+priv const APART: f32 = 184.0 / 22.0
+
+pub fn Battle.crab(w: Battle, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let hits = std.f32.floor(clamp((f - FIRST) / APART + 1.0, 0.0, 23.0))
+    let last = FIRST + (hits - 1.0) * APART
+    let lens = Lens {}.shaken(f, 2.0, 10.0).shaken(f, 26.0, 14.0).shaken(f, 281.0, 24.0)
+    if hits > 0.0 && f < 260.0 { lens = lens.shaken(f, last, 7.0) }
+    open(mut stage, v, lens)
+    if c.n < 40.0 { kit.film(mut stage, BL_CRAB_RISE, c.n) }
+    else if c.n < 260.0 { kit.film(mut stage, BL_FIGHT, c.n - 40.0) }
+    else { kit.film(mut stage, BL_CRAB_FALL, c.n - 260.0) }
+    if within(c.n, 280.0, 282.0) { flash(mut stage, kit, BONE) }
+    stage.layer_end(v)
+    kit.leave(mut stage, v, BL_HORDE, [Cut { angle: 6.0, gap: 80.0, slide: 90.0 }, Cut { angle: 78.0, gap: 60.0, slide: -40.0, off: -60.0 }], f, 15.0, 4.0)
+    let k = kit.k
+    let time = clamp((f - FIGHT) / 60.0, 0.0, 3.3)
+    let running = Press { ink: if f < OVER { BONE } else { EMBER }, drop: BLACK, cast: 0.0, rim: 3.4, rough: 0.5 }
+    let halt = 1.0 + 0.35 * kick(f, OVER, 4.0)
+    if within(f, FIGHT, 260.0) {
+        w.count.say(mut stage, v, k, lens, tenths(time), 480.0, 162.0, Pose { from: 1.0, scale: 0.72 * halt }, running, f)
+        say(mut stage, v, k, lens, w.seconds, 482.0 + w.count.width("0.0") * 0.36 * halt + 6.0, 162.0, Pose { from: 1.0, anchor: 0.0 }, running, f)
+    }
+    sheet(mut stage, v, lens)
+    tag(mut stage, w.changed, 480.0, 46.0, Tag { at: 4.0, leave: OVER, anchor: 0.5 }, f)
+    if within(f, 14.0, 262.0) {
+        let full = 780.0 * dash(f, 14.0, 14.0)
+        let life = 1.0 - hits / 23.0
+        let ghost = 1.0 - clamp((f - FIRST) / APART, 0.0, 23.0) / 23.0
+        bar(mut stage, 88.0, 484.0, 784.0, 16.0, BLACK.ui(0.86))
+        bar(mut stage, 90.0, 486.0, full * std.f32.max(ghost, life), 12.0, BONE.ui())
+        bar(mut stage, 90.0, 486.0, full * life, 12.0, BLOOD.ui())
+        w.boss.tinted(mut stage, 90.0, 476.0, 1.0, BONE)
+    }
+    tag(mut stage, w.done, 330.0, 214.0, Tag { at: OVER, leave: 260.0, anchor: 0.5, ..NEW }, f)
+    tag(mut stage, w.rust, 630.0, 214.0, Tag { at: OVER + 6.0, leave: 260.0, anchor: 0.5, from: 1.0 }, f)
+    stage.layer_end(v)
+    say(mut stage, v, k, lens, w.kachin, 760.0, 380.0, Pose { at: 256.0, leave: 278.0, from: 1.5, lag: 1.0, tilt: -8.0 }, Press { ink: WHITE, rim: 3.0 }, f)
+    say(mut stage, v, k, lens, w.osoi, 800.0, 60.0, Pose { at: 262.0, leave: 281.0, from: 1.3, down: true }, Press { ink: BONE, rim: 3.0, drop: BLOOD, cast: 5.0 }, f)
+    say(mut stage, v, k, lens, w.slow, 92.0, 190.0, Pose { at: 262.0, leave: 281.0, from: 1.4, anchor: 0.0, tilt: -4.0, slant: 0.12 }, LOUD, f)
+    say(mut stage, v, k, lens, w.times, 390.0, 372.0, Pose { at: 281.0, from: 2.6, time: 5.0, lag: 1.0, tilt: -5.0, slant: 0.14 }, LOUD, f)
+    say(mut stage, v, k, lens, w.faster, 640.0, 360.0, Pose { at: 290.0, from: 1.8, lag: 0.7, anchor: 0.0, tilt: -5.0, slant: 0.14, fit: 270.0 }, LOUD, f)
+}
+
+pub fn Battle.frame(w: Battle, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let lens = Lens {}.shaken(f, 140.0, 26.0)
+    open(mut stage, v, lens)
+    kit.film(mut stage, BL_FRAME, c.n)
+    if within(c.n, 140.0, 142.0) { flash(mut stage, kit, BONE) }
+    stage.layer_end(v)
+    let k = kit.k
+    say(mut stage, v, k, lens, w.this_is, 76.0, 156.0, Pose { at: 3.0, leave: 29.0, out: 4.0, from: 1.3, anchor: 0.0 }, LOUD, f)
+    say(mut stage, v, k, lens, w.one_frame, 72.0, 340.0, Pose { at: 9.0, leave: 29.0, out: 4.0, from: 1.8, lag: 0.5, anchor: 0.0, fit: 780.0 }, LOUD, f)
+    let n = std.f32.floor(clamp((f - 34.0) / 2.72 + 1.0, 0.0, 38.0))
+    if f >= 34.0 && n >= 1.0 {
+        let pulse = 1.0 + 0.05 * kick(f, 34.0 + (n - 1.0) * 2.72, 1.5) + 0.22 * kick(f, 140.0, 4.0)
+        w.count.say(mut stage, v, k, lens, thousands(n), 58.0, 470.0, Pose { from: 1.0, anchor: 0.0, scale: 1.25 * pulse, slant: 0.08 }, LOUD, f)
+        w.count.say(mut stage, v, k, lens, thousands(std.f32.min(n, 8.0)), 902.0, 470.0, Pose { from: 1.0, anchor: 1.0, scale: 0.62, slant: 0.08 }, Press { ink: ASH, rim: 3.0 }, f)
+    }
+    sheet(mut stage, v, lens)
+    tag(mut stage, w.sixtieth, 48.0, 66.0, Tag { at: 14.0 }, f)
+    tag(mut stage, w.blood, 72.0, 282.0, Tag { at: 34.0, ..NEW }, f)
+    tag(mut stage, w.rust_word, 896.0, 368.0, Tag { at: 36.0, anchor: 1.0, from: 1.0 }, f)
+    tag(mut stage, w.answers, 72.0, 512.0, Tag { at: 38.0 }, f)
+    stage.layer_end(v)
+}
+
+pub fn Battle.weight(w: Battle, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let lens = Lens {}.shaken(f, 40.0, 30.0).shaken(f, 76.0, 14.0).shaken(f, 84.0, 14.0)
+    open(mut stage, v, lens)
+    kit.film(mut stage, BL_WEIGHT, c.n)
+    if within(c.n, 40.0, 42.0) { flash(mut stage, kit, EMBER) }
+    stage.layer_end(v)
+    kit.leave(mut stage, v, BL_FRAME, [Cut { angle: 62.0, gap: 80.0, slide: 90.0 }, Cut { angle: -30.0, gap: 60.0, slide: -50.0, off: 40.0 }], f, 15.0, 5.0)
+    let k = kit.k
+    let slid = if f < 76.0 { 0.0 } else { 26.0 * dash(f, 76.0, 5.0) + 160.0 * rushed(f, 80.0, 9.0) }
+    say(mut stage, v, k, lens, w.don, 806.0, 180.0, Pose { at: 40.0, leave: 66.0, out: 4.0, from: 2.2, tilt: 9.0 }, Press { ink: WHITE, drop: BLOOD, cast: 9.0, rim: 4.0 }, f)
+    say(mut stage, v, k, lens, w.heavy, 480.0, 400.0, Pose { at: 31.0, leave: 89.0, from: 1.0, drop: 3.4, time: 9.0, fit: 800.0 }, Press { cut: -0.22, slid, off: 0.0 - 10.0, ..LOUD }, f)
+    let aside = glide(f, 99.0, 11.0)
+    say(mut stage, v, k, lens, w.light, mix(480.0, 292.0, aside), 380.0, Pose { at: 84.0, from: 2.3, lag: 0.6, tilt: -5.0, slant: 0.12, fit: mix(640.0, 480.0, aside) }, Press { ink: EMBER, ..LOUD }, f)
+    sheet(mut stage, v, lens)
+    tag(mut stage, w.memory, 48.0, 66.0, Tag { at: 4.0 }, f)
+    tag(mut stage, w.lighter, mix(480.0, 292.0, aside), 462.0, Tag { at: 94.0, anchor: 0.5, ..NEW }, f)
+    stage.layer_end(v)
+    strokes(mut stage, v, k, lens, [Stroke { at: 74.0, x: 480.0, y: 290.0, angle: -12.6, long: 1500.0 }], f)
+}
+
+pub fn Battle.start(w: Battle, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let lens = Lens {}.shaken(f, 60.0, 26.0)
+    open(mut stage, v, lens)
+    kit.film(mut stage, BL_START, c.n)
+    if within(c.n, 60.0, 62.0) { flash(mut stage, kit, BLOOD) }
+    stage.layer_end(v)
+    kit.leave(mut stage, v, BL_WEIGHT, [Cut { angle: 14.0, gap: 90.0, slide: 120.0 }], f, 15.0, 6.0)
+    let k = kit.k
+    let dots = std.f32.floor(f / 8.0) % 4.0
+    say(mut stage, v, k, lens, w.old_ms, 912.0, 104.0, Pose { at: 14.0, leave: 60.0, from: 1.5, anchor: 1.0, scale: 0.62 }, Press { ink: ASH, rim: 3.0 }, f)
+    say(mut stage, v, k, lens, w.already, 52.0, 224.0, Pose { at: 8.0, leave: 60.0, from: 1.7, anchor: 0.0, scale: 0.84, tilt: -4.0, slant: 0.12 }, LOUD, f)
+    say(mut stage, v, k, lens, w.running, 62.0, 336.0, Pose { at: 24.0, leave: 60.0, from: 1.7, anchor: 0.0, scale: 0.84, tilt: -4.0, slant: 0.12 }, LOUD, f)
+    let aside = glide(f, 80.0, 11.0)
+    say(mut stage, v, k, lens, w.new_ms, mix(480.0, 208.0, aside), mix(400.0, 300.0, aside), Pose { at: 62.0, from: 2.6, lag: 0.8, tilt: -5.0, slant: 0.12, scale: mix(1.25, 0.88, aside) }, Press { ink: EMBER, ..LOUD }, f)
+    sheet(mut stage, v, lens)
+    tag(mut stage, w.start, 48.0, 66.0, Tag { at: 4.0 }, f)
+    if within(f, 6.0, 60.0) {
+        let left = 878.0 - w.starting.width * 0.62
+        w.starting.tinted(mut stage, left, 134.0, 0.62, ASH)
+        for i in 0..dots.to_u64() { bar(mut stage, 884.0 + i.to_f32() * 10.0, 129.0, 5.0, 5.0, ASH.ui()) }
+    }
+    stage.layer_end(v)
+}
+
+pub fn Battle.tests(w: Battle, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, kit: Kit, c: Clock) {
+    let f = c.f
+    let lens = Lens {}.shaken(f, 140.0, 8.0)
+    if within(f, 20.0, 138.0) {
+        let e = 2.4 + 2.0 * glide(f, 20.0, 90.0)
+        lens = Lens { x: e * std.f32.sin(c.n * 2.1), y: e * std.f32.cos(c.n * 1.7), zoom: 1.012, ..lens }
+    }
+    open(mut stage, v, lens)
+    kit.film(mut stage, BL_TESTS, c.n)
+    stage.layer_end(v)
+    kit.leave(mut stage, v, BL_START, [Cut { angle: -52.0, gap: 80.0, slide: 90.0 }, Cut { angle: 40.0, gap: 60.0, slide: -40.0, off: 60.0 }], f, 15.0, 7.0)
+    let n = 764.0 * clamp((f - 20.0) / 116.0, 0.0, 1.0)
+    let quiet = f >= 140.0
+    w.count.say(mut stage, v, kit.k, lens, "${thousands(n)}/764", 54.0, 484.0, Pose { at: 14.0, from: 1.5, anchor: 0.0, tilt: -3.0, slant: 0.10, scale: 0.90 + 0.25 * kick(f, 140.0, 5.0) }, Press { ink: if quiet { EMBER } else { BONE }, ..LOUD }, f)
+    say(mut stage, v, kit.k, lens, w.passed, 916.0, 440.0, Pose { at: 142.0, from: 1.6, anchor: 1.0, tilt: -3.0, slant: 0.10, fit: 292.0 }, LOUD, f)
+    sheet(mut stage, v, lens)
+    tag(mut stage, w.tests, 48.0, 66.0, Tag { at: 4.0 }, f)
+    stage.layer_end(v)
+}

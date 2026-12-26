@@ -1,138 +1,78 @@
 default:
     @just --list
 
-# Full gate across repos
-check: file-size-check comment-check docs-check check-api check-mcp check-mobile check-firmware check-cli check-dashboard blood-check scripts-check
+setup:
+    python3 mobile/tools/gather.py
+    blood pkg fetch
 
-# Apply the commit hook's file-size rules to the whole working tree, optionally under the given paths
-[positional-arguments]
-file-size-check *paths:
-    @bash tools/git-file-size-guard --tree "$@"
+check: blood-check comment-check docs-check
 
-# Fail when a file holds more comments than scripts/comment-baseline.json allows (ADR 0018)
+file-size-check:
+    bash tools/git-file-size-guard --tree
+
 comment-check:
-    @python3 scripts/comments.py check
+    blood run gates -- comments check
 
-# Fail on Markdown links to files that do not exist
 docs-check:
-    @python3 scripts/doc_links.py
+    blood run gates -- doc-links
 
-# Lock in comment deletions by rewriting scripts/comment-baseline.json to the current counts
-comment-baseline:
-    @python3 scripts/comments.py update
+nix-check:
+    nix build .#hjem-arm64 --no-link
 
-# List comments as JSON lines, optionally under the given paths
+# Test the Blood port, optionally narrowed by paths or -k TEXT
+[group('blood')]
 [positional-arguments]
-comment-list *paths:
-    @python3 scripts/comments.py list "$@"
+blood-test *args:
+    python3 mobile/tools/gather.py
+    blood test "$@"
 
-# Remove API, MCP and CLI Rust build artifacts (next build recompiles)
-[group('build')]
-clean:
-    rm -rf target api/target mcp/target cli/target
-    @echo "Rust targets wiped; rebuild will take a while."
+# Build the API server into build, with the code that one recorded run uses side by side
+[group('blood')]
+blood-api:
+    mkdir -p build
+    blood build api -o build/hjem-api --symbols
+    python3 tools/code_order.py build/hjem-api build/code-order.txt
+    BLOOD_CODE_ORDER="$PWD/build/code-order.txt" blood build api -o build/hjem-api
 
-# Show this help grouped by area
-groups:
-    @just --list --list-heading '' --justfile '{{justfile()}}'
+# Build the Dashboard server into build/dashboard, with everything its panel needs in the browser
+[group('blood')]
+blood-dashboard:
+    mkdir -p build/dashboard/assets
+    blood build dashboard -o build/dashboard/hjem-dashboard
+    blood build panel.open_surface -o build/dashboard/assets/surface.wasm --target wasm32-unknown-unknown --emit cdylib --opt s
+    cp --no-preserve=mode "$BLOOD_BROWSER_HOST"/* build/dashboard/assets/
+    cp --no-preserve=mode dashboard/web/* build/dashboard/assets/
 
-# Build the OpenHome CLI
-[group('cli')]
-[working-directory: 'cli']
-cli-build:
-    cargo build
+# Build the phone app for arm64 into build/hjem-phone.apk (an x86_64 emulator needs -Pexpo.useLegacyPackaging=true)
+[group('blood')]
+[working-directory: 'mobile']
+[positional-arguments]
+blood-phone-apk *gradle_args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ANDROID_HOME="$(nix build --impure --no-link --print-out-paths --file sdk.nix)/libexec/android-sdk"
+    export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME" EXPO_NO_TELEMETRY=1
+    python3 tools/gather.py
+    bun install --frozen-lockfile
+    node_modules/.bin/expo prebuild --platform android --no-install
+    env -u BLOOD_CC android/gradlew --project-dir android --console=plain :app:assembleRelease "$@"
+    mkdir -p ../build
+    cp android/app/build/outputs/apk/release/app-release.apk ../build/hjem-phone.apk
 
-# Run the OpenHome CLI (just cli-run health)
-[group('cli')]
-[working-directory: 'cli']
-cli-run *args:
-    cargo run -- {{args}}
+# Install build/hjem-phone.apk on the device or emulator with this serial, preserving the app's data
+[group('blood')]
+blood-phone-install serial:
+    adb -s {{quote(serial)}} install -r build/hjem-phone.apk
 
-# Test the OpenHome CLI
-[group('cli')]
-[working-directory: 'cli']
-cli-test:
-    cargo test
+# Regenerate the migrations, test databases and demo data embedded in the Blood port
+[group('blood')]
+blood-embed:
+    python3 tools/embed.py
 
-# Format the OpenHome CLI
-[group('cli')]
-[working-directory: 'cli']
-cli-format:
-    cargo fmt
-
-# Lint the OpenHome CLI (clippy denies warnings)
-[group('cli')]
-[working-directory: 'cli']
-cli-lint:
-    cargo clippy --all-targets --all-features --locked -- -D warnings
-
-# Build the Hermes MCP adapter
-[group('mcp')]
-[working-directory: 'mcp']
-mcp-build:
-    cargo build
-
-# Run the MCP adapter (needs OPENHOME_API_URL and API_KEY)
-[group('mcp')]
-[working-directory: 'mcp']
-mcp-run:
-    cargo run
-
-# Refresh the MCP test harness lock after changing the local API dependency
-[group('mcp')]
-[working-directory: 'mcp']
-mcp-refresh-api-lock:
-    cargo update --offline --package openhome-api
-
-# Test the MCP adapter against the real API training routes
-[group('mcp')]
-[working-directory: 'mcp']
-mcp-test:
-    cargo test
-
-# Format the MCP adapter
-[group('mcp')]
-[working-directory: 'mcp']
-mcp-format:
-    cargo fmt
-
-# Lint the MCP adapter (clippy denies warnings)
-[group('mcp')]
-[working-directory: 'mcp']
-mcp-lint:
-    cargo clippy --all-targets --all-features --locked -- -D warnings
-
-# Test, format, and lint the MCP adapter in one pass
-[group('mcp')]
-[working-directory: 'mcp']
-mcp-check: comment-check mcp-format mcp-lint mcp-test
-
-# Format, lint, and test the OpenHome CLI in one pass
-[group('cli')]
-[working-directory: 'cli']
-cli-check: comment-check cli-format cli-lint cli-test
-
-check-api: api-check
-check-mcp: mcp-check
-check-mobile: mobile-check
-check-firmware: firmware-check
-check-cli: cli-check
-check-dashboard: dashboard-check
-
-# Alias for ir-upload
-ir-flash: ir-upload
-
-# Upload the IR remote firmware, then open its serial monitor
-ir-run: ir-upload ir-monitor
-
-scripts-check:
-    python3 -m unittest discover -s scripts -p 'test_*.py'
-
-# Area recipes live in their own files to keep each one under the repository's file-size cap.
-import 'just/tv.just'
-import 'just/api.just'
-import 'just/mobile.just'
-import 'just/firmware.just'
-import 'just/dashboard.just'
-import 'just/nix.just'
-import 'just/blood.just'
+# Type-check and test the Blood port and prove its generated files are current
+[group('blood')]
+blood-check: file-size-check
+    python3 tools/embed.py --check
+    python3 mobile/tools/gather.py
+    cd mobile && blood check
+    blood check . && blood test . --all-reaching

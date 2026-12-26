@@ -1,0 +1,56 @@
+namespace dashboard.gateway
+
+priv const HOUSE: str = "house.test"
+
+priv fn pressed(path: str, origin: str) -> http.TestReq { http.TestReq.post(path).host(HOUSE).header("origin", origin) }
+
+test "the page reads and changes the home through the listed paths only, with the key added on the way" {
+    provide { dashboard.tests.Upstreamed, dashboard.Hjem.Live(dashboard.tests.hjem()), Routes } {
+        app.Upstream.mount(app.Mock { path: .Some("/api/adguard/pause"), json: .Some(r#"{"minutes":10}"#), status: 409, body: r#"{"error":"busy"}"# })
+        app.Upstream.mount(app.Mock { body: r#"{"state":"fresh"}"# })
+
+        let read = app.get("/api/weather?day=2026-06-01&note=a%20b").raw
+        assert (read.status, read.body_text()?) == (200, r#"{"state":"fresh"}"#)
+        assert read.header("cache-control") == .Some("no-store")
+
+        let change = app.send(pressed("/api/adguard/pause", "https://$HOUSE").body_json(r#"{"minutes":10}"#)).raw
+        assert (change.status, change.body_text()?) == (409, r#"{"error":"busy"}"#)
+
+        for path in ["/api/household-users/x/integrations", "/api/adguard"] { assert app.get(path).status == 404 }
+        assert dashboard.tests.sent() == ["GET /api/weather?day=2026-06-01&note=a%20b", "POST /api/adguard/pause"]
+    }
+}
+
+test "another website cannot press the buttons of the house" {
+    provide { dashboard.tests.Upstreamed, dashboard.Hjem.Live(dashboard.tests.hjem()), Routes } {
+        for origin in ["https://elsewhere.test", "https://$HOUSE.elsewhere.test", "null", ""] { assert app.send(pressed("/api/adguard/disable", origin)).status == 403 }
+        assert app.send(http.TestReq.post("/api/adguard/disable").host(HOUSE)).status == 403
+        assert dashboard.tests.sent() == []
+    }
+}
+
+test "demo data answers for health and workouts only, and nothing can be saved in it" {
+    provide { dashboard.tests.Upstreamed, dashboard.Hjem.Live(dashboard.tests.hjem()), Routes } {
+        app.Upstream.mount(app.Mock { body: r#"{"state":"fresh"}"# })
+        let demo = "hjem-data=demo"
+
+        let profile = app.send(http.TestReq.get("/api/profile").header("cookie", demo)).raw
+        assert profile.status == 200
+        assert (profile.body_text()?).contains("height")
+        assert app.send(http.TestReq.get("/api/training/days/1999-01-01/recovery").header("cookie", demo)).raw.body_text()? == r#"{"error":"Demo data has nothing for this request."}"#
+
+        let change = app.send(pressed("/api/body_weight", "https://$HOUSE").header("cookie", demo).body_json(r#"{"weight":80}"#)).raw
+        assert (change.status, change.body_text()?) == (405, r#"{"error":"Demo data is read-only. Switch to live data to save changes."}"#)
+        assert dashboard.tests.sent() == []
+
+        assert app.send(http.TestReq.get("/api/weather").header("cookie", demo)).raw.body_text()? == r#"{"state":"fresh"}"#
+        assert dashboard.tests.sent() == ["GET /api/weather"]
+    }
+}
+
+test "the page learns why Hjem cannot be asked" {
+    provide { dashboard.tests.Upstreamed, dashboard.Hjem.Live(dashboard.Connection.parse(.None, .None)), Routes } {
+        let answer = app.get("/api/weather").raw
+        assert (answer.status, answer.body_text()?) == (502, r#"{"connection":"MissingConfiguration"}"#)
+    }
+}

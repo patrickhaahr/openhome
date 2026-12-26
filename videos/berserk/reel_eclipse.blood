@@ -1,0 +1,30 @@
+namespace bloodshot.berserk
+
+pub const EC_OLD_HOME: Shot = Shot { from: 0, count: 1 }
+pub const EC_OLD_WEATHER: Shot = Shot { from: 1, count: 1 }
+pub const EC_OLD_PHOTOS: Shot = Shot { from: 2, count: 1 }
+pub const EC_OLD_RECOVERY: Shot = Shot { from: 3, count: 1 }
+pub const EC_OLD_LISTS: Shot = Shot { from: 4, count: 1 }
+pub const EC_OLD_BINDER: Shot = Shot { from: 5, count: 1 }
+pub const EC_OLD_FOOD: Shot = Shot { from: 6, count: 1 }
+pub const EC_OLD_CONTROLS: Shot = Shot { from: 7, count: 1 }
+pub const EC_OLD_WORKOUT: Shot = Shot { from: 8, count: 1 }
+pub const EC_OLD_SERVER: Shot = Shot { from: 9, count: 1 }
+pub const EC_OLD_CHESS: Shot = Shot { from: 10, count: 1 }
+pub const EC_OLD_TRAVEL: Shot = Shot { from: 11, count: 1 }
+pub const EC_OPEN: Shot = Shot { from: 12, count: 160 }
+pub const EC_TOUR: Shot = Shot { from: 172, count: 3591 }
+pub const EC_DIAL: Shot = Shot { from: 3763, count: 60 }
+pub const EC_HUE: Shot = Shot { from: 3823, count: 60 }
+pub const EC_REMOTE: Shot = Shot { from: 3883, count: 60 }
+pub const EC_SETS: Shot = Shot { from: 3943, count: 60 }
+pub const EC_ECHO: Shot = Shot { from: 4003, count: 160 }
+pub const EC_FLIGHT: Shot = Shot { from: 4163, count: 240 }
+pub const EC_TVMODE: Shot = Shot { from: 4403, count: 160 }
+pub const EC_LIGHTSOUT: Shot = Shot { from: 4563, count: 80 }
+pub const EC_REDLIGHT: Shot = Shot { from: 4643, count: 80 }
+pub const EC_WAKE: Shot = Shot { from: 4723, count: 80 }
+pub const EC_SLEEP: Shot = Shot { from: 4803, count: 80 }
+pub const EC_ZAZA: Shot = Shot { from: 4883, count: 160 }
+pub const EC_BLACK_SUN: Shot = Shot { from: 5043, count: 240 }
+pub const EC_CYAN: Shot = Shot { from: 5283, count: 80 }
