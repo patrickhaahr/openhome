@@ -54,7 +54,7 @@ priv fn Game.verdict(game: Game) -> str {
 }
 
 priv fn Game.theme_words(game: Game) -> str {
-    if game.puzzle.themes.is_empty() || !(game.is_hinted || game.is_over()) { return "" }
+    if game.puzzle.themes.is_empty() || !game.is_hinted { return "" }
     let names = std.text.join([panel.kit.lowered_first(dashboard.chess.theme_label(theme)) for theme in game.puzzle.themes], ", ")
     if game.is_over() { "${panel.kit.capital(names)}." } else { "Hint: $names." }
 }
@@ -73,7 +73,7 @@ priv fn Game.words_of_step(game: Game, moves: [str], step: u64) -> str {
 }
 
 pub fn Chess.news(chess: Chess) -> str {
-    if chess.trouble is .Some(trouble) { return "No other puzzle loaded. ${trouble_words(trouble.failure)}" }
+    if chess.setup is .Failed { failure, .. } { return trouble_words(failure) }
     let game = chess.game ?? return ""
     "${game.heading()}. ${game.message()}"
 }

@@ -1,0 +1,113 @@
+namespace panel.chess
+
+priv const NEXT: str = "/api/puzzles/next"
+priv const RATE: str = "/api/puzzles/rated"
+
+priv fn broken() -> puzzles.Position { puzzles.Position { fen: "unreadable", ..puzzle("bad") } }
+
+test "a forgotten daily puzzle is read again even when its id stays the same" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    play(mut screen, "d1, white rook", "d8, empty")?
+    screen.answer("POST", GUESS, 404, "")?
+    screen.press("Load the puzzle again")?
+    assert screen.count("GET", DAILY) == 1
+    screen.answer("GET", DAILY, 200, std.json.encode(puzzles.Position { rating: 1800, ..puzzle("zZ0x1") }))?
+    assert screen.shows("rating 1800") && !screen.shows("no longer holds")
+}
+
+test "skipping freezes a rated board for touch and keyboard until the next puzzle arrives" {
+    let screen = set_up(puzzles.Position { rated_available: true, ..puzzle("daily") })?
+    screen.press("Start rated session")?
+    screen.answer("POST", RATE, 200, rated_puzzle(RATED))?
+    screen.press("Skip")?
+    screen.tell(.Chess(.Tap(3)))
+    screen.tell(.Chess(.Tap(59)))
+    for square in [3u64, 59] {
+        screen.tell(.Chess(.Touch(.Press(.Some(square)))))
+        screen.tell(.Chess(.Touch(.Drop(.Some(square)))))
+    }
+    assert screen.count("POST", "/api/puzzles/$RATED/guess") == 0
+    assert screen.button("d1, white rook")?.is_disabled
+    screen.answer("POST", RATE, 200, rated_puzzle("new"))?
+    play(mut screen, "d1, white rook", "d8, empty")?
+    assert screen.count("POST", "/api/puzzles/new/guess") == 1
+}
+
+test "an unreadable daily position offers a fresh read" {
+    let screen = set_up(broken())?
+    assert !screen.shows("Setting up the board")
+    screen.press("Try again")?
+    screen.answer("GET", DAILY, 200, std.json.encode(puzzle("new")))?
+    assert screen.shows("White to move")
+}
+
+test "an unreadable next position leaves the board and retries the same source" {
+    let screen = set_up(puzzle("good"))?
+    screen.press("Skip")?
+    screen.answer("GET", NEXT, 200, std.json.encode(broken()))?
+    assert laid(screen)?.puzzle.id == "good"
+    screen.press("Try again")?
+    screen.answer("GET", NEXT, 200, std.json.encode(puzzle("new")))?
+    assert laid(screen)?.puzzle.id == "new"
+}
+
+test "returning during a practice load replaces its retired read" {
+    let screen = set_up(puzzle("good"))?
+    screen.press("Skip")?
+    let old = screen.open_errand("GET", NEXT).get()?
+    screen.tell(.Page(.Hidden))
+    screen.tell(.Page(.Shown))
+    let fresh = screen.open_errand("GET", NEXT).get()?
+    assert fresh.request != old.request
+    screen.reply(old.request, 200, std.json.encode(puzzle("old")))
+    screen.answer("GET", DAILY, 200, std.json.encode(puzzle("different")))?
+    assert laid(screen)?.puzzle.id == "good"
+    screen.reply(fresh.request, 200, std.json.encode(puzzle("fresh")))
+    assert laid(screen)?.puzzle.id == "fresh"
+}
+
+test "the phone offers the daily puzzle after skipping and after a stale guess" {
+    let screen = panel.tests.Screen.open(.Chess, ui.Size { w: 390.0, h: 844.0 })?
+    screen.answer("GET", DAILY, 200, std.json.encode(puzzle("daily")))?
+    screen.press("Skip")?
+    screen.answer("GET", NEXT, 200, std.json.encode(puzzle("zZ0x1")))?
+    let daily = screen.places()[screen.names().find_index({ name => name == "Daily puzzle" }).get()?]
+    assert daily.w >= panel.kit.button_width("Daily puzzle") && daily.x + daily.w <= 390.0
+    screen.press("Daily puzzle")?
+    assert laid(screen)?.source == .Daily
+    play(mut screen, "d1, white rook", "d8, empty")?
+    screen.answer("POST", "/api/puzzles/daily/guess", 404, "")?
+    screen.press("Load the puzzle again")?
+    assert screen.count("GET", DAILY) == 1
+}
+
+test "leaving a forgotten puzzle and coming back cannot restore its expired copy" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    screen.press("Show solution")?
+    screen.answer("GET", "/api/puzzles/zZ0x1/solution", 404, "")?
+    screen.press("Skip")?
+    screen.answer("GET", NEXT, 200, std.json.encode(puzzle("other")))?
+    screen.press("Daily puzzle")?
+    assert screen.count("GET", DAILY) == 1
+}
+
+test "returning while a solution loads resumes the read without replacing the game" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    screen.press("Show solution")?
+    let path = "/api/puzzles/zZ0x1/solution"
+    let before = screen.open_errand("GET", path).get()?
+    screen.tell(.Page(.Hidden))
+    screen.tell(.Page(.Shown))
+    let fresh = screen.open_errand("GET", path).get()?
+    assert fresh.request != before.request
+    screen.reply(before.request, 404, "")
+    screen.reply(fresh.request, 200, r#"{"moves":["d1d8"]}"#)
+    assert screen.shows("The solution")
+}
+
+test "reviewing a solution does not reveal the themes without a hint" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    screen.press("Show solution")?
+    screen.answer("GET", "/api/puzzles/zZ0x1/solution", 200, r#"{"moves":["d1d8"]}"#)?
+    assert !screen.shows("back rank mate")
+}

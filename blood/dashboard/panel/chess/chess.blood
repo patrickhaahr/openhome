@@ -5,8 +5,9 @@ pub enum Ask { Daily, Next, Rated, Guess { id: str, moves: Vec<str> }, Solution 
 
 @derive(Eq)
 pub enum Msg {
-    Check
+    Retry(Source)
     Load(Source)
+    Focus(ui.Id)
     Tap(u64)
     Touch(Touch)
     Promote(Option<puzzles.Kind>)
@@ -16,13 +17,13 @@ pub enum Msg {
     Step(u64)
 }
 
-pub struct Trouble { pub source: Source, pub failure: panel.mail.Failure }
+@derive(Eq)
+pub enum Setup { Ready, Loading(Source), Failed { source: Source, failure: panel.mail.Failure } }
 
 pub struct Chess {
-    pub daily: panel.mail.Feed<puzzles.Position> = .Nothing
+    pub daily: Option<puzzles.Position> = .None
     pub game: Option<Game> = .None
-    pub loading: Option<Source> = .None
-    pub trouble: Option<Trouble> = .None
+    pub setup: Setup = .Ready
     pub round: u64 = 0
 }
 
@@ -50,49 +51,76 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
     }
 }
 
-pub fn Chess.needs(chess: Chess, is_near: bool) -> Vec<panel.mail.Need> { [panel.mail.Need { ask: .Chess(.Daily), every_s: if is_near { 900 } else { 3600 } }] }
-
-priv fn Chess.lay(mut chess: Chess, puzzle: puzzles.Position, source: Source) {
-    chess.round += 1
-    chess.trouble = .None
-    chess.game = Game.lay(puzzle, source, chess.round)
-    if chess.game.is_none() { chess.trouble = .Some(Trouble { source, failure: .Garbled }) }
-}
-
-priv fn Chess.follow_daily(mut chess: Chess) {
-    let puzzle = chess.daily.value() ?? return
-    let is_new = if chess.game is .Some(game) { game.source == .Daily && game.puzzle.id != puzzle.id && !game.is_underway() } else { true }
-    if is_new { chess.lay(puzzle.clone(), .Daily) }
-}
-
-priv fn Chess.receive(mut chess: Chess, answer: panel.mail.Answer, source: Source) {
-    chess.loading = .None
-    match try answer.read<puzzles.Position>() {
-        .Ok(puzzle) => chess.lay(puzzle, source)
-        .Err(failure) => chess.trouble = .Some(Trouble { source, failure })
+pub fn Chess.needs(chess: Chess, is_near: bool) -> Vec<panel.mail.Need> {
+    let needs = [panel.mail.Need { ask: .Chess(.Daily), every_s: if is_near { 900 } else { 3600 } }]
+    if chess.setup == .Loading(.Next) { needs.push(panel.mail.Need { ask: .Chess(.Next), every_s: 0 }) }
+    if chess.game is .Some(game) && game.phase is .Fetching && game.source != .Rated {
+        needs.push(panel.mail.Need { ask: .Chess(.Solution { id: game.puzzle.id.clone(), is_rated: false }), every_s: 0 })
     }
+    needs
+}
+
+priv fn Chess.follows_daily(chess: Chess) -> bool {
+    if chess.setup is .Loading(source) { return source == .Daily }
+    if chess.game is .Some(game) { game.source == .Daily && !game.is_underway() } else { true }
+}
+
+priv fn Chess.receive(mut chess: Chess, source: Source, move result: std.Result<puzzles.Position, panel.mail.Failure>) {
+    let follows = if source == .Daily { chess.follows_daily() } else { chess.setup == .Loading(source) }
+    let puzzle = match move result {
+        .Ok(position) => move position
+        .Err(failure) => {
+            if follows { chess.setup = .Failed { source, failure: move failure } }
+            return
+        }
+    }
+    let game = Game.lay(puzzle, source, chess.round + 1) ?? {
+        if follows { chess.setup = .Failed { source, failure: .Garbled } }
+        return
+    }
+    if source == .Daily {
+        chess.daily = .Some(puzzle.clone())
+        if !follows { return }
+        if chess.setup != .Loading(.Daily) && chess.game is .Some(before) && before.puzzle.id == puzzle.id {
+            if chess.setup is .Failed { source: .Daily, .. } { chess.setup = .Ready }
+            return
+        }
+    } else if !follows { return }
+    chess.round = game.round
+    chess.game = .Some(move game)
+    chess.setup = .Ready
 }
 
 pub fn Chess.hear(mut chess: Chess, ask: Ask, answer: panel.mail.Answer, now_ms: i64) {
     match ask {
-        .Daily => {
-            chess.daily.hear(answer, now_ms)
-            chess.follow_daily()
+        .Daily => chess.receive(.Daily, try answer.read<puzzles.Position>())
+        .Next => chess.receive(.Next, try answer.read<puzzles.Position>())
+        .Rated => chess.receive(.Rated, try answer.read<puzzles.Position>())
+        .Guess { id, .. } | .Solution { id, .. } => {
+            let game = chess.game.take() ?? return
+            if game.puzzle.id == id {
+                if ask is .Guess { .. } { game.judge(answer) } else { game.unveil(answer, now_ms) }
+                if game.phase is .Failed { failure, .. } && is_stale(failure) && chess.daily is .Some(daily) && daily.id == id { chess.daily = .None }
+            }
+            chess.game = .Some(move game)
         }
-        .Next => chess.receive(answer, .Next)
-        .Rated => chess.receive(answer, .Rated)
-        .Guess { id, .. } => chess.change({ mut game => if game.puzzle.id == id { game.judge(answer) } })
-        .Solution { id, .. } => chess.change({ mut game => if game.puzzle.id == id { game.unveil(answer, now_ms) } })
     }
 }
 
-priv fn Chess.load(mut chess: Chess, source: Source, mut mail: panel.mail.Mail) {
-    if chess.loading.is_some() { return }
-    if source == .Daily {
-        if chess.daily.value() is .Some(puzzle) { chess.lay(puzzle.clone(), .Daily) } else { mail.renew(.Chess(.Daily)) }
-        return
+priv fn Chess.load(mut chess: Chess, source: Source, retry: bool, mut mail: panel.mail.Mail) {
+    if chess.game is .Some(game) && !(game.is_open() || game.is_over()) { return }
+    chess.setup = .Loading(source)
+    chess.change({ mut game => game.hand = .None })
+    match source {
+        .Daily => {
+            if !retry && chess.daily is .Some(puzzle) { chess.receive(.Daily, .Ok(puzzle.clone())) } else {
+                chess.daily = .None
+                mail.renew(.Chess(.Daily))
+            }
+        }
+        .Next => mail.renew(.Chess(.Next))
+        .Rated => { let _ = mail.send(.Chess(.Rated)) }
     }
-    if mail.send(.Chess(if source == .Rated { .Rated } else { .Next })) { chess.loading = .Some(source) }
 }
 
 priv fn Chess.change(mut chess: Chess, act: |mut Game| -> ()) {
@@ -103,14 +131,19 @@ priv fn Chess.change(mut chess: Chess, act: |mut Game| -> ()) {
 
 pub fn Chess.beat(mut chess: Chess, now_ms: i64) { chess.change({ mut game => game.beat(now_ms) }) }
 
-pub fn Chess.on(mut chess: Chess, msg: Msg, mut mail: panel.mail.Mail) {
+pub fn Chess.on(mut chess: Chess, msg: Msg, mut mail: panel.mail.Mail, mut cmds: ui.Cmds<panel.Msg>) {
+    if chess.setup is .Loading(_) { return }
     match msg {
-        .Check => mail.renew(.Chess(.Daily))
-        .Load(source) => chess.load(source, mut mail)
+        .Retry(source) => return chess.load(source, true, mut mail)
+        .Load(source) => return chess.load(source, false, mut mail)
         _ => ()
     }
     let game = chess.game.take() ?? return
     let ask: Option<Ask> = match msg {
+        .Focus(id) => {
+            cmds.focus(id)
+            .None
+        }
         .Tap(square) => game.tap(square)
         .Touch(touch) => game.touch(touch)
         .Promote(kind) => game.promote(kind)
@@ -124,7 +157,7 @@ pub fn Chess.on(mut chess: Chess, msg: Msg, mut mail: panel.mail.Mail) {
             game.step(to)
             .None
         }
-        .Check | .Load(_) => .None
+        .Retry(_) | .Load(_) => .None
     }
     chess.game = .Some(move game)
     if ask is .Some(ask) { let _ = mail.send(.Chess(ask.clone())) }

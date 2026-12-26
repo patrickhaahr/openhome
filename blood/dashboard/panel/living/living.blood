@@ -21,6 +21,8 @@ pub enum Msg {
     Adjust(backlight.Selection)
     Mix { rgb: backlight.Rgb, hold: panel.kit.Hold }
     Perform(dashboard.backlight.Action)
+    ToggleBedtime
+    Step { start: backlight.ClockTime, end: backlight.ClockTime }
     Turn { minute: u16, hold: panel.kit.Hold }
     Dim { percent: u8, hold: panel.kit.Hold }
     Check
@@ -54,7 +56,7 @@ pub fn Den.needs(den: Den, is_near: bool) -> Vec<panel.mail.Need> {
 pub fn Den.hear(mut den: Den, ask: Ask, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
     match ask {
         .Strip => den.strip.read.hear(answer, now_ms)
-        .Tune(action) => den.strip.settle(action, answer, now_ms, mut mail)
+        .Tune(_) => den.strip.settle(answer, now_ms, mut mail)
         .Remotes => den.remotes.hear(answer, now_ms)
         .Press(key) => {
             den.press = panel.mail.Deed.after(key, answer.acknowledged())
@@ -79,6 +81,8 @@ pub fn Den.on(mut den: Den, msg: Msg, now_ms: i64, mut mail: panel.mail.Mail) {
         .Adjust(selection) => den.strip.edit(selection, now_ms, mut mail)
         .Mix { rgb, hold } => den.strip.mix(rgb, hold, now_ms, mut mail)
         .Perform(action) => den.strip.perform(action, now_ms, mut mail)
+        .ToggleBedtime => den.strip.toggle(now_ms, mut mail)
+        .Step { start, end } => den.strip.step(start, end, now_ms, mut mail)
         .Turn { minute, hold } => den.strip.turn(minute, hold, now_ms, mut mail)
         .Dim { percent, hold } => den.strip.dim(percent, hold, now_ms, mut mail)
         .Check => {

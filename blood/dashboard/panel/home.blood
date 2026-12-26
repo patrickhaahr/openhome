@@ -259,7 +259,7 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
         .Kitchen(msg) => home.kitchen.on(msg, home.now().day(), mut home.mail)
         .Recovery(msg) => home.bedroom.on(msg, home.now().day(), mut home.mail)
         .Gym(msg) => home.gym.on(msg, home.now().day(), home.stamp(), mut home.mail)
-        .Chess(msg) => home.chess.on(msg, mut home.mail)
+        .Chess(msg) => home.chess.on(msg, mut home.mail, mut cmds)
         .Post(msg) => home.post.on(msg, mut home.mail)
     }
     home.follow()

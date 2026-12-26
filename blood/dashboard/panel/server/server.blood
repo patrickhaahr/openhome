@@ -47,22 +47,21 @@ pub fn Rack.hear(mut rack: Rack, ask: Ask, answer: panel.mail.Answer, now_ms: i6
     match ask {
         .Shield => rack.shield.learn(answer, now_ms)
         .Protect(action) => rack.shield.settle(action, answer, now_ms, mut mail)
-        .Look { host } => rack.with_machine(host, { mut machine => machine.read.hear(answer, now_ms) })
-        .Order { host, action } => rack.with_machine(host, { mut machine => machine.settle(action, answer, now_ms, mut mail) })
+        .Look { host } | .Order { host, .. } => rack.with_machine(host, { mut machine => machine.learn(answer, now_ms, mut mail) })
     }
 }
 
-pub fn Rack.is_ordering(rack: Rack) -> bool { rack.machines.any({ machine => machine.order is .Considered(_) | .Sent(_) }) }
+pub fn Rack.is_ordering(rack: Rack) -> bool { rack.machines.any({ machine => machine.order is .Considered(_) | .Sent { .. } }) }
 
 pub fn Rack.on(mut rack: Rack, msg: Msg, now_ms: i64, mut mail: panel.mail.Mail) {
     match msg {
         .Check => {
             mail.renew(.Server(.Shield))
-            for machine in rack.machines { mail.renew(.Server(.Look { host: machine.name.clone() })) }
+            for index in 0..rack.machines.len() { rack.machines[index].check(now_ms, mut mail) }
         }
         .Protect(action) => rack.shield.change(action, mut mail)
         .Consider { host, action } => rack.with_machine(host, { mut machine => machine.consider(action, now_ms, mut mail) })
         .Drop { host } => rack.with_machine(host, { mut machine => machine.order = .Rest })
-        .Go { host } => rack.with_machine(host, { mut machine => machine.go(mut mail) })
+        .Go { host } => rack.with_machine(host, { mut machine => machine.go(now_ms, mut mail) })
     }
 }

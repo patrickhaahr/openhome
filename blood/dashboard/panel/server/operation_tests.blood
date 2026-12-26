@@ -1,0 +1,73 @@
+namespace panel.server
+
+priv const NIKA: str = "/api/hosts/nika/status"
+priv const REBOOT: str = "/api/hosts/nika/reboot"
+
+priv fn rebooting(phase: str, id: str = "first") -> str {
+    std.json.encode(hosts.Status { host: "nika", status: "online", action: .Some(.Reboot), phase: phase.clone(), operation_id: .Some(id.clone()) })
+}
+
+priv fn request_reboot() -> panel.tests.Screen fails { NotFound } {
+    let screen = open(200, protection(true))?
+    screen.answer("GET", NIKA, 200, machine("nika", "online"))?
+    screen.press("Reboot Nika")?
+    screen.press("Reboot now")?
+    screen
+}
+
+test "a different reboot cannot confirm the requested one" {
+    let screen = request_reboot()?
+    screen.answer("POST", REBOOT, 202, rebooting("pending"))?
+    screen.pass(3)
+    screen.answer("GET", NIKA, 200, rebooting("completed", "other"))?
+    assert !screen.shows("Reboot completed")
+    assert screen.shows("Could not confirm")
+    assert screen.button("Reboot Nika")?.is_disabled
+}
+
+test "pending reads cannot move the reboot deadline past 150 seconds from the request" {
+    let screen = request_reboot()?
+    screen.pass(8)
+    screen.answer("POST", REBOOT, 202, rebooting("pending"))?
+    for seconds in [4u64, 130] {
+        screen.pass(seconds)
+        screen.answer("GET", NIKA, 200, rebooting("pending"))?
+    }
+    assert screen.shows("Waiting for confirmation")
+    screen.pass(7)
+    assert screen.shows("Reboot timed out")
+    assert screen.button("Reboot Nika")?.is_disabled
+    screen.answer("GET", NIKA, 200, rebooting("pending"))?
+    assert screen.shows("Reboot timed out")
+}
+
+test "a lost reboot disables power buttons until a fresh read and follows the recovered operation" {
+    let screen = request_reboot()?
+    screen.answer("POST", REBOOT, 0, "")?
+    assert screen.button("Reboot Nika")?.is_disabled && screen.button("Shut down Nika")?.is_disabled
+    screen.answer("GET", NIKA, 200, rebooting("pending"))?
+    assert screen.shows("Waiting for confirmation")
+    screen.pass(3)
+    screen.answer("GET", NIKA, 200, rebooting("completed"))?
+    assert screen.shows("Reboot completed.")
+    assert !screen.button("Reboot Nika")?.is_disabled
+}
+
+test "the phone shows the full pending message and AdGuard version" {
+    let screen = panel.tests.Screen.open(.Server, ui.Size { w: 390.0, h: 844.0 })?
+    screen.answer("GET", STATUS, 200, protection(true))?
+    screen.answer("GET", NIKA, 200, rebooting("pending"))?
+    assert screen.shows("Reboot requested. Waiting for confirmation…")
+    assert screen.shows("AdGuard Home v0.107.0")
+}
+
+test "a fresh check can recover from a replaced operation after its deadline" {
+    let screen = request_reboot()?
+    screen.answer("POST", REBOOT, 202, rebooting("pending"))?
+    screen.pass(151)
+    screen.answer("GET", NIKA, 200, rebooting("completed", "other"))?
+    assert !screen.shows("Reboot completed")
+    screen.press("Check now")?
+    screen.answer("GET", NIKA, 200, rebooting("completed", "other"))?
+    assert !screen.button("Reboot Nika")?.is_disabled
+}

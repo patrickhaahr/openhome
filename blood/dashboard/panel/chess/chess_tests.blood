@@ -61,6 +61,7 @@ test "a correct move with a reply grows the full line sent with the next guess" 
     play(mut screen, "d1, white rook", "d2, empty")?
     assert sent(screen, GUESS)? == r#"{"moves":["d1d2"]}"#
     screen.answer("POST", GUESS, 200, std.json.encode(puzzles.Feedback { reply: .Some("g8h8"), ..feedback(true, false, "7k/5ppp/8/8/8/8/3R1PPP/6K1 w - - 2 2") }))?
+    screen.press("Hint")?
     assert screen.shows("Good move") && screen.shows("Black answers: king g8 to h8.")
     assert !screen.button("h8, black king")?.is_disabled
     play(mut screen, "d2, white rook", "d8, empty")?

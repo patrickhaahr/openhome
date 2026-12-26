@@ -68,13 +68,32 @@ fn Game.marks(game: Game) -> Marks {
     marks
 }
 
-priv fn draw_presses(mut v: ui.View<panel.Msg>, game: Game, ground: Ground) {
+priv fn neighbour(square: u64, turned: bool, key: ui.KeyIn) -> Option<u64> {
+    let here = if turned { 63 - square } else { square }
+    let next = match key {
+        .Left if here % 8 > 0 => here - 1
+        .Right if here % 8 < 7 => here + 1
+        .Up if here < 56 => here + 8
+        .Down if here >= 8 => here - 8
+        _ => return .None
+    }
+    .Some(if turned { 63 - next } else { next })
+}
+
+priv fn draw_presses(mut v: ui.View<panel.Msg>, game: Game, ground: Ground, enabled: bool) {
     v.stack("squares", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let squares = v.scope_id()
         for square in 0..64u64 {
             let cell = ground.cell(square)
             v.stack_ix(square, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: cell.x, top: cell.y, right: 0.0, bottom: 0.0 } }) { mut v =>
                 panel.kit.glass(mut v, "square", game.shown.square_words(square), cell.w, cell.h, 4.0, ui.Color.clear(), .Chess(.Tap(square)))
-                v.describe(panel.kit.chosen_flags(game.hand is .Some(hand) && hand.from == square) | (if game.is_open() { 0 } else { ui.DISABLED }), "")
+                v.on_input({ move event =>
+                    if enabled && event.kind is .Key { key, .. } && neighbour(square, ground.is_turned, key) is .Some(next) {
+                        return .Send(.Chess(.Focus(squares.index(next).child("square"))))
+                    }
+                    .Pass
+                })
+                v.describe(panel.kit.chosen_flags(game.hand is .Some(hand) && hand.from == square) | (if enabled { 0 } else { ui.DISABLED }), "")
             }
         }
     }
@@ -95,7 +114,7 @@ priv fn draw_reach(mut v: ui.View<panel.Msg>, ground: Ground) {
 }
 
 priv fn draw_promotion(mut v: ui.View<panel.Msg>, game: Game, ground: Ground, theme: panel.kit.Theme) {
-    let (each, high) = (78.0f32, 176.0f32)
+    let (each, high) = (std.num.min(78.0f32, (ground.w - 76.0) * 0.25), 178.0f32)
     let wide = 4.0 * each + 60.0
     v.stack("scrim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x140b05, 0.5)) }) }) { mut v => () }
     v.stack("place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (ground.w - wide) * 0.5, top: (ground.h - high) * 0.5, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -105,7 +124,7 @@ priv fn draw_promotion(mut v: ui.View<panel.Msg>, game: Game, ground: Ground, th
                 for index in 0..kinds.len() {
                     let kind = kinds[index]
                     v.stack_ix(index, ui.Box { w: .Fixed { pt: each }, h: .Fixed { pt: 92.0 }, style: v.style(ui.Style { bg: .Some(theme.pressed), radius: 16.0 }) }) { mut v =>
-                        panel.kit.sketch(mut v, "man", each, 92.0, { mut pen => pen.within(pen.frame.moved(each * 0.5, 82.0).scaled(74.0)) { mut pen => draw_man(mut pen, puzzles.Man { kind, color: game.player() }) } })
+                        panel.kit.sketch(mut v, "man", each, 92.0, { mut pen => pen.within(pen.frame.moved(each * 0.5, 82.0).scaled(std.num.min(each, 74.0))) { mut pen => draw_man(mut pen, puzzles.Man { kind, color: game.player() }) } })
                         panel.kit.glass(mut v, "press", panel.kit.capital(kind_name(kind)), each, 92.0, 16.0, theme.ink, .Chess(.Promote(.Some(kind))))
                     }
                 }
@@ -116,7 +135,7 @@ priv fn draw_promotion(mut v: ui.View<panel.Msg>, game: Game, ground: Ground, th
     }
 }
 
-priv fn draw_board(mut v: ui.View<panel.Msg>, game: Game, ground: Ground, theme: panel.kit.Theme) {
+priv fn draw_board(mut v: ui.View<panel.Msg>, game: Game, ground: Ground, theme: panel.kit.Theme, enabled: bool) {
     let frame = v.style(ui.Style { radius: 22.0, clip_children: true })
     v.stack_at("board", game.round, ui.Box { w: .Fixed { pt: ground.w }, h: .Fixed { pt: ground.h }, style: frame }) { mut v =>
         let stood = stand(mut v, game, ground)
@@ -129,8 +148,8 @@ priv fn draw_board(mut v: ui.View<panel.Msg>, game: Game, ground: Ground, theme:
             if theme.is_dark { draw_fireflies(mut pen, ground, theme.seconds) }
             draw_petals(mut pen, ground, joy)
         })
-        draw_presses(mut v, game, ground)
-        draw_reach(mut v, ground)
+        draw_presses(mut v, game, ground, enabled)
+        if enabled { draw_reach(mut v, ground) }
         if game.phase is .Promoting { .. } { draw_promotion(mut v, game, ground, theme) }
     }
 }
@@ -142,27 +161,28 @@ priv fn draw_steps(mut v: ui.View<panel.Msg>, moves: [str], step: u64, theme: pa
 
 priv fn draw_answers(mut v: ui.View<panel.Msg>, chess: Chess, game: Game, theme: panel.kit.Theme, width: f32) {
     let next: Source = if game.source == .Rated { .Rated } else { .Next }
-    let is_free = chess.loading.is_none() && (game.is_open() || game.is_over())
-    let ability: panel.kit.Ability = if chess.loading.is_some() { .Busy } else { if is_free { .Ready } else { .Off } }
-    v.row("answers", ui.Box { w: .Fixed { pt: width }, gap: 10.0 }) { mut v =>
-        if game.phase is .Review { moves, step, .. } { draw_steps(mut v, moves, step, theme) }
-        if game.phase is .Failed { failure, .. } {
-            if is_stale(failure) { panel.kit.button(mut v, "reload", "Load the puzzle again", .Strong, theme, .Chess(.Load(game.source)), ability) } else { panel.kit.button(mut v, "again", "Try again", .Strong, theme, .Chess(.Again), ability) }
-        }
-        if game.is_over() {
-            panel.kit.button(mut v, "next", if chess.loading == .Some(next) { "Loading…" } else { "Next puzzle" }, .Strong, theme, .Chess(.Load(next)), ability)
-        } else {
-            if !game.puzzle.themes.is_empty() && !game.is_hinted && !(game.phase is .Failed { .. }) { panel.kit.button(mut v, "hint", "Hint", .Soft, theme, .Chess(.Hint), ability) }
-            panel.kit.button(mut v, "reveal", "Show solution", .Soft, theme, .Chess(.Reveal), ability)
-            panel.kit.button(mut v, "skip", if chess.loading == .Some(next) { "Loading…" } else { "Skip" }, .Soft, theme, .Chess(.Load(next)), ability)
-        }
-        if game.source == .Next { panel.kit.button(mut v, "daily", "Daily puzzle", .Soft, theme, .Chess(.Load(.Daily)), ability) }
+    let ability: panel.kit.Ability = if chess.setup is .Loading(_) { .Busy } else { if game.is_open() || game.is_over() { .Ready } else { .Off } }
+    if game.phase is .Review { moves, step, .. } {
+        v.row("review", ui.Box { gap: 10.0 }) { mut v => draw_steps(mut v, moves, step, theme) }
     }
+    let keys: Vec<panel.kit.Key<panel.Msg>> = []
+    if game.phase is .Failed { failure, .. } {
+        if is_stale(failure) { keys.push(panel.kit.key("Load the puzzle again", .Strong, panel.Msg.Chess(.Retry(game.source)))) } else { keys.push(panel.kit.key("Try again", .Strong, panel.Msg.Chess(.Again))) }
+    }
+    if game.is_over() {
+        keys.push(panel.kit.key(if chess.setup == .Loading(next) { "Loading…" } else { "Next puzzle" }, .Strong, panel.Msg.Chess(.Load(next))))
+    } else {
+        if !game.puzzle.themes.is_empty() && !game.is_hinted && !(game.phase is .Failed { .. }) { keys.push(panel.kit.key("Hint", .Soft, panel.Msg.Chess(.Hint))) }
+        keys.push(panel.kit.key("Show solution", .Soft, panel.Msg.Chess(.Reveal)))
+        keys.push(panel.kit.key(if chess.setup == .Loading(next) { "Loading…" } else { "Skip" }, .Soft, panel.Msg.Chess(.Load(next))))
+    }
+    if game.source == .Next { keys.push(panel.kit.key("Daily puzzle", .Soft, panel.Msg.Chess(.Load(.Daily)))) }
+    panel.kit.keys(mut v, "answers", keys, theme, width, ability)
 }
 
 priv fn draw_rated(mut v: ui.View<panel.Msg>, chess: Chess, game: Game, theme: panel.kit.Theme, width: f32) {
     if game.source != .Rated && !game.puzzle.rated_available { return }
-    let ability: panel.kit.Ability = if chess.loading.is_some() || !(game.is_open() || game.is_over()) { .Off } else { .Ready }
+    let ability: panel.kit.Ability = if chess.setup is .Loading(_) || !(game.is_open() || game.is_over()) { .Off } else { .Ready }
     panel.kit.card(mut v, "rated", theme, width, { mut v, room =>
         panel.kit.paragraph(mut v, "terms", "Rated puzzles change your Lichess rating. The first wrong move or a look at the solution counts as a loss. Skipping and leaving send nothing.", panel.kit.NOTE, theme.soft, room)
         if game.source == .Rated { panel.kit.button(mut v, "end", "End rated session", .Soft, theme, .Chess(.Load(.Daily)), ability) } else { panel.kit.button(mut v, "start", "Start rated session", .Soft, theme, .Chess(.Load(.Rated)), ability) }
@@ -172,20 +192,23 @@ priv fn draw_rated(mut v: ui.View<panel.Msg>, chess: Chess, game: Game, theme: p
 pub fn draw(mut v: ui.View<panel.Msg>, chess: Chess, theme: panel.kit.Theme, room: ui.Size) {
     let width = room.w
     let game = chess.game ?? {
-        if chess.daily.failure() is .Some(failure) {
+        if chess.setup is .Failed { failure, source } {
             panel.kit.notice(mut v, "failure", .Warning, trouble_words(failure), theme, width)
-            panel.kit.button(mut v, "again", "Try again", .Strong, theme, .Chess(.Check))
+            panel.kit.button(mut v, "again", "Try again", .Strong, theme, .Chess(.Retry(source)))
         } else { panel.kit.say(mut v, "asking", "Setting up the board…", panel.kit.BODY, theme.soft, width) }
         return
     }
     let ground = Ground.fitting(width, std.num.max(room.h - BELOW, 300.0), game.player() == .Black)
-    draw_board(mut v, game, ground, theme)
+    draw_board(mut v, game, ground, theme, game.is_open() && !(chess.setup is .Loading(_)))
     v.col("told", ui.Box { gap: 4.0 }) { mut v =>
         panel.kit.heading(mut v, "heading", game.heading(), theme, width)
         let is_wrong = game.phase is .Thinking(.Wrong { .. }) | .Thinking(.Illegal) | .Failed { .. } | .Unconfirmed
         panel.kit.paragraph(mut v, "message", game.message(), panel.kit.NOTE, if is_wrong { theme.alarm } else { theme.soft }, width)
     }
     draw_answers(mut v, chess, game, theme, width)
-    if chess.trouble is .Some(trouble) { panel.kit.notice(mut v, "trouble", .Warning, "No other puzzle loaded. ${trouble_words(trouble.failure)}", theme, width) }
+    if chess.setup is .Failed { source, failure } {
+        panel.kit.notice(mut v, "trouble", .Warning, "No other puzzle loaded. ${trouble_words(failure)}", theme, width)
+        panel.kit.button(mut v, "retry", "Try again", .Strong, theme, .Chess(.Retry(source)), if game.is_open() || game.is_over() { .Ready } else { .Off })
+    }
     draw_rated(mut v, chess, game, theme, width)
 }

@@ -136,7 +136,12 @@ priv fn Camera.gliding(mut v: ui.View<Msg>, to: Camera) -> Camera {
 
 priv fn Home.draw_keys(home: Home, mut v: ui.View<Msg>) {
     let front = home.front()
-    v.key(.Escape, ui.Mods {}, match front { .Some(.Photo) => .Photos(.Shut), .Some(.Card) => .Binder(.PutBack), .None => .Leave })
+    v.key(.Escape, ui.Mods {}, match front {
+        .Some(.Photo) => .Photos(.Shut)
+        .Some(.Card) => .Binder(.PutBack)
+        .None if home.is_in(.Chess) && home.chess.game is .Some(game) && game.phase is .Promoting { .. } => .Chess(.Promote(.None))
+        .None => .Leave
+    })
     if front == .Some(.Photo) {
         v.key(.Left, ui.Mods {}, .Photos(.Step(-1)))
         v.key(.Right, ui.Mods {}, .Photos(.Step(1)))

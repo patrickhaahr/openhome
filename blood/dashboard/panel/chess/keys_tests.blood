@@ -1,0 +1,44 @@
+namespace panel.tests
+
+fn Screen.focus_control(mut screen: Screen, label: str) fails { NotFound } {
+    let id = screen.button(label)?.id
+    screen.step(ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_FOCUS, id.to_u32().to_i32(), (id >> 32).to_u32().to_i32())
+}
+
+fn Screen.strike(mut screen: Screen, key: i32) { screen.step(ui.engine.EV_KEY, 0, key) }
+
+namespace panel.chess
+
+test "arrows follow the board and Enter and Space play the focused squares" {
+    let screen = set_up(puzzle("zZ0x1"))?
+    screen.focus_control("c1, empty")?
+    screen.strike(ui.engine.HOST_KEY_RIGHT)
+    screen.strike(13)
+    assert laid(screen)?.hand.is_some()
+    screen.strike(ui.engine.HOST_KEY_UP)
+    screen.strike(32)
+    assert sent(screen, GUESS)? == r#"{"moves":["d1d2"]}"#
+}
+
+test "a black player moves focus in the direction seen on screen without crossing the edge" {
+    let screen = set_up(puzzles.Position { fen: "3r2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1", ..puzzle("zZ0x1") })?
+    screen.focus_control("e8, empty")?
+    screen.strike(ui.engine.HOST_KEY_DOWN)
+    screen.strike(ui.engine.HOST_KEY_RIGHT)
+    screen.strike(32)
+    screen.strike(ui.engine.HOST_KEY_UP)
+    screen.strike(13)
+    assert sent(screen, GUESS)? == r#"{"moves":["d8d7"]}"#
+}
+
+test "Escape cancels promotion on the phone and leaves only on a second press" {
+    let screen = panel.tests.Screen.open(.Chess, ui.Size { w: 390.0, h: 844.0 })?
+    screen.answer("GET", DAILY, 200, std.json.encode(puzzles.Position { fen: "8/4P3/8/8/8/8/8/k6K w - - 0 1", ..puzzle("pr0m0") }))?
+    play(mut screen, "e7, white pawn", "e8, empty")?
+    assert screen.shows("What does the pawn become?")
+    screen.strike(27)
+    assert screen.home.is_in(.Chess) && laid(screen)?.is_open()
+    assert screen.count("POST", "/api/puzzles/pr0m0/guess") == 0
+    screen.strike(27)
+    assert !screen.home.is_in(.Chess)
+}

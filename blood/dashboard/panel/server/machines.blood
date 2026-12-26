@@ -3,7 +3,12 @@ namespace panel.server
 priv const PATIENCE_MS: i64 = 150_000
 
 @derive(Eq, Show)
-pub enum Order { Rest, Considered(hosts.Action), Sent(hosts.Action), Refused { action: hosts.Action, failure: panel.mail.Failure } }
+pub enum Order {
+    Rest
+    Considered(hosts.Action)
+    Sent { action: hosts.Action, at_ms: i64 }
+    Lost { at_ms: i64 }
+}
 
 pub struct Machine {
     pub name: str
@@ -33,8 +38,8 @@ pub fn Machine.state(machine: Machine) -> str {
     if machine.read.value() is .Some(status) { status.status.clone() } else { "unknown" }
 }
 
-pub fn Machine.can(machine: Machine, action: hosts.Action, now_ms: i64) -> bool {
-    if machine.order is .Sent(_) || machine.is_awaited(now_ms) { return false }
+pub fn Machine.can(machine: Machine, action: hosts.Action) -> bool {
+    if machine.order is .Sent { .. } || machine.pending().is_some() { return false }
     match action {
         .Wake => machine.can_wake() && machine.state() == "offline"
         .Reboot | .Shutdown => machine.state() == "online"
@@ -42,34 +47,72 @@ pub fn Machine.can(machine: Machine, action: hosts.Action, now_ms: i64) -> bool 
 }
 
 fn Machine.needs(machine: Machine, is_near: bool, now_ms: i64) -> Option<panel.mail.Need> {
-    if machine.order is .Sent(_) { return .None }
+    if machine.order is .Sent { .. } { return .None }
     let every_s: i64 = if machine.is_awaited(now_ms) { 3 } else { if is_near { 20 } else { 900 } }
     .Some(panel.mail.Need { ask: .Server(.Look { host: machine.name.clone() }), every_s })
 }
 
-fn Machine.send(mut machine: Machine, action: hosts.Action, mut mail: panel.mail.Mail) {
-    machine.order = .Sent(action)
+fn Machine.check(mut machine: Machine, now_ms: i64, mut mail: panel.mail.Mail) {
+    if machine.read is .Stale { failure: .Unconfirmed, .. } && !machine.is_awaited(now_ms) {
+        machine.read = .Nothing
+    }
+    mail.renew(.Server(.Look { host: machine.name.clone() }))
+}
+
+fn Machine.send(mut machine: Machine, action: hosts.Action, now_ms: i64, mut mail: panel.mail.Mail) {
+    machine.order = .Sent { action, at_ms: now_ms }
     mail.forget(.Server(.Look { host: machine.name.clone() }))
     let _ = mail.send(.Server(.Order { host: machine.name.clone(), action }))
 }
 
 fn Machine.consider(mut machine: Machine, action: hosts.Action, now_ms: i64, mut mail: panel.mail.Mail) {
-    if !machine.can(action, now_ms) { return }
-    if action == .Wake { machine.send(action, mut mail) } else { machine.order = .Considered(action) }
+    if !machine.can(action) { return }
+    if action == .Wake { machine.send(action, now_ms, mut mail) } else { machine.order = .Considered(action) }
 }
 
-fn Machine.go(mut machine: Machine, mut mail: panel.mail.Mail) { if machine.order is .Considered(action) { machine.send(action, mut mail) } }
+fn Machine.go(mut machine: Machine, now_ms: i64, mut mail: panel.mail.Mail) {
+    if machine.order is .Considered(action) && machine.can(action) { machine.send(action, now_ms, mut mail) }
+}
 
-fn Machine.settle(mut machine: Machine, action: hosts.Action, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
-    match try answer.read<hosts.Status>() {
-        .Ok(status) if status.host == machine.name && status.phase == "pending" && status.action == .Some(action) => {
-            machine.read = .Fresh { value: status.clone(), at_ms: now_ms }
-            machine.order = .Rest
+priv fn Machine.checked(machine: Machine, answer: panel.mail.Answer) -> hosts.Status fails { panel.mail.Failure } {
+    let status = answer.read<hosts.Status>()?
+    if status.host != machine.name { fail .Unconfirmed }
+    if status.phase == "idle" {
+        if status.action.is_some() || status.operation_id.is_some() { fail .Unconfirmed }
+    } else {
+        if !(status.phase is "pending" | "completed" | "timed_out" | "failed") || status.action.is_none() || (status.operation_id ?? "") == "" { fail .Unconfirmed }
+    }
+    if machine.order is .Sent { action, .. } {
+        if answer.status != 202 || status.phase != "pending" || status.action != .Some(action) { fail .Unconfirmed }
+    } else {
+        if answer.status != 200 { fail .Unconfirmed }
+        if status.phase != "idle" && machine.pending().is_some() && machine.read.value() is .Some(before) {
+            if status.operation_id != before.operation_id || status.action != before.action { fail .Unconfirmed }
         }
-        .Ok(_) => machine.order = .Refused { action, failure: .Unconfirmed }
+    }
+    status
+}
+
+fn Machine.learn(mut machine: Machine, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+    match try machine.checked(answer) {
+        .Ok(status) => {
+            let since = match machine.order {
+                .Sent { at_ms, .. } | .Lost { at_ms } => at_ms
+                _ => if machine.pending().is_some() { machine.read.at_ms() } else { now_ms }
+            }
+            machine.read = .Fresh { at_ms: if status.phase == "pending" { since } else { now_ms }, value: status.clone() }
+            if !(machine.order is .Considered(action) && machine.can(action)) { machine.order = .Rest }
+        }
         .Err(failure) => {
-            machine.order = .Refused { action, failure: failure.clone() }
-            mail.renew(.Server(.Look { host: machine.name.clone() }))
+            if machine.order is .Sent { at_ms, .. } {
+                machine.order = .Lost { at_ms }
+                machine.read = .Missing { failure: failure.clone() }
+                mail.renew(.Server(.Look { host: machine.name.clone() }))
+            } else {
+                if machine.order is .Considered(_) { machine.order = .Rest }
+                let previous = std.mem.replace(mut machine.read, panel.mail.Feed<hosts.Status>.Nothing)
+                machine.read = (move previous).after(.Err(failure.clone()), now_ms)
+            }
         }
     }
 }
@@ -88,19 +131,22 @@ priv fn refusal(failure: panel.mail.Failure) -> str {
 
 pub fn Machine.words(machine: Machine, now_ms: i64) -> str {
     match machine.order {
-        .Sent(action) => return "Sending the request to ${panel.kit.lowered(verb(action))}…"
-        .Refused { failure, .. } => return refusal(failure)
-        .Rest | .Considered(_) => ()
+        .Sent { action, .. } => return "Sending the request to ${panel.kit.lowered(verb(action))}…"
+        .Rest | .Considered(_) | .Lost { .. } => ()
     }
     if machine.is_leaving() { return "Shutdown scheduled. OpenHome cannot check that the power is off." }
-    if machine.is_awaited(now_ms) && machine.pending() is .Some(action) { return "${verb(action)} requested. Waiting for confirmation…" }
+    if machine.pending() is .Some(action) {
+        if !machine.is_awaited(now_ms) { return "${verb(action)} timed out." }
+        if machine.read.failure() == .Some(.Unconfirmed) { return refusal(.Unconfirmed) }
+        return "${verb(action)} requested. Waiting for confirmation…"
+    }
     if machine.read.failure() is .Some(failure) { return refusal(failure) }
     let .Some(status) = machine.read.value() else { return "Checking…" }
     let .Some(action) = status.action else { return resting(status.status) }
     match status.phase {
         "completed" => "${verb(action)} completed."
         "failed" => "${verb(action)} failed."
-        "timed_out" | "pending" => "${verb(action)} timed out."
+        "timed_out" => "${verb(action)} timed out."
         _ => resting(status.status)
     }
 }

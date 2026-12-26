@@ -61,6 +61,7 @@ priv fn draw_shield_card(mut v: ui.View<panel.Msg>, shield: Shield, theme: panel
                     .Some(last) => {
                         panel.kit.paragraph(mut v, "headline", headline(last.protection), panel.kit.HEADING.sized(26.0), theme.ink, words)
                         panel.kit.paragraph(mut v, "meaning", meaning(last.protection, shield.is_expired(now_ms)), panel.kit.NOTE, theme.soft, words)
+                        if last.version != "" { panel.kit.paragraph(mut v, "version", "AdGuard Home ${last.version}", panel.kit.NOTE, theme.soft, words) }
                     }
                     .None => {
                         panel.kit.paragraph(mut v, "headline", if shield.read is .Nothing { "Asking AdGuard…" } else { "Unknown" }, panel.kit.HEADING.sized(26.0), theme.ink, words)
@@ -103,26 +104,28 @@ priv fn draw_question(mut v: ui.View<panel.Msg>, machine: Machine, action: hosts
     }
 }
 
-priv fn draw_order(mut v: ui.View<panel.Msg>, machine: Machine, action: hosts.Action, icon: panel.kit.Icon, theme: panel.kit.Theme, now_ms: i64) {
-    let ability: panel.kit.Ability = if machine.can(action, now_ms) { .Ready } else { .Off }
+priv fn draw_order(mut v: ui.View<panel.Msg>, machine: Machine, action: hosts.Action, icon: panel.kit.Icon, theme: panel.kit.Theme) {
+    let ability: panel.kit.Ability = if machine.can(action) { .Ready } else { .Off }
     panel.kit.icon_button(mut v, verb(action), "${verb(action)} ${machine.title()}", icon, theme, .Server(.Consider { host: machine.name.clone(), action }), ability)
 }
 
 priv fn draw_machine(mut v: ui.View<panel.Msg>, index: u64, machine: Machine, theme: panel.kit.Theme, now_ms: i64, width: f32) {
     let room = width - 32.0
+    let buttons: f32 = if machine.can_wake() { 3.0 } else { 2.0 }
+    let words = room - 28.0 - 12.0 - buttons * (panel.kit.TOUCH + 12.0)
+    let below = words < 150.0
     v.col_ix(index, ui.Box { gap: 12.0, style: panel.kit.card_style(mut v, theme, 16.0) }) { mut v =>
         v.row("machine", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            draw_lamp(mut v, machine_lamp(machine), machine.is_awaited(now_ms) || machine.order is .Sent(_), theme)
-            let buttons: f32 = if machine.can_wake() { 3.0 } else { 2.0 }
-            let words = room - 28.0 - 12.0 - buttons * (panel.kit.TOUCH + 12.0)
+            draw_lamp(mut v, machine_lamp(machine), machine.is_awaited(now_ms) || machine.order is .Sent { .. }, theme)
             v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 1.0 }) { mut v =>
                 panel.kit.say(mut v, "name", machine.title(), panel.kit.STRONG.sized(19.0), theme.ink, words)
-                panel.kit.paragraph(mut v, "state", machine.words(now_ms), panel.kit.NOTE, theme.soft, words)
+                if !below { panel.kit.paragraph(mut v, "state", machine.words(now_ms), panel.kit.NOTE, theme.soft, words) }
             }
-            if machine.can_wake() { draw_order(mut v, machine, .Wake, .Bolt, theme, now_ms) }
-            draw_order(mut v, machine, .Reboot, .Restart, theme, now_ms)
-            draw_order(mut v, machine, .Shutdown, .Power, theme, now_ms)
+            if machine.can_wake() { draw_order(mut v, machine, .Wake, .Bolt, theme) }
+            draw_order(mut v, machine, .Reboot, .Restart, theme)
+            draw_order(mut v, machine, .Shutdown, .Power, theme)
         }
+        if below { panel.kit.paragraph(mut v, "state", machine.words(now_ms), panel.kit.NOTE, theme.soft, room) }
         if machine.order is .Considered(action) { draw_question(mut v, machine, action, theme, room) }
     }
 }

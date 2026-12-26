@@ -1,0 +1,98 @@
+namespace panel.living
+
+priv fn saved(start: u16, end: u16, percent: u8) -> str fails { NotFound } {
+    let light = std.json.decode<backlight.Status>(status(.Off)) ?? fail std.NotFound {}
+    light.bedtime = backlight.Bedtime { enabled: true, start: backlight.ClockTime.at(start), end: backlight.ClockTime.at(end), brightness: backlight.Brightness.of(percent) }
+    std.json.encode(light)
+}
+
+test "moving red brightness back while saving keeps the latest percentage" {
+    let screen = open(.Light)?
+    for percent in [40u8, 12] { screen.tell(.Living(.Dim { percent, hold: .End })) }
+    assert screen.count("PATCH", BEDTIME) == 1
+    screen.answer("PATCH", BEDTIME, 200, saved(1350, 420, 40)?)?
+    assert screen.open_errand("PATCH", BEDTIME).get()?.body == .Some(r#"{"brightness":12}"#)
+    assert screen.shows("Red brightness 12%")
+}
+
+test "moving either bedtime handle back during a save keeps the last times" {
+    for original in [1350u16, 420] {
+        let screen = open(.Light)?
+        let later = original + 30
+        for (from, to) in [(original, later), (later, original)] {
+            screen.tell(.Living(.Turn { minute: from, hold: .Start }))
+            screen.tell(.Living(.Turn { minute: to, hold: .End }))
+        }
+        screen.answer("PATCH", BEDTIME, 200, if original == 420 { saved(1350, later, 12)? } else { saved(later, 420, 12)? })?
+        assert screen.open_errand("PATCH", BEDTIME).get()?.body == .Some(r#"{"start":"22:30","end":"07:00"}"#)
+        assert screen.shows("22:30") && screen.shows("07:00")
+    }
+}
+
+test "bedtime buttons accumulate steps and keep the latest edits together" {
+    let screen = open(.Light)?
+    for _ in 0..2u32 { screen.press("Start 15 minutes later")? }
+    screen.press("End 15 minutes earlier")?
+    screen.tell(.Living(.Dim { percent: 40, hold: .End }))
+    screen.answer("PATCH", BEDTIME, 200, saved(1365, 420, 12)?)?
+    assert screen.open_errand("PATCH", BEDTIME).get()?.body == .Some(r#"{"start":"23:00","end":"06:45","brightness":40}"#)
+}
+
+test "leaving with a colour sends the last edit exactly once even behind a slow choice" {
+    for slow in [false, true] {
+        let screen = open(.Light)?
+        if slow { screen.tell(.Living(.Choose(colour(90, 40)))) }
+        screen.tell(.Living(.Adjust(colour(80, 50))))
+        screen.tell(.Leave)
+        screen.pass(5)
+        assert screen.count("PUT", SELECTION) == 1
+        if slow { screen.answer("PUT", SELECTION, 200, status(colour(90, 40), .Manual))? }
+        assert screen.open_errand("PUT", SELECTION).get()?.body == .Some(std.json.encode(colour(80, 50)))
+        screen.answer("PUT", SELECTION, 200, status(colour(80, 50), .Manual))?
+        screen.pass(5)
+        screen.tell(.Enter(.Living))
+        assert screen.count("PUT", SELECTION) == 0
+    }
+}
+
+test "a stroke through the middle of the dial leaves bedtime alone" {
+    let screen = open(.Light)?
+    let times = screen.places()[screen.names().find_index({ name => name == "Start 15 minutes earlier" }).get()?]
+    screen.stroke(times.x - 150.0, times.y + 48.0, 5.0)
+    assert screen.count("PATCH", BEDTIME) == 0
+}
+
+test "the narrow bedtime dial has buttons for both ends" {
+    let screen = panel.tests.Screen.open(.Living, ui.Size { w: 390.0, h: 4000.0 })?
+    screen.answer("GET", "/api/backlight", 200, status(.Off))?
+    for name in ["Start 15 minutes earlier", "Start 15 minutes later", "End 15 minutes earlier", "End 15 minutes later"] {
+        assert screen.names().contains(name)
+    }
+}
+
+test "the last red brightness also wins when it matches the first of three choices" {
+    let screen = open(.Light)?
+    for percent in [40u8, 12, 40] { screen.tell(.Living(.Dim { percent, hold: .End })) }
+    assert screen.shows("Red brightness 40%")
+    screen.answer("PATCH", BEDTIME, 200, saved(1350, 420, 40)?)?
+    if screen.open_errand("PATCH", BEDTIME) is .Some(next) { assert next.body == .Some(r#"{"brightness":40}"#) }
+}
+
+test "reverting bedtime while a colour is on the way discards the obsolete edit" {
+    let screen = open(.Light)?
+    screen.tell(.Living(.Choose(colour(90, 40))))
+    for percent in [40u8, 12] { screen.tell(.Living(.Dim { percent, hold: .End })) }
+    screen.answer("PUT", SELECTION, 200, status(colour(90, 40), .Manual))?
+    if screen.open_errand("PATCH", BEDTIME) is .Some(next) { assert next.body == .Some(r#"{"brightness":12}"#) }
+}
+
+test "the focused bedtime buttons move their own end by a quarter hour" {
+    let screen = open(.Light)?
+    screen.focus_control("Start 15 minutes earlier")?
+    screen.strike(ui.engine.HOST_KEY_UP)
+    assert screen.open_errand("PATCH", BEDTIME).get()?.body == .Some(r#"{"start":"22:45","end":"07:00"}"#)
+    screen.focus_control("End 15 minutes later")?
+    screen.strike(ui.engine.HOST_KEY_LEFT)
+    screen.answer("PATCH", BEDTIME, 200, saved(1365, 420, 12)?)?
+    assert screen.open_errand("PATCH", BEDTIME).get()?.body == .Some(r#"{"start":"22:45","end":"06:45"}"#)
+}

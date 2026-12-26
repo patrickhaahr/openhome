@@ -84,7 +84,7 @@ priv fn Strip.apply(mut strip: Strip, event: dashboard.backlight.DeliveryEvent, 
     }
     if !strip.is_busy() {
         strip.draft = .None
-        strip.bedtime_draft = .None
+        if strip.held is .None { strip.bedtime_draft = .None }
     }
 }
 
@@ -111,7 +111,7 @@ pub fn Strip.beat(mut strip: Strip, now_ms: i64, mut mail: panel.mail.Mail) {
     strip.apply(.Fire { id: due.id, run: strip.count }, now_ms, mut mail)
 }
 
-fn Strip.settle(mut strip: Strip, action: dashboard.backlight.Action, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
+fn Strip.settle(mut strip: Strip, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
     match try answer.read<backlight.Status>() {
         .Ok(status) => {
             strip.read = .Fresh { value: status.clone(), at_ms: now_ms }
@@ -122,7 +122,6 @@ fn Strip.settle(mut strip: Strip, action: dashboard.backlight.Action, answer: pa
             mail.renew(.Living(.Strip))
         }
     }
-    if action is .Bedtime { .. } && strip.held is .None { strip.bedtime_draft = .None }
     strip.count += 1
     strip.apply(.Settle { run: strip.count }, now_ms, mut mail)
 }
@@ -137,17 +136,39 @@ priv fn Strip.save_bedtime(mut strip: Strip, now_ms: i64, mut mail: panel.mail.M
     let .Some(status) = strip.status() else { return }
     let is_moved = draft.start != status.bedtime.start || draft.end != status.bedtime.end
     let is_dimmed = draft.brightness != status.bedtime.brightness
-    if !is_moved && !is_dimmed {
+    let is_switched = draft.enabled != status.bedtime.enabled
+    if strip.delivery.state() is .Sending { action, next, .. } {
+        let latest = if next is .Queued(queued) && queued is .Bedtime { .. } { queued } else { action }
+        if latest is .Bedtime { start, end, brightness, enabled } {
+            is_moved = is_moved || start.is_some() || end.is_some()
+            is_dimmed = is_dimmed || brightness.is_some()
+            is_switched = is_switched || enabled.is_some()
+        }
+    }
+    if !is_moved && !is_dimmed && !is_switched {
         strip.bedtime_draft = .None
         return
     }
     let action: dashboard.backlight.Action = .Bedtime {
-        enabled: .None
+        enabled: if is_switched { .Some(draft.enabled) } else { .None }
         start: if is_moved { .Some(draft.start) } else { .None }
         end: if is_moved { .Some(draft.end) } else { .None }
         brightness: if is_dimmed { .Some(draft.brightness) } else { .None }
     }
     strip.perform(action, now_ms, mut mail)
+}
+
+fn Strip.step(mut strip: Strip, start: backlight.ClockTime, end: backlight.ClockTime, now_ms: i64, mut mail: panel.mail.Mail) {
+    if start == end { return }
+    let bedtime = strip.bedtime() ?? return
+    strip.bedtime_draft = .Some(backlight.Bedtime { start, end, ..bedtime })
+    strip.save_bedtime(now_ms, mut mail)
+}
+
+fn Strip.toggle(mut strip: Strip, now_ms: i64, mut mail: panel.mail.Mail) {
+    let bedtime = strip.bedtime() ?? return
+    strip.bedtime_draft = .Some(backlight.Bedtime { enabled: !bedtime.enabled, ..bedtime })
+    strip.save_bedtime(now_ms, mut mail)
 }
 
 fn Strip.turn(mut strip: Strip, minute: u16, hold: panel.kit.Hold, now_ms: i64, mut mail: panel.mail.Mail) {
