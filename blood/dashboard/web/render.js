@@ -48,8 +48,10 @@ const PLANES = [
   },
 ]
 
+const AS_PRELOADED = { mode: "no-cors", credentials: "include" }
+
 export async function load(path) {
-  const response = await fetch(path)
+  const response = await fetch(path, AS_PRELOADED)
   if (!response.ok) throw Error(`${path}: HTTP ${response.status}`)
 
   return response

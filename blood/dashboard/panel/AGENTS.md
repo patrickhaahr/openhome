@@ -13,6 +13,8 @@ The Dashboard is a house in cross-section under the real sky of Copenhagen; each
 
 - The panel touches neither the network nor the page. Its `Outbox` names the requests to send, the pictures to load and the words to speak; `page.js` acts on it and answers with a `PageWord` as JSON.
 - `page.js` runs Blood's own browser host with `render.js` in place of its renderer: the household's iPad has no WebGPU. A mark's shape travels in the flags of a `TriInst` (`pen.blood`, `shaders.js`).
+- Look at a change in WebKit too, the engine of the household's iPad: `nix build nixpkgs#playwright-driver.components.webkit` builds one for Playwright's `executablePath` (`pw_run.sh`). The module needs WebAssembly SIMD (Safari 16.4) and WebGL 2.
+- WebKit uses a preloaded file only for a request with the same mode, credentials and headers, so `load` in `render.js` asks in the way of the link in `site.blood`. With `crossorigin` on that link Safari downloads the module twice.
 - While the house rests, `page.js` asks `feel_surface` about every touch and key and swallows the one that wakes it.
 - Give the data of a `PageWord` named fields: a positional payload is `{"Name":{"0":..}}` in JSON.
 - `address.blood` names the open room and its page (`/lists?tab=watch`), and `dashboard.PLACES` lists the addresses at which the server answers with the house. A link starts with `PageWord.Arrived`.
