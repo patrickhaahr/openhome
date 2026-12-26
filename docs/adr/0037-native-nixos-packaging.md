@@ -36,9 +36,10 @@ module that runs them as systemd units (#362). Lili now uses this module for pro
   the whole process, so parallel reads wait for each other.
   [SQLite recommends](https://www.sqlite.org/compile.html#recommended_compile_time_options)
   this option to a program that does not read those numbers. The API does not.
-  With eight clients it answered 3 to 6 times as many reads. The cost is that
-  no binary cache has this build: the host that builds the API also compiles
-  SQLite and runs its tests.
+  The gain grows with the cores: with eight clients a desktop answered 6 times
+  as many reads on 32 threads and 1.7 times on four, the number Lili has. The
+  cost is that no binary cache has this build: the host that builds the API also
+  compiles SQLite and runs its tests.
 - **One environment file feeds all three services.** `API_KEY` has to reach
   the API, the MCP adapter and the Dashboard, and a single sops-nix secret is
   the least to manage. The cost is that the MCP adapter and the Dashboard also
