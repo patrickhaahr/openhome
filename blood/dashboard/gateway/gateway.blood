@@ -2,7 +2,7 @@ namespace dashboard.gateway
 
 priv const PATIENCE_MS: u64 = 40_000
 
-pub const ROUTES: [(http.Method, str); 91] = [
+pub const ROUTES: [(http.Method, str); 95] = [
     (.Get, "/api/health")
     (.Get, "/api/weather")
     (.Get, "/api/departures")
@@ -54,6 +54,10 @@ pub const ROUTES: [(http.Method, str); 91] = [
     (.Delete, "/api/household-users/{owner}/wishlists/{list}/items/{id}")
     (.Get, "/api/household-users/{owner}/reading")
     (.Get, "/api/household-users/{owner}/reading/connections")
+    (.Get, "/api/household-users/{owner}/reading/catalog")
+    (.Get, "/api/household-users/{owner}/reading/catalog/{provider}/{id}")
+    (.Post, "/api/household-users/{owner}/reading/catalog/apply")
+    (.Post, "/api/household-users/{owner}/reading/entries")
     (.Post, "/api/household-users/{owner}/reading/lists")
     (.Put, "/api/household-users/{owner}/reading/lists/{id}")
     (.Patch, "/api/household-users/{owner}/reading/entries/{id}")

@@ -38,7 +38,8 @@ pub fn read_shelf(person: str = "") -> Shelf needs { dashboard.OpenHome } fails 
     Shelf { owners, owner: .Some(owner), library, connections }
 }
 
-priv fn call_for(base: str, command: Command) -> dashboard.Call {
+pub fn call_for(owner: str, command: Command) -> dashboard.Call {
+    let base = base(owner)
     let (method, path, body): (http.Method, str, str) = match command {
         .Create { list } => (.Post, "$base/lists", std.json.encode(list))
         .Add { entry } => (.Post, "$base/entries", std.json.encode(entry))
@@ -52,7 +53,7 @@ priv fn call_for(base: str, command: Command) -> dashboard.Call {
 }
 
 pub fn write(owner: str, command: Command) -> Receipt needs { dashboard.OpenHome } fails { dashboard.ResourceFailure } {
-    let call = call_for(base(owner), command)
+    let call = call_for(owner, command)
     match command {
         .Create { .. } => return .Created { list: dashboard.resource<reading.ListAddition>(call)?.list.id }
         .Import { .. } => return .Imported(dashboard.resource<reading.Imports>(call)?)
@@ -71,21 +72,39 @@ pub fn chapters(owner: str, entry: str, mark: Option<reading.Mark>) -> reading.S
     read
 }
 
-priv fn safe(work: reading.Record) -> reading.Record {
+pub fn safe_image(url: Option<str>) -> Option<str> {
+    if url is .Some(text) && reading_catalog.is_allowed_image(text, true) { url.clone() } else { .None }
+}
+
+pub fn safe(work: reading.Record) -> reading.Record {
     let shown = work.clone()
-    if work.cover_url is .Some(url) && !reading_catalog.is_allowed_image(url, true) { shown.cover_url = .None }
-    if work.banner_url is .Some(url) && !reading_catalog.is_allowed_image(url, true) { shown.banner_url = .None }
+    shown.cover_url = safe_image(work.cover_url)
+    shown.banner_url = safe_image(work.banner_url)
     shown
 }
 
+@derive(Eq, Show)
+pub enum Lookup { Search { provider: integrations.Provider, text: str }, Details(Work) }
+
+pub fn Lookup.call(lookup: Lookup, owner: str) -> dashboard.Call {
+    let path = "${base(owner)}/catalog"
+    let query: Vec<(str, str)> = []
+    match lookup {
+        .Search { provider, text } => query = [("provider", provider.name()), ("q", text.clone())]
+        .Details(work) => {
+            path.push("/${work.provider.name()}/${work.id}")
+            if work.edition is .Some(edition) { query.push(("edition_id", "$edition")) }
+        }
+    }
+    dashboard.Call { path, query, timeout_ms: CATALOG_PATIENCE_MS }
+}
+
 pub fn search(owner: str, provider: integrations.Provider, text: str) -> Vec<reading.Record> needs { dashboard.OpenHome } fails { dashboard.ResourceFailure } {
-    let query: Vec<(str, str)> = [("provider", provider.name()), ("q", text.clone())]
-    let found: reading_catalog.Results = dashboard.resource(dashboard.Call { path: "${base(owner)}/catalog", query, timeout_ms: CATALOG_PATIENCE_MS })?
+    let lookup = Lookup.Search { provider, text: text.clone() }
+    let found: reading_catalog.Results = dashboard.resource(lookup.call(owner))?
     [safe(work) for work in found.results]
 }
 
 pub fn details(owner: str, work: Work) -> reading.Record needs { dashboard.OpenHome } fails { dashboard.ResourceFailure } {
-    let path = "${base(owner)}/catalog/${work.provider.name()}/${work.id}"
-    let query: Vec<(str, str)> = if work.edition is .Some(edition) { [("edition_id", "$edition")] } else { [] }
-    safe(dashboard.resource<reading.Record>(dashboard.Call { path, query, timeout_ms: CATALOG_PATIENCE_MS })?)
+    safe(dashboard.resource<reading.Record>(Lookup.Details(work).call(owner))?)
 }

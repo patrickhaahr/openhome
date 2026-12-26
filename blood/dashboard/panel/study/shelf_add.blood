@@ -1,0 +1,255 @@
+namespace panel.study
+
+@derive(Eq)
+pub enum TitleMsg {
+    Add
+    Find(str)
+    Provider(integrations.Provider)
+    Query(str)
+    Search
+    Choose(dashboard.reading.Work)
+    Back
+    Manual
+    Format(str)
+    Title(str)
+    Year(str)
+    Issue(str)
+    Unit(str)
+    Status(reading.Status)
+    Progress(str)
+    Total(str)
+    Save
+    Cancel
+}
+
+pub enum TitleStep {
+    Search
+    Waiting(dashboard.reading.Lookup)
+    Unavailable(dashboard.reading.Lookup)
+    Results
+    Details(reading.Record)
+    Manual
+}
+
+pub struct TitleDraft {
+    pub stamp: str
+    pub list: Option<str> = .None
+    pub original: Option<reading.Entry> = .None
+    pub step: TitleStep = .Search
+    pub preferred: integrations.Provider = .Hardcover
+    pub query: str = ""
+    pub results: Vec<reading.Record> = []
+    pub title: str = ""
+    pub format: str = "book"
+    pub year: str = ""
+    pub issue: str = ""
+    pub unit: str = "page"
+    pub status: reading.Status = .Planning
+    pub progress: str = "0"
+    pub total: str = ""
+}
+
+fn Library.catalogues(library: Library, owner: str) -> Vec<integrations.Provider> {
+    let services = library.services.at(owner) ?? return []
+    let available: Vec<integrations.Provider> = []
+    for provider in [integrations.Provider.Hardcover, .Anilist, .Metron] {
+        if services.any({ service => service.provider == provider && service.state is "available" | "connected" | "retrying" | "conflict" }) {
+            available.push(provider)
+        }
+    }
+    available
+}
+
+fn TitleDraft.provider(draft: TitleDraft, available: Vec<integrations.Provider>) -> Option<integrations.Provider> {
+    if available.contains(draft.preferred) { .Some(draft.preferred) } else { available.get_cloned(0) }
+}
+
+priv fn catalog_id(text: str) -> Option<u64> {
+    let number = std.num.parse_i64(text) ?? return .None
+    if number > 0 && "$number" == text { .Some(number.to_u64()) } else { .None }
+}
+
+fn work_of(record: reading.Record) -> Option<dashboard.reading.Work> {
+    let provider = integrations.Provider.parse(record.provider)?
+    let edition: Option<u64> = if record.edition_id is .Some(text) { .Some(catalog_id(text)?) } else { .None }
+    if provider != .Hardcover && edition.is_some() { return .None }
+    .Some(dashboard.reading.Work { provider, id: catalog_id(record.external_id)?, edition })
+}
+
+fn Library.pictures(library: Library, owner: str) -> Vec<str> {
+    let reader = library.readers.find({ reader => reader.owner == owner }) ?? return []
+    let wanted: Vec<str> = []
+    let .Some(draft) = reader.title.draft() else {
+        if reader.form.is_open() { return [] }
+        let read = library.read.at(owner) ?? return []
+        let shown = reader.shown(read)
+        let page = book_page(reader.page, shown.len())
+        for i in page.from..page.to {
+            if dashboard.reading.safe_image(read.entries[shown[i]].detail("cover_url")) is .Some(url) { wanted.push(url.clone()) }
+        }
+        return wanted
+    }
+    if draft.step is .Details(work) {
+        if work.cover_url is .Some(url) { wanted.push(url.clone()) }
+    } else if draft.step is .Results | .Unavailable(.Details(_)) {
+        for work in draft.results.view_of() { if work.cover_url is .Some(url) { wanted.push(url.clone()) } }
+    }
+    wanted
+}
+
+fn Library.catalogued(mut library: Library, owner: str, lookup: dashboard.reading.Lookup, answer: panel.mail.Answer) {
+    let index = library.readers.find_index({ reader => reader.owner == owner }) ?? return
+    let current = library.readers[index].title.draft() ?? return
+    if !(current.step is .Waiting(waiting) && waiting == lookup) { return }
+    library.readers[index].title.edit({ mut draft =>
+        draft.step = .Unavailable(lookup.clone())
+        match lookup {
+            .Search { provider, .. } => if (try answer.read<reading_catalog.Results>()) is .Ok(found) {
+                for work in found.results.view_of() {
+                    if work.provider == provider.name() && work_of(work).is_some() { draft.results.push(dashboard.reading.safe(work)) }
+                }
+                draft.step = .Results
+            }
+            .Details(wanted) => if (try answer.read<reading.Record>()) is .Ok(record) && work_of(record) is .Some(work)
+                && work.provider == wanted.provider && work.id == wanted.id && (wanted.edition.is_none() || work.edition == wanted.edition) {
+                draft.step = .Details(dashboard.reading.safe(record))
+                draft.status = .Planning
+                draft.progress = "0"
+            }
+        }
+    })
+}
+
+priv fn TitleDraft.application(draft: TitleDraft, record: reading.Record) -> reading_catalog.Application {
+    reading_catalog.Application {
+        request_id: "", provider: record.provider.clone(), external_id: record.external_id.clone(), edition_id: record.edition_id.clone(),
+        entry_id: .None, revision: .None, status: .None, progress: .None, list_id: draft.list.clone()
+    }
+}
+
+priv fn TitleDraft.apply(draft: TitleDraft, move edition: reading_catalog.Application) -> dashboard.reading.Command {
+    edition.request_id = panel.mail.identity(draft.stamp, std.json.encode(edition))
+    .Apply { edition }
+}
+
+pub enum TitleProblem { Title, Year, Issue, Progress, Total, FinalPage, NoSelection }
+
+fn TitleDraft.command(draft: TitleDraft) -> dashboard.reading.Command fails { TitleProblem } {
+    let total: Option<i64> = .None
+    let source: Option<str> = .None
+    if draft.step is .Details(record) {
+        if draft.original is .Some(entry) {
+            return draft.apply(reading_catalog.Application { entry_id: .Some(entry.id.clone()), revision: .Some(entry.revision), ..draft.application(record) })
+        }
+        total = record.total()
+        source = .Some(record.provider.clone())
+    } else if draft.step is .Manual && draft.original.is_none() {
+        if std.text.trim(draft.total) != "" { total = .Some(std.num.parse_i64(std.text.trim(draft.total)) ?? fail .Total) }
+    } else { fail .NoSelection }
+    if total is .Some(n) && n <= 0 { fail .Total }
+    let progress = 0i64
+    if draft.status == .Complete && total is .Some(end) { progress = end }
+    else if draft.status != .Planning { progress = std.num.parse_i64(std.text.trim(draft.progress)) ?? fail .Progress }
+    draft.status.check(progress, total) ?? fail .Progress
+    progress = draft.status.recorded(source, progress, total) ?? fail .FinalPage
+    if draft.step is .Details(record) {
+        return draft.apply(reading_catalog.Application { status: .Some(draft.status), progress: .Some(progress), ..draft.application(record) })
+    }
+    let title = web.text(draft.title, "title", 500) ?? fail .Title
+    let year: Option<i64> = .None
+    let issue: Option<str> = .None
+    if draft.format == "comic" {
+        let n = std.num.parse_i64(std.text.trim(draft.year)) ?? fail .Year
+        if n < 1 || n > 9999 { fail .Year }
+        year = .Some(n)
+        issue = .Some(web.text(draft.issue, "issue", 80) ?? fail .Issue)
+    } else if draft.unit == "issue" { fail .Issue }
+    let entry = reading.AddEntry {
+        request_id: "", title, format: draft.format.clone(), unit: draft.unit.clone(),
+        year, issue, status: draft.status, progress, total, list_id: draft.list.clone()
+    }
+    entry.request_id = panel.mail.identity(draft.stamp, std.json.encode(entry))
+    .Add { entry }
+}
+
+priv fn TitleDraft.change(mut draft: TitleDraft, msg: TitleMsg, available: Vec<integrations.Provider>) {
+    match msg {
+        .Provider(provider) => if available.contains(provider) {
+            draft.preferred = provider
+            draft.step = .Search
+            draft.results.clear()
+        }
+        .Query(text) => {
+            draft.query = text.clone()
+            draft.step = .Search
+            draft.results.clear()
+        }
+        .Search => {
+            let provider = draft.provider(available) ?? return
+            let text = web.text(draft.query, "query", 500) ?? return
+            draft.results.clear()
+            draft.preferred = provider
+            draft.step = .Waiting(.Search { provider, text })
+        }
+        .Choose(work) => if draft.results.any({ record => work_of(record) == .Some(work) }) {
+            draft.step = .Waiting(.Details(work))
+        }
+        .Back => draft.step = if draft.results.is_empty() { .Search } else { .Results }
+        .Manual => if draft.original.is_none() {
+            draft.step = .Manual
+            draft.title = draft.query.clone()
+            draft.status = .Planning
+            draft.progress = "0"
+        }
+        .Format(format) => if format is "book" | "manga" | "light_novel" | "comic" {
+            if draft.format == format { return }
+            draft.format = format.clone()
+            draft.unit = match format { "comic" => "issue", "manga" => "chapter", "light_novel" => "volume", _ => "page" }
+            draft.total = if format == "comic" { "1" } else { "" }
+            draft.progress = "0"
+        }
+        .Title(text) => draft.title = text.clone()
+        .Year(text) => draft.year = text.clone()
+        .Issue(text) => draft.issue = text.clone()
+        .Unit(unit) => if unit is "page" | "chapter" | "volume" || (unit == "issue" && draft.format == "comic") {
+            if unit == draft.unit { return }
+            draft.unit = unit.clone()
+            draft.total = if unit == "issue" { "1" } else { "" }
+            draft.progress = "0"
+        }
+        .Status(status) => draft.status = status
+        .Progress(text) => draft.progress = text.clone()
+        .Total(text) => draft.total = text.clone()
+        .Add | .Find(_) | .Save | .Cancel => ()
+    }
+}
+
+fn Library.title_action(mut library: Library, msg: TitleMsg, owner: str, stamp: str, mut mail: panel.mail.Mail) {
+    let read = library.read.at(owner) ?? return
+    let i = library.readers.find_index({ reader => reader.owner == owner }) ?? return
+    let reader = library.readers[i]
+    if reader.form.is_saving() || reader.chapters is .Saving { .. } || reader.deed.is_doing() || reader.title.is_saving() { return }
+    if msg is .Add | .Find(_) && !reader.title.is_open() {
+        let draft = TitleDraft { stamp: stamp.clone() }
+        if msg is .Find(id) {
+            let entry = read.entries.find({ entry => entry.owner_id == owner && entry.id == id }) ?? return
+            draft.original = .Some(entry.clone())
+            draft.query = entry.detail("title") ?? entry.title.clone()
+            draft.preferred = match entry.format { "comic" => .Metron, "manga" | "light_novel" => .Anilist, _ => .Hardcover }
+        } else if read.lists.any({ list => list.owner_id == owner && list.id == reader.list }) { draft.list = .Some(reader.list.clone()) }
+        library.readers[i].put_away()
+        library.readers[i].title.open(move draft)
+        return
+    }
+    let draft = reader.title.draft() ?? return
+    if draft.step is .Waiting(lookup) { mail.renew(.Study(.Catalog { owner: owner.clone(), lookup: lookup.clone() })) }
+    if msg is .Cancel { library.readers[i].title.close() }
+    else if msg is .Save {
+        let call = dashboard.reading.call_for(owner, draft.command() ?? return)
+        save(.Reading, http.method_name(call.method), call.path, call.body.clone(), mut mail)
+        library.readers[i].title.save()
+    } else {
+        let available = library.catalogues(owner)
+        library.readers[i].title.edit({ mut draft => draft.change(msg, available) })
+    }
+}

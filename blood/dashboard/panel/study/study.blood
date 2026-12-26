@@ -12,6 +12,7 @@ pub enum Ask {
     Lists
     Wishes { list: str }
     Preview(LinkBody)
+    Catalog { owner: str, lookup: dashboard.reading.Lookup }
     Reading { owner: str }
     Chapters { owner: str, id: str, body: Option<str> }
     Services { owner: str }
@@ -26,6 +27,7 @@ pub enum Msg {
     Watch(WatchMsg)
     Wishes(WishesMsg)
     Reading(ReadingMsg)
+    Title(TitleMsg)
 }
 
 pub struct Study {
@@ -46,6 +48,10 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
         .Wishes { list } => panel.mail.Letter { path: "/api/wishlists/$list/items" }
         .Preview(link) => panel.mail.Letter { path: "/api/wishlist/url-metadata", method: "POST", body: .Some(std.json.encode(link)) }
         .Services { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading/connections" }
+        .Catalog { owner, lookup } => {
+            let call = lookup.call(owner)
+            panel.mail.Letter { path: if call.query.is_empty() { call.path.clone() } else { "${call.path}?${dashboard.query_text(call.query)}" } }
+        }
         .Reading { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading" }
         .Chapters { owner, id, body } => panel.mail.Letter { path: "/api/household-users/$owner/reading/entries/$id/chapters", method: if body.is_some() { "PUT" } else { "GET" }, body: body.clone() }
         .Save { letter, .. } => letter.clone()
@@ -65,7 +71,14 @@ pub fn Study.needs(study: Study, is_near: bool, people: panel.People) -> Vec<pan
         .Reading => {
             let owner = people.one()
             if study.reading.chapter_need(owner) is .Some(need) { needs.push(need.clone()) }
-            if owner != "" && !study.reading.readers.any({ reader => reader.owner == owner && (reader.form.is_open() || reader.deed.is_doing()) }) {
+            if study.reading.readers.find({ reader => reader.owner == owner }) is .Some(reader) && reader.title.draft() is .Some(draft) {
+                if draft.step is .Waiting(lookup) {
+                    needs.push(panel.mail.Need { ask: .Study(.Catalog { owner: owner.clone(), lookup: lookup.clone() }), every_s: 0 })
+                }
+                if study.reading.services.at(owner).is_none() {
+                    needs.push(panel.mail.Need { ask: .Study(.Services { owner }), every_s: 3600 })
+                }
+            } else if owner != "" && !study.reading.readers.any({ reader => reader.owner == owner && (reader.form.is_open() || reader.deed.is_doing()) }) {
                 let every_s: i64 = if study.reading.syncing(owner) { 15 } else { 3600 }
                 needs.push(panel.mail.Need { ask: .Study(.Reading { owner: owner.clone() }), every_s })
                 needs.push(panel.mail.Need { ask: .Study(.Services { owner }), every_s })
@@ -80,7 +93,7 @@ pub fn Study.is_writing(study: Study, people: panel.People) -> bool {
         .Dates => study.dates.form.is_open()
         .Watch => study.watch.form.is_open()
         .Wishes => study.wishes.form.is_open()
-        .Reading => study.reading.readers.any({ reader => reader.owner == people.one() && reader.form.is_open() })
+        .Reading => study.reading.readers.any({ reader => reader.owner == people.one() && (reader.form.is_open() || reader.title.is_open()) })
     }
 }
 
@@ -88,7 +101,8 @@ pub fn Study.wants(study: Study, people: panel.People) -> Vec<str> {
     match study.tab {
         .Watch => study.watch.pictures(people)
         .Wishes => study.wishes.pictures(people)
-        .Dates | .Reading => []
+        .Reading => study.reading.pictures(people.one())
+        .Dates => []
     }
 }
 
@@ -101,6 +115,10 @@ pub fn Study.hear(mut study: Study, ask: Ask, answer: panel.mail.Answer, now_ms:
         .Lists => study.wishes.read.hear(answer, now_ms)
         .Wishes { list } => study.wishes.hear(list, answer, now_ms)
         .Preview(_) => study.wishes.previewed(answer, now_ms)
+        .Catalog { owner, lookup } => {
+            mail.renew(.Study(ask.clone()))
+            study.reading.catalogued(owner, lookup, answer)
+        }
         .Services { owner } => study.reading.services.hear(owner, answer, now_ms)
         .Reading { owner } => study.reading.hear(owner, answer, now_ms)
         .Chapters { owner, id, body } => study.reading.hear_chapters(owner, id, body.is_some(), answer)
@@ -123,6 +141,7 @@ pub fn Study.on(mut study: Study, msg: Msg, people: panel.People, stamp: str, mu
         .Dates(msg) => study.dates.on(msg, people.chosen, stamp, mut mail)
         .Watch(msg) => study.watch.on(msg, people, stamp, mut mail)
         .Wishes(msg) => study.wishes.on(msg, people, stamp, mut mail)
+        .Title(msg) => study.reading.title_action(msg, people.one(), stamp, mut mail)
         .Reading(msg) => study.reading.on(msg, people.one(), stamp, mut mail)
     }
 }
@@ -139,6 +158,6 @@ pub fn draw(mut v: ui.View<panel.Msg>, study: Study, people: panel.People, frame
         .Dates => draw_dates(mut v, study.dates, people, theme, width)
         .Watch => draw_programme(mut v, study.watch, people, frames, theme, width)
         .Wishes => draw_wishes(mut v, study.wishes, people, frames, theme, width)
-        .Reading => draw_library(mut v, study.reading, people, theme, width)
+        .Reading => draw_library(mut v, study.reading, people, frames, theme, width)
     }
 }

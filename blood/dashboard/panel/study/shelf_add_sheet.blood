@@ -1,0 +1,190 @@
+namespace panel.study
+
+priv fn catalogue_name(provider: integrations.Provider) -> str {
+    match provider { .Anilist => "AniList", .Hardcover => "Hardcover", .Metron => "Metron", .Trakt => "Trakt" }
+}
+
+priv fn work_title(work: reading.Record) -> str {
+    if work.issue is .Some(issue) && work.year is .Some(year) { "${work.title} ($year) #$issue" } else { work.title.clone() }
+}
+
+priv fn credits(work: reading.Record) -> str {
+    let parts: Vec<str> = []
+    if !work.authors.is_empty() { parts.push(std.text.join(work.authors, ", ")) }
+    if !work.artists.is_empty() { parts.push("Art by ${std.text.join(work.artists, ", ")}") }
+    if work.series is .Some(series) && series != work.title { parts.push(series.clone()) }
+    if work.release_date is .Some(date) { parts.push(if calendar.Day.parse(date) is .Some(day) { "${panel.kit.short_date(day)} ${day.year()}" } else { date.clone() }) }
+    else if work.issue.is_none() && work.year is .Some(year) { parts.push("$year") }
+    if work.edition is .Some(edition) { parts.push(edition.clone()) }
+    if work.publisher is .Some(publisher) { parts.push(publisher.clone()) }
+    if work.total() is .Some(total) && work.unit != "issue" { parts.push("$total ${work.unit}${if total == 1 { "" } else { "s" }}") }
+    if work.isbn is .Some(isbn) { parts.push("ISBN $isbn") }
+    std.text.join(parts, " · ")
+}
+
+priv fn draw_record(mut v: ui.View<panel.Msg>, record: reading.Record, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32, large: bool) {
+    let w: f32 = if large { 84.0 } else { 52.0 }
+    let h = w * 1.45
+    let words = width - w - 12.0
+    v.row("work", ui.Box { gap: 12.0, align: .Center, w: .Fixed { pt: width } }) { mut v =>
+        panel.kit.picture(mut v, "cover", if record.cover_url is .Some(url) { frames.at(url) } else { .None }, w, h, 6.0, { mut pen =>
+            if large { draw_blank_cover(mut pen, record.title, w, h, 6.0) } else { draw_spine(mut pen, record.title, w, h) }
+        })
+        v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 4.0 }) { mut v =>
+            panel.kit.paragraph(mut v, "title", work_title(record), if large { panel.kit.HEADING } else { panel.kit.STRONG }, theme.ink, words)
+            let detail = credits(record)
+            if detail != "" { panel.kit.paragraph(mut v, "facts", detail, panel.kit.NOTE, theme.soft, words) }
+        }
+    }
+}
+
+priv fn draw_matches(mut v: ui.View<panel.Msg>, results: [reading.Record], frames: panel.mail.Frames, theme: panel.kit.Theme, room: f32) {
+    let glass = v.style(ui.Style { font: ui.Font.sized(1.0, panel.type.BODY), skip_text_measure: true, color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), pressed_bg: .Some(theme.pressed), radius: 14.0 })
+    let tile = v.style(ui.Style { bg: .Some(theme.paper), border_w: 1.0, border: .Some(theme.line), radius: 14.0 })
+    v.col("matches", ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..results.len() {
+            let item = results[i]
+            let work = work_of(item) ?? continue
+            v.stack_ix(i, ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v =>
+                v.col("tile", ui.Box { pad: ui.Insets.all(10.0), style: tile }) { mut v =>
+                    draw_record(mut v, item, frames, theme, room - 20.0, false)
+                }
+                v.decorative()
+                v.button_box("choose", work_title(item), .Fill, .Fill, glass, .Study(.Title(.Choose(work))))
+                v.describe(0, credits(item))
+            }
+        }
+    }
+}
+
+priv fn draw_catalogues(mut v: ui.View<panel.Msg>, library: Library, owner: str, draft: TitleDraft, frames: panel.mail.Frames, theme: panel.kit.Theme, room: f32) {
+    let available = library.catalogues(owner)
+    if draft.provider(available) is .Some(provider) {
+        let options: Vec<panel.kit.Choice<panel.Msg>> = []
+        for source in available { options.push(panel.kit.choice(catalogue_name(source), source == provider, .Study(.Title(.Provider(source))))) }
+        panel.kit.segments(mut v, "catalogue", options, theme, room)
+        let label = match provider {
+            .Hardcover => "Book title or ISBN"
+            .Anilist => "Manga or light novel title"
+            .Metron => "Comic series and issue"
+            .Trakt => "Title"
+        }
+        let ready = (try web.text(draft.query, "query", 500)) is .Ok(_)
+        let ability: panel.kit.Ability = if draft.step is .Waiting(_) { .Busy } else { .Ready }
+        let searching = ability.when(ready)
+        panel.kit.field(mut v, "query", label, draft.query, theme, room, { move text => .Study(.Title(.Query(move text))) }, searching.lets(.Study(.Title(.Search))))
+        panel.kit.button(mut v, "search", "Search ${catalogue_name(provider)}", .Strong, theme, .Study(.Title(.Search)), searching, room)
+        if !ready && std.text.trim(draft.query) != "" { panel.kit.paragraph(mut v, "limit", "Use up to 500 characters on one line.", panel.kit.NOTE, theme.alarm, room) }
+    } else if library.services.at(owner).is_some() {
+        panel.kit.paragraph(mut v, "services", "No catalogue is connected. Open Services in the mailbox to connect one.", panel.kit.BODY, theme.soft, room)
+    } else if library.services.feed(owner) is .Some(feed) && feed.failure().is_some() {
+        panel.kit.paragraph(mut v, "failure", "Could not check the catalogues.", panel.kit.NOTE, theme.alarm, room)
+        panel.kit.button(mut v, "retry", "Try again", .Strong, theme, .Study(.Check))
+    } else { panel.kit.say(mut v, "wait", "Checking catalogues…", panel.kit.NOTE, theme.soft, room) }
+    match draft.step {
+        .Waiting(lookup) => panel.kit.say(mut v, "waiting", if lookup is .Details(_) { "Loading details…" } else { "Searching…" }, panel.kit.NOTE, theme.soft, room)
+        .Unavailable(lookup) => {
+            panel.kit.paragraph(mut v, "silent", "The catalogue did not answer. Try again.", panel.kit.NOTE, theme.alarm, room)
+            if lookup is .Details(work) {
+                panel.kit.button(mut v, "retry", "Retry details", .Soft, theme, .Study(.Title(.Choose(work))))
+            }
+        }
+        .Results => {
+            let count = draft.results.len()
+            let words = if count == 0 { "No matches. Try a different title." } else if count == 1 { "One match below." } else { "$count matches below." }
+            panel.kit.paragraph(mut v, "count", words, panel.kit.NOTE, theme.soft, room)
+        }
+        _ => ()
+    }
+    let ways: Vec<panel.kit.Key<panel.Msg>> = []
+    if draft.original.is_none() { ways.push(panel.kit.key("Write it down yourself", .Soft, .Study(.Title(.Manual)))) }
+    ways.push(panel.kit.key("Cancel", .Soft, .Study(.Title(.Cancel))))
+    panel.kit.keys(mut v, "ways", ways, theme, room)
+    if draft.step is .Results | .Unavailable(.Details(_)) && !draft.results.is_empty() {
+        draw_matches(mut v, draft.results, frames, theme, room)
+    }
+}
+
+priv fn draw_manual(mut v: ui.View<panel.Msg>, draft: TitleDraft, saving: panel.kit.Ability, theme: panel.kit.Theme, room: f32) {
+    let kinds: Vec<panel.kit.Choice<panel.Msg>> = []
+    for (kind, label) in [("book", "Book"), ("light_novel", "Light novel"), ("manga", "Manga"), ("comic", "Comic")] {
+        kinds.push(panel.kit.choice(label, draft.format == kind, .Study(.Title(.Format(kind.clone())))))
+    }
+    panel.kit.chips(mut v, "format", kinds, theme, room)
+    panel.kit.field(mut v, "name", if draft.format == "comic" { "Series title" } else { "Title" }, draft.title, theme, room, { move text => .Study(.Title(.Title(move text))) }, saving.lets(.Study(.Title(.Save))))
+    if draft.format == "comic" {
+        let half = (room - 10.0) * 0.5
+        v.row("comic", ui.Box { gap: 10.0 }) { mut v =>
+            panel.kit.field(mut v, "year", "Series year", draft.year, theme, half, { move text => .Study(.Title(.Year(move text))) }, saving.lets(.Study(.Title(.Save))))
+            panel.kit.field(mut v, "issue", "Issue", draft.issue, theme, half, { move text => .Study(.Title(.Issue(move text))) }, saving.lets(.Study(.Title(.Save))))
+        }
+    }
+    let units: Vec<panel.kit.Choice<panel.Msg>> = []
+    for unit in ["page", "chapter", "volume", "issue"] {
+        if unit == "issue" && draft.format != "comic" { continue }
+        units.push(panel.kit.choice("${panel.kit.capital(unit)}s", draft.unit == unit, .Study(.Title(.Unit(unit.clone())))))
+    }
+    panel.kit.chips(mut v, "unit", units, theme, room)
+    if draft.unit != "issue" {
+        panel.kit.field(mut v, "total", "Total ${draft.unit}s (optional)", draft.total, theme, room, { move text => .Study(.Title(.Total(move text))) }, saving.lets(.Study(.Title(.Save))))
+    }
+}
+
+priv fn draw_start(mut v: ui.View<panel.Msg>, draft: TitleDraft, saving: panel.kit.Ability, theme: panel.kit.Theme, room: f32) {
+    let stages: [panel.kit.Choice<panel.Msg>; 3] = [
+        panel.kit.choice("To read", draft.status == .Planning, .Study(.Title(.Status(.Planning))))
+        panel.kit.choice("In progress", draft.status == .Reading, .Study(.Title(.Status(.Reading))))
+        panel.kit.choice("Finished", draft.status == .Complete, .Study(.Title(.Status(.Complete))))
+    ]
+    panel.kit.segments(mut v, "status", stages, theme, room)
+    let unit = if draft.step is .Details(record) { record.unit.clone() } else { draft.unit.clone() }
+    let known = if draft.step is .Details(record) { record.total().is_some() } else { std.text.trim(draft.total) != "" }
+    if unit != "issue" && (draft.status == .Reading || (draft.status == .Complete && !known)) {
+        panel.kit.field(mut v, "progress", "${panel.kit.capital(unit)}s read", draft.progress, theme, room, { move text => .Study(.Title(.Progress(move text))) }, saving.lets(.Study(.Title(.Save))))
+    }
+}
+
+fn draw_title(mut v: ui.View<panel.Msg>, library: Library, reader: Reader, draft: TitleDraft, read: reading.Library, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if reader.title.is_saving() { .Busy } else { .Ready }
+    let problem = (try draft.command()).err()
+    let saving = ability.when(problem.is_none())
+    panel.kit.card(mut v, "title", theme, width, { mut v, room =>
+        let heading = if draft.original is .Some(entry) { "Find details for ${entry.title}" }
+            else if read.lists.find({ list => list.owner_id == reader.owner && draft.list == .Some(list.id.clone()) }) is .Some(list) { "Add to the end of ${list.name}" }
+            else { "Add a title" }
+        panel.kit.paragraph(mut v, "heading", heading, panel.kit.HEADING, theme.ink, room)
+        if draft.step is .Manual {
+            draw_manual(mut v, draft, saving, theme, room)
+        } else if draft.step is .Details(work) {
+            draw_record(mut v, work, frames, theme, room, true)
+            if draft.original.is_some() { panel.kit.paragraph(mut v, "keep", "Your progress will stay the same.", panel.kit.NOTE, theme.soft, room) }
+            if work.provider != "metron" {
+                panel.kit.paragraph(mut v, "sync", "If sync is on, OpenHome shares your progress with ${catalogue_name(draft.preferred)}.", panel.kit.NOTE, theme.soft, room)
+            }
+        } else {
+            draw_catalogues(mut v, library, reader.owner, draft, frames, theme, room)
+            return
+        }
+        if draft.original.is_none() { draw_start(mut v, draft, saving, theme, room) }
+        if reader.title.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        let label = if draft.original.is_some() { "Use these details" } else if draft.list.is_some() { "Add to list" } else { "Add to library" }
+        if problem is .Some(problem) {
+            let hint = match problem {
+                .Title => if draft.title == "" { "" } else { "Use a title of 1 to 500 characters on one line." }
+                .Year => "Enter the series year from 1 to 9999."
+                .Issue => "Enter the issue number or name, up to 80 characters."
+                .Total => "Enter a whole number above zero for the total."
+                .Progress => "Enter a whole number from zero up to the total."
+                .FinalPage => "Choose Finished to record the last page."
+                .NoSelection => "Choose a title first."
+            }
+            if hint != "" { panel.kit.paragraph(mut v, "limit", hint, panel.kit.NOTE, theme.alarm, room) }
+        }
+        panel.kit.button(mut v, "save", label, .Strong, theme, .Study(.Title(.Save)), saving, room)
+        let back = if draft.step is .Manual { "Back to search" } else { "Back to results" }
+        panel.kit.keys(mut v, "actions", [panel.kit.key(back, .Soft, .Study(.Title(.Back))), panel.kit.key("Cancel", .Soft, .Study(.Title(.Cancel)))], theme, room, ability)
+        if draft.step is .Details(work) && work.synopsis is .Some(text) {
+            panel.kit.paragraph(mut v, "synopsis", text, panel.kit.BODY, theme.ink, room)
+        }
+    })
+}

@@ -18,18 +18,15 @@ fn draw_reading_edit(mut v: ui.View<panel.Msg>, reader: Reader, draft: ReadingDr
                     panel.kit.icon_button(mut v, "cancel", "Cancel", .Back, theme, .Study(.Reading(.Cancel)), ability)
                     panel.kit.paragraph(mut v, "title", book_title(entry), panel.kit.HEADING, theme.ink, room - 56.0)
                 }
-                draw_chapters(mut v, reader.chapters, ability, theme, room)
                 panel.kit.paragraph(mut v, "place", "Bookmark · ${place_words(entry)}", panel.kit.STRONG, theme.ink, room)
                 let valid = position(entry, draft.text).is_some()
                 let saving = ability.when(valid)
                 panel.kit.field(mut v, "number", panel.kit.capital(entry.unit), draft.text, theme, room, { move text => .Study(.Reading(.Text(move text))) }, saving.lets(.Study(.Reading(.Save))))
                 if !valid { panel.kit.paragraph(mut v, "limit", if entry.total is .Some(total) { "Enter a whole number from 0 to $total." } else { "Enter a whole number from 0 up." }, panel.kit.NOTE, theme.alarm, room) }
-                panel.kit.button(mut v, "save", "Save progress", .Strong, theme, .Study(.Reading(.Save)), saving)
-                if entry.status == .Complete {
-                    panel.kit.button(mut v, "restart", "Start again", .Soft, theme, .Study(.Reading(.Restart)), ability)
-                } else {
-                    panel.kit.button(mut v, "finish", "Finish book", .Soft, theme, .Study(.Reading(.Finish)), saving)
-                }
+                let (turn, turning): (str, ReadingMsg) = if entry.status == .Complete { ("Start again", .Restart) } else { ("Finish book", .Finish) }
+                panel.kit.keys(mut v, "ends", [panel.kit.key("Save progress", .Strong, .Study(.Reading(.Save))), panel.kit.key(turn, .Soft, .Study(.Reading(turning)))], theme, room, saving)
+                draw_chapters(mut v, reader.chapters, ability, theme, room)
+                panel.kit.button(mut v, "find", if entry.metadata == "null" { "Find its details" } else { "Find another match" }, .Soft, theme, .Study(.Title(.Find(entry.id.clone()))), ability)
             }
             .Create(_) => {
                 panel.kit.heading(mut v, "title", "New reading list", theme, room)

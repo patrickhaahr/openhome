@@ -39,6 +39,8 @@ pub struct Reader {
     pub deed: panel.mail.Deed<str> = .Rest
     pub chapters: Chapters = .Hidden
     pub chapter_counts: Map<str, str> = Map.new<str, str>()
+    pub title: panel.mail.Form<TitleDraft> = .Closed
+    pub reveal: Option<str> = .None
     pub form: panel.mail.Form<ReadingDraft> = .Closed
 }
 
@@ -51,6 +53,12 @@ pub struct Library {
 pub fn Library.hear(mut library: Library, owner: str, answer: panel.mail.Answer, now_ms: i64) {
     if library.read.feed(owner).is_none() { library.readers.push(Reader { owner: owner.clone() }) }
     library.read.hear(owner, answer, now_ms)
+    let i = library.readers.find_index({ reader => reader.owner == owner }) ?? return
+    let id = library.readers[i].reveal ?? return
+    let .Some(.Fresh { value, .. }) = library.read.feed(owner) else { return }
+    let shown = library.readers[i].shown(value)
+    library.readers[i].page = (shown.find_index({ index => value.entries[index].id == id }) ?? 0) / PAGE_SIZE
+    library.readers[i].reveal = .None
 }
 
 priv fn Reader.select(mut reader: Reader, id: str) {
@@ -59,11 +67,22 @@ priv fn Reader.select(mut reader: Reader, id: str) {
     reader.filter = .None
 }
 
+fn Reader.put_away(mut reader: Reader) {
+    reader.form.close()
+    reader.chapters = .Hidden
+}
+
 pub fn Library.settle(mut library: Library, letter: panel.mail.Letter, answer: panel.mail.Answer, mut mail: panel.mail.Mail) {
     let index = library.readers.find_index({ reader => letter.path.starts_with("/api/household-users/${reader.owner}/reading/") }) ?? return
     let owner = library.readers[index].owner.clone()
     if library.readers[index].deed is .Doing(id) {
         library.readers[index].deed = panel.mail.Deed.after(id, answer.outcome())
+    } else if library.readers[index].title.is_saving() {
+        library.readers[index].title.settle(answer)
+        if (try answer.read<reading.EntryAddition>()) is .Ok(saved) && saved.entry.owner_id == owner {
+            library.readers[index].filter = .None
+            library.readers[index].reveal = .Some(saved.entry.id.clone())
+        }
     } else {
         library.readers[index].form.settle(answer)
         if !library.readers[index].form.is_open() { library.readers[index].chapters = .Hidden }
@@ -99,7 +118,7 @@ priv fn ReadingDraft.shift(mut draft: ReadingDraft, id: str, up: bool) {
 
 priv fn Reader.on(mut reader: Reader, msg: ReadingMsg, read: reading.Library, stamp: str, mut mail: panel.mail.Mail) {
     let path = "/api/household-users/${reader.owner}/reading"
-    if reader.form.is_saving() || reader.chapters is .Saving { .. } { return }
+    if reader.title.is_open() || reader.form.is_saving() || reader.chapters is .Saving { .. } { return }
     match msg {
         .Page(page) => if reader.form.is_open() { reader.form.edit({ mut draft => draft.page = page }) } else { reader.page = page }
         .Filter(status) => {
@@ -139,10 +158,7 @@ priv fn Reader.on(mut reader: Reader, msg: ReadingMsg, read: reading.Library, st
             draft.page = 0
         })
         .Chapters(action) => reader.chapter(action, mut mail)
-        .Cancel => {
-            reader.form.close()
-            reader.chapters = .Hidden
-        }
+        .Cancel => reader.put_away()
         .Save | .Finish | .Restart => if reader.form is .Open { draft, .. } {
             match draft.edit {
                 .Create(stamp) => {

@@ -1,0 +1,200 @@
+namespace panel.study
+
+test "add a title even without a catalogue" {
+    let screen = open(.Reading)?
+    screen.answer("GET", ADA_BOOKS, 200, r#"{"entries":[],"lists":[]}"#)?
+    screen.answer("GET", "$ADA_BOOKS/connections", 200, "[]")?
+    screen.press("Add a title")?
+    assert screen.shows("mailbox")
+    screen.press("Write it down yourself")?
+    assert screen.button("Add to library")?.is_disabled
+}
+
+priv const SHELF_SERVICES: str = r#"[{"provider":"hardcover","state":"conflict","conflicts":[]},{"provider":"metron","state":"available","conflicts":[]},{"provider":"anilist","state":"retrying","conflicts":[]}]"#
+priv const SHELF_QUERY: str = "/api/household-users/ada/reading/catalog?provider=hardcover&q=Tide"
+priv const SHELF_DETAIL: str = "/api/household-users/ada/reading/catalog/hardcover/100?edition_id=123"
+
+priv fn tide() -> reading.Record {
+    reading.Record { provider: "hardcover", title: "Tide", format: "book", unit: "page", external_id: "100", edition_id: .Some("123"), pages: .Some(200),
+        cover_url: .Some("https://assets.hardcover.app/books/test.png"), authors: ["Ada Vale"], synopsis: .Some("A seaside story.") }
+}
+
+priv fn matches_for_tide() -> str {
+    let bad = reading.Record { title: "Elsewhere", external_id: "90", cover_url: .Some("https://unknown.example/test.jpg"), ..tide() }
+    std.json.encode(reading_catalog.Results { results: [tide(), bad] })
+}
+
+priv fn finding_title() -> panel.tests.Screen fails { NotFound } {
+    let screen = open(.Reading)?
+    screen.answer("GET", ADA_BOOKS, 200, books("ada", "Coast"))?
+    screen.answer("GET", "$ADA_BOOKS/connections", 200, SHELF_SERVICES)?
+    screen.press("Add a title")?
+    screen.tell(.Study(.Title(.Query(" Tide "))))
+    screen.press("Search Hardcover")?
+    screen
+}
+
+test "add a title to the end of the chosen list and reveal its page after a lost reply" {
+    let screen = open(.Reading)?
+    let entries = [book("ada", "Old $n") for n in 0..10u64]
+    let list = reading.List { id: "summer", owner_id: "ada", name: "Beach books", entry_ids: [entry.id.clone() for entry in entries], next_id: .Some("Old 0") }
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries: entries.clone(), lists: [list.clone()] }))?
+    screen.answer("GET", "$ADA_BOOKS/connections", 200, "[]")?
+    screen.press("Beach books")?
+    screen.press("Finished")?
+    screen.press("Add to Beach books")?
+    screen.press("Write it down yourself")?
+    screen.press("Comic")?
+    screen.tell(.Study(.Title(.Title("  Shells "))))
+    screen.tell(.Study(.Title(.Issue(" Annual "))))
+    screen.tell(.Study(.Title(.Year("10000"))))
+    assert screen.button("Add to list")?.is_disabled
+    screen.tell(.Study(.Title(.Year("1998"))))
+    screen.press("Pages")?
+    screen.tell(.Study(.Title(.Total("32"))))
+    screen.press("In progress")?
+    screen.tell(.Study(.Title(.Progress("33"))))
+    assert screen.button("Add to list")?.is_disabled
+    screen.tell(.Study(.Title(.Progress("12"))))
+    screen.press("Add to list")?
+    let path = "$ADA_BOOKS/entries"
+    let sent = screen.open_errand("POST", path).get()?.body.get()?
+    let entry = std.json.decode<reading.AddEntry>(sent)?
+    assert entry.title == "Shells" && entry.issue == .Some("Annual") && entry.year == .Some(1998)
+    assert entry.unit == "page" && entry.progress == 12 && entry.status == .Reading && entry.total == .Some(32)
+    assert entry.request_id.starts_with("house-") && entry.list_id == .Some("summer")
+    screen.tell(.Study(.Title(.Cancel)))
+    assert screen.button("Add to list")?.is_disabled
+    screen.answer("POST", path, 0, "")?
+    assert screen.shows("Not saved")
+    screen.press("Add to list")?
+    assert screen.open_errand("POST", path).get()?.body == .Some(sent.clone())
+    let saved = reading.Entry { format: "comic", year: entry.year, issue: entry.issue.clone(), total: entry.total, progress: 12, ..book("ada", "Shells") }
+    screen.answer("POST", path, 200, std.json.encode(reading.EntryAddition { entry: saved.clone(), replayed: true }))?
+    list.entry_ids.push(saved.id.clone())
+    entries.push(saved)
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries, lists: [list] }))?
+    assert screen.shows("Shells (1998) #Annual") && screen.shows("Page 12 of 32")
+}
+
+test "a title changed after a lost reply is a new addition, an unchanged one is the same" {
+    let screen = open(.Reading)?
+    screen.answer("GET", ADA_BOOKS, 200, r#"{"entries":[],"lists":[]}"#)?
+    screen.answer("GET", "$ADA_BOOKS/connections", 200, "[]")?
+    screen.press("Add a title")?
+    screen.press("Write it down yourself")?
+    let sent: Vec<str> = []
+    for title in ["Shore", "Shore", "Shores"] {
+        screen.tell(.Study(.Title(.Title(title.clone()))))
+        screen.press("Add to library")?
+        sent.push(std.json.decode<reading.AddEntry>(screen.open_errand("POST", "$ADA_BOOKS/entries").get()?.body.get()?)?.request_id.clone())
+        screen.answer("POST", "$ADA_BOOKS/entries", 0, "")?
+    }
+    assert sent[0] == sent[1] && sent[1] != sent[2]
+}
+
+test "add a title from a specific edition after retrying search and mismatched details" {
+    let screen = finding_title()?
+    screen.answer("GET", SHELF_QUERY, 503, "{}")?
+    assert screen.shows("did not answer")
+    screen.press("Search Hardcover")?
+    screen.answer("GET", SHELF_QUERY, 200, r#"{"results":[]}"#)?
+    assert screen.shows("No matches")
+    screen.press("Search Hardcover")?
+    screen.answer("GET", SHELF_QUERY, 200, matches_for_tide())?
+    assert screen.home.study.wants(screen.home.people) == ["https://assets.hardcover.app/books/test.png"]
+    screen.press("Tide")?
+    screen.answer("GET", SHELF_DETAIL, 200, std.json.encode(reading.Record { edition_id: .Some("44"), ..tide() }))?
+    assert !screen.shows("A seaside story.")
+    screen.press("Retry details")?
+    screen.answer("GET", SHELF_DETAIL, 200, std.json.encode(tide()))?
+    assert screen.shows("A seaside story.")
+    screen.press("In progress")?
+    screen.tell(.Study(.Title(.Progress("200"))))
+    assert screen.button("Add to library")?.is_disabled
+    screen.press("Finished")?
+    screen.press("Add to library")?
+    let sent = screen.open_errand("POST", "$ADA_BOOKS/catalog/apply").get()?.body.get()?
+    let chosen = std.json.decode<reading_catalog.Application>(sent)?
+    assert chosen.provider == "hardcover" && chosen.external_id == "100" && chosen.edition_id == .Some("123")
+    assert chosen.status == .Some(.Complete) && chosen.progress == .Some(200) && chosen.request_id.starts_with("house-")
+}
+
+test "add a title ignores stale replies for the same query and a different reader" {
+    let screen = finding_title()?
+    let old = screen.open_errand("GET", SHELF_QUERY).get()?
+    screen.press("AniList")?
+    screen.press("Hardcover")?
+    screen.press("Search Hardcover")?
+    screen.reply(old.request, 200, matches_for_tide())
+    assert !screen.names().contains("Tide")
+    screen.answer("GET", SHELF_QUERY, 200, matches_for_tide())?
+    screen.press("Tide")?
+    screen.press("Bo")?
+    screen.answer("GET", BO_BOOKS, 200, books("bo", "Forest"))?
+    screen.answer("GET", "$BO_BOOKS/connections", 200, r#"[{"provider":"hardcover","state":"disconnected","conflicts":[]},{"provider":"metron","state":"connected","conflicts":[]}]"#)?
+    screen.press("Add a title")?
+    assert screen.names().contains("Search Metron") && !screen.names().contains("Hardcover")
+    screen.answer("GET", SHELF_DETAIL, 200, std.json.encode(tide()))?
+    assert !screen.shows("A seaside story.") && screen.home.study.wants(screen.home.people).is_empty()
+    screen.press("Ada")?
+    assert screen.shows("A seaside story.")
+    screen.press("Back to results")?
+    screen.press("Tide")?
+    screen.tell(.Study(.Title(.Query("Other"))))
+    screen.answer("GET", SHELF_DETAIL, 200, std.json.encode(tide()))?
+    assert !screen.shows("A seaside story.")
+}
+
+test "find its details links the entry at its saved revision and leaves the progress to the library" {
+    let screen = open(.Reading)?
+    let entry = reading.Entry { revision: 6, metadata: "null", ..book("ada", "Tide") }
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries: [entry], lists: [] }))?
+    screen.answer("GET", "$ADA_BOOKS/connections", 200, SHELF_SERVICES)?
+    screen.press("Update progress for Tide")?
+    screen.press("Find its details")?
+    screen.press("Search Hardcover")?
+    screen.answer("GET", SHELF_QUERY, 200, matches_for_tide())?
+    screen.press("Tide")?
+    screen.answer("GET", SHELF_DETAIL, 200, std.json.encode(tide()))?
+    screen.press("Use these details")?
+    let sent = screen.open_errand("POST", "$ADA_BOOKS/catalog/apply").get()?.body.get()?
+    let link = std.json.decode<reading_catalog.Application>(sent)?
+    assert link.entry_id == .Some("Tide") && link.revision == .Some(6) && link.request_id.starts_with("house-")
+    assert link.provider == "hardcover" && link.external_id == "100" && link.edition_id == .Some("123")
+    assert link.status.is_none() && link.progress.is_none() && link.list_id.is_none()
+    screen.answer("POST", "$ADA_BOOKS/catalog/apply", 200, std.json.encode(reading.EntryAddition { entry: reading.Entry { revision: 7, metadata: std.json.encode(tide()), ..book("ada", "Tide") }, replayed: false }))?
+    assert !screen.button("Update progress for Tide")?.is_disabled && !screen.shows("Bookmark")
+}
+
+test "add a title accepts unknown length but rejects invalid manual values" {
+    let draft = TitleDraft { stamp: "one", step: .Manual, title: " Sea ", format: "manga", unit: "chapter", status: .Reading, progress: "25" }
+    let .Add { entry } = draft.command()? else { fail NotFound {} }
+    assert entry.total.is_none() && entry.progress == 25 && entry.title == "Sea"
+    for total in ["0", "-1", "24", "3.5", "9223372036854775808"] {
+        draft.total = total.clone()
+        assert (try draft.command()) is .Err(_)
+    }
+    draft.total = "26"
+    draft.status = .Planning
+    let .Add { entry: plan } = draft.command()? else { fail NotFound {} }
+    assert plan.progress == 0
+    draft.status = .Complete
+    let .Add { entry: done } = draft.command()? else { fail NotFound {} }
+    assert done.progress == 26
+    draft.title = " Sea\nshore "
+    assert (try draft.command()) is .Err(.Title)
+    draft.title = "Sea"
+    draft.format = "comic"
+    draft.year = "2024"
+    draft.issue = "     "
+    assert (try draft.command()) is .Err(.Issue)
+}
+
+test "find its details uses only approved covers when the library comes back" {
+    let screen = open(.Reading)?
+    let coast = reading.Entry { metadata: std.json.encode(tide()), ..book("ada", "Coast") }
+    let hills = reading.Entry { metadata: r#"{"cover_url":"https://unknown.example/test.jpg"}"#, ..book("ada", "Hills") }
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries: [coast, hills], lists: [] }))?
+    assert screen.home.study.wants(screen.home.people) == ["https://assets.hardcover.app/books/test.png"]
+}
