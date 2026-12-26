@@ -28,6 +28,7 @@ A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0
 | `mcp` (its own package) | the MCP adapter: one `Tool` table per area, `Tool.call` turns a tool into one API request, `check` refuses arguments in the Rust adapter's words, `Session` and `Refusal` hold the protocol; `Adapter` keeps connections and streams on the reactor, `Answers` calls the API on workers. Ported tests need the API, so they live in `api/adapter` |
 | `dashboard` (its own package) | what the Dashboard works out and asks the API for, one `dashboard.<area>` namespace each, on the API's own types (`backlight.Selection`, `calendar.Day`). Its server has two pages, `site` (the house at each of its `PLACES`) and `connection`; `gateway` passes on the API routes that the house may use, or answers them from `demo` when the browser asks for demo data; `pictures` and `integrations` relay the rest |
 | `panel` (its own package, in `dashboard/`) | the Dashboard itself, one house drawn and run in the browser as `surface.wasm`; read [its guide](dashboard/panel/AGENTS.md) before you change it |
+| `phone` (its own package, in `mobile/`) | the phone app, compiled for arm64 and drawn with Android's own views, with a native half in Kotlin; read [its guide](mobile/AGENTS.md) before you change it |
 | `gates` (its own package) | the repository checks `comments`, `doc-links` and `file-size`; `host` holds the checkout's files and `git` |
 | `app` (`api/testkit`) | test machine, request helpers, upstream mock, kept logs |
 

@@ -1,0 +1,16 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.patrickhaahr.openhome'
+version = '0.1.0'
+
+android {
+  namespace 'com.patrickhaahr.openhome.phone'
+}
+
+dependencies {
+  implementation project(':blood-native')
+  implementation 'com.squareup.okhttp3:okhttp:4.9.2'
+}

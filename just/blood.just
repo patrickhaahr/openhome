@@ -35,6 +35,27 @@ blood-dashboard-synthetic: dashboard-synthetic-build blood-dashboard
     cd blood/build/dashboard
     OPENHOME_API_URL=http://127.0.0.1:3101 API_KEY=synthetic-dashboard-api-key DASHBOARD_BIND_ADDR=127.0.0.1:3002 IDLE_PREVIEW=true ./openhome-dashboard
 
+# Build the phone app for arm64 into blood/build/openhome-phone.apk (an x86_64 emulator needs -Pexpo.useLegacyPackaging=true)
+[group('blood')]
+[working-directory: 'blood/mobile']
+[positional-arguments]
+blood-phone-apk *gradle_args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ANDROID_HOME="$(nix build --impure --no-link --print-out-paths --file sdk.nix)/libexec/android-sdk"
+    export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME" EXPO_NO_TELEMETRY=1
+    python3 tools/gather.py
+    bun install --frozen-lockfile
+    node_modules/.bin/expo prebuild --platform android --no-install
+    env -u BLOOD_CC android/gradlew --project-dir android --console=plain :app:assembleRelease "$@"
+    mkdir -p ../build
+    cp android/app/build/outputs/apk/release/app-release.apk ../build/openhome-phone.apk
+
+# Install blood/build/openhome-phone.apk on the device or emulator with this serial, preserving the app's data
+[group('blood')]
+blood-phone-install serial:
+    adb -s {{quote(serial)}} install -r blood/build/openhome-phone.apk
+
 # Regenerate the migrations, test databases and demo data embedded in the Blood port
 [group('blood')]
 blood-embed:

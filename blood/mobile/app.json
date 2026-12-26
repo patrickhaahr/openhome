@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "OpenHome",
+    "slug": "openhome",
+    "version": "0.1.0",
+    "platforms": ["android"],
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "com.patrickhaahr.openhome.blood",
+      "allowBackup": false,
+      "adaptiveIcon": {
+        "backgroundColor": "#1B2658",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "plugins": [
+      "blood-native",
+      "./plugins/android-build",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180,
+          "backgroundColor": "#FCF5EC",
+          "dark": { "backgroundColor": "#1C2432" }
+        }
+      ]
+    ]
+  }
+}
