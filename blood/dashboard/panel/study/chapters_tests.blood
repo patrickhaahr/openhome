@@ -1,0 +1,157 @@
+namespace panel.study
+
+priv const RIVER: str = "/api/household-users/ada/reading/entries/River/chapters"
+
+priv fn marked(revision: i64, move completed: Vec<i32>, next: Option<i32>, total: Option<i64> = .Some(112)) -> str {
+    let count = completed.len()
+    std.json.encode(reading.Snapshot { owner_id: "ada", entry_id: "River", revision, total, completed: move completed, completed_count: count, next_chapter: next })
+}
+
+priv fn open_river() -> panel.tests.Screen fails { NotFound } {
+    let screen = open(.Reading)?
+    screen.answer("GET", ADA_BOOKS, 200, books("ada", "River"))?
+    screen.press("Update progress for River")?
+    screen
+}
+
+test "chapter plates wait for confirmation and keep the bookmark separate" {
+    let screen = open_river()?
+    assert screen.count("GET", RIVER) == 1
+    screen.answer("GET", RIVER, 200, marked(7, [1], .Some(2)))?
+    assert screen.button("Chapter 1")?.is_pressed == .Some(true)
+    assert screen.button("Chapter 3")?.is_pressed == .Some(false)
+    screen.press("Chapter 3")?
+    assert screen.open_errand("PUT", RIVER).get()?.body == .Some(r#"{"revision":7,"chapter":3,"completed":true}"#)
+    assert screen.button("Chapter 3")?.is_pressed == .Some(false)
+    assert screen.button("Chapter 1")?.is_disabled && screen.shows("Saving")
+    screen.press("Chapter 1")?
+    assert screen.count("PUT", RIVER) == 1
+    screen.answer("PUT", RIVER, 200, marked(8, [1, 3], .Some(2)))?
+    assert screen.button("Chapter 3")?.is_pressed == .Some(true)
+    assert screen.shows("2 of 112") && screen.shows("Resume at 2")
+    screen.press("Chapter 1")?
+    assert screen.open_errand("PUT", RIVER).get()?.body == .Some(r#"{"revision":8,"chapter":1,"completed":false}"#)
+    screen.answer("PUT", RIVER, 200, marked(9, [3], .Some(1)))?
+    screen.press("Cancel")?
+    assert screen.shows("1 of 112") && screen.shows("Page 5 of 200")
+    assert screen.count("PATCH", "$ADA_BOOKS/entries/River") == 0
+}
+
+test "chapter plates recover from conflicts and lost writes only by reading again" {
+    let screen = open_river()?
+    screen.answer("GET", RIVER, 200, marked(0, [], .Some(1)))?
+    screen.press("Chapter 3")?
+    screen.answer("PUT", RIVER, 409, "{}")?
+    assert screen.shows("Someone else changed the chapters")
+    assert !screen.names().contains("Chapter 3")
+    screen.press("Reload chapters")?
+    screen.answer("GET", RIVER, 200, marked(4, [1, 2], .Some(3)))?
+    screen.press("Chapter 3")?
+    assert screen.open_errand("PUT", RIVER).get()?.body.get()?.contains(r#""revision":4"#)
+    screen.answer("PUT", RIVER, 0, "")?
+    assert screen.shows("Couldn’t confirm") && screen.count("PUT", RIVER) == 0
+    screen.press("Reload chapters")?
+    screen.answer("GET", RIVER, 200, marked(5, [1, 2, 3], .Some(4)))?
+    assert screen.button("Chapter 3")?.is_pressed == .Some(true)
+    screen.press("Chapter 3")?
+    screen.answer("PUT", RIVER, 200, marked(5, [1, 2, 3], .Some(4)))?
+    assert screen.shows("Couldn’t confirm")
+}
+
+test "chapter plates ignore old reads and isolate readers with the same title" {
+    let screen = open_river()?
+    let earlier = screen.open_errand("GET", RIVER).get()?
+    screen.press("Cancel")?
+    screen.press("Update progress for River")?
+    screen.reply(earlier.request, 200, marked(1, [1], .Some(2)))
+    assert !screen.names().contains("Chapter 1")
+    screen.press("Bo")?
+    screen.answer("GET", BO_BOOKS, 200, books("bo", "River"))?
+    screen.press("Update progress for River")?
+    screen.answer("GET", RIVER, 200, marked(2, [1, 2], .Some(3)))?
+    assert !screen.names().contains("Chapter 1")
+    screen.answer("GET", "$BO_BOOKS/entries/River/chapters", 200, marked(3, [3], .Some(1)))?
+    assert screen.shows("Couldn’t confirm")
+    screen.press("Ada")?
+    assert screen.button("Chapter 1")?.is_pressed == .Some(true)
+    screen.press("Chapter 3")?
+    screen.answer("PUT", RIVER, 200, r#"{"owner_id":"ada","entry_id":"Forest","revision":3,"completed":[3],"completed_count":1,"next_chapter":1}"#)?
+    assert screen.shows("Couldn’t confirm")
+}
+
+test "chapter plates skip issue comics but allow chapter comics" {
+    let screen = open(.Reading)?
+    let entries: Vec<reading.Entry> = [reading.Entry { format: "comic", unit: "issue", ..book("ada", "Coast") }, reading.Entry { format: "comic", unit: "chapter", ..book("ada", "River") }]
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries, lists: [] }))?
+    screen.press("Update progress for Coast")?
+    assert screen.count("GET", "$ADA_BOOKS/entries/Coast/chapters") == 0
+    screen.press("Cancel")?
+    screen.press("Update progress for River")?
+    assert screen.count("GET", RIVER) == 1
+}
+
+test "chapter plates show eight at the first gap, jump across thousands and resume" {
+    let screen = open_river()?
+    let done: Vec<i32> = [n.to_i32() for n in 1..41u64]
+    done.push(43)
+    screen.answer("GET", RIVER, 200, marked(41, done, .Some(41), .Some(8127)))?
+    assert screen.shows("41 of 8127 checked")
+    assert screen.button("Chapter 41")?.progress == "Next unread chapter"
+    assert screen.names().filter({ name => name.starts_with("Chapter ") }).len() == 8
+    screen.press("Next chapters")?
+    assert screen.names().contains("Chapter 56") && !screen.names().contains("Chapter 41")
+    screen.press("Previous chapters")?
+    assert screen.button("Chapter 43")?.is_pressed == .Some(true)
+    for invalid in ["8128", "0", "-1", "3.5", "99999999999999999999999"] {
+        screen.tell(.Study(.Reading(.Chapters(.Number(invalid.clone())))))
+        assert screen.button("Go")?.is_disabled
+    }
+    screen.tell(.Study(.Reading(.Chapters(.Number("8127")))))
+    screen.press("Go")?
+    assert screen.names().contains("Chapter 8127") && !screen.names().contains("Chapter 8128")
+    assert screen.button("Next chapters")?.is_disabled
+    screen.press("Resume at 41")?
+    assert screen.button("Chapter 43")?.is_pressed == .Some(true)
+}
+
+test "chapter plates allow the last possible chapter without a known total" {
+    let screen = open_river()?
+    screen.answer("GET", RIVER, 200, marked(0, [], .Some(1), .None))?
+    screen.tell(.Study(.Reading(.Chapters(.Number("2147483648")))))
+    assert screen.button("Go")?.is_disabled
+    screen.tell(.Study(.Reading(.Chapters(.Number("2147483647")))))
+    screen.press("Go")?
+    assert screen.button("Next chapters")?.is_disabled
+    screen.press("Chapter 2147483647")?
+    assert screen.open_errand("PUT", RIVER).get()?.body == .Some(r#"{"revision":0,"chapter":2147483647,"completed":true}"#)
+    screen.answer("PUT", RIVER, 200, marked(1, [std.i32.MAX], .Some(1), .None))?
+    assert screen.button("Chapter 2147483647")?.is_pressed == .Some(true)
+    screen.press("Resume at 1")?
+    assert screen.button("Previous chapters")?.is_disabled
+}
+
+test "chapter plates can undo an old mark past a reduced total" {
+    let screen = open_river()?
+    screen.answer("GET", RIVER, 200, marked(6, [1, 2, 10], .None, .Some(2)))?
+    assert !screen.shows("Resume at") && !screen.shows("3 of 2")
+    screen.press("Next chapters")?
+    assert screen.button("Chapter 9")?.is_disabled
+    screen.press("Chapter 10")?
+    screen.answer("PUT", RIVER, 200, marked(7, [1, 2], .None, .Some(2)))?
+    assert screen.shows("2 of 2 checked") && screen.button("Chapter 1")?.is_pressed == .Some(true)
+}
+
+test "chapter plates retry a dropped read on wake and reload a malformed answer" {
+    let screen = open_river()?
+    let first = screen.open_errand("GET", RIVER).get()?
+    screen.tell(.Page(.Hidden))
+    screen.tell(.Page(.Shown))
+    let second = screen.open_errand("GET", RIVER).get()?
+    assert second.request != first.request
+    screen.reply(first.request, 200, marked(4, [1], .Some(2)))
+    screen.reply(second.request, 200, "{}")
+    assert screen.shows("Couldn’t confirm")
+    screen.press("Reload chapters")?
+    screen.answer("GET", RIVER, 200, marked(6, [1, 3], .Some(2)))?
+    assert screen.button("Chapter 3")?.is_pressed == .Some(true)
+}

@@ -13,6 +13,7 @@ pub enum Ask {
     Wishes { list: str }
     Preview(LinkBody)
     Reading { owner: str }
+    Chapters { owner: str, id: str, body: Option<str> }
     Services { owner: str }
     Save { tab: Tab, letter: panel.mail.Letter }
 }
@@ -46,6 +47,7 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
         .Preview(link) => panel.mail.Letter { path: "/api/wishlist/url-metadata", method: "POST", body: .Some(std.json.encode(link)) }
         .Services { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading/connections" }
         .Reading { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading" }
+        .Chapters { owner, id, body } => panel.mail.Letter { path: "/api/household-users/$owner/reading/entries/$id/chapters", method: if body.is_some() { "PUT" } else { "GET" }, body: body.clone() }
         .Save { letter, .. } => letter.clone()
     }
 }
@@ -62,6 +64,7 @@ pub fn Study.needs(study: Study, is_near: bool, people: panel.People) -> Vec<pan
         }
         .Reading => {
             let owner = people.one()
+            if study.reading.chapter_need(owner) is .Some(need) { needs.push(need.clone()) }
             if owner != "" && !study.reading.readers.any({ reader => reader.owner == owner && (reader.form.is_open() || reader.deed.is_doing()) }) {
                 let every_s: i64 = if study.reading.syncing(owner) { 15 } else { 3600 }
                 needs.push(panel.mail.Need { ask: .Study(.Reading { owner: owner.clone() }), every_s })
@@ -100,6 +103,7 @@ pub fn Study.hear(mut study: Study, ask: Ask, answer: panel.mail.Answer, now_ms:
         .Preview(_) => study.wishes.previewed(answer, now_ms)
         .Services { owner } => study.reading.services.hear(owner, answer, now_ms)
         .Reading { owner } => study.reading.hear(owner, answer, now_ms)
+        .Chapters { owner, id, body } => study.reading.hear_chapters(owner, id, body.is_some(), answer)
         .Save { tab, letter } => match tab {
             .Dates => {
                 study.dates.form.settle(answer)

@@ -22,6 +22,7 @@ priv fn draw_book(mut v: ui.View<panel.Msg>, index: u64, reader: Reader, entry: 
             v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 3.0 }) { mut v =>
                 panel.kit.paragraph(mut v, "title", title, panel.kit.STRONG, theme.ink, words)
                 panel.kit.paragraph(mut v, "place", place_words(entry), panel.kit.NOTE, theme.soft, words)
+                if reader.chapter_counts.get_view(entry.id) is .Some(count) { panel.kit.paragraph(mut v, "checked", "Chapters · $count", panel.kit.NOTE, theme.accent, words) }
             }
         }
         v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
@@ -53,7 +54,8 @@ fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.Peopl
     }
     panel.kit.draw_waiting(mut v, feed, "Reading the shelf…", theme, width, .Study(.Check))
     let read = feed.value() ?? return
-    let reader = library.readers.find({ reader => reader.owner == owner }) ?? return
+    let index = library.readers.find_index({ reader => reader.owner == owner }) ?? return
+    let reader = library.readers.get_view(index) ?? return
     if reader.deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "The bookmark was not moved. ${failure.words()}", panel.kit.NOTE, theme.alarm, width) }
     if reader.form.draft() is .Some(draft) {
         draw_reading_edit(mut v, reader, draft, read, theme, width)

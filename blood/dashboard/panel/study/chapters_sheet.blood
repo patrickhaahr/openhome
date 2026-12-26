@@ -1,0 +1,102 @@
+namespace panel.study
+
+priv const PLATE_GAP: f32 = 8.0
+
+priv fn chapter_plate(mut v: ui.View<panel.Msg>, data: reading.Snapshot, number: i32, busy: bool, theme: panel.kit.Theme, width: f32) {
+    let checked = is_checked(data, number)
+    let next = data.next_chapter == .Some(number)
+    let disabled = busy || (!checked && number.to_i64() > chapter_limit(data))
+    let ink = if checked { theme.on_accent } else { theme.ink }
+    let style = v.style(ui.Style {
+        bg: .Some(if checked { theme.accent } else { if next { theme.pressed } else { theme.paper } })
+        border_w: if next { 2.0 } else { 1.0 }
+        border: .Some(if next { theme.accent } else { theme.line })
+        radius: 13.0
+        opacity: if disabled { 0.55 } else { 1.0 }
+    })
+    v.stack_ix(number.to_u64(), ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: panel.kit.TOUCH }, style }) { mut v =>
+        let stamp = v.spring("stamp", if checked { 1.0 } else { 0.0 }, ui.motion.POP)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+            panel.kit.sketch(mut v, "mark", 20.0, 20.0, { mut pen =>
+                if checked {
+                    pen.within(pen.frame.moved(10.0, 10.0).scaled(1.5 - 0.5 * stamp)) { mut pen =>
+                        pen.zigzag([-6.0, 0.0, -2.0, 4.0, 6.0, -5.0], 2.8, ink)
+                    }
+                } else if next {
+                    pen.polygon([4.0, 2.0, 16.0, 2.0, 16.0, 18.0, 10.0, 14.0, 4.0, 18.0], theme.accent)
+                } else {
+                    pen.disc(10.0, 10.0, 6.5, 6.5, theme.soft)
+                    pen.disc(10.0, 10.0, 4.5, 4.5, theme.paper)
+                }
+            })
+            let text = "$number"
+            panel.kit.say(mut v, "number", text, panel.kit.STRONG.fitting(text, width - 28.0), ink, width - 28.0)
+        }
+        v.decorative()
+        panel.kit.glass(mut v, "tick", "Chapter $number", width, panel.kit.TOUCH, 13.0, ink, .Study(.Reading(.Chapters(.Tick(number)))))
+        let flags = panel.kit.chosen_flags(checked)
+        v.describe(if disabled { flags | ui.DISABLED } else { flags }, if next { "Next unread chapter" } else { "" })
+    }
+}
+
+priv fn chapter_page(mut v: ui.View<panel.Msg>, page: ChapterPage, ability: panel.kit.Ability, theme: panel.kit.Theme, width: f32) {
+    let last = last_chapter(page.data)
+    let end = std.num.min(page.first + CHAPTERS_PER_PAGE - 1, last)
+    let columns = if panel.kit.LABEL.width("$end") + 28.0 <= (width - 3.0 * PLATE_GAP) / 4.0 { 4i64 } else { 2i64 }
+    let each = (width + PLATE_GAP) / columns.to_f32() - PLATE_GAP
+    v.col("grid", ui.Box { gap: PLATE_GAP }) { mut v =>
+        for row in 0..((end - page.first) / columns + 1).to_u64() {
+            let from = page.first + row.to_i64() * columns
+            v.row_ix(row, ui.Box { gap: PLATE_GAP }) { mut v =>
+                for n in from.to_u64()..std.num.min(from + columns, end + 1).to_u64() {
+                    chapter_plate(mut v, page.data, n.to_i32(), ability != .Ready, theme, each)
+                }
+            }
+        }
+    }
+    v.row("turn", ui.Box { w: .Fixed { pt: width }, align: .Center }) { mut v =>
+        panel.kit.icon_button(mut v, "previous", "Previous chapters", .Back, theme, .Study(.Reading(.Chapters(.Page(page.first - 1)))), if page.first == 1 { .Off } else { ability })
+        v.space()
+        if page.data.next_chapter is .Some(next) {
+            let label = "Resume at $next"
+            let space = width - 2.0 * (panel.kit.TOUCH + 6.0)
+            let message = panel.Msg.Study(.Reading(.Chapters(.Page(next.to_i64()))))
+            if panel.kit.button_width(label) <= space {
+                panel.kit.button(mut v, "resume", label, .Soft, theme, move message, ability)
+            } else {
+                v.stack("resume", ui.Box { w: .Fixed { pt: space }, h: .Fixed { pt: panel.kit.TOUCH }, align: .Center, justify: .Center }) { mut v =>
+                    panel.kit.say(mut v, "label", label, panel.kit.LABEL.fitting(label, space), theme.accent, space, .Center)
+                    panel.kit.glass(mut v, "press", label, space, panel.kit.TOUCH, 16.0, theme.accent, move message)
+                    if ability != .Ready { v.describe(ui.DISABLED, "") }
+                }
+            }
+        } else { panel.kit.say(mut v, "done", "All checked", panel.kit.STRONG, theme.accent) }
+        v.space()
+        panel.kit.icon_button(mut v, "next", "Next chapters", .Forward, theme, .Study(.Reading(.Chapters(.Page(end + 1)))), if end == last { .Off } else { ability })
+    }
+    let valid = page.jump().is_some()
+    let jumping = ability.when(valid)
+    v.row("jump", ui.Box { gap: 10.0, align: .End }) { mut v =>
+        panel.kit.field(mut v, "chapter", "Jump to chapter", page.number, theme, width - panel.kit.button_width("Go") - 10.0, { move text => .Study(.Reading(.Chapters(.Number(move text)))) }, jumping.lets(.Study(.Reading(.Chapters(.Jump)))))
+        panel.kit.button(mut v, "go", "Go", .Strong, theme, .Study(.Reading(.Chapters(.Jump))), jumping)
+    }
+    if !valid && page.number != "" { panel.kit.paragraph(mut v, "limit", "Enter a whole number from 1 to $last.", panel.kit.NOTE, theme.alarm, width) }
+}
+
+fn draw_chapters(mut v: ui.View<panel.Msg>, chapters: Chapters, ability: panel.kit.Ability, theme: panel.kit.Theme, width: f32) {
+    match chapters {
+        .Hidden => ()
+        .Loading => panel.kit.say(mut v, "loading", "Loading chapters…", panel.kit.NOTE, theme.soft)
+        .Conflict | .Unconfirmed => {
+            let note = if chapters is .Conflict { "Someone else changed the chapters. Reload to see their marks." } else { "Couldn’t confirm the chapter marks. Reload to see what was saved." }
+            panel.kit.paragraph(mut v, "warning", note, panel.kit.BODY, theme.alarm, width)
+            panel.kit.button(mut v, "reload", "Reload chapters", .Soft, theme, .Study(.Reading(.Chapters(.Reload))), ability)
+        }
+        .Ready(page) | .Saving { page, .. } => {
+            let count = if chapters is .Saving { .. } { "Saving…" } else { chapter_count(page.data) }
+            panel.kit.paragraph(mut v, "chapters", "Chapters · $count", panel.kit.STRONG, theme.accent, width)
+            chapter_page(mut v, page, ability, theme, width)
+            panel.kit.paragraph(mut v, "hint", "Checking chapters leaves your bookmark in place.", panel.kit.NOTE, theme.soft, width)
+        }
+    }
+}

@@ -9,13 +9,17 @@ fn ordered_indices(read: reading.Library, owner: str, ids: [str]) -> Vec<u64> {
 }
 
 fn draw_reading_edit(mut v: ui.View<panel.Msg>, reader: Reader, draft: ReadingDraft, read: reading.Library, theme: panel.kit.Theme, width: f32) {
-    let ability: panel.kit.Ability = if reader.form.is_saving() { .Busy } else { .Ready }
+    let ability: panel.kit.Ability = if reader.form.is_saving() || reader.chapters is .Saving { .. } { .Busy } else { .Ready }
     panel.kit.card(mut v, "edit", theme, width, { mut v, room =>
         if reader.form.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
         match draft.edit {
             .Progress(entry) => {
-                panel.kit.paragraph(mut v, "title", book_title(entry), panel.kit.HEADING, theme.ink, room)
-                panel.kit.paragraph(mut v, "place", place_words(entry), panel.kit.NOTE, theme.soft, room)
+                v.row("book", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    panel.kit.icon_button(mut v, "cancel", "Cancel", .Back, theme, .Study(.Reading(.Cancel)), ability)
+                    panel.kit.paragraph(mut v, "title", book_title(entry), panel.kit.HEADING, theme.ink, room - 56.0)
+                }
+                draw_chapters(mut v, reader.chapters, ability, theme, room)
+                panel.kit.paragraph(mut v, "place", "Bookmark · ${place_words(entry)}", panel.kit.STRONG, theme.ink, room)
                 let valid = position(entry, draft.text).is_some()
                 let saving = ability.when(valid)
                 panel.kit.field(mut v, "number", panel.kit.capital(entry.unit), draft.text, theme, room, { move text => .Study(.Reading(.Text(move text))) }, saving.lets(.Study(.Reading(.Save))))
@@ -39,8 +43,8 @@ fn draw_reading_edit(mut v: ui.View<panel.Msg>, reader: Reader, draft: ReadingDr
                 panel.kit.button(mut v, "save", "Save order", .Strong, theme, .Study(.Reading(.Save)), ability)
             }
         }
-        panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Study(.Reading(.Cancel)), ability)
-    })
+        if !(draft.edit is .Progress(_)) { panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Study(.Reading(.Cancel)), ability) }
+    }, if draft.edit is .Progress(_) && panel.kit.is_slim(width) { 8.0 } else { 14.0 })
     if draft.edit is .Order(_) { draw_order(mut v, reader.owner, draft, read, ability, theme, width) }
 }
 

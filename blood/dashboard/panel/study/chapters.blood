@@ -1,0 +1,132 @@
+namespace panel.study
+
+const CHAPTERS_PER_PAGE: i64 = 8
+
+@derive(Eq, Show)
+pub enum ChapterMsg { Number(str), Jump, Page(i64), Tick(i32), Reload }
+
+pub enum Chapters {
+    Hidden
+    Loading
+    Ready(ChapterPage)
+    Saving { page: ChapterPage, mark: reading.Mark }
+    Conflict
+    Unconfirmed
+}
+
+pub struct ChapterPage {
+    pub data: reading.Snapshot
+    pub first: i64
+    pub number: str = ""
+}
+
+fn chapter_start(number: i64) -> i64 { number - (number - 1) % CHAPTERS_PER_PAGE }
+
+fn chapter_limit(data: reading.Snapshot) -> i64 {
+    std.num.min(data.total ?? std.i32.MAX.to_i64(), std.i32.MAX.to_i64())
+}
+
+fn last_chapter(data: reading.Snapshot) -> i64 {
+    let checked = if data.completed.is_empty() { 0i64 } else { data.completed[data.completed.len() - 1].to_i64() }
+    std.num.max(checked, chapter_limit(data))
+}
+
+fn chapter_count(data: reading.Snapshot) -> str {
+    if data.total is .Some(total) && last_chapter(data) <= total { "${data.completed_count} of $total checked" } else { "${data.completed_count} checked" }
+}
+
+pub fn ChapterPage.jump(page: ChapterPage) -> Option<i64> {
+    let number = std.num.parse_i64(std.text.trim(page.number)) ?? return .None
+    if number < 1 || number > last_chapter(page.data) { .None } else { .Some(number) }
+}
+
+fn is_checked(data: reading.Snapshot, number: i32) -> bool { (try data.completed.binary_search(number)) is .Ok(_) }
+
+priv fn chapter_read(entry: reading.Entry) -> panel.Ask {
+    .Study(.Chapters { owner: entry.owner_id.clone(), id: entry.id.clone(), body: .None })
+}
+
+fn load_chapters(entry: reading.Entry, mut mail: panel.mail.Mail) -> Chapters {
+    if entry.format == "comic" && entry.unit != "chapter" { return .Hidden }
+    mail.renew(chapter_read(entry))
+    .Loading
+}
+
+pub fn Library.chapter_need(library: Library, owner: str) -> Option<panel.mail.Need> {
+    let index = library.readers.find_index({ reader => reader.owner == owner && reader.chapters is .Loading })?
+    let draft = library.readers[index].form.draft()?
+    let .Progress(entry) = draft.edit else { return .None }
+    .Some(panel.mail.Need { ask: chapter_read(entry), every_s: 3600 })
+}
+
+pub fn Reader.chapter(mut reader: Reader, msg: ChapterMsg, mut mail: panel.mail.Mail) {
+    let .Open { draft, .. } = reader.form else { return }
+    let .Progress(entry) = draft.edit else { return }
+    if msg is .Reload && reader.chapters is .Conflict | .Unconfirmed {
+        reader.chapters = load_chapters(entry, mut mail)
+        return
+    }
+    if !(reader.chapters is .Ready(_)) { return }
+    let .Ready(page) = std.mem.replace(mut reader.chapters, Chapters.Hidden) else { return }
+    match msg {
+        .Number(text) => page.number = text.clone()
+        .Jump => if page.jump() is .Some(number) {
+            page.first = chapter_start(number)
+            page.number = ""
+        }
+        .Page(number) => if number >= 1 && number <= last_chapter(page.data) {
+            page.first = chapter_start(number)
+            page.number = ""
+        }
+        .Tick(chapter) => {
+            let checked = is_checked(page.data, chapter)
+            if chapter.to_i64() >= page.first && chapter.to_i64() < page.first + CHAPTERS_PER_PAGE && (checked || chapter.to_i64() <= chapter_limit(page.data)) {
+                let mark = reading.Mark { revision: page.data.revision, chapter, completed: !checked }
+                if mail.send(.Study(.Chapters { owner: reader.owner.clone(), id: entry.id.clone(), body: .Some(std.json.encode(mark)) })) {
+                    reader.chapters = .Saving { page: move page, mark }
+                    return
+                }
+            }
+        }
+        .Reload => ()
+    }
+    reader.chapters = .Ready(move page)
+}
+
+priv fn checked_page(chapters: Chapters, owner: str, id: str, answer: panel.mail.Answer) -> Chapters {
+    if answer.status == 409 { return .Conflict }
+    let data = answer.read<reading.Snapshot>() ?? return .Unconfirmed
+    if data.owner_id != owner || data.entry_id != id || data.revision < 0 || data.completed_count != data.completed.len() { return .Unconfirmed }
+    if data.total is .Some(total) && total < 1 { return .Unconfirmed }
+    let next = 1i64
+    let previous = 0i32
+    for number in data.completed.view_of() {
+        if number <= previous { return .Unconfirmed }
+        previous = number
+        if number.to_i64() == next { next += 1 }
+    }
+    if data.next_chapter is .Some(number) {
+        if number.to_i64() != next || next > chapter_limit(data) { return .Unconfirmed }
+    } else if next <= chapter_limit(data) { return .Unconfirmed }
+    let first = chapter_start((data.next_chapter ?? 1).to_i64())
+    if chapters is .Saving { page, mark } {
+        if data.revision <= mark.revision || is_checked(data, mark.chapter) != mark.completed { return .Unconfirmed }
+        first = std.num.min(page.first, chapter_start(last_chapter(data)))
+    }
+    .Ready(ChapterPage { data: move data, first })
+}
+
+pub fn Library.hear_chapters(mut library: Library, owner: str, id: str, writing: bool, answer: panel.mail.Answer) {
+    let index = library.readers.find_index({ reader => reader.owner == owner }) ?? return
+    let draft = library.readers[index].form.draft() ?? return
+    if !(draft.edit is .Progress(entry) && entry.id == id) { return }
+    if writing && !(library.readers[index].chapters is .Saving { .. }) { return }
+    if !writing && !(library.readers[index].chapters is .Loading) { return }
+    let after = checked_page(library.readers[index].chapters, owner, id, answer)
+    if after is .Ready(page) {
+        library.readers[index].chapter_counts.insert(id.clone(), chapter_count(page.data))
+    } else {
+        let _ = library.readers[index].chapter_counts.remove(id)
+    }
+    library.readers[index].chapters = move after
+}

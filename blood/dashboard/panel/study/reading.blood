@@ -8,6 +8,7 @@ pub enum ReadingMsg {
     Select(str)
     New
     Edit(str)
+    Chapters(ChapterMsg)
     Order
     Adding(bool)
     Include(str)
@@ -36,6 +37,8 @@ pub struct Reader {
     pub filter: Option<reading.Status> = .None
     pub page: u64 = 0
     pub deed: panel.mail.Deed<str> = .Rest
+    pub chapters: Chapters = .Hidden
+    pub chapter_counts: Map<str, str> = Map.new<str, str>()
     pub form: panel.mail.Form<ReadingDraft> = .Closed
 }
 
@@ -63,6 +66,7 @@ pub fn Library.settle(mut library: Library, letter: panel.mail.Letter, answer: p
         library.readers[index].deed = panel.mail.Deed.after(id, answer.outcome())
     } else {
         library.readers[index].form.settle(answer)
+        if !library.readers[index].form.is_open() { library.readers[index].chapters = .Hidden }
         if letter.method == "POST" && (try answer.read<reading.ListAddition>()) is .Ok(created) && created.list.owner_id == owner {
             library.readers[index].select(created.list.id)
         }
@@ -95,7 +99,7 @@ priv fn ReadingDraft.shift(mut draft: ReadingDraft, id: str, up: bool) {
 
 priv fn Reader.on(mut reader: Reader, msg: ReadingMsg, read: reading.Library, stamp: str, mut mail: panel.mail.Mail) {
     let path = "/api/household-users/${reader.owner}/reading"
-    if reader.form.is_saving() { return }
+    if reader.form.is_saving() || reader.chapters is .Saving { .. } { return }
     match msg {
         .Page(page) => if reader.form.is_open() { reader.form.edit({ mut draft => draft.page = page }) } else { reader.page = page }
         .Filter(status) => {
@@ -112,6 +116,7 @@ priv fn Reader.on(mut reader: Reader, msg: ReadingMsg, read: reading.Library, st
                 bookmark(path, entry, progress, mut mail)
                 reader.deed = .Doing(id.clone())
             } else {
+                reader.chapters = load_chapters(entry, mut mail)
                 reader.form.open(ReadingDraft { edit: .Progress(entry.clone()), text: "${entry.progress}" })
             }
         }
@@ -133,7 +138,11 @@ priv fn Reader.on(mut reader: Reader, msg: ReadingMsg, read: reading.Library, st
             draft.text = text.clone()
             draft.page = 0
         })
-        .Cancel => reader.form.close()
+        .Chapters(action) => reader.chapter(action, mut mail)
+        .Cancel => {
+            reader.form.close()
+            reader.chapters = .Hidden
+        }
         .Save | .Finish | .Restart => if reader.form is .Open { draft, .. } {
             match draft.edit {
                 .Create(stamp) => {
