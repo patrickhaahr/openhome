@@ -5,16 +5,24 @@ pub struct Line { pub text: str, pub is_heading: bool }
 
 priv fn spoken(bytes: [u8], at: u32, len: u32) -> str { std.text.from_utf8_slice(bytes[at.to_u64()..(at + len).to_u64()]) ?? "" }
 
-pub fn story(access: ui.engine.Access) -> Vec<Line> {
+fn is_control(node: ui.engine.A11yNode) -> bool {
+    [ui.engine.Role.Button, ui.engine.Role.TextField, ui.engine.Role.Switch].any({ role => role.raw() == node.role })
+}
+
+fn nodes_of(access: ui.engine.Access) -> (Vec<ui.engine.A11yNode>, Vec<u8>) {
     let nodes: Vec<ui.engine.A11yNode> = []
     let removed: Vec<u64> = []
     let bytes: Vec<u8> = []
     let _ = access.pack_full(mut nodes, mut removed, mut bytes)
-    let controls = [ui.engine.Role.Button.raw(), ui.engine.Role.TextField.raw(), ui.engine.Role.Switch.raw()]
+    (nodes, bytes)
+}
+
+pub fn story(access: ui.engine.Access) -> Vec<Line> {
+    let (nodes, bytes) = nodes_of(access)
     let named: Vec<u64> = []
     let lines: Vec<Line> = []
     for node in nodes {
-        if named.contains(node.parent) || controls.any({ role => role == node.role }) {
+        if named.contains(node.parent) || is_control(node) {
             named.push(node.id)
             continue
         }

@@ -56,6 +56,16 @@ body {
   touch-action: none;
 }
 
+:is(#access, #access-overlay):not(.pointer-focus)
+  :is(button, input):focus-visible {
+  border-radius: 12px;
+  outline: 3px solid #14233c;
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 0 7px #fff;
+}
+
 #story {
   position: absolute;
   width: 1px;

@@ -62,6 +62,25 @@ test "on a narrow screen the garden is a swipe or a touch away, and its doors op
     assert !wide.names().contains("To the garden") && wide.names().contains("Travel")
 }
 
+test "the keyboard walks through a sheet that is longer than the screen, and back" {
+    for room in ROOMS {
+        let screen = panel.tests.Screen.open(room, ui.Size { w: 390.0, h: 844.0 })?
+        let whole = panel.tests.Screen.open(room)?
+        let expected = whole.names().filter({ name => !ROOMS.any({ room => room.title() == name }) && !(whole.button(name)?.is_disabled) })
+        let reached: Vec<str> = []
+        screen.focus("Back to the house")?
+        loop {
+            reached.push(screen.focused().get()?.clone())
+            if !screen.press_key(.Tab) { break }
+        }
+        assert expected.filter({ name => !reached.contains(name) }).is_empty()
+        for index in 1..reached.len() {
+            assert screen.press_key(.Tab, true)
+            assert screen.focused() == .Some(reached[reached.len() - 1 - index].clone())
+        }
+    }
+}
+
 test "a touch on a neighbour walks there, and a touch on the lit room leads back to the house" {
     let screen = panel.tests.Screen.open(.Kitchen, ui.Size { w: 1024.0, h: 768.0 })?
     screen.press("Workouts")?

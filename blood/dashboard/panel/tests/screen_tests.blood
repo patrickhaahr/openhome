@@ -151,6 +151,24 @@ pub fn Screen.press_by_key(mut screen: Screen, name: str) fails { NotFound } {
     screen.pass(1)
 }
 
+priv fn Screen.focused_index(screen: Screen) -> Option<u64> {
+    let focused = screen.surface.win.focused()
+    screen.surface.controls.find_index({ control => control.id == focused.bits })
+}
+
+pub fn Screen.focused(screen: Screen) -> Option<str> { .Some(screen.names()[screen.focused_index()?].clone()) }
+
+pub fn Screen.press_key(mut screen: Screen, key: ui.KeyIn, is_shifted: bool = false) -> bool {
+    let is_used = panel.press_key(mut screen.surface, mut screen.home, key, is_shifted)
+    screen.pass(1)
+    is_used
+}
+
+pub fn Screen.focus(mut screen: Screen, name: str) fails { NotFound } {
+    let id = screen.control(name)?.id
+    screen.step(ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_FOCUS, id.to_u32().to_i32(), (id >> 32).to_u32().to_i32())
+}
+
 pub fn Screen.story(screen: Screen) -> Vec<str> { [line.text.clone() for line in panel.story(screen.surface.win.a11y)] }
 
 priv fn without_spaces(text: str) -> str { std.text.join(std.text.split_whitespace(text), "") }

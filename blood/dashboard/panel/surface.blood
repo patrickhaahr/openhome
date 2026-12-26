@@ -65,6 +65,16 @@ pub fn feel_surface(handle: u64, now_ns: u64, touch: u32) -> bool {
     })
 }
 
+@export("key_surface")
+pub fn key_surface(handle: u64, now_ns: u64, key: u32, is_shifted: bool) -> bool {
+    let keys: [ui.KeyIn; 5] = [.Tab, .Left, .Right, .Up, .Down]
+    let key = keys[(key % 5).to_u64()]
+    on_state(handle, false, { mut state =>
+        state.home.now_ns = now_ns
+        press_key(mut state.surface, mut state.home, key, is_shifted)
+    })
+}
+
 @export("grips_surface")
 pub fn grips_surface(handle: u64) -> u32 { on_state(handle, 0, { mut state => if !state.surface.win.is_dragging() { 0 } else if state.home.is_grasping() { 2 } else { 1 } }) }
 

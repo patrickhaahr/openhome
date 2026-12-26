@@ -1,0 +1,53 @@
+namespace panel
+
+@derive(Copy)
+priv struct Stop { id: ui.Id, at: ui.Rect, paper: Option<ui.Rect> }
+
+priv fn paper_around(win: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    let decl = win.slab.v.decl
+    let node = decl.parent[decl.find(id)?.to_u64()]
+    while node != ui.NO_NODE {
+        let index = node.to_u64()
+        if decl.kind[index] is .Scroll { return win.rect_of(decl.id[index]) }
+        node = decl.parent[index]
+    }
+    .None
+}
+
+priv fn stops(surface: ui.web.Surface<Msg>) -> Vec<Stop> {
+    let stops: Vec<Stop> = []
+    let (nodes, _) = nodes_of(surface.win.a11y)
+    for node in nodes {
+        if !is_control(node) || node.flags & ui.DISABLED != 0 { continue }
+        let id = ui.Id { bits: node.id }
+        let at = surface.win.rect_of(id) ?? continue
+        let paper = paper_around(surface.win, id)
+        let middle = at.x + at.w * 0.5
+        let is_reachable = if paper is .Some(paper) { middle > paper.x && middle < paper.x + paper.w } else { surface.controls.any({ control => control.id == node.id }) }
+        if is_reachable { stops.push(Stop { id, at, paper }) }
+    }
+    stops
+}
+
+priv fn turn_paper(mut surface: ui.web.Surface<Msg>, mut home: Home, at: ui.Rect, paper: ui.Rect) {
+    if at.y >= paper.y && at.y + at.h <= paper.y + paper.h { return }
+    let middle = paper.y + paper.h * 0.5
+    surface.win.input_with(mut home, .Wheel { x: paper.x + paper.w * 0.5, y: middle, dy: at.y + at.h * 0.5 - middle, precise: true }, draw, on)
+}
+
+priv fn walk(mut surface: ui.web.Surface<Msg>, mut home: Home, is_back: bool) -> bool {
+    let stops = stops(surface)
+    let focused = surface.win.focused()
+    let index = stops.find_index({ stop => stop.id == focused }) ?? return false
+    if index == (if is_back { 0 } else { stops.len() - 1 }) { return false }
+    let next = stops[if is_back { index - 1 } else { index + 1 }]
+    if next.paper is .Some(paper) { turn_paper(mut surface, mut home, next.at, paper) }
+    ui.dispatch_with(mut surface.win, mut home, .Focus(next.id.bits), draw, on)
+    true
+}
+
+pub fn press_key(mut surface: ui.web.Surface<Msg>, mut home: Home, key: ui.KeyIn, is_shifted: bool = false) -> bool {
+    if key is .Tab { return walk(mut surface, mut home, is_shifted) }
+    surface.win.input_with(mut home, .Key { key }, draw, on)
+    true
+}

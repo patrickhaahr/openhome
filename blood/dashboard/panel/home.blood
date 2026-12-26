@@ -13,6 +13,7 @@ pub enum Msg {
     Answer { request: u32, status: u16, body: Vec<u8> }
     Tick(u32)
     Touched(panel.rest.Touch)
+    Focus(u64)
     Enter(Room)
     Leave
     Stroll(panel.kit.Stroke)
@@ -241,6 +242,7 @@ pub fn on(mut home: Home, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
             home.rest.feel(touch, now_ms)
             home.beat(mut cmds)
         }
+        .Focus(id) => cmds.focus(ui.Id { bits: id })
         .Enter(room) => home.enter(.Inside(room))
         .Leave => home.place = .Outside
         .Stroll(stroke) => if home.place == .Outside { home.stroll.follow(stroke) }

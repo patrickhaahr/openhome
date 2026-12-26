@@ -23,6 +23,7 @@ const TOUCHES = {
   contextmenu: 3,
 }
 const REPEATED = 3
+const KEYS = ["Tab", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -104,14 +105,29 @@ function withBytes(bytes, use) {
   return result
 }
 
+function nowNs() {
+  return BigInt(Math.round(performance.now() * 1e6))
+}
+
 function feel(event) {
   if (!event.isTrusted) return
   const { wasm, handle } = house
   const touch = event.repeat ? REPEATED : TOUCHES[event.type]
-  const now = BigInt(Math.round(performance.now() * 1e6))
-  if (!wasm.feel_surface(handle, now, touch)) return
+  if (!wasm.feel_surface(handle, nowNs(), touch)) return
   if (event.cancelable) event.preventDefault()
   event.stopImmediatePropagation()
+  wake()
+}
+
+function pressKey(event) {
+  const { defaultPrevented, isComposing, altKey, ctrlKey, metaKey } = event
+  if (defaultPrevented || isComposing || altKey || ctrlKey || metaKey) return
+  const key = KEYS.indexOf(event.key)
+  const isInText = event.target.tagName === "INPUT" && event.key !== "Tab"
+  if (key < 0 || isInText) return
+  const { wasm, handle } = house
+  if (!wasm.key_surface(handle, nowNs(), key, event.shiftKey)) return
+  event.preventDefault()
   wake()
 }
 
@@ -249,6 +265,7 @@ start({ captureScroll: true }).then((host) => {
   })
   for (const type of Object.keys(TOUCHES))
     window.addEventListener(type, feel, { capture: true, passive: false })
+  window.addEventListener("keydown", pressKey)
   tellTime()
   tell({
     Settings: { idle: JSON.parse(document.documentElement.dataset.idle) },
