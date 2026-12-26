@@ -1,6 +1,6 @@
 # Blood port guidance
 
-A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.23. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed. [The comparison](COMPARISON.md) holds the measurements, the parts that are not ported and the known differences.
+A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.23. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed. [The comparison](COMPARISON.md) holds the measurements and the parts that are not ported, [the known differences](DIFFERENCES.md) where the port behaves otherwise.
 
 - `just blood-test [PATH|-k TEXT]` runs tests, `just blood-check` is the gate, `just blood-parity [PATH]` lists source tests without a Blood counterpart.
 - `just blood-api` builds the API server for a release into `build`: it records which functions a run on an empty database uses and links them side by side, which saves memory. `blood build api` is enough for everything else.
