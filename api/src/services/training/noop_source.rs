@@ -381,3 +381,44 @@ impl StreamWindows {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    use super::*;
+    use crate::services::noop_push;
+
+    #[tokio::test]
+    async fn the_newest_installation_is_found_without_reading_every_batch() -> anyhow::Result<()> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        noop_push::initialize(&pool).await?;
+        sqlx::query(
+            "WITH RECURSIVE batch(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM batch WHERE n < 5000) \
+             INSERT INTO batch_ledger \
+             SELECT receiver_state_id, iif(n = 5000, 'new-phone', 'old-phone'), ?, 'batch-' || n, \
+                    'hrSample', x'00', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', n, 'unixepoch') \
+             FROM batch, receiver_state",
+        )
+        .bind(IMPORTED_DEVICE_ID)
+        .execute(&pool)
+        .await?;
+        let fewer_steps_than_batches = 1_000;
+        pool.acquire()
+            .await?
+            .lock_handle()
+            .await?
+            .set_progress_handler(fewer_steps_than_batches, || false);
+
+        let installation = active_installation(&pool).await?;
+
+        assert_eq!(
+            installation.map(|found| found.source_id).as_deref(),
+            Some("new-phone")
+        );
+        Ok(())
+    }
+}
