@@ -12,8 +12,10 @@ priv fn draw_worth(mut v: ui.View<panel.Msg>, cabinet: Cabinet, owner: str, them
                 panel.kit.say(mut v, "total", money(total_worth(value.value, cabinet.currency), cabinet.currency), panel.kit.HEADING.sized(25.0), theme.ink, room)
                 let count = cabinet.owned(owner).len()
                 let unpriced = value.value.unpriced_entries
-                let lacking = if unpriced == 0 { "" } else { " · $unpriced without a price" }
-                panel.kit.say(mut v, "cards", "$count different cards$lacking", panel.kit.NOTE, theme.soft, room)
+                let is_slim = panel.kit.is_slim(width)
+                let lacking = if unpriced == 0 { "" } else if is_slim { " · $unpriced unpriced" } else { " · $unpriced without a price" }
+                let words = "$count ${if is_slim { "cards" } else { "different cards" }}$lacking"
+                panel.kit.say(mut v, "cards", words, panel.kit.NOTE.fitting(words, room), theme.soft, room)
             }
         }
         let currencies: [panel.kit.Choice<panel.Msg>; 3] = [

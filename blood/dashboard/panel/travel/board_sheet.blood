@@ -23,14 +23,17 @@ priv fn punctuality(departure: departures.Departure) -> str {
 
 priv fn draw_departure(mut v: ui.View<panel.Msg>, index: u64, departure: departures.Departure, now: calendar.Moment, theme: panel.kit.Theme, width: f32) {
     let card = panel.kit.card_style(mut v, theme, 0.0)
+    let left = countdown(departure, now)
+    let clock = panel.kit.FIGURE.sized(28.0)
+    let words = width - 118.0 - clock.width(left)
     v.row_ix(index, ui.Box { h: .Fixed { pt: ROW }, gap: 14.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: card }) { mut v =>
         line_badge(mut v, departure.line, 38.0)
         v.col("where", ui.Box { gap: 1.0 }) { mut v =>
-            panel.kit.say(mut v, "destination", departure.destination, panel.kit.STRONG, theme.ink, width - 230.0)
+            panel.kit.say(mut v, "destination", departure.destination, panel.kit.STRONG.fitting(departure.destination, words), theme.ink, words)
             let is_late = dashboard.departures.delay_minutes(departure) > 0
-            panel.kit.say(mut v, "when", punctuality(departure), panel.kit.NOTE, if is_late { theme.alarm } else { theme.soft }, width - 230.0)
+            panel.kit.say(mut v, "when", punctuality(departure), panel.kit.NOTE, if is_late { theme.alarm } else { theme.soft }, words)
         }
-        panel.kit.say(mut v, "left", countdown(departure, now), panel.kit.FIGURE.sized(28.0), theme.ink, 104.0, .Right)
+        panel.kit.say(mut v, "left", left, clock, theme.ink)
     }
 }
 

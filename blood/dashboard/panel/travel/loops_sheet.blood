@@ -47,11 +47,18 @@ priv fn draw_plan(mut v: ui.View<panel.Msg>, planner: Planner, plan: route_loop.
     }
     let is_free = !planner.is_busy() && !planner.is_selected() && planner.looked_at().is_some()
     panel.kit.button(mut v, "choose", planner.choose_label(), .Strong, theme, .Travel(.Loops(.Choose)), if is_free { .Ready } else { if planner.choosing == .Saving { .Busy } else { .Off } })
-    panel.kit.say(mut v, "comparing", "Comparing loops does not change the route on your phone.", panel.kit.NOTE, theme.soft, width)
+    panel.kit.paragraph(mut v, "comparing", "Comparing loops does not change the route on your phone.", panel.kit.NOTE, theme.soft, width)
 }
 
 priv fn draw_blank(mut v: ui.View<panel.Msg>, planner: Planner, blank: Blank, label: str, value: str, theme: panel.kit.Theme, width: f32) {
     panel.kit.field(mut v, label, label, value, theme, width, { move text => .Travel(.Loops(.Write { blank, text: move text })) })
+}
+
+priv fn draw_blanks(mut v: ui.View<panel.Msg>, planner: Planner, theme: panel.kit.Theme, each: f32) {
+    let wish = planner.wish
+    if wish.goal == .Distance { draw_blank(mut v, planner, .Kilometers, "Distance in km", wish.kilometers, theme, each) }
+    if wish.goal == .Steps { draw_blank(mut v, planner, .Steps, "Steps", wish.steps, theme, each) }
+    draw_blank(mut v, planner, .Stride, if wish.activity == .Running { "Running step length in cm" } else { "Walking step length in cm" }, wish.stride(), theme, each)
 }
 
 priv fn draw_wish(mut v: ui.View<panel.Msg>, planner: Planner, theme: panel.kit.Theme, width: f32) {
@@ -72,13 +79,8 @@ priv fn draw_wish(mut v: ui.View<panel.Msg>, planner: Planner, theme: panel.kit.
             panel.kit.segments(mut v, "activity", kinds, theme, room)
             panel.kit.segments(mut v, "goal", targets, theme, room)
         }
-        let each = (room - 12.0) * 0.5
-        v.row("blanks", ui.Box { gap: 12.0, align: .End }) { mut v =>
-            if wish.goal == .Distance { draw_blank(mut v, planner, .Kilometers, "Distance in km", wish.kilometers, theme, each) }
-            if wish.goal == .Steps { draw_blank(mut v, planner, .Steps, "Steps", wish.steps, theme, each) }
-            draw_blank(mut v, planner, .Stride, if wish.activity == .Running { "Running step length in cm" } else { "Walking step length in cm" }, wish.stride(), theme, each)
-        }
-        if planner.planning is .Incomplete(problem) { panel.kit.say(mut v, "problem", problem.words, panel.kit.STRONG, theme.alarm, room) }
+        if panel.kit.is_slim(room) { draw_blanks(mut v, planner, theme, room) } else { v.row("blanks", ui.Box { gap: 12.0, align: .End }) { mut v => draw_blanks(mut v, planner, theme, (room - 12.0) * 0.5) } }
+        if planner.planning is .Incomplete(problem) { panel.kit.paragraph(mut v, "problem", problem.words, panel.kit.STRONG, theme.alarm, room) }
         panel.kit.button(mut v, "plan", if planner.planning is .Asking { "Planning…" } else { "Plan loops" }, .Strong, theme, .Travel(.Loops(.Plan)), if planner.planning is .Asking { .Busy } else { if planner.is_busy() { .Off } else { .Ready } })
     })
 }

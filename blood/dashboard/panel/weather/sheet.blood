@@ -100,13 +100,16 @@ priv fn draw_hours(mut v: ui.View<panel.Msg>, outlook: Outlook, forecast: weathe
 }
 
 priv fn draw_day(mut v: ui.View<panel.Msg>, index: u64, day: weather.ForecastDay, low: f32, high: f32, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
-    v.row_ix(index, ui.Box { h: .Fixed { pt: 44.0 }, gap: 10.0, align: .Center }) { mut v =>
-        v.stack("name", ui.Box { w: .Fixed { pt: 92.0 } }) { mut v => panel.kit.say(mut v, "name", if day.date == today { "Today" } else { panel.kit.weekday(day.date) }, panel.kit.STRONG, theme.ink) }
+    let is_slim = panel.kit.is_slim(width)
+    let (names, falls, degrees, gap): (f32, f32, f32, f32) = if is_slim { (48.0, 56.0, 32.0, 7.0) } else { (92.0, 62.0, 38.0, 10.0) }
+    v.row_ix(index, ui.Box { h: .Fixed { pt: 44.0 }, gap, align: .Center }) { mut v =>
+        let name = if day.date == today { "Today" } else if is_slim { panel.kit.weekday(day.date)[0..3].clone() } else { panel.kit.weekday(day.date) }
+        v.stack("name", ui.Box { w: .Fixed { pt: names } }) { mut v => panel.kit.say(mut v, "name", name, panel.kit.STRONG, theme.ink) }
         panel.kit.sky_symbol(mut v, "sky", panel.kit.Sky.of_code(day.weather_code ?? 3), false, 30.0, theme)
         let fall = day.precipitation_mm ?? 0.0
-        panel.kit.say(mut v, "fall", if fall > 0.0 { "${panel.kit.decimal(fall, 1)} mm" } else { "" }, panel.kit.NOTE, theme.soft, 62.0, .Right)
-        panel.kit.say(mut v, "low", known(day.low_c), panel.kit.BODY, theme.soft, 38.0, .Right)
-        let room = width - 92.0 - 30.0 - 62.0 - 38.0 * 2.0 - 60.0
+        panel.kit.say(mut v, "fall", if fall > 0.0 { "${panel.kit.decimal(fall, 1)} mm" } else { "" }, panel.kit.NOTE, theme.soft, falls, .Right)
+        panel.kit.say(mut v, "low", known(day.low_c), panel.kit.BODY, theme.soft, degrees, .Right)
+        let room = width - names - 30.0 - falls - 2.0 * degrees - 5.0 * gap - 4.0
         panel.kit.sketch(mut v, "range", room, 10.0, { mut pen =>
             pen.box(0.0, 1.0, room, 8.0, theme.pressed, panel.pen.Look { radius: 4.0 })
             if day.low_c is .Some(coldest) && day.high_c is .Some(warmest) {
@@ -115,7 +118,7 @@ priv fn draw_day(mut v: ui.View<panel.Msg>, index: u64, day: weather.ForecastDay
                 pen.box(from, 1.0, std.num.max(to - from, 8.0), 8.0, theme.accent, panel.pen.Look { radius: 4.0 })
             }
         })
-        panel.kit.say(mut v, "high", known(day.high_c), panel.kit.STRONG, theme.ink, 38.0, .Right)
+        panel.kit.say(mut v, "high", known(day.high_c), panel.kit.STRONG, theme.ink, degrees, .Right)
     }
 }
 

@@ -64,7 +64,7 @@ fn draw_zones(mut pen: panel.pen.Pen, w: f32, zones: workout_detail.HeartRateZon
         }
         let left = w * index.to_f32() / zones.zones.len().to_f32()
         pen.disc(left + 5.0, 32.0, 5.0, 5.0, zone_ink(zone.zone, theme))
-        pen.write("Zone ${zone.zone}", left + 15.0, 32.0, 13.0, panel.type.STRONG_FACE, theme.soft)
+        pen.write(if panel.kit.is_slim(w) { "Z${zone.zone}" } else { "Zone ${zone.zone}" }, left + 15.0, 32.0, 13.0, panel.type.STRONG_FACE, theme.soft)
         pen.write(dashboard.recovery.short_duration(zone.minutes), left + 15.0, 51.0, 17.0, panel.type.STRONG_FACE, theme.ink)
     }
 }

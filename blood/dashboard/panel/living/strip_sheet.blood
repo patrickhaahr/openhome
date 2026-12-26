@@ -81,15 +81,16 @@ priv fn draw_modes(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.The
         .Effect { effect: .Fire, brightness }
         .Effect { effect: .Party, brightness }
     ]
-    let each = (width - 30.0) / 4.0
+    let across: u64 = if panel.kit.is_slim(width) { 3 } else { 4 }
+    let each = (width - 10.0 * (across - 1).to_f32()) / across.to_f32()
     v.col("modes", ui.Box { gap: 10.0 }) { mut v =>
-        for row in 0..2u64 {
+        for row in 0..(modes.len() + across - 1) / across {
             v.row_ix(row, ui.Box { gap: 10.0 }) { mut v =>
-                for column in 0..4u64 {
-                    let mode = modes[row * 4 + column]
+                for index in row * across..std.num.min((row + 1) * across, modes.len()) {
+                    let mode = modes[index]
                     let is_chosen = if chosen is .Some(selection) { is_same_mode(selection, mode) } else { false }
                     let ability: panel.kit.Ability = if strip.is_ready() || (mode == .Off && strip.status().is_some()) { .Ready } else { .Off }
-                    panel.kit.tile(mut v, column, selection_name(mode), .Some(is_chosen), theme, each, 74.0, .Living(.Choose(mode)), { mut v => draw_swatch(mut v, mode, theme) }, ability)
+                    panel.kit.tile(mut v, index, selection_name(mode), .Some(is_chosen), theme, each, 74.0, .Living(.Choose(mode)), { mut v => draw_swatch(mut v, mode, theme) }, ability)
                 }
             }
         }

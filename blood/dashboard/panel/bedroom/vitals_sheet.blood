@@ -1,6 +1,10 @@
 namespace panel.bedroom
 
 priv const TILE: f32 = 104.0
+priv const STACKED: f32 = 156.0
+priv const SLIM: f32 = 190.0
+
+priv struct Reading { figure: str, unit: str, apart: str, leaning: Leaning }
 
 pub fn row_of(values: [Option<f64>], mark: panel.kit.Mark, ink: ui.Color) -> panel.kit.Row {
     let points: Vec<Option<f32>> = [value.map({ move value => value.to_f32() }) for value in values]
@@ -15,33 +19,41 @@ priv fn leaning_ink(leaning: Leaning, theme: panel.kit.Theme) -> ui.Color {
     }
 }
 
+priv fn read(bedroom: Bedroom, vital: Vital, day: recovery.RecoveryDay, today: calendar.Day, series: [Option<f64>]) -> Reading {
+    let earlier = std.num.min(bedroom.span(today).from.until(bedroom.shown(today)).to_u64(), series.len())
+    let value = vital.value(day) ?? return Reading { figure: "–", unit: gap_words(day), apart: "", leaning: .Neutral }
+    let unit = if vital.is_estimated(day) { "estimated" } else { vital.unit() }
+    let usual = usual(series[0..earlier]) ?? return Reading { figure: vital.words(value), unit, apart: "", leaning: .Neutral }
+    Reading { figure: vital.words(value), unit, apart: vital.apart_words(value, usual), leaning: vital.leaning(value, usual) }
+}
+
+priv fn draw_face(mut v: ui.View<panel.Msg>, vital: Vital, day: recovery.RecoveryDay, reading: Reading, theme: panel.kit.Theme, room: f32) {
+    let numerals = panel.kit.HEADING.sized(26.0)
+    panel.kit.sketch(mut v, "figure", 44.0, 44.0, { mut pen => draw_vital(mut pen, vital, vital.value(day), (day.resting_hr.value ?? 0.0).to_f32(), theme) })
+    v.col("words", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+        panel.kit.say(mut v, "name", vital.name(), panel.kit.LABEL, theme.soft, room)
+        v.row("value", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            panel.kit.say(mut v, "value", reading.figure, numerals, theme.ink)
+            if reading.unit != "" { panel.kit.say(mut v, "unit", reading.unit, panel.kit.NOTE, theme.soft, room - 6.0 - numerals.width(reading.figure)) }
+        }
+        if reading.apart != "" { panel.kit.say(mut v, "apart", reading.apart, panel.kit.LABEL.sized(13.5).fitting(reading.apart, room), leaning_ink(reading.leaning, theme), room) }
+    }
+}
+
 priv fn draw_tile(mut v: ui.View<panel.Msg>, bedroom: Bedroom, vital: Vital, day: recovery.RecoveryDay, today: calendar.Day, theme: panel.kit.Theme, w: f32) {
-    let shown = bedroom.shown(today)
-    let span = bedroom.span(today)
-    let value = vital.value(day)
-    let series = bedroom.series(vital, span)
-    let earlier = std.num.min(span.from.until(shown).to_u64(), series.len())
-    let usual = usual(series.view_of()[0..earlier])
+    let series = bedroom.series(vital, bedroom.span(today))
+    let reading = read(bedroom, vital, day, today, series)
     let is_open = bedroom.vital == .Some(vital)
-    let figure = if value is .Some(value) { vital.words(value) } else { "–" }
-    let unit = if value.is_none() { gap_words(day) } else { if vital.is_estimated(day) { "estimated" } else { vital.unit() } }
-    let (apart, leaning) = if value is .Some(value) && usual is .Some(usual) { (vital.apart_words(value, usual), vital.leaning(value, usual)) } else { ("", Leaning.Neutral) }
-    let room = w - 28.0 - 56.0
+    let tall = if w < SLIM { STACKED } else { TILE }
     let style = v.style(ui.Style { bg: .Some(if is_open { theme.pressed } else { theme.raised }), border_w: if is_open { 2.0 } else { 1.0 }, border: .Some(if is_open { theme.accent } else { theme.line }), radius: 22.0 })
-    v.stack("tile", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TILE }, style }) { mut v =>
-        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-            panel.kit.sketch(mut v, "figure", 44.0, 44.0, { mut pen => draw_vital(mut pen, vital, value, (day.resting_hr.value ?? 0.0).to_f32(), theme) })
-            v.col("words", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
-                panel.kit.say(mut v, "name", vital.name(), panel.kit.LABEL, theme.soft, room)
-                v.row("value", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                    panel.kit.say(mut v, "value", figure, panel.kit.HEADING.sized(26.0), theme.ink)
-                    if unit != "" { panel.kit.say(mut v, "unit", unit, panel.kit.NOTE, theme.soft, room - 6.0 - panel.kit.HEADING.sized(26.0).width(figure)) }
-                }
-                if apart != "" { panel.kit.say(mut v, "apart", apart, panel.kit.LABEL.sized(13.5), leaning_ink(leaning, theme), room) }
-            }
+    v.stack("tile", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, style }) { mut v =>
+        if w < SLIM {
+            v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, justify: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => draw_face(mut v, vital, day, reading, theme, w - 28.0) }
+        } else {
+            v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => draw_face(mut v, vital, day, reading, theme, w - 84.0) }
         }
         if !series.is_empty() {
-            panel.kit.glass(mut v, "press", std.text.trim("${vital.name()} $figure $unit $apart"), w, TILE, 22.0, theme.ink, .Recovery(.Unfold(vital)))
+            panel.kit.glass(mut v, "press", std.text.trim("${vital.name()} ${reading.figure} ${reading.unit} ${reading.apart}"), w, tall, 22.0, theme.ink, .Recovery(.Unfold(vital)))
             v.describe(if is_open { ui.EXPANDED } else { 0 }, "")
         }
     }

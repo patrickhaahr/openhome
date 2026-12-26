@@ -1,7 +1,6 @@
 namespace panel.loft
 
 pub const LINE_TOP: f32 = 44.0
-pub const LINE_HEIGHT: f32 = 214.0
 priv const PRINT_W: f32 = 126.0
 priv const PRINT_H: f32 = 152.0
 priv const GAP: f32 = 8.0
@@ -33,9 +32,13 @@ pub fn Grid.spot(grid: Grid, index: u64) -> ui.Rect {
     ui.Rect.new(0.0, 0.0, grid.cell_w, grid.cell_h)
 }
 
+priv fn print_width(width: f32) -> f32 { std.num.min(PRINT_W, width / PRINTS.to_f32() - 10.0) }
+
+pub fn line_height(width: f32) -> f32 { 62.0 + print_width(width) * PRINT_H / PRINT_W }
+
 pub fn print_spot(index: u64, width: f32) -> ui.Rect {
     let each = width / PRINTS.to_f32()
-    let w = std.num.min(PRINT_W, each - 10.0)
+    let w = print_width(width)
     let along = (index.to_f32() + 0.5) / PRINTS.to_f32()
     ui.Rect.new(each * index.to_f32() + (each - w) * 0.5, rope(along) + 6.0, w, w * PRINT_H / PRINT_W)
 }

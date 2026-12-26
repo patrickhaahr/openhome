@@ -11,9 +11,11 @@ pub const BODY: Letters = Letters { size: 17.0, face: panel.type.BODY }
 pub const NOTE: Letters = Letters { size: 15.0, face: panel.type.BODY }
 pub const LABEL: Letters = Letters { size: 14.0, face: panel.type.STRONG_FACE }
 priv const LEADING: f32 = 1.34
+priv const LEAST: f32 = 0.7
 
 pub fn Letters.sized(letters: Letters, size: f32) -> Letters { Letters { size, ..letters } }
 pub fn Letters.width(letters: Letters, text: str) -> f32 { panel.type.width(text, letters.face, letters.size) }
+pub fn Letters.fitting(letters: Letters, text: str, room: f32) -> Letters { letters.sized(letters.size * std.num.clamp(0.995 * room / std.num.max(letters.width(text), 1.0), LEAST, 1.0)) }
 pub fn Letters.height(letters: Letters) -> f32 { (letters.size * LEADING).ceil() }
 
 pub fn say<Msg>(mut v: ui.View<Msg>, key: str, text: str, letters: Letters, ink: ui.Color, room: f32 = 0.0, align: ui.TextAlign = .Left) {

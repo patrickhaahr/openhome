@@ -59,11 +59,11 @@ priv fn draw_shield_card(mut v: ui.View<panel.Msg>, shield: Shield, theme: panel
             v.col("words", ui.Box { gap: 6.0 }) { mut v =>
                 match seen {
                     .Some(last) => {
-                        panel.kit.say(mut v, "headline", headline(last.protection), panel.kit.HEADING.sized(26.0), theme.ink, words)
+                        panel.kit.paragraph(mut v, "headline", headline(last.protection), panel.kit.HEADING.sized(26.0), theme.ink, words)
                         panel.kit.paragraph(mut v, "meaning", meaning(last.protection, shield.is_expired(now_ms)), panel.kit.NOTE, theme.soft, words)
                     }
                     .None => {
-                        panel.kit.say(mut v, "headline", if shield.read is .Nothing { "Asking AdGuard…" } else { "Unknown" }, panel.kit.HEADING.sized(26.0), theme.ink, words)
+                        panel.kit.paragraph(mut v, "headline", if shield.read is .Nothing { "Asking AdGuard…" } else { "Unknown" }, panel.kit.HEADING.sized(26.0), theme.ink, words)
                         if shield.read.failure() is .Some(failure) { panel.kit.paragraph(mut v, "doubt", doubt(failure), panel.kit.NOTE, theme.soft, words) }
                     }
                 }

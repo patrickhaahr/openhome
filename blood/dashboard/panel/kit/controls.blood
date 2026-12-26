@@ -40,8 +40,9 @@ pub fn button_width(label: str) -> f32 { STRONG.width(label).ceil() + 2.0 * BUTT
 
 pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, theme: Theme, move msg: Msg, ability: Ability = .Ready, w: f32 = 0.0) {
     let (fill, pressed, ink) = tone.inks(theme)
+    let letters = if w > 0.0 { STRONG.fitting(label, w - 20.0) } else { STRONG }
     let style = v.style(ui.Style {
-        font: ui.Font.aligned(STRONG.size, STRONG.face, .Center)
+        font: ui.Font.aligned(letters.size, letters.face, .Center)
         text_trim: .Cap
         skip_text_measure: true
         color: .Some(ink)

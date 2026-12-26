@@ -2,6 +2,9 @@ namespace panel.kit
 
 pub const SHEET_PAD: f32 = 26.0
 priv const HEAD: f32 = 84.0
+priv const SLIM: f32 = 400.0
+
+pub fn is_slim(width: f32) -> bool { width < SLIM }
 
 pub fn content_of(spot: ui.Rect) -> ui.Rect { ui.Rect.new(spot.x + SHEET_PAD, spot.y + HEAD + 10.0, spot.w - 2.0 * SHEET_PAD, spot.h - HEAD - 10.0 - SHEET_PAD) }
 
@@ -19,7 +22,7 @@ pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, title: str, note: str, theme: 
                 v.col("names", ui.Box { w: .Fixed { pt: width - TOUCH - 6.0 }, gap: 1.0 }) { mut v =>
                     say(mut v, "title", title, TITLE, theme.ink, width - TOUCH - 14.0)
                     v.describe_heading()
-                    if note != "" { say(mut v, "note", note, NOTE, theme.soft, width - TOUCH - 14.0) }
+                    if note != "" { say(mut v, "note", note, NOTE.fitting(note, width - TOUCH - 14.0), theme.soft, width - TOUCH - 14.0) }
                 }
                 icon_button(mut v, "close", "Back to the house", .Close, theme, move close)
             }

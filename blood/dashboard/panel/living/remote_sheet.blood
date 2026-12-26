@@ -3,12 +3,12 @@ namespace panel.living
 priv const PAD_SIZE: f32 = 208.0
 priv const KEY_GAP: f32 = 10.0
 
-priv fn draw_key(mut v: ui.View<panel.Msg>, den: Den, key: Key, text: str, w: f32, h: f32, theme: panel.kit.Theme) {
+priv fn draw_key(mut v: ui.View<panel.Msg>, den: Den, key: Key, text: str, letters: panel.kit.Letters, w: f32, h: f32, theme: panel.kit.Theme) {
     let is_sent = den.press.is_doing_this(key)
     let is_power = text == "Power"
     let ink = if is_sent { theme.on_accent } else { if is_power { theme.alarm } else { theme.ink } }
     let style = v.style(ui.Style {
-        font: ui.Font.aligned(if text.len() <= 3 { 22.0 } else { 16.0 }, panel.type.STRONG_FACE, .Center)
+        font: ui.Font.aligned(if text.len() <= 3 { 22.0 } else { letters.size }, letters.face, .Center)
         text_trim: .Cap
         skip_text_measure: true
         color: .Some(ink)
@@ -28,10 +28,12 @@ priv fn draw_keys(mut v: ui.View<panel.Msg>, den: Den, name: str, remote: dashbo
     for command in commands { if den.reported(remote, command) is .Some(key) { keys.push(key) } }
     if keys.is_empty() { return }
     let each = (width - KEY_GAP * (across - 1).to_f32()) / across.to_f32()
+    let letters = panel.kit.STRONG.sized(16.0)
+    for key in keys { letters = letters.fitting(label(key.command()), each - 16.0) }
     v.col(name, ui.Box { gap: KEY_GAP }) { mut v =>
         for row in 0..(keys.len() + across - 1) / across {
             v.row_ix(row, ui.Box { gap: KEY_GAP }) { mut v =>
-                for index in row * across..std.num.min((row + 1) * across, keys.len()) { draw_key(mut v, den, keys[index], label(keys[index].command()), each, h, theme) }
+                for index in row * across..std.num.min((row + 1) * across, keys.len()) { draw_key(mut v, den, keys[index], label(keys[index].command()), letters, each, h, theme) }
             }
         }
     }
@@ -46,7 +48,7 @@ priv fn draw_rocker(mut v: ui.View<panel.Msg>, den: Den, name: str, up: str, dow
     v.stack(name, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PAD_SIZE }, style }) { mut v =>
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 40.0 }) { mut v =>
             panel.kit.symbol(mut v, "plus", .Plus, 30.0, theme.ink)
-            panel.kit.say(mut v, "name", name, panel.kit.LABEL, theme.soft)
+            panel.kit.say(mut v, "name", name, panel.kit.LABEL.fitting(name, w - 6.0), theme.soft)
             panel.kit.symbol(mut v, "minus", .Minus, 30.0, theme.ink)
         }
         v.decorative()
@@ -104,8 +106,8 @@ priv fn draw_status(mut v: ui.View<panel.Msg>, den: Den, remote: dashboard.ir.Re
 fn draw_tv(mut v: ui.View<panel.Msg>, den: Den, theme: panel.kit.Theme, width: f32) {
     draw_status(mut v, den, .Tv, theme, width)
     draw_keys(mut v, den, "main", .Tv, ["power", "input", "mute", "settings"], 4, 56.0, theme, width)
-    let side = std.num.min((width - PAD_SIZE) * 0.5 - 16.0, 96.0)
-    v.row("middle", ui.Box { gap: 16.0, justify: .Center }) { mut v =>
+    let side = std.num.min((width - PAD_SIZE) * 0.5 - KEY_GAP, 96.0)
+    v.row("middle", ui.Box { gap: KEY_GAP, justify: .Center }) { mut v =>
         draw_rocker(mut v, den, "Volume", "volume-up", "volume-down", side, theme)
         draw_directions(mut v, den, theme)
         draw_rocker(mut v, den, "Channel", "channel-up", "channel-down", side, theme)

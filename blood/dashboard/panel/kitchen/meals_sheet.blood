@@ -30,22 +30,44 @@ priv fn draw_portions(mut v: ui.View<panel.Msg>, meal: meal_logs.MealLog, frames
     if meal.note is .Some(note) { panel.kit.paragraph(mut v, "note", "“$note”", panel.kit.NOTE, theme.soft, room, 3) }
 }
 
+priv const PHOTO: f32 = 74.0
+
+priv fn draw_photo(mut v: ui.View<panel.Msg>, meal: meal_logs.MealLog, frames: panel.mail.Frames, theme: panel.kit.Theme) {
+    if meal.photo is .Some(photo) { panel.kit.picture(mut v, "plate", frames.at(photo_url(photo, "thumbnail")), PHOTO, 56.0, 12.0, { mut pen => pen.box(0.0, 0.0, PHOTO, 56.0, theme.pressed, panel.pen.Look { radius: 12.0 }) }) }
+}
+
+priv fn draw_line(mut v: ui.View<panel.Msg>, meal: meal_logs.MealLog, time: str, frames: panel.mail.Frames, theme: panel.kit.Theme, room: f32) {
+    let energy = if meal.totals.energy_kcal.value is .Some(kcal) { "${panel.kit.decimal(kcal, 0)} kcal" } else { "" }
+    let words = room - if meal.photo.is_some() { PHOTO + 14.0 } else { 0.0 }
+    v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 14.0, align: .Center }) { mut v =>
+        if panel.kit.is_slim(room) {
+            v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 2.0 }) { mut v =>
+                v.row("facts", ui.Box { gap: 12.0 }) { mut v =>
+                    panel.kit.say(mut v, "time", time, panel.kit.STRONG, theme.accent)
+                    panel.kit.say(mut v, "energy", energy, panel.kit.STRONG, theme.ink)
+                }
+                panel.kit.paragraph(mut v, "name", meal_name(meal), panel.kit.BODY, theme.ink, words, 2)
+            }
+        } else {
+            panel.kit.say(mut v, "time", time, panel.kit.STRONG, theme.accent, 54.0)
+            panel.kit.paragraph(mut v, "name", meal_name(meal), panel.kit.BODY, theme.ink, words - 54.0 - 86.0 - 3.0 * 14.0, 2)
+            v.space()
+            panel.kit.say(mut v, "energy", energy, panel.kit.STRONG, theme.ink, 86.0, .Right)
+        }
+        draw_photo(mut v, meal, frames, theme)
+    }
+    v.decorative()
+}
+
 fn draw_meal(mut v: ui.View<panel.Msg>, index: u64, meal: meal_logs.MealLog, is_open: bool, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
     let time = if calendar.Moment.parse(meal.eaten_at) is .Some(moment) { panel.kit.clock(moment) } else { "" }
-    let style = v.style(ui.Style { bg: .Some(theme.raised), border_w: 1.0, border: .Some(theme.line), radius: 22.0 })
     let room = width - 32.0
+    let tall: f32 = if panel.kit.is_slim(room) { 74.0 } else { 56.0 }
+    let style = v.style(ui.Style { bg: .Some(theme.raised), border_w: 1.0, border: .Some(theme.line), radius: 22.0 })
     v.col_ix(index, ui.Box { w: .Fixed { pt: width }, gap: 10.0, pad: ui.Insets.all(16.0), style }) { mut v =>
-        v.stack("top", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 56.0 } }) { mut v =>
-            v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 14.0, align: .Center }) { mut v =>
-                panel.kit.say(mut v, "time", time, panel.kit.STRONG, theme.accent, 54.0)
-                let words = room - 54.0 - 86.0 - 3.0 * 14.0 - if meal.photo.is_some() { 88.0 } else { 0.0 }
-                panel.kit.paragraph(mut v, "name", meal_name(meal), panel.kit.BODY, theme.ink, words, 2)
-                v.space()
-                panel.kit.say(mut v, "energy", if meal.totals.energy_kcal.value is .Some(kcal) { "${panel.kit.decimal(kcal, 0)} kcal" } else { "" }, panel.kit.STRONG, theme.ink, 86.0, .Right)
-                if meal.photo is .Some(photo) { panel.kit.picture(mut v, "plate", frames.at(photo_url(photo, "thumbnail")), 74.0, 56.0, 12.0, { mut pen => pen.box(0.0, 0.0, 74.0, 56.0, theme.pressed, panel.pen.Look { radius: 12.0 }) }) }
-            }
-            v.decorative()
-            panel.kit.glass(mut v, "unfold", "${meal_name(meal)} at $time", room, 56.0, 14.0, theme.ink, .Kitchen(.Unfold(meal.id.clone())))
+        v.stack("top", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: tall } }) { mut v =>
+            draw_line(mut v, meal, time, frames, theme, room)
+            panel.kit.glass(mut v, "unfold", "${meal_name(meal)} at $time", room, tall, 14.0, theme.ink, .Kitchen(.Unfold(meal.id.clone())))
             v.describe(if is_open { ui.EXPANDED } else { 0 }, "")
         }
         if is_open { draw_portions(mut v, meal, frames, theme, room) }

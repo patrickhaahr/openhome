@@ -94,7 +94,7 @@ pub fn Scene.draw(scene: Scene, mut pen: panel.pen.Pen) {
     let (stage, camera, light, air, seconds) = (scene.stage, scene.camera, scene.light, scene.facts.air, scene.seconds)
     let snow = if air.snow > 0.0 { 0.35 + 0.65 * air.snow } else { 0.0 }
     let around = panel.garden.Surroundings { light, air, season: panel.garden.Season.of(scene.day), snow, seconds }
-    let mood = panel.house.Mood { light, around, seconds, lamps: light.lamps, lettering: std.num.clamp(0.87 / camera.scale, 1.0, 1.5) }
+    let mood = panel.house.Mood { light, around, seconds, lamps: light.lamps, lettering: std.num.clamp(0.87 / camera.scale, 1.0, 1.5), signs: if scene.spotlight.is_outdoors() { 1.0 - scene.focus } else { 1.0 } }
     let drift = (camera.x - stage.x) * 0.12
     let view = panel.heaven.Outlook { w: stage.w, h: stage.h, horizon: std.num.clamp(camera.ground, stage.h * 0.2, stage.h * 1.6), drift, path: stage.sun_path(), words: scene.words, hush: 1.0 - scene.focus }
     let reach = panel.garden.Reach { left: -camera.x / camera.scale, right: (stage.w - camera.x) / camera.scale, bottom: (stage.h - camera.ground) / camera.scale }

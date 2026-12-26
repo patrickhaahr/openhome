@@ -1,7 +1,10 @@
 namespace panel.bedroom
 
-pub const SKY: f32 = 236.0
+priv const RINGS: f32 = 236.0
+priv const LEGEND: f32 = 84.0
 priv const ORBIT: f32 = 11.0
+
+pub fn sky_height(w: f32) -> f32 { if panel.kit.is_slim(w) { RINGS + LEGEND } else { RINGS } }
 
 pub struct Orbit { pub name: str, pub figure: str, pub note: str, pub share: f32, pub hue: ui.Color }
 
@@ -40,11 +43,12 @@ pub fn orbits_of(day: Option<view recovery.RecoveryDay>) -> Vec<Orbit> {
 pub fn orbit_words(orbits: [Orbit]) -> str { std.text.join(["${orbit.name} ${orbit.figure} ${orbit.note}" for orbit in orbits], ". ") }
 
 priv fn draw_stars(mut pen: panel.pen.Pen, w: f32, h: f32, shift: f32, seconds: f32) {
+    let is_stacked = panel.kit.is_slim(w)
     for star in 0..64u32 {
         let depth = 0.35 + 0.65 * panel.heaven.dice(star * 7 + 3)
         let x = std.f32.rem_euclid(panel.heaven.dice(star * 7 + 1) * (w + 20.0) + shift * depth * 0.5, w + 20.0) - 10.0
         let twinkle = 0.55 + 0.45 * std.f32.sin(seconds * (0.7 + 1.6 * panel.heaven.dice(star * 7 + 5)) + star.to_f32())
-        pen.disc(x, panel.heaven.dice(star * 7 + 2) * h, 0.7 + depth, 0.7 + depth, ink(0xffffff, (if x > w - 184.0 && x < w - 40.0 { 0.2 } else { 0.75 }) * depth * twinkle))
+        pen.disc(x, panel.heaven.dice(star * 7 + 2) * h, 0.7 + depth, 0.7 + depth, ink(0xffffff, (if !is_stacked && x > w - 184.0 && x < w - 40.0 { 0.2 } else { 0.75 }) * depth * twinkle))
     }
     let flight = std.f32.rem_euclid(seconds, 11.0) / 0.9
     if flight < 1.0 && seconds > 11.0 {
@@ -69,20 +73,22 @@ priv fn draw_orbit(mut pen: panel.pen.Pen, x: f32, y: f32, radius: f32, share: f
 }
 
 pub fn draw_sky(mut pen: panel.pen.Pen, w: f32, orbits: [Orbit], shares: [f32; 3], shift: f32, pull: f32, seconds: f32) {
-    pen.box(0.0, 0.0, w, SKY, ink(0x16113a), panel.pen.Look { end: .Some(ink(0x37296f)) })
-    pen.haze(w * 0.32, SKY * 0.5, 190.0, 130.0, ink(0x7a5fd0, 0.32))
-    draw_stars(mut pen, w, SKY, shift, seconds)
-    let (x, y) = (150.0 + pull * 0.12, SKY * 0.5)
+    let h = sky_height(w)
+    let is_stacked = panel.kit.is_slim(w)
+    let (x, y) = ((if is_stacked { w * 0.5 } else { 150.0 }) + pull * 0.12, RINGS * 0.5)
+    pen.box(0.0, 0.0, w, h, ink(0x16113a), panel.pen.Look { end: .Some(ink(0x37296f)) })
+    pen.haze(x, y, 190.0, 130.0, ink(0x7a5fd0, 0.32))
+    draw_stars(mut pen, w, h, shift, seconds)
     for index in 0..orbits.len() { draw_orbit(mut pen, x, y, 98.0 - 18.5 * index.to_f32(), shares[index], orbits[index].hue, seconds) }
-    let left = w - 176.0
     pen.write(orbits[0].figure.clone(), x, y - 5.0, 32.0, panel.type.NUMERAL, ink(0xffffff), .Center)
     pen.write(orbits[0].name.clone(), x, y + 18.0, 13.5, panel.type.STRONG_FACE, ink(0xd9d2f5), .Center)
     for index in 0..orbits.len() {
         let orbit = orbits[index]
-        let line = 48.0 + 66.0 * index.to_f32()
+        let (left, line) = if is_stacked { (24.0 + index.to_f32() * (w - 24.0) / 3.0, RINGS + 22.0) } else { (w - 176.0, 48.0 + 66.0 * index.to_f32()) }
         pen.disc(left, line - 10.0, 6.0, 6.0, orbit.hue)
         pen.write(orbit.name.clone(), left + 16.0, line - 10.0, 15.0, panel.type.STRONG_FACE, ink(0xe7e1fb))
         pen.write(orbit.figure.clone(), left + 16.0, line + 15.0, 27.0, panel.type.NUMERAL, ink(0xffffff))
-        pen.write(orbit.note.clone(), left + 24.0 + panel.type.width(orbit.figure, panel.type.NUMERAL, 27.0), line + 18.0, 15.0, panel.type.BODY, ink(0xd9d2f5))
+        let (note_x, note_y) = if is_stacked { (left + 16.0, line + 38.0) } else { (left + 24.0 + panel.type.width(orbit.figure, panel.type.NUMERAL, 27.0), line + 18.0) }
+        pen.write(orbit.note.clone(), note_x, note_y, 15.0, panel.type.BODY, ink(0xd9d2f5))
     }
 }

@@ -6,8 +6,9 @@ priv fn draw_orrery(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar
     let shares: [f32; 3] = [v.spring("charge", orbits[0].share, ui.motion.DRIFT), v.spring("rest", orbits[1].share, ui.motion.DRIFT), v.spring("effort", orbits[2].share, ui.motion.DRIFT)]
     let pull = v.spring("pull", bedroom.swipe.dx, bedroom.swipe.hand())
     let turn = v.spring("turn", shown.until(today).to_f32() * 70.0, ui.motion.DRIFT)
-    v.stack("sky", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: SKY }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
-        panel.kit.sketch(mut v, "orrery", width, SKY, { mut pen => draw_sky(mut pen, width, orbits, shares, turn + pull, pull, theme.seconds) })
+    let height = sky_height(width)
+    v.stack("sky", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
+        panel.kit.sketch(mut v, "orrery", width, height, { mut pen => draw_sky(mut pen, width, orbits, shares, turn + pull, pull, theme.seconds) })
         panel.kit.drag_area(mut v)
         v.on_drag({ event => .Some(.Recovery(.Sweep(panel.kit.stroke_of(event)))) })
     }

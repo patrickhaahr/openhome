@@ -25,11 +25,12 @@ priv fn facts(entry: workout_detail.NoopLogEntry) -> Vec<Fact> {
 }
 
 priv fn draw_facts(mut v: ui.View<panel.Msg>, facts: [Fact], theme: panel.kit.Theme, width: f32) {
-    let each = width / 3.0
+    let across: u64 = if panel.kit.is_slim(width) { 2 } else { 3 }
+    let each = width / across.to_f32()
     v.col("facts", ui.Box { gap: 10.0 }) { mut v =>
-        for row in 0..(facts.len() + 2) / 3 {
+        for row in 0..(facts.len() + across - 1) / across {
             v.row_ix(row, ui.Box {}) { mut v =>
-                for index in row * 3..std.num.min(row * 3 + 3, facts.len()) {
+                for index in row * across..std.num.min((row + 1) * across, facts.len()) {
                     v.col_ix(index, ui.Box { w: .Fixed { pt: each }, gap: 1.0 }) { mut v =>
                         panel.kit.say(mut v, "name", facts[index].name, panel.kit.LABEL.sized(13.5), theme.soft, each - 8.0)
                         panel.kit.say(mut v, "figure", facts[index].figure, panel.kit.HEADING.sized(22.0), theme.ink, each - 8.0)
@@ -62,7 +63,7 @@ priv fn draw_pulse(mut v: ui.View<panel.Msg>, place: u64, scan: Option<f32>, sum
     v.row("beat", ui.Box { gap: 10.0, align: .Center }) { mut v =>
         panel.kit.sketch(mut v, "heart", 34.0, 34.0, { mut pen => panel.kit.draw_heart(mut pen, 17.0, 17.0, 0.86, theme.seconds * (bpm / 10.0).round().to_f32() / 6.0, zone_ink(if detail.hr_zones.is_none() { 5 } else { zone }, theme)) })
         panel.kit.say(mut v, "bpm", if scan.is_some() && held.is_none() { "–" } else { panel.kit.decimal(bpm, 0) }, panel.kit.HEADING.sized(28.0), theme.ink)
-        panel.kit.say(mut v, "words", "beats a minute $words", panel.kit.NOTE, theme.soft, width - 110.0)
+        panel.kit.say(mut v, "words", "beats a minute $words", panel.kit.NOTE.fitting("beats a minute $words", width - 110.0), theme.soft, width - 110.0)
     }
     v.stack("pulse", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: PULSE } }) { mut v =>
         panel.kit.sketch(mut v, "skyline", width, PULSE, { mut pen => draw_skyline(mut pen, width, detail, series, seconds, scan, theme) })
@@ -143,7 +144,7 @@ priv fn draw_logged(mut v: ui.View<panel.Msg>, workout: fitness.Workout, theme: 
     v.stack("barbell", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 92.0 } }) { mut v => panel.kit.sketch(mut v, "bar", width, 92.0, { mut pen => draw_barbell(mut pen, width, 92.0, workout, theme) }) }
     v.describe(0, workout_words(workout))
     v.col("exercises", ui.Box { gap: 12.0 }) { mut v => for index in 0..workout.exercises.len() { draw_exercise(mut v, index, workout.exercises[index], theme, width) } }
-    if workout.exercises.any({ entry => entry.sets.any({ set => set.rpe.is_some() }) }) { panel.kit.say(mut v, "rpe", "The line under a set shows how hard it was (RPE of 10).", panel.kit.NOTE, theme.soft, width) }
+    if workout.exercises.any({ entry => entry.sets.any({ set => set.rpe.is_some() }) }) { panel.kit.paragraph(mut v, "rpe", "The line under a set shows how hard it was (RPE of 10).", panel.kit.NOTE, theme.soft, width) }
 }
 
 fn draw_session(mut v: ui.View<panel.Msg>, gym: Gym, place: u64, session: Session, workouts: [fitness.Workout], straps: [workout_detail.NoopLogEntry], theme: panel.kit.Theme, width: f32) {

@@ -15,3 +15,14 @@ test "the sun crosses the open sky beside the house in every season" {
         }
     }
 }
+
+priv fn sky_at(stage: Stage, height: f32) -> f32 { (stage.sky_until(stage.ground - height * stage.scale) - stage.x) / stage.scale }
+
+test "the sky beside the house is open until the roof and closed near the ground" {
+    for (w, h) in [(1024.0f32, 768.0f32), (768.0, 1024.0), (390.0, 844.0), (844.0, 390.0)] {
+        let stage = Stage.fitting(w, h)
+        assert stage.sky_until(stage.ground - 610.0 * stage.scale) > w
+        assert stage.sky_until(stage.ground - 10.0 * stage.scale) == 0.0
+        for (height, until) in [(560.0f32, 250.0f32), (504.5, 142.0), (468.0, 58.0), (404.5, 20.0), (200.0, -18.0)] { assert std.f32.abs(sky_at(stage, height) - until) < 0.01 }
+    }
+}

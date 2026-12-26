@@ -3,10 +3,19 @@ namespace panel.house
 pub const WIDTH: f32 = 560.0
 pub const EAVES: f32 = 344.0
 priv const ROOF: [f32; 12] = [-18.0, -341.0, 58.0, -468.0, 226.0, -541.0, 334.0, -541.0, 502.0, -468.0, 578.0, -341.0]
+priv const VANE_TOP: f32 = -600.0
+priv const VANE_LEFT: f32 = 250.0
 priv const BRICK: u32 = 0xb9583f
 priv const BRICK_DEEP: u32 = 0x8f3f33
 priv const PLASTER: u32 = 0xf3e9d9
 priv const PLASTER_DEEP: u32 = 0xd8c8b2
+
+pub fn sky_until(y: f32) -> f32 {
+    if y < VANE_TOP { return std.f32.INFINITY }
+    if y < ROOF[5] { return VANE_LEFT }
+    let (low, high): (u64, u64) = if y < ROOF[3] { (2, 4) } else { (0, 2) }
+    ROOF[low] + (ROOF[high] - ROOF[low]) * std.num.clamp((ROOF[low + 1] - y) / (ROOF[low + 1] - ROOF[high + 1]), 0.0, 1.0)
+}
 
 priv fn draw_chimney(mut pen: panel.pen.Pen, mood: Mood) {
     pen.box(424.0, -572.0, 34.0, 90.0, ink(BRICK), fading(BRICK_DEEP))

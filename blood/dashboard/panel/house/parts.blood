@@ -10,6 +10,7 @@ pub struct Mood {
     pub seconds: f32
     pub lamps: f32
     pub lettering: f32
+    pub signs: f32
 }
 
 fn ink(hex: u32, alpha: f32 = 1.0) -> ui.Color { panel.pen.rgb(hex, alpha) }
@@ -146,6 +147,8 @@ fn draw_steam(mut pen: panel.pen.Pen, mood: Mood, x: f32, y: f32, strength: f32)
 
 fn write_sign(mut pen: panel.pen.Pen, mood: Mood, x: f32, y: f32, room: f32, name: str, note: str, hue: u32, align: ui.TextAlign = .Left) {
     let (title, small) = (15.0 * mood.lettering, 11.5 * mood.lettering)
-    pen.write(name.clone(), x, y, title, panel.type.HEADING, ink(hue), align)
-    pen.write(panel.type.fitted(note, panel.type.STRONG_FACE, small, room), x, y + 16.0 * mood.lettering, small, panel.type.STRONG_FACE, ink(hue, 0.88), align)
+    pen.faded(mood.signs) { mut pen =>
+        pen.write(name.clone(), x, y, title, panel.type.HEADING, ink(hue), align)
+        pen.write(panel.type.fitted(note, panel.type.STRONG_FACE, small, room), x, y + 16.0 * mood.lettering, small, panel.type.STRONG_FACE, ink(hue, 0.88), align)
+    }
 }

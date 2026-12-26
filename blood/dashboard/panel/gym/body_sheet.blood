@@ -37,6 +37,12 @@ priv fn draw_scale(mut v: ui.View<panel.Msg>, kg: Option<f64>, label: str, note:
     v.stack("scale", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: DIAL }, style: v.style(ui.Style { radius: 28.0, clip_children: true }) }) { mut v =>
         panel.kit.sketch(mut v, "dial", width, DIAL, { mut pen =>
             draw_dial(mut pen, width, shown, kg.is_some(), theme)
+            if panel.kit.is_slim(width) {
+                let words = if note == "" { label.clone() } else { "$label · $note" }
+                pen.write(figure.clone(), 24.0, 145.0, 32.0, panel.type.NUMERAL, ink(0xffffff))
+                pen.write(words.clone(), 24.0, 175.0, panel.kit.LABEL.fitting(words, width - 48.0).size, panel.type.STRONG_FACE, ink(0xffffff))
+                return
+            }
             pen.write(figure.clone(), 28.0, 156.0, 38.0, panel.type.NUMERAL, ink(0xffffff))
             pen.write(label.clone(), width - 28.0, if note == "" { 156.0 } else { 146.0 }, 16.0, panel.type.STRONG_FACE, ink(0xffffff), .Right)
             if note != "" { pen.write(note.clone(), width - 28.0, 168.0, 14.0, panel.type.BODY, ink(0xffffff, 0.86), .Right) }
@@ -98,11 +104,13 @@ priv fn draw_weights(mut v: ui.View<panel.Msg>, body: Body, today: calendar.Day,
             panel.kit.Row { mark: .Line { fill: 0.16 }, ink: theme.accent, values: trend }
             panel.kit.Row { mark: .Dots, ink: theme.ink.with_alpha(0.5), values: dots }
         ], (panel.kit.short_date(start), panel.kit.short_date(today)), false, theme, room, 190.0, body.pointed, { level => panel.kit.decimal(level, 1) }, { index, hold => .Gym(.Point { index, hold }) })
-        panel.kit.say(mut v, "how", "The line averages the days around each day.", panel.kit.NOTE, theme.soft, room)
+        panel.kit.paragraph(mut v, "how", "The line averages the days around each day.", panel.kit.NOTE, theme.soft, room)
         if history.len() == MOST_WEIGHTS { panel.kit.paragraph(mut v, "limit", "Only the first $MOST_WEIGHTS weights of this period are shown. Choose a shorter period to see the later ones.", panel.kit.NOTE, theme.alarm, room) }
     }, 8.0)
     draw_composition(mut v, body, readings(history), theme, width)
 }
+
+priv const VIAL: f32 = 120.0
 
 priv fn draw_vial(mut pen: panel.pen.Pen, share: f32, hue: ui.Color, seconds: f32, figure: str, theme: panel.kit.Theme) {
     let (x, y, reach) = (60.0f32, 60.0f32, 52.0f32)
@@ -132,9 +140,11 @@ priv fn draw_composition(mut v: ui.View<panel.Msg>, body: Body, readings: [Weigh
     let composition = readings[index].composition ?? return
     panel.kit.card(mut v, "composition", theme, width, { mut v, room =>
         panel.kit.heading(mut v, "title", "What the scale measured", theme, room)
+        let when = "${panel.kit.short_date(composition.measured_at.day())} ${composition.measured_at.day().year()}, ${panel.kit.clock(composition.measured_at)} · ${panel.kit.decimal(readings[index].weight_kg, 2)} kg"
+        let between = room - 2.0 * panel.kit.TOUCH - 20.0
         v.row("which", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             panel.kit.icon_button(mut v, "older", "Earlier reading", .Back, theme, .Gym(.Reading(index + 1)), if index + 1 < readings.len() { .Ready } else { .Off })
-            panel.kit.say(mut v, "when", "${panel.kit.short_date(composition.measured_at.day())} ${composition.measured_at.day().year()}, ${panel.kit.clock(composition.measured_at)} · ${panel.kit.decimal(readings[index].weight_kg, 2)} kg", panel.kit.STRONG, theme.ink, room - 2.0 * panel.kit.TOUCH - 20.0, .Center)
+            panel.kit.say(mut v, "when", when, panel.kit.STRONG.fitting(when, between), theme.ink, between, .Center)
             panel.kit.icon_button(mut v, "newer", "Later reading", .Forward, theme, .Gym(.Reading(index.saturating_sub(1))), if index > 0 { .Ready } else { .Off })
         }
         let vials: [(str, Option<f64>, Option<f64>, u32); 3] = [("Body fat", composition.body_fat_pct, composition.body_fat_kg, 0xe3a23c), ("Body water", composition.body_water_pct, composition.body_water_kg, 0x4b9bd8), ("Muscle", composition.muscle_pct, composition.muscle_kg, 0xd8604f)]
@@ -142,11 +152,13 @@ priv fn draw_composition(mut v: ui.View<panel.Msg>, body: Body, readings: [Weigh
             for place in 0..vials.len() {
                 let (name, share, kg, hue) = vials[place]
                 let each = room / 3.0
+                let size = std.num.min(each - 6.0, VIAL)
+                let mass = if kg is .Some(kg) { "about ${panel.kit.decimal(kg, 1)} kg" } else { "not measured" }
                 v.col_ix(place, ui.Box { w: .Fixed { pt: each }, gap: 4.0, align: .Center }) { mut v =>
                     let filled = v.spring("filled", ((share ?? 0.0) / 100.0).to_f32(), ui.motion.DRIFT)
-                    panel.kit.sketch(mut v, "vial", 120.0, 120.0, { mut pen => draw_vial(mut pen, filled, ink(hue, 0.75), theme.seconds + place.to_f32(), if share is .Some(share) { "${panel.kit.decimal(share, 1)} %" } else { "–" }, theme) })
+                    panel.kit.sketch(mut v, "vial", size, size, { mut pen => pen.within(pen.frame.scaled(size / VIAL)) { mut pen => draw_vial(mut pen, filled, ink(hue, 0.75), theme.seconds + place.to_f32(), if share is .Some(share) { "${panel.kit.decimal(share, 1)} %" } else { "–" }, theme) } })
                     panel.kit.say(mut v, "name", name, panel.kit.LABEL, theme.ink, each, .Center)
-                    panel.kit.say(mut v, "kg", if kg is .Some(kg) { "about ${panel.kit.decimal(kg, 1)} kg" } else { "not measured" }, panel.kit.NOTE.sized(14.0), theme.soft, each, .Center)
+                    panel.kit.say(mut v, "kg", mass, panel.kit.NOTE.sized(14.0).fitting(mass, each), theme.soft, each, .Center)
                 }
             }
         }

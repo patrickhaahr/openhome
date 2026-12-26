@@ -1,7 +1,5 @@
 namespace panel.loft
 
-priv const COLUMNS: u64 = 3
-
 priv fn draw_print(mut pen: panel.pen.Pen, item: dashboard.photos.WallItem, frames: panel.mail.Frames, w: f32, h: f32) {
     pen.box(-w * 0.5 + 2.0, 5.0, w, h, panel.pen.rgb(0x3b2410, 0.28), panel.pen.Look { blur: 10.0, radius: 3.0 })
     pen.box(-w * 0.5, 0.0, w, h, panel.pen.rgb(0xfffdf6), panel.pen.Look { end: .Some(panel.pen.rgb(0xf3ecdd)), radius: 3.0 })
@@ -16,8 +14,9 @@ priv fn draw_memories(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.
     v.row("memories-head", ui.Box { h: .Fixed { pt: LINE_TOP - 16.0 }, align: .Center }) { mut v =>
         panel.kit.heading(mut v, "title", "${today.day_of_month()} ${panel.kit.month(today)} in other years", theme, width)
     }
-    v.stack("line", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: LINE_HEIGHT } }) { mut v =>
-        panel.kit.sketch(mut v, "prints", width, LINE_HEIGHT, { mut pen =>
+    let height = line_height(width)
+    v.stack("line", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
+        panel.kit.sketch(mut v, "prints", width, height, { mut pen =>
             pen.curve([-30.0, rope(0.0), width * 0.5, 2.0 * rope(0.5) - rope(0.0), width + 30.0, rope(0.0)], 2.4, panel.pen.rgb(0x9b7350))
             for index in 0..PRINTS {
                 let item = loft.memories.item(index) ?? continue
@@ -70,15 +69,16 @@ priv fn draw_plate(mut v: ui.View<panel.Msg>, index: u64, title: str, note: str,
 }
 
 priv fn draw_albums(mut v: ui.View<panel.Msg>, loft: Loft, albums: [photos.AlbumSummary], frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
-    let each = (width - 16.0 * (COLUMNS - 1).to_f32()) / COLUMNS.to_f32()
+    let across: u64 = if panel.kit.is_slim(width) { 2 } else { 3 }
+    let each = (width - 16.0 * (across - 1).to_f32()) / across.to_f32()
     let covers = [if cover_url(album) is .Some(url) { frames.at(url) } else { Option<panel.mail.Hung>.None } for album in albums]
     let total: u64 = 0
     for album in albums { total += album.photo_count }
     panel.kit.heading(mut v, "albums-head", "Albums", theme, width)
     v.col("albums", ui.Box { gap: 20.0 }) { mut v =>
-        for row in 0..(albums.len() + 1 + COLUMNS - 1) / COLUMNS {
+        for row in 0..(albums.len() + across) / across {
             v.row_ix(row, ui.Box { gap: 16.0 }) { mut v =>
-                for index in row * COLUMNS..std.num.min((row + 1) * COLUMNS, albums.len() + 1) {
+                for index in row * across..std.num.min((row + 1) * across, albums.len() + 1) {
                     if index == 0 {
                         draw_plate(mut v, 0, "Every photo", "From ${albums.len()} albums", covers.view_of(), .Some(.AllPhotos), theme, each)
                         continue

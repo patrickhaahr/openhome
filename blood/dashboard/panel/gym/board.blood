@@ -82,7 +82,8 @@ priv fn draw_board_bar(mut v: ui.View<panel.Msg>, gym: Gym, today: calendar.Day,
     v.row("board-bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: panel.kit.TOUCH }, gap: 12.0, align: .Center }) { mut v =>
         panel.kit.icon_button(mut v, "older", "Four weeks earlier", .Back, theme, .Gym(.Turn(-1)))
         let words = width - 2.0 * panel.kit.TOUCH - 24.0 - if gym.back == 0 { 0.0 } else { 98.0 }
-        panel.kit.say(mut v, "span", if gym.back == 0 { "The last four weeks" } else { "${panel.kit.short_date(board.from)} to ${panel.kit.short_date(board.to)}" }, panel.kit.HEADING.sized(23.0), theme.ink, words, .Center)
+        let span = if gym.back == 0 { "The last four weeks" } else { "${panel.kit.short_date(board.from)} to ${panel.kit.short_date(board.to)}" }
+        panel.kit.say(mut v, "span", span, panel.kit.HEADING.sized(23.0).fitting(span, words), theme.ink, words, .Center)
         v.describe_heading()
         if gym.back > 0 { panel.kit.button(mut v, "today", "Today", .Soft, theme, .Gym(.Turn(gym.back)), .Ready, 86.0) }
         panel.kit.icon_button(mut v, "newer", "Four weeks later", .Forward, theme, .Gym(.Turn(1)), if gym.back > 0 { .Ready } else { .Off })
@@ -93,14 +94,18 @@ priv fn draw_legend(mut v: ui.View<panel.Msg>, straps: [workout_detail.NoopLogEn
     let kinds: Vec<Kind> = []
     for session in sessions { if !kinds.contains(kind_of(straps, session)) { kinds.push(kind_of(straps, session)) } }
     if kinds.is_empty() { return }
-    panel.kit.sketch(mut v, "legend", width, 20.0, { mut pen =>
+    let meaning = "The number is the Effort of 100"
+    let named: f32 = 8.0
+    for kind in kinds { named += 34.0 + panel.type.width(kind.name(), panel.type.STRONG_FACE, 14.0) }
+    let is_stacked = named + panel.type.width(meaning, panel.type.BODY, 14.0) > width
+    panel.kit.sketch(mut v, "legend", width, if is_stacked { 44.0 } else { 20.0 }, { mut pen =>
         let x: f32 = 4.0
         for kind in kinds {
             pen.disc(x + 6.0, 10.0, 6.0, 6.0, ink(kind.hue()))
             pen.write(kind.name(), x + 18.0, 10.0, 14.0, panel.type.STRONG_FACE, theme.ink)
             x += 34.0 + panel.type.width(kind.name(), panel.type.STRONG_FACE, 14.0)
         }
-        pen.write("The number is the Effort of 100", width - 4.0, 10.0, 14.0, panel.type.BODY, theme.soft, .Right)
+        if is_stacked { pen.write(meaning.clone(), 4.0, 34.0, 14.0, panel.type.BODY, theme.soft) } else { pen.write(meaning.clone(), width - 4.0, 10.0, 14.0, panel.type.BODY, theme.soft, .Right) }
     })
 }
 

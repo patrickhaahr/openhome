@@ -84,7 +84,7 @@ fn draw_bedtime(mut v: ui.View<panel.Msg>, strip: Strip, bedtime: backlight.Bedt
             v.col("words", ui.Box { w: .Fixed { pt: room - 74.0 }, gap: 3.0 }) { mut v =>
                 panel.kit.say(mut v, "title", "Bedtime red", panel.kit.HEADING, theme.ink)
                 v.describe_heading()
-                panel.kit.say(mut v, "note", if bedtime.enabled { "The backlight turns red at night." } else { "Off. The times are kept." }, panel.kit.NOTE, theme.soft, room - 74.0)
+                panel.kit.paragraph(mut v, "note", if bedtime.enabled { "The backlight turns red at night." } else { "Off. The times are kept." }, panel.kit.NOTE, theme.soft, room - 74.0)
             }
             v.space()
             panel.kit.switch(mut v, "enabled", "Bedtime red", bedtime.enabled, theme, .Living(.Perform(.Bedtime { enabled: .Some(!bedtime.enabled), start: .None, end: .None, brightness: .None })))
