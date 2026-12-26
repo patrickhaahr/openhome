@@ -181,6 +181,13 @@ fn draw_body(mut v: ui.View<panel.Msg>, body: Body, today: calendar.Day, theme: 
         draw_profile_editor(mut v, body, edit, today, theme, width)
         return
     }
+    if body.weight_refresh is .AfterSave {
+        let failed = body.weights.feed(body.reach.from(today)) is .Some(feed) && feed.failure().is_some()
+        panel.kit.paragraph(mut v, "weight-saved", if failed { "Weight saved. The weights could not be refreshed." } else { "Weight saved." }, panel.kit.NOTE, theme.ink, width)
+    }
+    if body.profile_refresh is .AfterSave {
+        panel.kit.paragraph(mut v, "profile-saved", if body.profile.failure().is_some() { "Profile saved. The profile could not be refreshed." } else { "Profile saved." }, panel.kit.NOTE, theme.ink, width)
+    }
     draw_weights(mut v, body, today, theme, width)
     panel.kit.button(mut v, "weigh", "Log a weight", .Strong, theme, .Gym(.Weigh(.Open)))
     draw_profile(mut v, body, theme, width)

@@ -1,0 +1,23 @@
+namespace panel.gym
+
+test "a failed weight refresh still confirms the save until a successful read" {
+    let screen = body(THREE, KNOWN)?
+    screen.press("Log a weight")?
+    screen.press("Save this weight")?
+    screen.answer("POST", POST_WEIGHT, 201, r#"{"id":4,"date":"2026-06-01","weight_kg":74.2}"#)?
+    screen.answer("GET", WEIGHTS, 502, UNREACHABLE)?
+    assert screen.shows("Weight saved. The weights could not be refreshed.") && screen.shows("Showing what was read earlier")
+    screen.press("Try again")?
+    screen.answer("GET", WEIGHTS, 200, THREE)?
+    assert !screen.shows("Weight saved")
+}
+
+test "a failed profile refresh still confirms the save" {
+    let screen = body(THREE, KNOWN)?
+    screen.press("Change the profile")?
+    screen.tell(.Gym(.Configure(.Heart("190"))))
+    screen.press("Save")?
+    screen.answer("PATCH", PROFILE, 200, r#"{"hr_max_bpm":190}"#)?
+    screen.answer("GET", PROFILE, 502, UNREACHABLE)?
+    assert screen.shows("Profile saved. The profile could not be refreshed.") && screen.shows("Showing what was read earlier")
+}

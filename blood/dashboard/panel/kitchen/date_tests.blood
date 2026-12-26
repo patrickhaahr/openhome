@@ -1,0 +1,7 @@
+namespace panel.kitchen
+
+test "a phone shows the full date of the chosen kitchen day" {
+    let screen = panel.tests.Screen.open(.Kitchen, ui.Size { w: 390.0, h: 844.0 })?
+    for _ in 0..4u32 { screen.press("Previous day")? }
+    assert screen.story().contains("28 May") || screen.story().contains("Thursday 28 May")
+}

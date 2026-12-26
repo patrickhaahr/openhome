@@ -39,7 +39,11 @@ priv struct ProfileBody {
     @std.Json(omit_empty: true) birth_date: Option<Option<str>> = .None
 }
 
+pub enum Refresh { Current, AfterSave }
+
 pub struct Body {
+    pub weight_refresh: Refresh = .Current
+    pub profile_refresh: Refresh = .Current
     pub weights: panel.mail.Pages<Option<calendar.Day>, Vec<Weighing>> = panel.mail.Pages.new<Option<calendar.Day>, Vec<Weighing>>()
     pub profile: panel.mail.Feed<fitness.Profile> = .Nothing
     pub reach: Reach = .Quarter

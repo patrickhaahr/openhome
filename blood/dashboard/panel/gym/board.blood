@@ -51,13 +51,15 @@ priv fn draw_board(mut v: ui.View<panel.Msg>, gym: Gym, sessions: [Session], wor
                     pen.disc(x + each * 0.5, y + PEG * 0.55 - 0.6, 2.4, 2.4, ink(0xc3cad6))
                 }
             }
+            let drawn: [u64; 28] = [0; 28]
             for index in 0..sessions.len() {
-                let session = sessions[sessions.len() - 1 - index]
+                let session = sessions[index]
                 let place = board.from.until(session.day)
                 if place < 0 || place > 27 { continue }
-                let nth: f32 = 0.0
-                for other in sessions { if other.day == session.day && (other.strap ?? 0) > (session.strap ?? 0) { nth += 1.0 } }
-                draw_plate(mut pen, each * ((place % 7).to_f32() + 0.5) + pull * 0.12 + 11.0 * nth, BOARD_HEAD + PEG * ((place / 7).to_f32() + 0.55) + 1.5 - 5.0 * nth, kind_of(straps, session), strain(straps, session), roll, nth == 0.0)
+                let nth = drawn[place.to_u64()].to_f32()
+                drawn[place.to_u64()] += 1
+                if nth > 1.0 { continue }
+                draw_plate(mut pen, each * ((place % 7).to_f32() + 0.5) + pull * 0.12 + 6.0 * nth, BOARD_HEAD + PEG * ((place / 7).to_f32() + 0.55) + 1.5 - 5.0 * nth, kind_of(straps, session), strain(straps, session), roll, nth == 0.0)
             }
         })
         panel.kit.drag_area(mut v)
@@ -73,19 +75,6 @@ priv fn draw_board(mut v: ui.View<panel.Msg>, gym: Gym, sessions: [Session], wor
                 }
             }
         }
-    }
-}
-
-priv fn draw_board_bar(mut v: ui.View<panel.Msg>, gym: Gym, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
-    let board = gym.board(today)
-    v.row("board-bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: panel.kit.TOUCH }, gap: 12.0, align: .Center }) { mut v =>
-        panel.kit.icon_button(mut v, "older", "Four weeks earlier", .Back, theme, .Gym(.Turn(-1)))
-        let words = width - 2.0 * panel.kit.TOUCH - 24.0 - if gym.back == 0 { 0.0 } else { 98.0 }
-        let span = if gym.back == 0 { "The last four weeks" } else { "${panel.kit.short_date(board.from)} to ${panel.kit.short_date(board.to)}" }
-        panel.kit.say(mut v, "span", span, panel.kit.HEADING.sized(23.0).fitting(span, words), theme.ink, words, .Center)
-        v.describe_heading()
-        if gym.back > 0 { panel.kit.button(mut v, "today", "Today", .Soft, theme, .Gym(.Turn(gym.back)), .Ready, 86.0) }
-        panel.kit.icon_button(mut v, "newer", "Four weeks later", .Forward, theme, .Gym(.Turn(1)), if gym.back > 0 { .Ready } else { .Off })
     }
 }
 
@@ -110,7 +99,8 @@ priv fn draw_legend(mut v: ui.View<panel.Msg>, straps: [workout_detail.NoopLogEn
 
 fn draw_log(mut v: ui.View<panel.Msg>, gym: Gym, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
     let board = gym.board(today)
-    draw_board_bar(mut v, gym, today, theme, width)
+    let span = if gym.back == 0 { "The last four weeks" } else { "${panel.kit.short_date(board.from)} to ${panel.kit.short_date(board.to)}" }
+    panel.kit.date_bar(mut v, span, gym.back == 0, theme, width, "Four weeks earlier", "Four weeks later", .Gym(.Turn(-1)), .Gym(.Turn(gym.back)), .Gym(.Turn(1)))
     let none: ([fitness.Workout; 0], [workout_detail.NoopLogEntry; 0]) = ([], [])
     let workouts: [fitness.Workout] = if gym.logged.at(board) is .Some(workouts) { workouts.view_of() } else { none.0 }
     let straps: [workout_detail.NoopLogEntry] = if gym.recorded.at(board) is .Some(straps) { straps.view_of() } else { none.1 }

@@ -4,10 +4,10 @@ namespace panel.kitchen
 pub struct Span { pub from: calendar.Day, pub to: calendar.Day, pub by: nutrition.Aggregation }
 
 @derive(Eq)
-pub enum Ask { Day(calendar.Day), Span(Span), Save(panel.mail.Letter) }
+pub enum Ask { Day(calendar.Day), Span(Span), Menu(Span), Current, Save(GoalBody) }
 
 @derive(Copy, Eq, Show)
-pub enum Chart { Calories, Protein, Weight }
+pub enum Chart { Calories, Protein, Weight, Weekly, Macros, Nova }
 
 @derive(Eq)
 pub enum Msg {
@@ -20,13 +20,18 @@ pub enum Msg {
     List(bool)
     Aim(bool)
     Goal { direction: nutrition.Direction, rate: f64 }
+    Save
     Reach(i64)
+    Processed(bool)
     Group(nutrition.Aggregation)
     Point { chart: Chart, index: u64, hold: panel.kit.Hold }
 }
 
+@derive(Copy, Eq, std.Json)
+pub struct GoalBody { pub direction: nutrition.Direction, pub rate_kg_per_week: f64 }
+
 @derive(std.Json)
-priv struct GoalBody { direction: nutrition.Direction, rate_kg_per_week: f64 }
+pub struct Current { pub goal: GoalBody }
 
 pub struct Kitchen {
     pub days: panel.mail.Pages<calendar.Day, Day> = panel.mail.Pages.new<calendar.Day, Day>()
@@ -38,7 +43,10 @@ pub struct Kitchen {
     pub nutrient: str = ""
     pub is_listing: bool = false
     pub is_aiming: bool = false
-    pub deed: panel.mail.Deed<str> = .Rest
+    pub current: panel.mail.Feed<Current> = .Nothing
+    pub choice: panel.mail.Form<GoalBody> = .Closed
+    pub menus: panel.mail.Pages<Span, Menu> = panel.mail.Pages.new<Span, Menu>()
+    pub processed: bool = false
     pub reach: i64 = 30
     pub by: nutrition.Aggregation = .Day
     pub pointed: Option<(Chart, u64)> = .None
@@ -50,7 +58,9 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
     match ask {
         .Day(day) => panel.mail.Letter { path: "/api/nutrition/days/${day.text()}" }
         .Span(span) => panel.mail.Letter { path: "/api/nutrition/summary?from=${span.from.text()}&to=${span.to.text()}&aggregation=${aggregation_word(span.by)}" }
-        .Save(letter) => letter.clone()
+        .Menu(span) => panel.mail.Letter { path: "/api/nutrition/meal-logs?from=${span.from.text()}&to=${span.to.text()}" }
+        .Current => panel.mail.Letter { path: "/api/nutrition/goal" }
+        .Save(goal) => panel.mail.Letter { path: "/api/nutrition/goal", method: "PUT", body: .Some(std.json.encode(goal)) }
     }
 }
 
@@ -76,9 +86,11 @@ pub fn Kitchen.needs(kitchen: Kitchen, is_near: bool, today: calendar.Day) -> Ve
     let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Kitchen(.Day(today)), every_s: if is_near { 60 } else { 300 } }]
     if !is_near { return needs }
     if kitchen.has_trends {
+        for span in kitchen.menus_between(today) { needs.push(panel.mail.Need { ask: .Kitchen(.Menu(span)), every_s: 900 }) }
         needs.push(panel.mail.Need { ask: .Kitchen(.Span(kitchen.trend(today))), every_s: 900 })
         return needs
     }
+    needs.push(panel.mail.Need { ask: .Kitchen(.Current), every_s: 60 })
     for day in kitchen.wanted_days(today) { if day != today { needs.push(panel.mail.Need { ask: .Kitchen(.Day(day)), every_s: 900 }) } }
     needs.push(panel.mail.Need { ask: .Kitchen(.Span(kitchen.week(today))), every_s: 300 })
     needs
@@ -99,20 +111,30 @@ pub fn Kitchen.hear(mut kitchen: Kitchen, ask: Ask, answer: panel.mail.Answer, n
     match ask {
         .Day(day) => kitchen.days.hear(day, answer, now_ms)
         .Span(span) => kitchen.spans.hear(span, answer, now_ms)
-        .Save(_) => {
-            if kitchen.deed is .Doing(what) { kitchen.deed = panel.mail.Deed.after(what, answer.outcome()) }
-            if answer.is_ok() { kitchen.is_aiming = false }
-            kitchen.renew(mut mail)
+        .Menu(span) => kitchen.menus.hear(span, answer, now_ms)
+        .Current => kitchen.current.hear(answer, now_ms)
+        .Save(goal) => {
+            if !(kitchen.choice is .Saving(saved) && saved == goal) { return }
+            kitchen.choice.settle(answer)
+            if answer.is_ok() {
+                kitchen.is_aiming = false
+                kitchen.current = .Fresh { value: Current { goal }, at_ms: now_ms }
+                kitchen.renew(mut mail)
+            }
         }
     }
 }
 
 priv fn Kitchen.renew(mut kitchen: Kitchen, mut mail: panel.mail.Mail) {
+    mail.renew(.Kitchen(.Current))
+    for span in kitchen.menus.keys() { mail.renew(.Kitchen(.Menu(span))) }
     for day in kitchen.days.keys() { mail.renew(.Kitchen(.Day(day))) }
     for span in kitchen.spans.keys() { mail.renew(.Kitchen(.Span(span))) }
 }
 
 priv fn Kitchen.tidy(mut kitchen: Kitchen, today: calendar.Day, mut mail: panel.mail.Mail) {
+    let menus = kitchen.menus_between(today)
+    for old in kitchen.menus.let_go({ span => menus.contains(span) }) { mail.renew(.Kitchen(.Menu(old))) }
     let days = kitchen.wanted_days(today)
     let spans: [Span; 2] = [kitchen.week(today), kitchen.trend(today)]
     for day in kitchen.days.let_go({ day => days.contains(day) }) { mail.renew(.Kitchen(.Day(day))) }
@@ -140,17 +162,18 @@ pub fn Kitchen.on(mut kitchen: Kitchen, msg: Msg, today: calendar.Day, mut mail:
         .List(is_listing) => kitchen.is_listing = is_listing
         .Aim(is_aiming) => {
             kitchen.is_aiming = is_aiming
-            kitchen.deed = .Rest
+            if !is_aiming { kitchen.choice.close() }
+            if is_aiming && !kitchen.choice.is_open() && kitchen.current.value() is .Some(current) { kitchen.choice.open(current.goal) }
         }
-        .Goal { direction, rate } => if !kitchen.deed.is_doing() {
-            let body = std.json.encode(GoalBody { direction, rate_kg_per_week: rate })
-            let _ = mail.send(.Kitchen(.Save(panel.mail.Letter { path: "/api/nutrition/goal", method: "PUT", body: .Some(body) })))
-            kitchen.deed = .Doing(goal_words(direction, rate))
+        .Goal { direction, rate } => kitchen.choice.edit({ mut draft => draft = GoalBody { direction, rate_kg_per_week: rate } })
+        .Save => if kitchen.is_aiming && kitchen.choice is .Open { draft, .. } && mail.send(.Kitchen(.Save(draft))) {
+            kitchen.choice.save()
         }
         .Reach(days) => {
             kitchen.reach = days
             kitchen.by = if days == 30 { .Day } else { if days == 365 { .Month } else { .Week } }
         }
+        .Processed(yes) => kitchen.processed = yes
         .Group(by) => kitchen.by = by
         .Point { chart, index, hold } => kitchen.pointed = if hold == .End { .None } else { .Some((chart, index)) }
     }

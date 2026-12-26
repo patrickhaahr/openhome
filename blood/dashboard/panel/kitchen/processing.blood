@@ -1,0 +1,49 @@
+namespace panel.kitchen
+
+@derive(std.Json)
+pub struct Menu { pub meal_logs: Vec<Meal> }
+
+@derive(std.Json)
+pub struct Meal { pub day: calendar.Day, pub portions: Vec<Portion> }
+
+@derive(std.Json)
+pub struct Portion { pub nova_class: Option<u8>, pub nutrients: Energy }
+
+@derive(std.Json)
+pub struct Energy { pub energy_kcal: meal_logs.PortionAmount }
+
+pub fn Kitchen.menus_between(kitchen: Kitchen, today: calendar.Day) -> Vec<Span> {
+    let chunks: Vec<Span> = []
+    if !kitchen.processed { return chunks }
+    let trend = kitchen.trend(today)
+    for index in 0..(kitchen.reach + 89) / 90 {
+        let from = trend.from.plus(index * 90)
+        chunks.push(Span { from, to: std.num.min(from.plus(89), today), by: .Day })
+    }
+    chunks
+}
+
+@derive(Copy)
+pub struct Classified { pub total: f64 = 0.0, pub chosen: f64 = 0.0 }
+
+pub fn Classified.percent(energy: Classified) -> Option<f64> {
+    if energy.total > 0.0 { .Some(energy.chosen * 100.0 / energy.total) } else { .None }
+}
+
+pub fn Kitchen.classified(kitchen: Kitchen, summary: nutrition.NutritionSummary) -> Vec<Classified> {
+    if !kitchen.processed { return [Classified { total: period.nova.classified_kcal, chosen: period.nova.nova_1_kcal } for period in summary.periods] }
+    let amounts = [Classified {} for _ in summary.periods]
+    for chunk in kitchen.menus_between(summary.to) {
+        let menu = kitchen.menus.at(chunk) ?? continue
+        for meal in menu.meal_logs {
+            let index = summary.periods.find_index({ period => meal.day >= period.start && meal.day <= period.end }) ?? continue
+            for portion in meal.portions {
+                let class = portion.nova_class ?? continue
+                let kcal = portion.nutrients.energy_kcal.value ?? continue
+                amounts[index].total += kcal
+                if class == 4 { amounts[index].chosen += kcal }
+            }
+        }
+    }
+    amounts
+}

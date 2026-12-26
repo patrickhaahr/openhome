@@ -1,0 +1,8 @@
+namespace panel.bedroom
+
+test "heart comparisons end on the chosen day with exactly 29 earlier days" {
+    let screen = panel.tests.Screen.open(.Recovery)?
+    assert screen.count("GET", "/api/training/trends/hrv/2026-05-03/2026-06-01") == 1
+    screen.press("Previous day")?
+    assert screen.count("GET", "/api/training/trends/resting_heart_rate/2026-05-02/2026-05-31") == 1
+}

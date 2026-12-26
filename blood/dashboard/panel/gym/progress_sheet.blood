@@ -104,11 +104,19 @@ priv fn draw_values(mut v: ui.View<panel.Msg>, climb: Climb, today: calendar.Day
 }
 
 fn draw_progress(mut v: ui.View<panel.Msg>, wall: Wall, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    if wall.picker is .Some(picker) {
+        draw_picker(mut v, wall, picker, theme, width)
+        return
+    }
     let periods: [(str, i64); 3] = [("4 weeks", 28), ("3 months", 91), ("12 months", 365)]
     panel.kit.segments(mut v, "period", [panel.kit.choice(label, wall.days == days, panel.Msg.Gym(.Period(days))) for (label, days) in periods], theme, width)
-    let span = wall.span(today)
-    if wall.lines.feed(span) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "", theme, width, .Gym(.Check)) } else { panel.kit.say(mut v, "asking", "Reading the progress…", panel.kit.BODY, theme.soft, width) }
-    let progress = wall.lines.at(span) ?? return
+    let query = wall.query(today)
+    let span = query.span
+    let buttons: Vec<panel.kit.Key<panel.Msg>> = [panel.kit.key("Choose exercises", .Soft, .Gym(.Choose(.Open)))]
+    if !wall.ids.is_empty() { buttons.push(panel.kit.key("Most recent", .Soft, .Gym(.Choose(.Reset)))) }
+    panel.kit.keys(mut v, "choose", buttons, theme, width)
+    if wall.lines.feed(query) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "", theme, width, .Gym(.Check)) } else { panel.kit.say(mut v, "asking", "Reading the progress…", panel.kit.BODY, theme.soft, width) }
+    let progress = wall.lines.at(query) ?? return
     let climbs = climbs(progress)
     if progress.exercises.is_empty() {
         panel.kit.say(mut v, "nothing", "Nothing logged in this period.", panel.kit.BODY, theme.soft, width)
@@ -149,5 +157,5 @@ fn draw_progress(mut v: ui.View<panel.Msg>, wall: Wall, today: calendar.Day, the
         }
     }
     let more = progress.logged_exercise_count.saturating_sub(progress.exercises.len())
-    if more > 0 { panel.kit.paragraph(mut v, "limit", "These are the ${progress.exercises.len()} exercises logged most recently; $more more were logged in this period.", panel.kit.NOTE, theme.soft, width) }
+    if wall.ids.is_empty() && more > 0 { panel.kit.paragraph(mut v, "limit", "These are the ${progress.exercises.len()} exercises logged most recently; $more more were logged in this period.", panel.kit.NOTE, theme.soft, width) }
 }

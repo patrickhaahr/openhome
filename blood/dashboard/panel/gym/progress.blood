@@ -14,7 +14,10 @@ pub struct Climb {
 pub struct Skipped { pub reason: str, pub names: Vec<str> }
 
 pub struct Wall {
-    pub lines: panel.mail.Pages<Span, fitness.CombinedProgress> = panel.mail.Pages.new<Span, fitness.CombinedProgress>()
+    pub lines: panel.mail.Pages<Comparison, fitness.CombinedProgress> = panel.mail.Pages.new<Comparison, fitness.CombinedProgress>()
+    pub library: panel.mail.Feed<Vec<fitness.ExerciseRef>> = .Nothing
+    pub ids: Vec<i64> = []
+    pub picker: Option<Picker> = .None
     pub days: i64 = 28
     pub turned: Vec<(i64, bool)> = []
     pub traced: Option<i64> = .None
@@ -105,7 +108,7 @@ pub fn Wall.trace(wall: Wall, climbs: [Climb]) -> Option<u64> {
 }
 
 pub fn Wall.touch(mut wall: Wall, id: i64, today: calendar.Day) {
-    let progress = wall.lines.at(wall.span(today)) ?? return
+    let progress = wall.lines.at(wall.query(today)) ?? return
     let climbs = climbs(progress)
     let index = climbs.find_index({ climb => climb.exercise.id == id }) ?? return
     let is_shown = wall.is_lit(climbs, index) && wall.trace(climbs) == .Some(index)

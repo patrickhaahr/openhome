@@ -1,0 +1,32 @@
+namespace panel.gym
+
+priv const LIBRARY: str = r#"[{"id":1,"name":"Dip","category":"calisthenics"},{"id":2,"name":"Chest press","category":"gym"},{"id":3,"name":"Hold","category":"gym"}]"#
+
+test "pick exercises, remove a suggestion, change periods and return to the most recent" {
+    let dip = line(1, "Dip", .Repetitions, [("2026-05-30", 8.0, 100.0)], [])?
+    let hold = fitness.ProgressLine.Unsupported { exercise: exercise(3, "Hold"), reason: .WeightedHolds }
+    let screen = progress_screen(progress("2026-05-05", [dip.clone(), hold.clone()])?)?
+    screen.press("Choose exercises")?
+    screen.answer("GET", "/api/exercises", 200, LIBRARY)?
+    screen.press("Remove Hold")?
+    screen.press("Add Chest press")?
+    screen.press("Compare")?
+    let late = screen.open_errand("GET", "$MONTH&exercise_ids=1,2").get()?
+    screen.press("3 months")?
+    let press = fitness.ProgressLine.NeverLogged { exercise: exercise(2, "Chest press") }
+    screen.answer("GET", "$QUARTER&exercise_ids=1,2", 200, std.json.encode(progress("2026-03-03", [dip.clone(), press])?))?
+    screen.reply(late.request, 200, std.json.encode(progress("2026-05-05", [hold.clone()])?))
+    assert screen.shows("Chest press") && screen.shows("Never logged") && !screen.shows("Weighted holds")
+    screen.press("Most recent")?
+    screen.answer("GET", QUARTER, 200, std.json.encode(progress("2026-03-03", [hold])?))?
+    assert screen.shows("Weighted holds") && !screen.shows("Never logged")
+}
+
+test "an empty progress period can still start a comparison and abandon it" {
+    let screen = progress_screen(progress("2026-05-05", [])?)?
+    screen.press("Choose exercises")?
+    screen.answer("GET", "/api/exercises", 200, LIBRARY)?
+    screen.press("Add Dip")?
+    screen.press("Cancel")?
+    assert screen.count("GET", "$MONTH&exercise_ids=1") == 0 && screen.shows("Nothing logged in this period.")
+}

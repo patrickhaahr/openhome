@@ -1,0 +1,7 @@
+namespace panel.gym
+
+test "a phone shows the whole earlier workout span" {
+    let screen = panel.tests.Screen.open(.Gym, ui.Size { w: 390.0, h: 844.0 })?
+    screen.press("Four weeks earlier")?
+    assert screen.shows("13 Apr to 10 May")
+}

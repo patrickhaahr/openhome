@@ -1,0 +1,32 @@
+namespace panel.kitchen
+
+priv const CURRENT: str = r#"{"goal":{"direction":"maintain","rate_kg_per_week":0.0,"effective_from":"2026-06-01"}}"#
+
+test "the current goal is independent of historical targets or missing targets" {
+    let earlier = day([], 0.0, [])
+    earlier.targets = .Unavailable { missing: [.BodyWeight], reason: "Missing weight" }
+    let screen = open(day([], 0.0, []))?
+    assert screen.count("GET", GOAL) == 1
+    screen.answer("GET", GOAL, 200, CURRENT)?
+    assert screen.shows("Keep the weight") && !screen.shows("Lose 0.5")
+    screen.press("Previous day")?
+    screen.answer("GET", YESTERDAY, 200, std.json.encode(earlier))?
+    assert screen.shows("Keep the weight") && screen.shows("Missing weight")
+}
+
+test "a goal needs confirmation and reopening cannot replace a save in flight" {
+    let screen = open(day([], 0.0, []))?
+    screen.answer("GET", GOAL, 200, CURRENT)?
+    screen.press("Change")?
+    screen.press("Lose 0.75 kg a week")?
+    assert screen.count("PUT", GOAL) == 0
+    assert screen.button("Lose 0.75 kg a week")?.is_pressed == .Some(true)
+    screen.press("Save the goal")?
+    screen.press("Close")?
+    screen.press("Change")?
+    screen.tell(.Kitchen(.Goal { direction: .LeanBulk, rate: 0.1 }))
+    screen.tell(.Kitchen(.Save))
+    assert screen.count("PUT", GOAL) == 1 && screen.shows("Saving “Lose 0.75 kg a week”")
+    screen.answer("PUT", GOAL, 422, r#"{"error":"Choose a slower rate"}"#)?
+    assert screen.button("Lose 0.75 kg a week")?.is_pressed == .Some(true)
+}

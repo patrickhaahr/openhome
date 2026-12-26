@@ -1,0 +1,19 @@
+namespace panel.gym
+
+test "a Monday rollover keeps the selected day on the board" {
+    let screen = gym_log([workout(1, "2026-05-11", "First", [])], [])?
+    screen.press("Monday 11 May, First")?
+    screen.set_clock("2026-06-08T10:00:00Z")?
+    screen.answer("GET", "/api/workouts?from=2026-05-18&to=2026-06-08&limit=500", 200, r#"[{"id":2,"date":"2026-05-18","name":"Next","exercises":[]}]"#)?
+    assert screen.button("Monday 18 May, Next")?.is_pressed == .Some(true)
+}
+
+test "a phone reads the complete name of a workout paired with its recording" {
+    let screen = panel.tests.Screen.open(.Gym, ui.Size { w: 390.0, h: 844.0 })?
+    let name = "Morning strength and mobility"
+    let workouts: Vec<fitness.Workout> = [workout(1, "2026-05-30", name, [])]
+    let recordings: Vec<workout_detail.NoopLogEntry> = [strap("Calisthenics", "18", false)]
+    screen.answer("GET", BOARD_LOG, 200, std.json.encode(workouts))?
+    screen.answer("GET", BOARD_STRAPS, 200, std.json.encode(recordings))?
+    assert screen.story().contains(name)
+}

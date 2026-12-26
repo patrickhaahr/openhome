@@ -1,0 +1,28 @@
+namespace panel.bedroom
+
+priv const PRACTICE: str = r#"{"days":[{"day":"2026-05-31","noop_workouts":[],"noop":{"workouts":{"freshness":"confirmed","coverage":{"workouts":"covered"}}}},{"day":"2026-06-01","noop_workouts":[{"start":"2026-06-01T06:00:00Z","end":"2026-06-01T06:30:00Z","sport":"Running","origin":"whoop","duration_min":30,"avg_hr_bpm":140,"strain_score":53,"steps":3200,"source":"strap"}],"noop":{"workouts":{"freshness":"confirmed","coverage":{"workouts":"covered"}}}}]}"#
+priv const RUN: str = "/api/training/noop-workouts/strap/2026-06-01T06%3A00%3A00Z/Running?route=true"
+priv const RECORDING: str = r#"{"start":"2026-06-01T06:00:00Z","end":"2026-06-01T06:30:00Z","sport":"Running","origin":"whoop","source":"strap","duration_min":30,"distance_m":6000,"has_route":true,"route":[[55.6,12.5],[55.61,12.6]],"hr":{"basis":"strap_samples","avg_bpm":141,"max_bpm":180},"unavailable":{},"noop":{"imported_device_id":"a","computed_device_id":"b","freshness":"confirmed","coverage":{"workouts":"covered"}}}"#
+
+test "recovery opens the strap recording for the selected training day" {
+    let screen = bedroom_with_steps(.Some(3500), STRAP, .Confirmed)?
+    screen.answer("GET", "/api/training/context/2026-05-26/2026-06-01", 200, PRACTICE)?
+    assert screen.shows("3,200") && screen.shows("140") && screen.shows("Effort 53")
+    screen.press("Show recording at 08:00")?
+    screen.answer("GET", RUN, 200, RECORDING)?
+    assert screen.shows("141 bpm") && !screen.shows("140 bpm")
+    assert screen.shows("6 km") && screen.shows("Highest heart rate") && screen.shows("The shape of the route")
+    screen.press("Hide recording at 08:00")?
+    assert !screen.shows("Highest heart rate")
+}
+
+test "a late strap answer cannot replace yesterday's sessions" {
+    let screen = bedroom_with_steps(.None, STRAP, .Confirmed)?
+    screen.answer("GET", "/api/training/context/2026-05-26/2026-06-01", 200, PRACTICE)?
+    screen.press("Show recording at 08:00")?
+    screen.press("Previous day")?
+    screen.answer("GET", YESTERDAY, 200, empty(.Confirmed))?
+    screen.answer("GET", "/api/training/context/2026-05-25/2026-05-31", 200, PRACTICE)?
+    screen.answer("GET", RUN, 200, RECORDING)?
+    assert screen.shows("No sessions recorded") && !screen.shows("Highest heart rate") && !screen.shows("Running")
+}

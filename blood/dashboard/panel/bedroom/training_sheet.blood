@@ -1,0 +1,70 @@
+namespace panel.bedroom
+
+@derive(std.Json)
+pub struct Context { pub days: Vec<TrainingDay> }
+
+@derive(std.Json)
+pub struct TrainingDay { pub day: calendar.Day, pub noop_workouts: Vec<training.NoopWorkoutSummary>, pub noop: Sync }
+
+@derive(std.Json)
+pub struct Sync { pub workouts: training.DaySync<training.WorkoutCoverage> }
+
+pub fn Bedroom.sessions(bedroom: Bedroom, day: calendar.Day) -> Option<view TrainingDay> {
+    let context = bedroom.training_days.at(day)?
+    .Some(context.days[context.days.find_index({ entry => entry.day == day })?])
+}
+
+priv fn draw_recording(mut v: ui.View<panel.Msg>, bedroom: Bedroom, summary: training.NoopWorkoutSummary, theme: panel.kit.Theme, room: f32) {
+    let track = panel.gym.Track.of(summary)
+    let selected = bedroom.selected == .Some(track.clone())
+    let at = if calendar.Moment.parse(summary.start) is .Some(start) { panel.kit.clock(start) } else { summary.start.clone() }
+    let kind = panel.gym.Kind.of(summary.sport)
+    let average = if selected && bedroom.recordings.at(track) is .Some(detail) { detail.hr.avg_bpm } else { summary.avg_hr_bpm }
+    let effort = summary.strain_score
+    let share = v.spring("effort", dashboard.recovery.ring_share(effort, 100.0).to_f32(), ui.motion.DRIFT)
+    v.row("session", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        panel.kit.sketch(mut v, "kind", 44.0, 44.0, { mut pen => panel.gym.draw_kind(mut pen, kind, theme.seconds, theme.accent) })
+        let w = room - 126.0
+        v.col("words", ui.Box { w: .Fixed { pt: w }, gap: 4.0 }) { mut v =>
+            panel.kit.paragraph(mut v, "sport", "${summary.sport} at $at", panel.kit.STRONG, theme.ink, w)
+            let facts: Vec<str> = []
+            if summary.duration_min is .Some(duration) { facts.push(dashboard.recovery.short_duration(duration)) }
+            if summary.steps is .Some(steps) { facts.push("${panel.kit.grouped(steps)} steps") }
+            if average is .Some(rate) { facts.push("${panel.kit.decimal(rate, 0)} bpm") }
+            panel.kit.paragraph(mut v, "facts", std.text.join(facts, " · "), panel.kit.NOTE, theme.soft, w)
+        }
+        v.stack("effort", ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 58.0 } }) { mut v =>
+            panel.kit.sketch(mut v, "ring", 58.0, 58.0, { mut pen => panel.gym.draw_effort(mut pen, effort, share, theme.accent, theme) })
+        }
+        v.describe(0, if effort is .Some(value) { "Effort ${panel.kit.decimal(value, 0)} of 100" } else { "Effort not available" })
+    }
+    panel.kit.button(mut v, "details", if selected { "Hide recording at $at" } else { "Show recording at $at" }, .Soft, theme, .Recovery(.Recording(track.clone())))
+    v.describe(panel.kit.chosen_flags(selected), "")
+    if !selected { return }
+    let .Some(feed) = bedroom.recordings.feed(track) else {
+        panel.kit.say(mut v, "loading", "Reading the strap…", panel.kit.NOTE, theme.soft, room)
+        return
+    }
+    panel.kit.draw_waiting(mut v, feed, "", theme, room, .Recovery(.Check))
+    let detail = feed.value() ?? return
+    panel.gym.draw_strap(mut v, summary, detail, .Some(detail), bedroom.scan, theme, room, { share, hold => .Recovery(.Scan { share, hold }) })
+}
+
+fn draw_training(mut v: ui.View<panel.Msg>, bedroom: Bedroom, day: calendar.Day, theme: panel.kit.Theme, width: f32) {
+    panel.kit.heading(mut v, "training", "Training sessions", theme, width)
+    v.col("training-log", ui.Box { gap: 12.0 }) { mut v =>
+        let .Some(feed) = bedroom.training_days.feed(day) else {
+            panel.kit.say(mut v, "loading", "Reading the sessions…", panel.kit.NOTE, theme.soft, width)
+            return
+        }
+        panel.kit.draw_waiting(mut v, feed, "", theme, width, .Recovery(.Check))
+        let sessions = bedroom.sessions(day) ?? return
+        if sessions.noop_workouts.is_empty() {
+            let covered = sessions.noop.workouts.coverage.workouts == .Covered
+            panel.kit.paragraph(mut v, "empty", if covered { "No sessions recorded on this day." } else { "The strap may still have sessions to sync." }, panel.kit.BODY, theme.soft, width)
+        }
+        for index in 0..sessions.noop_workouts.len() {
+            panel.kit.card(mut v, "session-$index", theme, width, { mut v, room => draw_recording(mut v, bedroom, sessions.noop_workouts[index], theme, room) })
+        }
+    }
+}

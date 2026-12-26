@@ -2,7 +2,7 @@ namespace dashboard.gateway
 
 priv const PATIENCE_MS: u64 = 40_000
 
-pub const ROUTES: [(http.Method, str); 85] = [
+pub const ROUTES: [(http.Method, str); 89] = [
     (.Get, "/api/health")
     (.Get, "/api/weather")
     (.Get, "/api/departures")
@@ -69,7 +69,10 @@ pub const ROUTES: [(http.Method, str); 85] = [
     (.Get, "/api/binder/cards/{id}/prices")
     (.Get, "/api/nutrition/days/{day}")
     (.Get, "/api/nutrition/summary")
+    (.Get, "/api/nutrition/meal-logs")
+    (.Get, "/api/nutrition/goal")
     (.Put, "/api/nutrition/goal")
+    (.Get, "/api/training/context/{from}/{to}")
     (.Get, "/api/training/days/{day}/recovery")
     (.Get, "/api/training/recovery/{from}/{to}")
     (.Get, "/api/training/trends/{metric}/{from}/{to}")
@@ -77,6 +80,7 @@ pub const ROUTES: [(http.Method, str); 85] = [
     (.Get, "/api/training/noop-workouts")
     (.Get, "/api/training/noop-workouts/{source}/{start}/{sport}")
     (.Get, "/api/workouts")
+    (.Get, "/api/exercises")
     (.Get, "/api/exercises/progress")
     (.Get, "/api/body_weight")
     (.Post, "/api/body_weight")

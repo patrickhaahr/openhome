@@ -1,0 +1,12 @@
+namespace panel.bedroom
+
+test "Wednesday in December fits the date bar on tablet and phone" {
+    for size in [ui.Size { w: 390.0, h: 844.0 }, ui.Size { w: 1024.0, h: 768.0 }] {
+        let screen = panel.tests.Screen.open(.Recovery, size)?
+        screen.set_clock("2026-12-26T11:40:00Z")?
+        screen.tell(.Touched(.Stir))
+        screen.pass(1)
+        for _ in 0..3u32 { screen.press("Previous day")? }
+        assert screen.story().contains("23 Dec") || screen.story().contains("Wednesday 23 December")
+    }
+}

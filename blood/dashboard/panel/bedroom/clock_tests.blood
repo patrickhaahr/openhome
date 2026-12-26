@@ -1,0 +1,17 @@
+namespace panel.bedroom
+
+test "bed and wake times follow the local clock across both clock changes" {
+    for (date, start, wake) in [("2026-03-29", "2026-03-28T22:00:00Z", "08:00"), ("2026-10-25", "2026-10-24T21:00:00Z", "07:00")] {
+        let day = day_of(date)
+        let sleep = session()
+        sleep.start = start.clone()
+        sleep.end = "${date}T06:00:00Z"
+        let night = recovery.SleepNight {
+            wake_day: day, wake_day_start: "", wake_day_end: ""
+            sleep: recovery_day(point(day, .None, .None, STRAP), [sleep], .Confirmed).sleep
+            noop: training.NoopSync.new(Option<training.Installation>.None, .None, training.DaySync { freshness: .Confirmed, coverage: training.NoopCoverage { daily_metrics: .Covered, sleep_sessions: .Covered } })
+        }
+        let row = sleeping(recovery.RecentSleepNights { time_zone: "Europe/Copenhagen", nights: [night] })[0].get()?
+        assert [evening_clock(row.starts), evening_clock(row.ends)] == ["23:00", wake.clone()]
+    }
+}

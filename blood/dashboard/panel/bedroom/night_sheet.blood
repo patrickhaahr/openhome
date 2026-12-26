@@ -61,7 +61,7 @@ priv fn draw_figures(mut v: ui.View<panel.Msg>, bedroom: Bedroom, day: recovery.
     let gap = gap_words(day)
     let efficiency = if day.sleep.efficiency.value is .Some(share) { "${panel.kit.decimal(share * 100.0, 0)} %" } else { gap.clone() }
     let wakes = if day.sleep.disturbances.value is .Some(count) { "$count" } else { gap.clone() }
-    let average = mean(bedroom.measured(.SleepDuration, bedroom.span(today)))
+    let average = mean(bedroom.measured(.SleepDuration, bedroom.metric_span(today)))
     let figures: [(str, str); 3] = [("Efficiency", efficiency), ("Wake-ups", wakes), ("Usual night", if average is .Some(minutes) { dashboard.recovery.clock_duration(minutes) } else { "–" })]
     let each = (width - 24.0) / 3.0
     v.row("figures", ui.Box { gap: 12.0 }) { mut v =>
@@ -116,13 +116,17 @@ priv fn draw_night(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar.
     panel.kit.week_strip(mut v, shown, today, beads(bedroom, today, theme), theme, width, { day => .Recovery(.Go(day)) })
     draw_orrery(mut v, bedroom, today, theme, width)
     if bedroom.days.feed(shown) is .Some(feed) { panel.kit.draw_waiting(mut v, feed, "Listening to the night…", theme, width, .Recovery(.Check)) }
-    let day = bedroom.days.at(shown) ?? return
+    let .Some(day) = bedroom.days.at(shown) else {
+        draw_training(mut v, bedroom, shown, theme, width)
+        return
+    }
     panel.kit.heading(mut v, "sleep", if shown == today { "Last night" } else { "The night to ${panel.kit.weekday(shown)}" }, theme, width)
     let night = main_night(day.sleep.sessions)
     if night is .Some(night) { draw_dive(mut v, bedroom, night, day.sleep, theme, width) }
     draw_sessions(mut v, day, night.is_some(), theme, width)
     draw_figures(mut v, bedroom, day, today, theme, width)
     draw_vitals(mut v, bedroom, day, today, theme, width)
+    draw_training(mut v, bedroom, shown, theme, width)
     draw_journal(mut v, day.journal, theme, width)
     panel.kit.paragraph(mut v, "sync", sync_words(day.noop), panel.kit.NOTE, theme.soft, width)
 }

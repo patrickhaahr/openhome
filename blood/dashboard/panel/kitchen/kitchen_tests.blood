@@ -117,16 +117,18 @@ test "a backfilled meal shows on its own earlier day, which can step forward aga
 test "the day shows its Calorie Target, eaten and remaining with macro progress, and saves the goal from today" {
     let screen = open(day([meal("a", "13:04", .Some("Feast"), [], 1900.0)], 1900.0, []))?
     assert screen.shows("156") && screen.shows("kcal over") && screen.shows("90 of 171 g") && screen.shows("floor reached")
+    screen.answer("GET", GOAL, 200, r#"{"goal":{"direction":"lose","rate_kg_per_week":0.5}}"#)?
     screen.press("Change")?
     screen.press("Lean bulk 0.25 kg a week")?
-    screen.press("Keep the weight")?
+    screen.press("Save the goal")?
     assert screen.count("PUT", GOAL) == 1
     assert screen.open_errand("PUT", GOAL).get()?.body == .Some(r#"{"direction":"lean_bulk","rate_kg_per_week":0.25}"#)
     screen.answer("PUT", GOAL, 422, r#"{"error":"Choose a slower rate"}"#)?
     assert screen.shows("The goal was not saved. Choose a slower rate")
     screen.press("Keep the weight")?
-    screen.answer("PUT", GOAL, 200, "{}")?
-    assert screen.count("GET", TODAY) == 2 && !screen.home.kitchen.is_aiming
+    screen.press("Save the goal")?
+    screen.answer("PUT", GOAL, 200, CURRENT)?
+    assert screen.count("GET", TODAY) == 1 && screen.count("GET", GOAL) == 1 && !screen.home.kitchen.is_aiming
 }
 
 test "the day shows vitamins and minerals against their Recommended Intakes, adequate intakes, the supplement split, a caution and a red cut down" {

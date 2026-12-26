@@ -6,14 +6,16 @@ pub struct Span { pub from: calendar.Day, pub to: calendar.Day }
 @derive(Copy, Eq)
 pub struct Line { pub metric: training.Metric, pub span: Span }
 
-@derive(Copy, Eq)
-pub enum Ask { Day(calendar.Day), Points(Span), Line(Line), Nights }
+@derive(Eq)
+pub enum Ask { Training(calendar.Day), Recording(panel.gym.Track), Day(calendar.Day), Points(Span), Line(Line), Nights }
 
 @derive(Copy, Eq, Show)
 pub enum Chart { Charge, Sleep, Bedtimes, Hrv, RestingHr, Unfolded }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
+    Recording(panel.gym.Track)
+    Scan { share: f32, hold: panel.kit.Hold }
     Check
     Show { has_trends: bool }
     Go(calendar.Day)
@@ -25,6 +27,10 @@ pub enum Msg {
 }
 
 pub struct Bedroom {
+    pub training_days: panel.mail.Pages<calendar.Day, Context> = panel.mail.Pages.new<calendar.Day, Context>()
+    pub recordings: panel.mail.Pages<panel.gym.Track, workout_detail.NoopWorkoutDetail> = panel.mail.Pages.new<panel.gym.Track, workout_detail.NoopWorkoutDetail>()
+    pub selected: Option<panel.gym.Track> = .None
+    pub scan: Option<f32> = .None
     pub days: panel.mail.Pages<calendar.Day, recovery.RecoveryDay> = panel.mail.Pages.new<calendar.Day, recovery.RecoveryDay>()
     pub points: panel.mail.Pages<Span, Vec<recovery.RecoveryPoint>> = panel.mail.Pages.new<Span, Vec<recovery.RecoveryPoint>>()
     pub lines: panel.mail.Pages<Line, training.MetricTrend> = panel.mail.Pages.new<Line, training.MetricTrend>()
@@ -51,6 +57,8 @@ pub fn Span.days(span: Span) -> u64 { (span.from.until(span.to) + 1).to_u64() }
 
 pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
     let path = match ask {
+        .Training(day) => "context/${day.plus(-6).text()}/${day.text()}"
+        .Recording(track) => return panel.gym.Ask.Track(track.clone()).letter()
         .Day(day) => "days/${day.text()}/recovery"
         .Points(span) => "recovery/${span.path()}"
         .Line(line) => "trends/${metric_word(line.metric)}/${line.span.path()}"
@@ -67,6 +75,11 @@ pub fn Bedroom.span(bedroom: Bedroom, today: calendar.Day) -> Span {
     Span { from: monday.plus(-EARLIER_DAYS), to: std.num.min(monday.plus(6), today) }
 }
 
+fn Bedroom.metric_span(bedroom: Bedroom, today: calendar.Day) -> Span {
+    let day = bedroom.shown(today)
+    if bedroom.has_trends { bedroom.span(today) } else { Span { from: day.plus(-29), to: day } }
+}
+
 priv fn Bedroom.wanted_days(bedroom: Bedroom, today: calendar.Day) -> Vec<calendar.Day> {
     let shown = bedroom.shown(today)
     let wanted: Vec<calendar.Day> = [today]
@@ -78,9 +91,17 @@ priv fn Bedroom.wanted_days(bedroom: Bedroom, today: calendar.Day) -> Vec<calend
 pub fn Bedroom.needs(bedroom: Bedroom, is_near: bool, today: calendar.Day) -> Vec<panel.mail.Need> {
     let needs: Vec<panel.mail.Need> = [panel.mail.Need { ask: .Recovery(.Day(today)), every_s: if is_near { 120 } else { 600 } }]
     if !is_near { return needs }
+    if !bedroom.has_trends {
+        let day = bedroom.shown(today)
+        needs.push(panel.mail.Need { ask: .Recovery(.Training(day)), every_s: 300 })
+        if bedroom.selected is .Some(track) && bedroom.sessions(day) is .Some(sessions) && sessions.noop_workouts.any({ workout => panel.gym.Track.of(workout) == track }) {
+            needs.push(panel.mail.Need { ask: .Recovery(.Recording(track.clone())), every_s: 600 })
+        }
+    }
     for day in bedroom.wanted_days(today) { if day != today { needs.push(panel.mail.Need { ask: .Recovery(.Day(day)), every_s: 900 }) } }
     let span = bedroom.span(today)
     needs.push(panel.mail.Need { ask: .Recovery(.Points(span)), every_s: 600 })
+    let span = bedroom.metric_span(today)
     for metric in METRICS { needs.push(panel.mail.Need { ask: .Recovery(.Line(Line { metric, span })), every_s: 600 }) }
     if bedroom.has_trends { needs.push(panel.mail.Need { ask: .Recovery(.Nights), every_s: 600 }) }
     needs
@@ -88,6 +109,8 @@ pub fn Bedroom.needs(bedroom: Bedroom, is_near: bool, today: calendar.Day) -> Ve
 
 pub fn Bedroom.hear(mut bedroom: Bedroom, ask: Ask, answer: panel.mail.Answer, now_ms: i64) {
     match ask {
+        .Training(day) => bedroom.training_days.hear(day, answer, now_ms)
+        .Recording(track) => bedroom.recordings.hear(track, answer, now_ms)
         .Day(day) => bedroom.days.hear(day, answer, now_ms)
         .Points(span) => bedroom.points.hear(span, answer, now_ms)
         .Line(line) => bedroom.lines.hear(line, answer, now_ms)
@@ -96,6 +119,8 @@ pub fn Bedroom.hear(mut bedroom: Bedroom, ask: Ask, answer: panel.mail.Answer, n
 }
 
 priv fn Bedroom.renew(bedroom: Bedroom, mut mail: panel.mail.Mail) {
+    for day in bedroom.training_days.keys() { mail.renew(.Recovery(.Training(day))) }
+    for track in bedroom.recordings.keys() { mail.renew(.Recovery(.Recording(track.clone()))) }
     for day in bedroom.days.keys() { mail.renew(.Recovery(.Day(day))) }
     for span in bedroom.points.keys() { mail.renew(.Recovery(.Points(span))) }
     for line in bedroom.lines.keys() { mail.renew(.Recovery(.Line(line))) }
@@ -103,10 +128,15 @@ priv fn Bedroom.renew(bedroom: Bedroom, mut mail: panel.mail.Mail) {
 }
 
 priv fn Bedroom.tidy(mut bedroom: Bedroom, today: calendar.Day, mut mail: panel.mail.Mail) {
+    let shown = bedroom.shown(today)
+    for day in bedroom.training_days.let_go({ day => day == shown }) { mail.renew(.Recovery(.Training(day))) }
+    let chosen = bedroom.selected.clone()
+    for track in bedroom.recordings.let_go({ key => chosen == .Some(key.clone()) }) { mail.renew(.Recovery(.Recording(track.clone()))) }
     let days = bedroom.wanted_days(today)
     let span = bedroom.span(today)
     for day in bedroom.days.let_go({ day => days.contains(day) }) { mail.renew(.Recovery(.Day(day))) }
     for old in bedroom.points.let_go({ kept => kept == span }) { mail.renew(.Recovery(.Points(old))) }
+    let span = bedroom.metric_span(today)
     for old in bedroom.lines.let_go({ kept => kept.span == span }) { mail.renew(.Recovery(.Line(old))) }
 }
 
@@ -114,10 +144,17 @@ priv fn Bedroom.go(mut bedroom: Bedroom, day: calendar.Day, today: calendar.Day)
     if today.until(day) > 0 { return }
     bedroom.day = if day == today { .None } else { .Some(day) }
     bedroom.dive = .None
+    bedroom.selected = .None
+    bedroom.scan = .None
 }
 
 pub fn Bedroom.on(mut bedroom: Bedroom, msg: Msg, today: calendar.Day, mut mail: panel.mail.Mail) {
     match msg {
+        .Recording(track) => {
+            bedroom.selected = if bedroom.selected == .Some(track.clone()) { .None } else { .Some(track.clone()) }
+            bedroom.scan = .None
+        }
+        .Scan { share, hold } => bedroom.scan = if hold == .End { .None } else { .Some(share) }
         .Check => bedroom.renew(mut mail)
         .Show { has_trends } => {
             bedroom.has_trends = has_trends

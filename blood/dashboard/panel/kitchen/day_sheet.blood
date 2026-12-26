@@ -78,28 +78,29 @@ priv fn draw_all(mut v: ui.View<panel.Msg>, kitchen: Kitchen, day: Day, theme: p
     }, 6.0)
 }
 
-fn draw_goal(mut v: ui.View<panel.Msg>, kitchen: Kitchen, day: Day, theme: panel.kit.Theme, width: f32) {
-    let .Available { goal, .. } = day.targets else { return }
+priv fn draw_goal(mut v: ui.View<panel.Msg>, kitchen: Kitchen, theme: panel.kit.Theme, width: f32) {
     panel.kit.card(mut v, "goal", theme, width, { mut v, room =>
+        panel.kit.draw_waiting(mut v, kitchen.current, "Reading the goal…", theme, room, .Kitchen(.Check))
+        let goal = (kitchen.current.value() ?? return).goal
         v.row("goal-row", ui.Box { w: .Fixed { pt: room }, align: .Center }) { mut v =>
-            v.col("words", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
-                panel.kit.say(mut v, "label", "Nutrition Goal", panel.kit.LABEL, theme.soft)
-                panel.kit.say(mut v, "goal", goal_words(goal.direction, goal.rate_kg_per_week), panel.kit.STRONG, theme.ink)
+            v.col("words", ui.Box { w: .Fixed { pt: room - 108.0 }, gap: 2.0 }) { mut v =>
+                panel.kit.say(mut v, "label", "Current goal", panel.kit.LABEL, theme.soft)
+                panel.kit.paragraph(mut v, "goal", goal_words(goal.direction, goal.rate_kg_per_week), panel.kit.STRONG, theme.ink, room - 108.0)
             }
             v.space()
             panel.kit.button(mut v, "aim", if kitchen.is_aiming { "Close" } else { "Change" }, .Soft, theme, .Kitchen(.Aim(!kitchen.is_aiming)))
         }
-        if kitchen.is_aiming {
-            panel.kit.paragraph(mut v, "from", "A new goal counts from today.", panel.kit.NOTE, theme.soft, room)
-            let ways: [(nutrition.Direction, f64); 6] = [(.Lose, 0.75), (.Lose, 0.5), (.Lose, 0.25), (.Maintain, 0.0), (.LeanBulk, 0.1), (.LeanBulk, 0.25)]
-            let goals: Vec<panel.kit.Choice<panel.Msg>> = [panel.kit.choice(goal_words(direction, rate), direction == goal.direction && rate == goal.rate_kg_per_week, .Kitchen(.Goal { direction, rate })) for (direction, rate) in ways]
-            panel.kit.chips(mut v, "goals", goals, theme, room)
+        if kitchen.choice is .Saving(draft) {
+            panel.kit.paragraph(mut v, "saving", "Saving “${goal_words(draft.direction, draft.rate_kg_per_week)}”…", panel.kit.NOTE, theme.soft, room)
         }
-        match kitchen.deed {
-            .Doing(what) => panel.kit.say(mut v, "saving", "Saving “$what”…", panel.kit.NOTE, theme.soft, room)
-            .Failed { failure, .. } => panel.kit.paragraph(mut v, "failed", "The goal was not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room)
-            _ => ()
-        }
+        if kitchen.choice.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failed", "The goal was not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        if !kitchen.is_aiming || kitchen.choice.is_saving() { return }
+        let draft = kitchen.choice.draft() ?? return
+        panel.kit.paragraph(mut v, "from", "A new goal counts from today.", panel.kit.NOTE, theme.soft, room)
+        let ways: [(nutrition.Direction, f64); 6] = [(.Lose, 0.75), (.Lose, 0.5), (.Lose, 0.25), (.Maintain, 0.0), (.LeanBulk, 0.1), (.LeanBulk, 0.25)]
+        let goals: Vec<panel.kit.Choice<panel.Msg>> = [panel.kit.choice(goal_words(direction, rate), direction == draft.direction && rate == draft.rate_kg_per_week, .Kitchen(.Goal { direction, rate })) for (direction, rate) in ways]
+        panel.kit.chips(mut v, "goals", goals, theme, room)
+        panel.kit.button(mut v, "save", "Save the goal", .Strong, theme, .Kitchen(.Save), if draft == goal { .Off } else { .Ready })
     })
 }
 
@@ -117,7 +118,7 @@ fn draw_day(mut v: ui.View<panel.Msg>, kitchen: Kitchen, frames: panel.mail.Fram
     draw_extras(mut v, day, theme, width)
     draw_micronutrients(mut v, kitchen, day, theme, width)
     draw_all(mut v, kitchen, day, theme, width)
-    draw_goal(mut v, kitchen, day, theme, width)
+    draw_goal(mut v, kitchen, theme, width)
     let has_products = day.meal_logs.any({ meal => meal.portions.any({ portion => portion.product.is_some() }) })
     panel.kit.paragraph(mut v, "credit", "Nutrient values ${day.source.credit} (${day.source.licence})${if has_products { ". ${day.label_source.credit} (${day.label_source.licence})" } else { "" }}", panel.kit.NOTE.sized(13.0), theme.soft, width)
 }

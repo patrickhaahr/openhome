@@ -26,7 +26,7 @@ priv fn row(summary: nutrition.NutritionSummary, mark: panel.kit.Mark, ink: ui.C
     panel.kit.Row { mark, ink, values }
 }
 
-priv struct Words { title: str, figure: str, note: str }
+struct Words { title: str, figure: str, note: str }
 
 priv fn calorie_words(summary: nutrition.NutritionSummary, pointed: Option<u64>) -> Words {
     if pointed is .Some(index) && index < summary.periods.len() {
@@ -74,39 +74,14 @@ priv fn draw_chart(mut v: ui.View<panel.Msg>, key: str, chart: Chart, words: Wor
         }
         if periods.is_empty() { return }
         let ends = (panel.kit.short_date(periods[0].start), panel.kit.short_date(periods[periods.len() - 1].end))
-        panel.kit.graph(mut v, "graph", "${words.title}, ${words.figure}, ${words.note}", rows, ends, chart != .Weight, theme, room, 176.0, pointed, { level => panel.kit.decimal(level, if chart == .Weight { 1 } else { 0 }) }, { index, hold => .Kitchen(.Point { chart, index, hold }) })
-    }, 10.0)
-}
-
-priv fn draw_sources(mut v: ui.View<panel.Msg>, summary: nutrition.NutritionSummary, theme: panel.kit.Theme, width: f32) {
-    let periods = summary.periods
-    let slices = slices(
-        mean_of(periods, { period => period.macro_energy.protein_kcal }, { period => period.known_days.protein }) ?? 0.0
-        mean_of(periods, { period => period.macro_energy.carbohydrate_kcal }, { period => period.known_days.carbohydrate }) ?? 0.0
-        mean_of(periods, { period => period.macro_energy.fat_kcal }, { period => period.known_days.fat }) ?? 0.0
-        mean_of(periods, { period => period.macro_energy.alcohol_kcal }, { period => period.known_days.alcohol }) ?? 0.0
-    )
-    let sum = 0.0f64
-    for slice in slices { sum += slice.kcal }
-    if sum == 0.0 { return }
-    let (classified, unprocessed) = (0.0f64, 0.0f64)
-    for period in periods {
-        classified += period.nova.classified_kcal
-        unprocessed += period.nova.nova_1_kcal
-    }
-    panel.kit.card(mut v, "sources", theme, width, { mut v, room =>
-        panel.kit.say(mut v, "title", "Where the energy came from", panel.kit.LABEL, theme.soft, room)
-        panel.kit.sketch(mut v, "bar", room, 30.0, { mut pen =>
-            let x: f32 = 0.0
-            for slice in slices {
-                let wide = (slice.kcal / sum).to_f32() * (room - 4.0 * (slices.len() - 1).to_f32())
-                pen.box(x, 0.0, wide, 30.0, panel.pen.rgb(slice.hue), panel.pen.Look { radius: 8.0 })
-                x += wide + 4.0
+        panel.kit.graph(mut v, "graph", "${words.title}, ${words.figure}, ${words.note}", rows, ends, chart != .Weight && chart != .Weekly, theme, room, 176.0, pointed, { level =>
+            match chart {
+                .Nova => share_of(.Some(level))
+                .Weight => panel.kit.decimal(level, 1)
+                .Weekly => panel.kit.decimal(level, 2)
+                _ => panel.kit.decimal(level, 0)
             }
-        })
-        let shares = ["${slice.name} ${panel.kit.decimal(slice.kcal / sum * 100.0, 0)} %" for slice in slices]
-        if classified > 0.0 { shares.push("${panel.kit.decimal(unprocessed / classified * 100.0, 0)} % is NOVA 1, unprocessed or minimally processed") }
-        panel.kit.paragraph(mut v, "shares", std.text.join(shares, " · "), panel.kit.NOTE, theme.ink, room)
+        }, { index, hold => .Kitchen(.Point { chart, index, hold }) }, if chart == .Nova { .Some(100.0) } else { .None })
     }, 10.0)
 }
 
@@ -176,7 +151,9 @@ fn draw_trends(mut v: ui.View<panel.Msg>, kitchen: Kitchen, today: calendar.Day,
         row(summary, .Dots, theme.soft, { period => period.weight.scale_weight_kg })
         row(summary, .Line { fill: 0.16 }, theme.accent, { period => period.weight.trend_weight_kg })
     ], summary, kitchen.pointed_in(.Weight), theme, width)
-    draw_sources(mut v, summary, theme, width)
+    draw_weekly(mut v, kitchen, summary, theme, width)
+    draw_sources(mut v, kitchen, summary, theme, width)
+    draw_processing(mut v, kitchen, summary, theme, width)
     draw_coverage(mut v, summary, theme, width)
     let credits = ["${source.credit} (${source.licence})" for source in summary.sources]
     if summary.label_source is .Some(label) { credits.push("${label.credit} (${label.licence})") }

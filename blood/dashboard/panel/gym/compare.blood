@@ -1,0 +1,97 @@
+namespace panel.gym
+
+@derive(Eq)
+pub struct Comparison { pub span: Span, pub ids: Vec<i64> }
+
+pub struct Picker { pub search: str = "", pub ids: Vec<i64> }
+
+@derive(Eq)
+pub enum Choice { Open, Cancel, Search(str), Toggle(i64), Clear, Apply, Reset }
+
+pub fn Wall.query(wall: Wall, today: calendar.Day) -> Comparison { Comparison { span: wall.span(today), ids: wall.ids.clone() } }
+
+priv fn Wall.selected(wall: Wall, today: calendar.Day) -> Vec<i64> {
+    if !wall.ids.is_empty() { return wall.ids.clone() }
+    let progress = wall.lines.at(wall.query(today)) ?? return []
+    let ids: Vec<i64> = []
+    for line in progress.exercises {
+        match line {
+            .Charted { exercise, .. } | .NeverLogged { exercise } | .NotLoggedInRange { exercise } | .Unsupported { exercise, .. } => ids.push(exercise.id)
+        }
+    }
+    ids
+}
+
+pub fn Wall.choose(mut wall: Wall, choice: Choice, today: calendar.Day) {
+    match choice {
+        .Open => wall.picker = .Some(Picker { ids: wall.selected(today) })
+        .Cancel => wall.picker = .None
+        .Apply | .Reset => {
+            let ids: Vec<i64> = []
+            if choice == .Apply {
+                let picker = wall.picker ?? return
+                let library = wall.library.value() ?? return
+                ids = [id for id in picker.ids if library.any({ exercise => exercise.id == id })]
+                if ids.is_empty() { return }
+            }
+            wall.ids = ids
+            wall.picker = .None
+            wall.turned.clear()
+            wall.traced = .None
+        }
+        .Toggle(_) | .Search(_) | .Clear => {
+            let picker = wall.picker.clone() ?? return
+            match choice {
+                .Search(text) => picker.search = text.clone()
+                .Clear => picker.ids.clear()
+                .Toggle(id) => {
+                    if picker.ids.contains(id) { picker.ids.retain({ old => old != id }) }
+                    else if picker.ids.len() < fitness.MAX_EXERCISES { picker.ids.push(id) }
+                }
+                _ => ()
+            }
+            wall.picker = .Some(picker)
+        }
+    }
+}
+
+priv fn draw_choice(mut v: ui.View<panel.Msg>, exercise: fitness.ExerciseRef, picked: bool, theme: panel.kit.Theme, room: f32) {
+    let label = if picked { "Remove ${exercise.name}" } else { "Add ${exercise.name}" }
+    let lines = panel.type.lines(exercise.name, panel.kit.STRONG.face, panel.kit.STRONG.size, room - 68.0)
+    let height = std.num.max(panel.kit.TOUCH, lines.len().to_f32() * panel.kit.STRONG.height() + 16.0)
+    let style = v.style(ui.Style { bg: .Some(if picked { theme.pressed } else { theme.raised }), radius: 16.0 })
+    v.stack_ix(exercise.id.to_u64(), ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: height }, style }) { mut v =>
+        v.row("line", ui.Box { h: .Fill, w: .Fill, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0), align: .Center }) { mut v =>
+            panel.kit.symbol(mut v, "mark", if picked { .Minus } else { .Plus }, 24.0, theme.accent)
+            panel.kit.paragraph(mut v, "name", exercise.name, panel.kit.STRONG, theme.ink, room - 68.0)
+        }
+        panel.kit.glass(mut v, "toggle", label, room, height, 16.0, theme.ink, .Gym(.Choose(.Toggle(exercise.id))))
+        v.describe(panel.kit.chosen_flags(picked), "")
+    }
+}
+
+fn draw_picker(mut v: ui.View<panel.Msg>, wall: Wall, picker: Picker, theme: panel.kit.Theme, width: f32) {
+    let count = picker.ids.len()
+    let full = count >= fitness.MAX_EXERCISES
+    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+        let each = (width - 16.0) / 3.0
+        panel.kit.button(mut v, "compare", "Compare", .Strong, theme, .Gym(.Choose(.Apply)), if count > 0 && wall.library.value().is_some() { .Ready } else { .Off }, each)
+        panel.kit.button(mut v, "clear", "Clear", .Soft, theme, .Gym(.Choose(.Clear)), if count > 0 { .Ready } else { .Off }, each)
+        panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Gym(.Choose(.Cancel)), .Ready, each)
+    }
+    panel.kit.draw_waiting(mut v, wall.library, "Reading the exercises…", theme, width, .Gym(.Check))
+    let library = wall.library.value() ?? return
+    panel.kit.field(mut v, "filter", "Find an exercise", picker.search, theme, width, { move text => .Gym(.Choose(.Search(move text))) })
+    panel.kit.paragraph(mut v, "chosen", "$count of ${fitness.MAX_EXERCISES} chosen.${if full { " Remove one to add another." } else { "" }}", panel.kit.NOTE, theme.soft, width)
+    let search = std.text.trim(picker.search).lower()
+    let matches = 0u64
+    for picked in [true, false] {
+        if full && !picked { continue }
+        for exercise in library.view_of() {
+            if picker.ids.contains(exercise.id) != picked || (search != "" && !exercise.name.lower().contains(search)) { continue }
+            draw_choice(mut v, exercise, picked, theme, width)
+            matches += 1
+        }
+    }
+    if matches == 0 { panel.kit.say(mut v, "none", "No exercises found.", panel.kit.BODY, theme.soft, width) }
+}

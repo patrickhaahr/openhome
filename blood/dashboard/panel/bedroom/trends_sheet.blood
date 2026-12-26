@@ -6,18 +6,23 @@ priv const BEDTIMES: f32 = 236.0
 @derive(Copy, Eq, Show)
 pub struct Sleeping { pub day: calendar.Day, pub starts: i64, pub ends: i64 }
 
+priv fn evening_offset(moment: calendar.Moment, wake: calendar.Day) -> i64 {
+    let local = moment.local()
+    let days = wake.until(calendar.Day.of(local.date))
+    HALF_DAY + days * 86400 + local.time.hour.to_u32().to_i64() * 3600 + local.time.minute.to_u32().to_i64() * 60 + local.time.second.to_u32().to_i64()
+}
+
 pub fn sleeping(nights: recovery.RecentSleepNights) -> Vec<Option<Sleeping>> {
     let rows: Vec<Option<Sleeping>> = []
     for index in 0..nights.nights.len() {
         let night = nights.nights[nights.nights.len() - 1 - index]
-        let evening = night.wake_day.plus(-1).start().unix() + HALF_DAY
         let longest: Option<Sleeping> = .None
         let most: f64 = 0.0
         for session in night.sleep.sessions {
             if session.duration_min <= most { continue }
             let starts = calendar.Moment.parse(session.start) ?? continue
             let ends = calendar.Moment.parse(session.end) ?? continue
-            longest = .Some(Sleeping { day: night.wake_day, starts: starts.unix() - evening, ends: ends.unix() - evening })
+            longest = .Some(Sleeping { day: night.wake_day, starts: evening_offset(starts, night.wake_day), ends: evening_offset(ends, night.wake_day) })
             most = session.duration_min
         }
         rows.push(longest)

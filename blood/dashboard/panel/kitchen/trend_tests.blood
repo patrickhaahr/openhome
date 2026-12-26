@@ -1,0 +1,48 @@
+namespace panel.kitchen
+
+priv fn summary() -> nutrition.NutritionSummary fails { NotFound } {
+    let day = calendar.Day.parse("2026-06-01").get()?
+    let period = nutrition.Period {
+        start: day, end: day, days: 1, partial: false, logged_days: 1, missing_days: 0, intake_days: 1
+        known_days: nutrition.KnownDays { energy: 1, protein: 1, carbohydrate: 1, fat: 1, alcohol: 1 }
+        energy: nutrition.EnergySummary { eaten_kcal: .Some(2000.0), calorie_target_kcal: .None, estimated_expenditure_kcal: .None }
+        protein: nutrition.ProteinSummary { eaten_g: .Some(125.0), target_g: .None }
+        macro_energy: nutrition.MacroEnergy { protein_kcal: .Some(500.0), carbohydrate_kcal: .Some(900.0), fat_kcal: .Some(600.0), alcohol_kcal: .None }
+        nova: foods.NovaShare { nova_1_share: .Some(0.6), nova_1_kcal: 1200.0, classified_kcal: 2000.0, unclassified_portions: 1 }
+        weight: nutrition.WeightSummary { trend_weight_kg: .Some(70.0), scale_weight_kg: .None, weigh_ins: 0 }
+        weight_change: nutrition.WeightChange { kg_per_week: .Some(-0.25), goal_kg_per_week: -0.5 }, micronutrients: .None
+    }
+    nutrition.NutritionSummary {
+        from: day.plus(-29), to: day, aggregation: .Day, time_zone: "Europe/Copenhagen", logged_days: 1, missing_days: 29
+        micronutrients: .Unavailable { missing: [], reason: "Unknown" }, sources: [], label_source: .None, periods: [period]
+    }
+}
+
+test "period charts show energy shares, weekly change and only classified portions in NOVA" {
+    let screen = panel.tests.Screen.open(.Kitchen)?
+    screen.press("Trends")?
+    screen.answer("GET", "/api/nutrition/summary?from=2026-05-03&to=2026-06-01&aggregation=day", 200, std.json.encode(summary()?))?
+    for words in ["Protein 25 %", "Carbs 45 %", "Fat 30 %", "Weekly change", "60 %"] { assert screen.shows(words) }
+    screen.press("NOVA 4")?
+    let food = portion("Vegetables", .None, 1200.0)
+    let bread = portion("Bread", .None, 500.0)
+    bread.nova_class = .Some(3)
+    let snack = portion("Snack", .None, 300.0)
+    snack.nova_class = .Some(4)
+    let other = portion("Other", .None, 300.0)
+    other.nova_class = .None
+    let logs = meal("a", "08:00", .None, [food, bread, snack, other], 2300.0)
+    screen.answer("GET", "/api/nutrition/meal-logs?from=2026-05-03&to=2026-06-01", 200, "{\"meal_logs\":[${std.json.encode(logs)}]}")?
+    assert screen.shows("15 %") && screen.shows("Highly processed")
+}
+
+test "a year of portions covers every day once within the meal log limit" {
+    let today = calendar.Day.parse("2026-12-26").get()?
+    let kitchen = Kitchen { processed: true, reach: 365, by: .Month }
+    let next = today.plus(-364)
+    for span in kitchen.menus_between(today) {
+        assert span.from == next && span.from.until(span.to) < 90
+        next = span.to.plus(1)
+    }
+    assert next == today.plus(1)
+}
