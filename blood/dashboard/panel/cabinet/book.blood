@@ -99,6 +99,7 @@ pub fn draw_book(mut pen: panel.pen.Pen, book: Book, turn: f32, entries: [binder
         pen.box(book.w * 0.5 - RING - 2.0, y - 3.0, 2.0 * RING + 4.0, 6.0, panel.pen.rgb(0xf4f6fa), panel.pen.Look { end: .Some(panel.pen.rgb(0x8d93a2)), radius: 3.0 })
     }
     if part <= 0.004 { return }
+    pen.start_above()
     let lean = std.f32.cos(part * std.f32.PI)
     let shade = std.f32.sin(part * std.f32.PI)
     pen.within(pen.frame.moved(book.w * 0.5, 0.0).stretched(std.num.max(std.f32.abs(lean), 0.01), 1.0).moved(-book.w * 0.5, 0.0)) { mut pen =>

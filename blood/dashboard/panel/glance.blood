@@ -79,12 +79,12 @@ pub fn Stage.words(stage: Stage, dusk: f32, hush: f32) -> panel.heaven.Words {
     panel.heaven.Words { clock, rows, dusk, hush }
 }
 
-pub fn Home.draw_glance(home: Home, mut v: ui.View<Msg>, stage: Stage, dusk: f32, focus: f32, is_open: bool) {
-    if focus > 0.98 { return }
+pub fn Home.draw_glance(home: Home, mut v: ui.View<Msg>, stage: Stage, dusk: f32, shown: f32, is_open: bool) {
+    if shown < 0.02 { return }
     let layout = Layout.of(stage)
     let ink = panel.heaven.ink_over_sky(dusk)
     let look = Look { ink, soft: ink.with_alpha(0.92), theme: panel.kit.Theme.of(.Weather, dusk), is_night: panel.weather.is_night(home.now()), is_open }
-    v.col("glance", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: layout.edge, top: layout.top - 24.0 * focus, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: 1.0 - focus }) }) { mut v =>
+    v.col("glance", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: layout.edge, top: layout.top - 24.0 * (1.0 - shown), right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: shown }) }) { mut v =>
         panel.kit.say(mut v, "time", std.time.format_civil(home.now().local(), "%H:%M"), layout.clock, ink)
         panel.kit.say(mut v, "date", panel.kit.long_date(home.now().day()), DATE, ink, layout.room)
         v.col("rows", ui.Box { gap: ROW_GAP, pad: ui.Insets { left: 0.0, top: layout.gap, right: 0.0, bottom: 0.0 } }) { mut v =>

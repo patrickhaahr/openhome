@@ -42,6 +42,16 @@ test "leaves turn only to pages that exist, by the arrows and by hand" {
     assert screen.shows("Pages 1 and 2 of 4")
 }
 
+test "a turning leaf covers the words of the page beneath it" {
+    let read: binder.Entries = std.json.decode(holdings(9, 2)?)?
+    let owned: Vec<u64> = [place for place in 0..read.entries.len()]
+    let book = Book.fitting(ui.Size { w: 600.0, h: 640.0 })
+    let pen = panel.pen.Pen.new(ui.Size { w: book.w, h: book.h })
+    draw_book(mut pen, book, 0.7, read.entries, owned, "", panel.mail.Frames.new())
+    assert !pen.words.is_empty() && pen.layers.len() == 2
+    assert pen.layers[1].words == pen.words.len() && pen.layers[1].marks < pen.marks.len()
+}
+
 test "a lifted card shows its price in the chosen currency and its history once" {
     let screen = open(2)?
     screen.press("€")?

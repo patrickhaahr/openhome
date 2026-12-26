@@ -48,6 +48,7 @@ priv fn Home.facts(home: Home, air: panel.heaven.Air, flag: f32, slumber: f32, s
 }
 
 priv fn draw_doors(mut v: ui.View<Msg>, home: Home, camera: Camera, view: ui.Rect, is_under_roof: bool) {
+    let shine = if is_under_roof { ui.Color.clear() } else { panel.pen.rgb(0xffffff) }
     for index in 0..ROOMS.len() {
         let room = ROOMS[index]
         if home.is_in(room) || room.is_under_roof() != is_under_roof { continue }
@@ -56,15 +57,16 @@ priv fn draw_doors(mut v: ui.View<Msg>, home: Home, camera: Camera, view: ui.Rec
         let (right, bottom) = (std.num.min(place.x + place.w, view.w), std.num.min(place.y + place.h, view.h))
         if right - left < place.w * 0.25 || bottom - top < place.h * 0.25 { continue }
         v.stack_at("door", index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-            panel.kit.swipe_glass(mut v, "open", room.title(), right - left, bottom - top, 10.0, panel.pen.rgb(0xffffff), Msg.Enter(room), { stroke => .Stroll(stroke) })
+            panel.kit.swipe_glass(mut v, "open", room.title(), right - left, bottom - top, 10.0, shine, Msg.Enter(room), { stroke => .Stroll(stroke) })
             v.describe(0, home.sign(room))
         }
     }
 }
 
-priv fn draw_signpost(mut v: ui.View<Msg>, stage: Stage, dusk: f32, is_out: bool) {
+priv fn draw_signpost(mut v: ui.View<Msg>, stage: Stage, dusk: f32, shown: f32, is_out: bool) {
+    if shown < 0.02 { return }
     let left = if is_out { stage.w - panel.kit.TOUCH - 8.0 } else { 8.0 }
-    v.stack("signpost", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: stage.ground - SIGNPOST * stage.scale, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.stack("signpost", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: stage.ground - SIGNPOST * stage.scale, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: shown }) }) { mut v =>
         panel.kit.icon_button(mut v, "way", if is_out { "To the house" } else { "To the garden" }, if is_out { .House } else { .Tree }, panel.kit.Theme.of(.Weather, dusk), .Wander(!is_out))
     }
 }
@@ -174,6 +176,7 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
     let depth = stage.garden_depth()
     let stroll = v.spring("stroll", home.stroll.way(depth), home.stroll.swipe.hand())
     let camera = Camera.gliding(mut v, if is_inside { Camera.facing(room, stage) } else { stage.camera() })
+    let overview = 1.0 - panel.heaven.eased(0.0, 0.25, camera.apart(stage.camera(), stage))
     camera.x += stroll * (1.0 - focus)
     let air = home.air(mut v)
     let light = panel.heaven.light_at(home.sky_second(mut v), air.cover)
@@ -186,7 +189,7 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
             v.stack("house", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if !v.is_probe {
                     let pen = panel.pen.Pen.new(ui.Size { w: stage.w, h: stage.h }, SCENERY_MARKS)
-                    Scene { stage, camera, facts: home.facts(air, flag, dark, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: stage.words(dusk, 1.0 - focus) }.draw(mut pen)
+                    Scene { stage, camera, facts: home.facts(air, flag, dark, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: stage.words(dusk, overview) }.draw(mut pen)
                     pen.put("picture", mut v)
                 }
                 let view = if is_inside { Stand.of(room, stage).view } else { ui.Rect.new(0.0, 0.0, stage.w, stage.h) }
@@ -198,10 +201,10 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
                     draw_doors(mut v, home, camera, view, true)
                     if !is_inside { home.draw_sun(mut v, light, stage, camera) }
                 }
-                home.draw_glance(mut v, stage, dusk, focus, cover.is_none())
+                home.draw_glance(mut v, stage, dusk, overview, cover.is_none())
                 if cover.is_none() {
                     draw_doors(mut v, home, camera, view, false)
-                    if !is_inside && depth > 0.0 { draw_signpost(mut v, stage, dusk, home.stroll.is_out) }
+                    if !is_inside && depth > 0.0 { draw_signpost(mut v, stage, dusk, overview, home.stroll.is_out) }
                 }
                 if focus > 0.01 { home.draw_sheet(mut v, room, theme, stage, focus) }
             }

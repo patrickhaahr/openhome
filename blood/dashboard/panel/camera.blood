@@ -34,6 +34,10 @@ pub fn Camera.facing(room: Room, stage: Stage) -> Camera {
     Camera { x: view.x + view.w * 0.5 - (walls.x + walls.w * 0.5) * scale, ground: view.y + view.h * (if room.is_outdoors() { 0.6 } else { 0.5 }) - (walls.y + walls.h * 0.5) * scale, scale }
 }
 
+pub fn Camera.apart(camera: Camera, other: Camera, stage: Stage) -> f32 {
+    std.num.max(std.f32.abs(camera.scale / other.scale - 1.0), std.f32.hypot(camera.x - other.x, camera.ground - other.ground) / std.f32.hypot(stage.w, stage.h))
+}
+
 pub fn Camera.placed(camera: Camera, walls: ui.Rect) -> ui.Rect {
     ui.Rect.new(camera.x + walls.x * camera.scale, camera.ground + walls.y * camera.scale, walls.w * camera.scale, walls.h * camera.scale)
 }
