@@ -25,3 +25,12 @@ pub fn People.draw(people: People, mut v: ui.View<Msg>, theme: panel.kit.Theme, 
     for user in users.view_of() { choices.push(panel.kit.choice(user.name, chosen == user.id, .Person(user.id.clone()))) }
     panel.kit.chips(mut v, "people", choices, theme, width)
 }
+
+pub fn People.draw_adding(people: People, mut v: ui.View<Msg>, theme: panel.kit.Theme, width: f32, has_everyone: bool, add: Option<panel.kit.Key<Msg>>, ability: panel.kit.Ability = .Ready) {
+    let room = width - panel.kit.TOUCH - 14.0
+    v.row("top", ui.Box { w: .Fixed { pt: width } }) { mut v =>
+        v.stack("people-place", ui.Box { w: .Fixed { pt: room } }) { mut v => people.draw(mut v, theme, room, has_everyone) }
+        v.space()
+        if add is .Some(key) { panel.kit.icon_button(mut v, "add", key.label, .Plus, theme, key.msg.clone(), ability, key.tone) }
+    }
+}

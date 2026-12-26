@@ -46,17 +46,37 @@ priv fn draw_book(mut v: ui.View<panel.Msg>, index: u64, reader: Reader, entry: 
     }
 }
 
+priv fn Library.addition(library: Library, owner: str) -> Option<panel.kit.Key<panel.Msg>> {
+    let read = library.read.at(owner)?
+    let reader = library.reader(owner)?
+    if reader.title.is_open() || reader.form.is_open() { return .None }
+    .Some(panel.kit.key(if reader.opened(read) is .Some(list) { "Add to ${list.name}" } else { "Add a title" }, .Strong, .Study(.Title(.Add))))
+}
+
+priv fn draw_lists(mut v: ui.View<panel.Msg>, reader: Reader, read: reading.Library, ability: panel.kit.Ability, theme: panel.kit.Theme, width: f32) {
+    let lists: Vec<panel.kit.Choice<panel.Msg>> = [panel.kit.choice("Library", reader.opened(read).is_none(), .Study(.Reading(.Select(""))))]
+    for list in read.lists.view_of() {
+        if list.owner_id == reader.owner { lists.push(panel.kit.choice(list.name, list.id == reader.list, .Study(.Reading(.Select(list.id.clone()))))) }
+    }
+    let room = width - panel.kit.button_width("New list") - 10.0
+    v.row("lists", ui.Box { w: .Fixed { pt: width } }) { mut v =>
+        v.stack("lists-place", ui.Box { w: .Fixed { pt: room } }) { mut v => panel.kit.chips(mut v, "choices", lists, theme, room) }
+        v.space()
+        panel.kit.button(mut v, "new", "New list", .Soft, theme, .Study(.Reading(.New)), ability)
+    }
+}
+
 fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
-    people.draw(mut v, theme, width, false)
     let owner = people.one()
+    let ability: panel.kit.Ability = if library.reader(owner) is .Some(reader) && reader.deed.is_doing() { .Busy } else { .Ready }
+    people.draw_adding(mut v, theme, width, false, library.addition(owner), ability)
     let .Some(feed) = library.read.feed(owner) else {
         panel.kit.say(mut v, "asking", if owner == "" { "No readers yet." } else { "Reading the shelf…" }, panel.kit.BODY, theme.soft, width)
         return
     }
     panel.kit.draw_waiting(mut v, feed, "Reading the shelf…", theme, width, .Study(.Check))
     let read = feed.value() ?? return
-    let index = library.readers.find_index({ reader => reader.owner == owner }) ?? return
-    let reader = library.readers.get_view(index) ?? return
+    let reader = library.reader(owner) ?? return
     if reader.deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "The bookmark was not moved. ${failure.words()}", panel.kit.NOTE, theme.alarm, width) }
     if reader.title.draft() is .Some(draft) {
         draw_title(mut v, library, reader, draft, read, frames, theme, width)
@@ -66,18 +86,8 @@ fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.Peopl
         draw_reading_edit(mut v, reader, draft, read, theme, width)
         return
     }
-    let list = read.lists.find({ list => list.owner_id == owner && list.id == reader.list })
-    let ability: panel.kit.Ability = if reader.deed.is_doing() { .Busy } else { .Ready }
-    if read.lists.any({ item => item.owner_id == owner }) {
-        let lists: Vec<panel.kit.Key<panel.Msg>> = [panel.kit.key("Library", if list.is_none() { .Strong } else { .Soft }, .Study(.Reading(.Select(""))))]
-        for item in read.lists.view_of() {
-            if item.owner_id != owner { continue }
-            let name = panel.type.fitted(item.name, panel.kit.STRONG.face, panel.kit.STRONG.size, width - 46.0)
-            lists.push(panel.kit.key(name, if item.id == reader.list { .Strong } else { .Soft }, .Study(.Reading(.Select(item.id.clone())))))
-        }
-        panel.kit.keys(mut v, "lists", lists, theme, width, ability)
-    }
-    if list is .Some(selected) {
+    draw_lists(mut v, reader, read, ability, theme, width)
+    if reader.opened(read) is .Some(selected) {
         panel.kit.card(mut v, "selected", theme, width, { mut v, room =>
             panel.kit.paragraph(mut v, "name", selected.name, panel.kit.HEADING, theme.ink, room)
             if selected.next_id is .Some(id) && read.entries.find({ entry => entry.owner_id == owner && entry.id == id }) is .Some(entry) {
@@ -89,11 +99,8 @@ fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.Peopl
             panel.kit.button(mut v, "order", "Edit order", .Soft, theme, .Study(.Reading(.Order)), ability)
         })
     }
-    let add = panel.type.fitted(if list is .Some(selected) { "Add to ${selected.name}" } else { "Add a title" }, panel.kit.STRONG.face, panel.kit.STRONG.size, width - 46.0)
-    let additions: Vec<panel.kit.Key<panel.Msg>> = [panel.kit.key(add, .Strong, .Study(.Title(.Add))), panel.kit.key("New list", .Soft, .Study(.Reading(.New)))]
-    panel.kit.keys(mut v, "additions", additions, theme, width, ability)
     if read.entries.is_empty() {
-        panel.kit.paragraph(mut v, "none", "${people.name(people.one())} has no books here yet.", panel.kit.BODY, theme.soft, width)
+        panel.kit.paragraph(mut v, "none", "${people.name(people.one())} has no books here yet. Add the first with the plus above.", panel.kit.BODY, theme.soft, width)
         return
     }
     let choices: Vec<panel.kit.Choice<panel.Msg>> = []
@@ -137,9 +144,8 @@ fn book_title(entry: reading.Entry) -> str {
 
 fn Reader.shown(reader: Reader, read: reading.Library) -> Vec<u64> {
     let owner = reader.owner
-    let list = read.lists.find({ list => list.owner_id == owner && list.id == reader.list })
     let shown: Vec<u64> = []
-    if list is .Some(selected) {
+    if reader.opened(read) is .Some(selected) {
         shown = ordered_indices(read, owner, selected.entry_ids)
         shown.retain({ i => reader.filter.is_none() || reader.filter == .Some(read.entries[i].status) })
     } else { for status in [reading.Status.Reading, .Planning, .Complete] {

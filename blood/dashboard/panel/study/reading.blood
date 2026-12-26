@@ -61,6 +61,10 @@ pub fn Library.hear(mut library: Library, owner: str, answer: panel.mail.Answer,
     library.readers[i].reveal = .None
 }
 
+fn Library.reader(library: Library, owner: str) -> Option<view Reader> { .Some(library.readers[library.readers.find_index({ reader => reader.owner == owner })?]) }
+
+fn Reader.opened(reader: Reader, read: reading.Library) -> Option<view reading.List> { .Some(read.lists[read.lists.find_index({ list => list.owner_id == reader.owner && list.id == reader.list })?]) }
+
 priv fn Reader.select(mut reader: Reader, id: str) {
     reader.list = id.clone()
     reader.page = 0
@@ -141,8 +145,8 @@ priv fn Reader.on(mut reader: Reader, msg: ReadingMsg, read: reading.Library, st
         }
         .New => if !reader.deed.is_doing() { reader.form.open(ReadingDraft { edit: .Create(stamp.clone()) }) }
         .Order => if !reader.deed.is_doing() {
-            let list = read.lists.find({ list => list.owner_id == reader.owner && list.id == reader.list }) ?? return
-            reader.form.open(ReadingDraft { edit: .Order(list.clone()), ids: list.entry_ids.clone() })
+            let list = reader.opened(read) ?? return
+            reader.form.open(ReadingDraft { edit: .Order(list.to_owned()), ids: list.entry_ids.clone() })
         }
         .Adding(adding) => reader.form.edit({ mut draft =>
             draft.adding = adding

@@ -236,7 +236,7 @@ fn Library.title_action(mut library: Library, msg: TitleMsg, owner: str, stamp: 
             draft.original = .Some(entry.clone())
             draft.query = entry.detail("title") ?? entry.title.clone()
             draft.preferred = match entry.format { "comic" => .Metron, "manga" | "light_novel" => .Anilist, _ => .Hardcover }
-        } else if read.lists.any({ list => list.owner_id == owner && list.id == reader.list }) { draft.list = .Some(reader.list.clone()) }
+        } else if reader.opened(read).is_some() { draft.list = .Some(reader.list.clone()) }
         library.readers[i].put_away()
         library.readers[i].title.open(move draft)
         return

@@ -105,11 +105,7 @@ fn draw_wishes(mut v: ui.View<panel.Msg>, wishes: Wishes, people: panel.People, 
         return
     }
     let lists = wishes.lists()
-    v.row("top", ui.Box { align: .Center }) { mut v =>
-        v.stack("people-place", ui.Box { w: .Fixed { pt: width - 60.0 } }) { mut v => people.draw(mut v, theme, width - 60.0, true) }
-        v.space()
-        if lists.any({ list => people.is_shown(list.owner_id) }) { panel.kit.icon_button(mut v, "add", "Add a wish", .Plus, theme, .Study(.Wishes(.Add)), .Ready, .Strong) }
-    }
+    people.draw_adding(mut v, theme, width, true, if lists.any({ list => people.is_shown(list.owner_id) }) { .Some(panel.kit.key("Add a wish", .Strong, .Study(.Wishes(.Add)))) } else { .None })
     panel.kit.draw_waiting(mut v, wishes.read, "Reading the wishes…", theme, width, .Study(.Check))
     for index in 0..lists.len() { if people.is_shown(lists[index].owner_id) { draw_list(mut v, index, wishes, lists[index], people, frames, theme, width) } }
 }
