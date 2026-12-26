@@ -14,7 +14,7 @@ pub struct Stand { pub sheet: ui.Rect, pub view: ui.Rect }
 
 pub fn Stand.of(room: Room, stage: Stage) -> Stand {
     if stage.is_tall {
-        let margin = if stage.w < 560.0 { 8.0 } else { SHEET_MARGIN }
+        let margin = if stage.is_narrow() { 8.0 } else { SHEET_MARGIN }
         let top = stage.h * if room.wants_width() { 0.26 } else { 0.32 }
         return Stand { sheet: ui.Rect.new(margin, top, stage.w - 2.0 * margin, stage.h - top - margin), view: ui.Rect.new(0.0, 0.0, stage.w, top) }
     }

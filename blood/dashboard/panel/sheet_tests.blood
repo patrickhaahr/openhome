@@ -42,6 +42,23 @@ test "a touch on the sun or the moon turns the light wherever it stands in the o
     assert turns > 60
 }
 
+test "a light that was turned by hand can be given back from the house at any hour" {
+    for size in [ui.Size { w: 1024.0, h: 768.0 }, ui.Size { w: 390.0, h: 844.0 }] {
+        for time in ["2026-06-21T10:00:00Z", "2026-12-21T10:00:00Z", "2026-12-26T22:40:00Z"] {
+            for daylight in [Daylight.Day, .Night] {
+                let screen = panel.tests.Screen.open(.Weather, size)?
+                screen.tell(.Leave)
+                screen.set_clock(time)?
+                let _ = screen.feel(.Stir)
+                screen.tell(.Light(daylight))
+                screen.pass(2)
+                screen.press("Follow the sun again Set to ${if daylight == .Day { "day" } else { "night" }} by hand")?
+                assert screen.home.daylight == .Sun
+            }
+        }
+    }
+}
+
 test "on a narrow screen the garden is a swipe or a touch away, and its doors open" {
     let screen = panel.tests.Screen.open(.Weather, ui.Size { w: 390.0, h: 844.0 })?
     screen.tell(.Leave)

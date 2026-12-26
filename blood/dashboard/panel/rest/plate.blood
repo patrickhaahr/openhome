@@ -14,7 +14,7 @@ struct Line { text: str, tail: str = "", letters: panel.kit.Letters, alpha: f32 
 
 struct Column { lines: Vec<Line> = [], width: f32 = 0.0, height: f32 = 0.0 }
 
-fn edge_of(stage: panel.Stage) -> f32 { if stage.w < 560.0 { 24.0 } else { 46.0 } }
+fn edge_of(stage: panel.Stage) -> f32 { if stage.is_narrow() { 24.0 } else { 46.0 } }
 
 fn side_plate(stage: panel.Stage) -> ui.Rect {
     let edge = edge_of(stage)
@@ -23,7 +23,7 @@ fn side_plate(stage: panel.Stage) -> ui.Rect {
 
 fn foot_plate(stage: panel.Stage) -> ui.Rect {
     let edge = edge_of(stage)
-    let height = stage.h * if stage.w < 560.0 { 0.425f32 } else if stage.is_tall { 0.28 } else { 0.25 }
+    let height = stage.h * if stage.is_narrow() { 0.425f32 } else if stage.is_tall { 0.28 } else { 0.25 }
     ui.Rect.new(edge, stage.h - edge - height, stage.w - 2.0 * edge, height)
 }
 

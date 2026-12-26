@@ -8,9 +8,9 @@ priv const NARROWEST_ROW: f32 = 190.0
 priv const MOST_ROWS: f32 = 3.0
 priv const DATE: panel.kit.Letters = panel.kit.Letters { size: 26.0, face: panel.type.HEADING }
 
-priv enum Mark { Trouble, Sky(Option<u8>), Bus(str), Date }
+priv enum Mark { Trouble, Light, Sky(Option<u8>), Bus(str), Date }
 
-priv struct Glimpse { room: Room, mark: Mark, title: str, note: str }
+priv struct Glimpse { msg: Msg, mark: Mark, title: str, note: str }
 
 @derive(Copy)
 priv struct Look { ink: ui.Color, soft: ui.Color, theme: panel.kit.Theme, is_night: bool, is_open: bool }
@@ -18,24 +18,26 @@ priv struct Look { ink: ui.Color, soft: ui.Color, theme: panel.kit.Theme, is_nig
 priv fn Home.glimpses(home: Home) -> Vec<Glimpse> {
     let now = home.now()
     let seen: Vec<Glimpse> = []
-    if home.post.line.halt().is_some() && home.post.line.outcome() is .Some(outcome) { seen.push(Glimpse { room: .Mailbox, mark: .Trouble, title: outcome.title, note: "Open the settings to see where it stops" }) }
+    if home.post.line.halt().is_some() && home.post.line.outcome() is .Some(outcome) { seen.push(Glimpse { msg: .Enter(.Mailbox), mark: .Trouble, title: outcome.title, note: "Open the settings to see where it stops" }) }
+    if home.daylight != .Sun { seen.push(Glimpse { msg: .Light(.Sun), mark: .Light, title: "Follow the sun again", note: "Set to ${if home.daylight == .Day { "day" } else { "night" }} by hand" }) }
     if home.outlook.forecast() is .Some(forecast) && forecast.current is .Some(current) {
         let words = if current.weather_code is .Some(code) { panel.weather.condition(code) } else { "Conditions unknown" }
-        seen.push(Glimpse { room: .Weather, mark: .Sky(current.weather_code), title: "${panel.weather.known(current.temperature_c)}  $words", note: if home.outlook.is_old(now) { "Old forecast · ${panel.kit.clock(forecast.fetched_at)}" } else { panel.weather.advice(forecast, now) } })
+        seen.push(Glimpse { msg: .Enter(.Weather), mark: .Sky(current.weather_code), title: "${panel.weather.known(current.temperature_c)}  $words", note: if home.outlook.is_old(now) { "Old forecast · ${panel.kit.clock(forecast.fetched_at)}" } else { panel.weather.advice(forecast, now) } })
     }
     let buses = home.travel.board.upcoming(now)
     if !buses.is_empty() {
         let later = [("${bus.line} in ${panel.travel.countdown(bus, now)}") for bus in buses.view_of()[1..std.num.min(buses.len(), 3)]]
         let note = if home.travel.board.times is .Old(board) { "Old times · Read at ${panel.kit.clock(board.fetched_at)}" } else if later.is_empty() { panel.travel.stop_name(home.travel.board) } else { "then ${std.text.join(later, ", ")}" }
-        seen.push(Glimpse { room: .Travel, mark: .Bus(buses[0].line.clone()), title: "${panel.travel.countdown(buses[0], now)}  ${buses[0].destination}", note })
+        seen.push(Glimpse { msg: .Enter(.Travel), mark: .Bus(buses[0].line.clone()), title: "${panel.travel.countdown(buses[0], now)}  ${buses[0].destination}", note })
     }
-    if home.study.dates.next() is .Some(next) { seen.push(Glimpse { room: .Lists, mark: .Date, title: next.title, note: panel.study.words_of(next) }) }
+    if home.study.dates.next() is .Some(next) { seen.push(Glimpse { msg: .Enter(.Lists), mark: .Date, title: next.title, note: panel.study.words_of(next) }) }
     seen
 }
 
 priv fn draw_mark(mut v: ui.View<Msg>, mark: Mark, look: Look) {
     match mark {
         .Trouble => panel.kit.symbol(mut v, "sign", .Warning, 30.0, look.ink)
+        .Light => panel.kit.sky_symbol(mut v, "light", .Clear, look.is_night, 38.0, look.theme)
         .Sky(.None) => panel.kit.say(mut v, "unknown", "–", panel.kit.HEADING, look.ink)
         .Sky(.Some(code)) => panel.kit.sky_symbol(mut v, "sky", panel.kit.Sky.of_code(code), look.is_night, 38.0, look.theme)
         .Bus(line) => panel.travel.line_badge(mut v, line, 30.0)
@@ -53,14 +55,14 @@ priv fn draw_glimpse(mut v: ui.View<Msg>, index: u64, glimpse: Glimpse, look: Lo
             if glimpse.note != "" { panel.kit.say(mut v, "note", glimpse.note, panel.kit.NOTE, look.soft, room) }
         }
     }
-    if look.is_open { v.on_click(.Enter(glimpse.room)) }
+    if look.is_open { v.on_click(glimpse.msg.clone()) }
 }
 
 @derive(Copy)
 priv struct Layout { edge: f32, room: f32, clock: panel.kit.Letters, top: f32, gap: f32 }
 
 priv fn Layout.of(stage: Stage) -> Layout {
-    let edge = if stage.w < 560.0 { 20.0 } else { EDGE }
+    let edge = if stage.is_narrow() { 20.0 } else { EDGE }
     let room = if stage.is_tall { stage.w - edge * 2.0 } else { stage.x - edge - 34.0 }
     let clock = std.num.min(std.num.min(132.0, room / 2.5), stage.h * if stage.is_tall { 0.125f32 } else { 0.2 })
     Layout { edge, room, clock: panel.kit.FIGURE.sized(clock), top: 30.0 * stage.scale, gap: 20.0 * stage.scale }
