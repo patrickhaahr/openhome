@@ -21,7 +21,18 @@ blood-dashboard:
     mkdir -p build/dashboard/assets
     blood build dashboard -o build/dashboard/openhome-dashboard
     blood build panel.open_surface -o build/dashboard/assets/surface.wasm --target wasm32-unknown-unknown --emit cdylib --opt s
-    cp --no-preserve=mode "$BLOOD_BROWSER_HOST"/* dashboard/web/* build/dashboard/assets/
+    cp --no-preserve=mode "$BLOOD_BROWSER_HOST"/* build/dashboard/assets/
+    cp --no-preserve=mode dashboard/web/* build/dashboard/assets/
+
+# Preview the Dashboard in Blood at http://127.0.0.1:3002/ on the synthetic API's invented data (Ctrl-C stops both)
+[group('blood')]
+blood-dashboard-synthetic: dashboard-synthetic-build blood-dashboard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    OPENHOME_PREVIEW_API_PORT=3101 TMDB_READ_ACCESS_TOKEN="${TMDB_READ_ACCESS_TOKEN:-}" api/target/debug/examples/dashboard_preview &
+    trap "kill $! 2>/dev/null || true" EXIT
+    cd blood/build/dashboard
+    OPENHOME_API_URL=http://127.0.0.1:3101 API_KEY=synthetic-dashboard-api-key DASHBOARD_BIND_ADDR=127.0.0.1:3002 IDLE_PREVIEW=true ./openhome-dashboard
 
 # Regenerate the migrations, test databases and demo data embedded in the Blood port
 [group('blood')]

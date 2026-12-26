@@ -1,12 +1,12 @@
 # Browser panel guidance
 
-The Dashboard is a house in cross-section under the real sky of Copenhagen; each room is one area. `panel.Home` holds everything, `panel.on` is the one transition function, `panel.draw` draws every frame, `surface` exports both to `../web/page.js`.
+The Dashboard is a house in cross-section under the real sky of Copenhagen; each room is one area: `loft` photos, `bedroom` recovery, `study` lists, `cabinet` the binder, `gym` workouts, `post` the settings in the mailbox. `panel.Home` holds everything, `panel.on` is the one transition function, `panel.draw` draws every frame, `surface` exports both to `../web/page.js`.
 
 | Part | Holds |
 |---|---|
 | `panel.<area>` (`weather`, `travel`, `server`, ..) | one room: its state, `Ask` with the `letter` it sends, `Msg`, `needs` (what to read and how often), `hear`, `on`, `draw`. A new room is wired into `asks`, `home` and `draw`, and its API routes into `dashboard.gateway.ROUTES` |
 | `panel.rest` | the house at rest: `Phase` says when photos or the Night Screen cover it and which touch only wakes it, `Slideshow` picks and preloads the photos |
-| `panel.mail` | `Mail` keeps one open request per `Ask` and repeats reads, `Feed` is a read value (fresh, stale or missing), `Deed` a change on its way, `Frames` gives each picture a slot while a room wants it |
+| `panel.mail` | `Mail` keeps one open request per `Ask` and repeats reads. `Feed` is a read value (fresh, stale or missing), `Pages` many of them by key, `Form` a draft with the change that saves it, `Deed` any other change on its way. `Frames` gives each picture a slot while a room wants it |
 | `panel.kit` | paper, letters, buttons, sheets, charts and icons for the rooms |
 | `panel.heaven`, `panel.garden`, `panel.house` | the picture: sky and light by the real sun and moon, land and season, the rooms' walls and furniture |
 | `panel.pen`, `panel.type` | shapes as marks for one shader, and the width of every letter of the fonts |
@@ -15,13 +15,18 @@ The Dashboard is a house in cross-section under the real sky of Copenhagen; each
 - `page.js` runs Blood's own browser host with `render.js` in place of its renderer: the household's iPad has no WebGPU. A mark's shape travels in the flags of a `TriInst` (`pen.blood`, `shaders.js`).
 - While the house rests, `page.js` asks `feel_surface` about every touch and key and swallows the one that wakes it.
 - Give the data of a `PageWord` named fields: a positional payload is `{"Name":{"0":..}}` in JSON.
-- The address follows the room (`Room.path`), and `dashboard.PLACES` lists the addresses at which the server answers with the house. A link starts with `PageWord.Arrived`.
+- `address.blood` names the open room and its page (`/lists?tab=watch`), and `dashboard.PLACES` lists the addresses at which the server answers with the house. A link starts with `PageWord.Arrived`.
+- After a change, `mail.renew` what it touched: that also drops the answer of a read already on its way, which would bring the old state back. A `POST` that only asks is `is_quiet`, or it keeps the house awake like a change.
+- What this browser remembers is a `Keepsake`: the person, the currency and the light. It stays readable in `localStorage`, so nothing private belongs in it.
 - The browser hides what is typed into a field whose name ends in `code` or `token` (`page.js`).
-- Text gets its size from `panel.type`, because the browser measures every letter as 7 points ([anomalyco/blood#2814](https://github.com/anomalyco/blood/issues/2814)): write with `kit.say` and `kit.paragraph`.
+- Text gets its size from `panel.type`, because the browser measures every letter as 7 points ([anomalyco/blood#2814](https://github.com/anomalyco/blood/issues/2814)): write with `kit.say`, which cuts a line that is too long, and with `kit.paragraph` for whatever must be read in full. `Letters.fitting` makes a line smaller before it is cut.
+- A phone shows the same rooms. Ask `kit.is_slim(width)` inside a sheet and `Stage.is_narrow` around the house, and look at 390 × 844 and 360 × 640 after a change.
+- Words over the sky change their ink with the dusk (`heaven.ink_over_sky`), and `heaven/veil.blood` lays shade or mist behind them until they can be read. `veil_tests.blood` proves it for every hour, so keep `Stage.words` as large as the words are.
 - Every View function is compiled again for each message type, so all rooms draw a `ui.View<panel.Msg>`.
 - Texts of a node are painted before its triangles; words that belong on top stand in a nested `stack`.
 - Only a button's label names it for screen readers. A picture that can be pressed gets `kit.glass` over it, and a choice gets `kit.chosen_flags`.
-- Blood's browser host shows screen readers the controls and nothing else. `story.blood` hands `page.js` every text and every described picture (`v.describe`); mark a layer that something covers with `v.decorative()`, and both leave it out.
+- Blood's browser host shows screen readers the controls and nothing else. `story.blood` hands `page.js` every text and every described picture (`v.describe`); mark a layer that something covers with `v.decorative()`, and both leave it out. `v.describe`, `v.describe_dialog` and `v.on_click` belong to the node that was closed last, so they stand after its brace.
+- The host also lets Tab reach only what is on the screen and keeps the arrow keys. `page.js` asks `key_surface` first, and `reach.blood` walks through every control of a room and scrolls its sheet along.
 - Draw a bent line with one `pen.zigzag`, `curve` or `arc`: separate lines leave beads where their round ends meet. `pen.comet` is an arc whose ink changes on the way.
 - Rows do not wrap by themselves: `kit.keys` and `kit.chips` do, for buttons and for choices.
 - A press goes only to the topmost control. What is dragged gets `kit.drag_area` on top, followed by `v.on_drag`; the area is no control for screen readers, so buttons beneath it or beside it do the same (`kit.slider` is the example).
