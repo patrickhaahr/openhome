@@ -38,6 +38,11 @@ fun AppDriver.pressBackButton() {
     device.pressBack()
 }
 
+fun AppDriver.leave() {
+    device.pressHome()
+    assertTrue("Home did not leave the app", device.wait(Until.gone(By.pkg(APP_PACKAGE)), TIMEOUT_MS))
+}
+
 fun AppDriver.killInBackground() {
     device.pressHome()
     device.waitForIdle()

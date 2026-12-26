@@ -37,6 +37,7 @@ class HomeTvTest {
         app.assertVisible("Up acknowledged by Axum. TV state is unobserved.")
         app.assertButtonEnabled("TV Left", false)
         app.tapScrolledTo("TV OK")
+        app.assertButtonEnabled("TV Home", false)
         app.tapScrolledTo("TV HDMI 1")
         app.assertNotDescribed("TV test")
         app.assertButtonEnabled("TV HDMI 2", false)
