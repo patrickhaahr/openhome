@@ -210,7 +210,7 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
         }
         if cover.is_some() || slides + dark > 0.004 {
             let glass = panel.rest.Glass { stage, light, air, seconds, now: home.now(), slides, dark, is_calm: home.is_calm }
-            panel.rest.draw(mut v, home.rest, home.outlook, home.study.dates.sorted().filter({ date => date.show_when_idle }), home.frames, glass)
+            panel.rest.draw(mut v, home.rest, home.outlook, home.study.dates.at_rest(), home.frames, glass)
         }
     }
     if is_inside && cover.is_none() { home.draw_keys(mut v) }

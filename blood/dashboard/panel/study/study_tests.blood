@@ -35,7 +35,7 @@ test "adds a tagged date, filters by person, edits it, switches idle and deletes
     screen.press("Bo")?
     screen.press("Save")?
     let body = screen.open_errand("POST", DATES).get()?.body.get()?
-    assert body.starts_with(r#"{"title":"Together","date":"2019-02-14","kind":"since","person_ids":["bo"],"show_when_idle":true,"request_id":"house-"#)
+    assert body.starts_with(r#"{"title":"Together","date":"2019-02-14","kind":"since","person_ids":["bo"],"show_when_idle":false,"request_id":"house-"#)
 
     screen.answer("POST", DATES, 201, "{}")?
     screen.answer("GET", DATES, 200, listing([friend, date("together", "Together", ["bo"], 12)?, date("ada-only", "First job", ["ada"], 30)?])?)?
@@ -46,7 +46,7 @@ test "adds a tagged date, filters by person, edits it, switches idle and deletes
     screen.press("Change “Together”")?
     screen.press("Show it when the house rests")?
     screen.press("Save")?
-    assert screen.open_errand("PATCH", "$DATES/together").get()?.body == .Some(r#"{"title":"Together","date":"2019-02-14","kind":"since","person_ids":["bo"],"show_when_idle":true}"#)
+    assert screen.open_errand("PATCH", "$DATES/together").get()?.body == .Some(r#"{"show_when_idle":true}"#)
     screen.answer("PATCH", "$DATES/together", 200, "{}")?
 
     screen.press("Change “Together”")?
@@ -134,7 +134,7 @@ test "plates group by person and list, the keys filter them, and the detail plat
     screen.press("One more")?
     screen.press("Really wants")?
     screen.press("Save")?
-    assert screen.open_errand("PATCH", WISH).get()?.body == .Some(r#"{"title":"A warm jacket","url":null,"price":"DKK 999","notes":null,"quantity":2,"priority":"high"}"#)
+    assert screen.open_errand("PATCH", WISH).get()?.body == .Some(r#"{"price":"DKK 999","quantity":2}"#)
     screen.answer("PATCH", WISH, 422, r#"{"error":"Check the fields"}"#)?
     assert screen.shows("Not saved. Check the fields")
     screen.press("Remove this wish")?

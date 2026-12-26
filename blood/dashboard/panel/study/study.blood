@@ -11,7 +11,7 @@ pub enum Ask {
     Search { kind: watchlist.Kind, text: str }
     Lists
     Wishes { list: str }
-    Preview(str)
+    Preview(LinkBody)
     Reading { owner: str }
     Services { owner: str }
     Save { tab: Tab, letter: panel.mail.Letter }
@@ -43,7 +43,7 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
         .Search { kind, text } => panel.mail.Letter { path: "/api/watchlist/search?kind=${if kind == .Movie { "movie" } else { "series" }}&query=${panel.mail.encoded(text)}" }
         .Lists => panel.mail.Letter { path: "/api/wishlists" }
         .Wishes { list } => panel.mail.Letter { path: "/api/wishlists/$list/items" }
-        .Preview(link) => preview_letter(link)
+        .Preview(link) => panel.mail.Letter { path: "/api/wishlist/url-metadata", method: "POST", body: .Some(std.json.encode(link)) }
         .Services { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading/connections" }
         .Reading { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading" }
         .Save { letter, .. } => letter.clone()
@@ -116,7 +116,7 @@ pub fn Study.on(mut study: Study, msg: Msg, people: panel.People, stamp: str, mu
     match msg {
         .Open(tab) => study.tab = tab
         .Check => for ask in [Ask.Dates, .Watch, .Lists, .Reading { owner: people.one() }, .Services { owner: people.one() }] { mail.renew(.Study(ask.clone())) }
-        .Dates(msg) => study.dates.on(msg, stamp, mut mail)
+        .Dates(msg) => study.dates.on(msg, people.chosen, stamp, mut mail)
         .Watch(msg) => study.watch.on(msg, people, stamp, mut mail)
         .Wishes(msg) => study.wishes.on(msg, people, stamp, mut mail)
         .Reading(msg) => study.reading.on(msg, people.one(), stamp, mut mail)

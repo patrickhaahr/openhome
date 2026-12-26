@@ -1,0 +1,48 @@
+namespace panel.rest
+
+priv const DATES: str = "/api/important-dates"
+
+test "a resting screen discards old dates and ignores a late read from before rest" {
+    let screen = open(.Living, .Some(3000))?
+    let past = date("Moved", .Since, 500, 1, .None)?
+    let body = std.json.encode(dates.Listing { on: screen.home.now().day(), dates: [past] })
+    screen.answer("GET", DATES, 200, body)?
+    screen.tell(.Study(.Check))
+    let early = screen.open_errand("GET", DATES).get()?
+    screen.pass(3)
+    assert screen.home.rest.cover() == .Some(.Slides)
+    assert screen.count("GET", DATES) == 2
+    screen.answer("GET", TODAY, 200, NOTHING_TODAY)?
+    screen.answer("GET", ALBUMS, 200, albums(2)?)?
+    screen.pass(2)
+    screen.answer("GET", PAGE, 200, page(2)?)?
+    screen.pass(2)
+    let _ = turn(mut screen)?
+    screen.pass(3)
+    screen.reply(early.request, 200, body)
+    assert !screen.shows("Moved")
+    screen.answer("GET", DATES, 500, "")?
+    assert !screen.shows("Moved")
+    screen.pass(9)
+    screen.answer("GET", DATES, 200, body)?
+    assert screen.shows("Moved")
+    screen.tell(.Study(.Check))
+    screen.answer("GET", DATES, 500, "")?
+    assert !screen.shows("Moved")
+}
+
+test "the night screen renews dates at Copenhagen midnight and again when photos return" {
+    let screen = open(.Living, .Some(3000))?
+    screen.set_clock("2026-06-01T21:59:54Z")?
+    screen.pass(3)
+    assert screen.home.rest.cover() == .Some(.Night)
+    screen.answer("GET", DATES, 200, r#"{"on":"2026-06-01","dates":[]}"#)?
+    screen.asked.clear()
+    screen.pass(4)
+    assert screen.count("GET", DATES) == 1
+    screen.answer("GET", DATES, 200, r#"{"on":"2026-06-02","dates":[]}"#)?
+    screen.set_clock("2026-06-02T06:30:00Z")?
+    screen.pass(1)
+    assert screen.home.rest.cover() == .Some(.Slides)
+    assert screen.count("GET", DATES) == 1
+}

@@ -1,0 +1,165 @@
+namespace panel.study
+
+priv const PREVIEW: str = "/api/wishlist/url-metadata"
+priv const ADD_WISH: str = "/api/wishlist/items"
+priv const IDEAS: str = "/api/wishlists/ideas/items"
+priv const BOOKS: str = "/api/wishlists/books/items"
+priv const COAT: str = "https://example.com/coat"
+priv const SUGGESTION: str = r#"{"status":"ready","url":"https://example.com/coat","title":"Coat","image_url":"https://example.com/coat.png","price":"199"}"#
+
+test "a cancelled preview cannot put Ada's coat in Bo's wish or change its retry" {
+    let screen = open_wishes()?
+    screen.press("Ada")?
+    screen.press("Add a wish")?
+    screen.tell(.Study(.Wishes(.Link(COAT))))
+    screen.press("Fill in from the link")?
+    screen.press("Cancel")?
+    screen.press("Bo")?
+    screen.press("Add a wish")?
+    screen.tell(.Study(.Wishes(.Title("Socks"))))
+    screen.answer("POST", PREVIEW, 200, SUGGESTION)?
+    screen.press("Save")?
+    let first = screen.open_errand("POST", ADD_WISH).get()?.body.get()?
+    assert !first.contains("coat.png") && !first.contains(r#""price":"199""#)
+    assert first.contains(r#""list_id":"books","request_id":"house-"#)
+    screen.answer("POST", ADD_WISH, 0, "")?
+    assert screen.shows("Not saved")
+    screen.press("Save")?
+    assert screen.open_errand("POST", ADD_WISH).get()?.body == .Some(first)
+}
+
+test "a preview belongs to its link and selected list, even when the link is reused" {
+    let screen = open_wishes()?
+    screen.press("Add a wish")?
+    screen.tell(.Study(.Wishes(.Link(COAT))))
+    screen.press("Fill in from the link")?
+    screen.tell(.Study(.Wishes(.Link("https://example.com/book"))))
+    screen.answer("POST", PREVIEW, 200, SUGGESTION)?
+    assert screen.button("Save")?.is_disabled
+    screen.tell(.Study(.Wishes(.Link(COAT))))
+    screen.press("Fill in from the link")?
+    screen.press("Bo: Books")?
+    screen.answer("POST", PREVIEW, 200, SUGGESTION)?
+    assert screen.button("Save")?.is_disabled
+    screen.press("Fill in from the link")?
+    screen.press("Cancel")?
+    screen.press("Add a wish")?
+    screen.press("Bo: Books")?
+    screen.tell(.Study(.Wishes(.Link(COAT))))
+    screen.answer("POST", PREVIEW, 200, SUGGESTION)?
+    assert screen.button("Save")?.is_disabled
+}
+
+test "the selected wishlist and link reach the API preview route" {
+    provide { wishlist.fixtures.Web, sql.sqlite.Open(app.MAIN, trusted: true), wishlist.Wishlists.Routes(.None), web.RequireKey(app.KEY) } {
+        wishlist.fixtures.seed_list()?
+        wishlist.fixtures.mount_page("/coat", "<title>A coat</title>")
+        let screen = open(.Wishes)?
+        screen.answer("GET", "/api/wishlists", 200, app.get("/api/wishlists").raw.body_text()?)?
+        screen.press("Add a wish")?
+        screen.tell(.Study(.Wishes(.Link(wishlist.fixtures.shop("/coat")))))
+        screen.press("Fill in from the link")?
+        let ask = screen.open_errand("POST", PREVIEW).get()?
+        let reply = app.post(ask.path, ask.body.get()?)
+        assert reply.status == 200
+        assert reply.text("title") == "A coat"
+    }
+}
+
+test "each wishlist distinguishes loading, failure, stale and empty, and retries just that list" {
+    let screen = open(.Wishes)?
+    screen.answer("GET", "/api/wishlists", 200, r#"[{"id":"ideas","owner_id":"ada","name":"Ideas"},{"id":"books","owner_id":"bo","name":"Books"}]"#)?
+    screen.answer("GET", BOOKS, 200, written([wish("book", "A book", "normal")]))?
+    assert screen.shows("Reading this list") && !screen.shows("Nothing on this list.")
+    screen.answer("GET", IDEAS, 500, r#"{"error":"Lost ideas"}"#)?
+    assert screen.shows("Lost ideas") && !screen.shows("Nothing on this list.")
+    screen.press("Try again")?
+    assert screen.count("GET", BOOKS) == 0
+    screen.answer("GET", IDEAS, 200, written([wish("hat", "A hat", "normal")]))?
+    screen.tell(.Page(.Hidden))
+    screen.tell(.Page(.Shown))
+    screen.answer("GET", IDEAS, 500, "")?
+    assert screen.shows("Showing what was read earlier") && screen.shows("A hat")
+    screen.press("Try again")?
+    screen.answer("GET", IDEAS, 200, "[]")?
+    assert screen.shows("Nothing on this list.") && !screen.shows("A hat")
+}
+
+test "a wish accepts 999 pieces and offers a picture link" {
+    let screen = open_wishes()?
+    screen.press("Add a wish")?
+    screen.tell(.Study(.Wishes(.Title("Beads"))))
+    screen.tell(.Study(.Wishes(.Count("999"))))
+    assert screen.button("One more")?.is_disabled
+    assert screen.names().contains("Picture link")
+    screen.press("Save")?
+    assert screen.open_errand("POST", ADD_WISH).get()?.body.get()?.contains(r#""quantity":999"#)
+}
+
+test "changing a picture fetches the new image for the same wish" {
+    let list = wishlist.Wishlist { id: "ideas", owner_id: "ada", name: "Ideas" }
+    let old = wishlist.WishlistItem { image_url: .Some("https://example.com/old.png"), ..wish("hat", "Hat", "normal") }
+    let new = wishlist.WishlistItem { image_url: .Some("https://example.com/new.png"), ..old.clone() }
+    assert picture_url(list, old) != picture_url(list, new)
+}
+
+test "the picture link can be kept, replaced and cleared without touching a newer price" {
+    let screen = open(.Wishes)?
+    screen.answer("GET", "/api/wishlists", 200, r#"[{"id":"ideas","owner_id":"ada","name":"Ideas"}]"#)?
+    let jacket = wishlist.WishlistItem { image_url: .Some("https://example.com/old.png"), price: .Some("DKK 9"), ..wish("jacket", "Jacket", "normal") }
+    screen.answer("GET", IDEAS, 200, written([jacket.clone()]))?
+    screen.press("Jacket")?
+    assert screen.home.study.wishes.form.draft().get()?.picture == "https://example.com/old.png"
+    screen.tell(.Study(.Wishes(.Picture("https://example.com/new.png"))))
+    screen.tell(.Page(.Hidden))
+    screen.tell(.Page(.Shown))
+    let changed = wishlist.WishlistItem { price: .Some("DKK 10"), ..jacket }
+    screen.answer("GET", IDEAS, 200, written([changed]))?
+    screen.press("Save")?
+    assert screen.open_errand("PATCH", WISH).get()?.body == .Some(r#"{"image_url":"https://example.com/new.png"}"#)
+    screen.answer("PATCH", WISH, 200, "{}")?
+    screen.press("Jacket")?
+    screen.tell(.Study(.Wishes(.Picture(""))))
+    screen.press("Save")?
+    assert screen.open_errand("PATCH", WISH).get()?.body == .Some(r#"{"image_url":null}"#)
+}
+
+test "typing pieces rejects out of range and fractional quantities before sending" {
+    let screen = open_wishes()?
+    screen.press("A warm jacket")?
+    for count in ["", "0", "1000", "1.5", "9999999999999999999999"] {
+        screen.tell(.Study(.Wishes(.Count(count.clone()))))
+        assert screen.button("Save")?.is_disabled
+    }
+    screen.tell(.Study(.Wishes(.Count("998"))))
+    screen.press("One more")?
+    screen.press("Save")?
+    assert screen.open_errand("PATCH", WISH).get()?.body == .Some(r#"{"quantity":999}"#)
+}
+
+test "long wishlist names stay inside the phone and keep the full choice accessible" {
+    let screen = panel.tests.Screen.open(.Lists, ui.Size { w: 390.0, h: 844.0 })?
+    screen.answer("GET", "/api/household-users", 200, r#"[{"id":"ada","name":"Ada"}]"#)?
+    screen.press("Wishes")?
+    screen.answer("GET", "/api/wishlists", 200, r#"[{"id":"ideas","owner_id":"ada","name":"Handmade gifts and craft supplies for the family"}]"#)?
+    screen.press("Add a wish")?
+    let label = "Ada: Handmade gifts and craft supplies for the family"
+    let index = screen.names().find_index({ name => name == label }).get()?
+    let place = screen.places()[index]
+    assert place.x + place.w <= 356.0 && place.h >= 44.0
+    screen.press(label)?
+}
+
+test "returning from a different person filter still shows the wish destination" {
+    let screen = open_wishes()?
+    screen.press("Ada")?
+    screen.press("Add a wish")?
+    screen.press("Dates")?
+    screen.press("Bo")?
+    screen.press("Wishes")?
+    assert screen.button("Ada: Ideas")?.is_pressed == .Some(true)
+    screen.press("Bo: Books")?
+    screen.tell(.Study(.Wishes(.Link(COAT))))
+    screen.press("Fill in from the link")?
+    assert screen.open_errand("POST", PREVIEW).get()?.body == .Some(r#"{"owner_id":"bo","list_id":"books","url":"https://example.com/coat"}"#)
+}

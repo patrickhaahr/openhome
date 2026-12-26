@@ -1,0 +1,66 @@
+namespace panel.study
+
+test "new dates start off the resting screen and tag the chosen person" {
+    let screen = open(.Dates)?
+    screen.answer("GET", DATES, 200, listing([])?)?
+    screen.press("Bo")?
+    screen.press("Add a date")?
+    assert screen.button("Bo")?.is_pressed == .Some(true)
+    screen.tell(.Study(.Dates(.Title("Moving day"))))
+    screen.tell(.Study(.Dates(.Day("2024-06-05"))))
+    screen.press("Save")?
+    let first = screen.open_errand("POST", DATES).get()?.body.get()?
+    assert first.contains(r#""person_ids":["bo"],"show_when_idle":false,"request_id":"house-"#)
+    screen.answer("POST", DATES, 0, "")?
+    assert screen.shows("Not saved")
+    screen.press("Save")?
+    assert screen.open_errand("POST", DATES).get()?.body == .Some(first)
+}
+
+test "editing a date leaves another screen's visibility and tags alone" {
+    let screen = open(.Dates)?
+    let before = date("home", "Moved", ["ada", "bo"], 1)?
+    screen.answer("GET", DATES, 200, listing([before.clone()])?)?
+    screen.press("Change “Moved”")?
+    screen.press("Ada")?
+    screen.press("Ada")?
+    screen.tell(.Study(.Dates(.Title("Moved in"))))
+    screen.tell(.Study(.Check))
+    let changed = dates.ImportantDate { show_when_idle: true, person_ids: [], ..before }
+    screen.answer("GET", DATES, 200, listing([changed])?)?
+    screen.press("Save")?
+    assert screen.open_errand("PATCH", "$DATES/home").get()?.body == .Some(r#"{"title":"Moved in"}"#)
+}
+
+test "Copenhagen midnight replaces yesterday's countdown while the house is awake" {
+    let screen = open(.Dates)?
+    screen.set_clock("2026-06-01T21:59:58Z")?
+    let _ = screen.feel(.Stir)
+    screen.answer("GET", DATES, 200, listing([date("home", "Moved", [], 1)?])?)?
+    assert screen.shows("tomorrow")
+    screen.pass(3)
+    assert screen.home.rest.cover().is_none()
+    assert screen.count("GET", DATES) == 1
+    assert !screen.shows("tomorrow")
+}
+
+test "later dates have a named edit control" {
+    let screen = open(.Dates)?
+    screen.answer("GET", DATES, 200, listing([date("home", "Moved", [], 1)?, date("first", "First job", [], 8)?])?)?
+    screen.press("Change “First job”")?
+    screen.press("Every year")?
+    screen.press("Save")?
+    assert screen.open_errand("PATCH", "$DATES/first").get()?.body == .Some(r#"{"kind":"yearly"}"#)
+}
+
+test "a stale date cannot appear on the house while the slideshow waits for a photo" {
+    let screen = open(.Dates)?
+    let past = dates.ImportantDate { show_when_idle: true, ..date("home", "Moved", [], 1)? }
+    screen.tell(.Page(.Settings { idle: dashboard.idle.IdleSettings { timeout_ms: .Some(2000), preview: false } }))
+    screen.pass(3)
+    screen.answer("GET", DATES, 200, listing([past])?)?
+    assert screen.home.study.dates.next().is_some()
+    screen.tell(.Study(.Check))
+    screen.answer("GET", DATES, 500, "")?
+    assert screen.home.study.dates.next().is_none()
+}

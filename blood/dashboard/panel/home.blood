@@ -123,6 +123,7 @@ priv fn Home.wants(home: Home) -> Vec<str> {
 priv fn Home.follow(mut home: Home) {
     if !home.is_shown || home.clock.unix_ms == 0 { return }
     home.loft.keep_day(home.now().day(), mut home.mail)
+    home.study.dates.keep_day(home.now().day(), home.rest.cover(), mut home.mail)
     home.post.attend(if home.is_near(.Mailbox) { home.people.one() } else { "" }, mut home.mail)
     home.mail.follow(home.needs(), home.now_ms())
     home.frames.follow(home.wants(), home.now_ms())

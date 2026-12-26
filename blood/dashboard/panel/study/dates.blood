@@ -15,29 +15,47 @@ pub enum DatesMsg {
     Delete
 }
 
-@derive(Eq, Show)
 pub struct DateDraft {
-    pub id: str = ""
+    pub original: Option<dates.ImportantDate> = .None
     pub title: str = ""
     pub day: str = ""
     pub kind: dates.Kind = .Since
     pub person_ids: Vec<str> = []
-    pub is_idle: bool = true
+    pub is_idle: bool = false
     pub is_leaving: bool = false
     pub stamp: str = ""
 }
 
 @derive(std.Json)
 priv struct DateBody {
-    title: str
-    date: str
-    kind: dates.Kind
-    person_ids: Vec<str>
-    show_when_idle: bool
+    @std.Json(omit_empty: true) title: Option<str>
+    @std.Json(omit_empty: true) date: Option<str>
+    @std.Json(omit_empty: true) kind: Option<dates.Kind>
+    @std.Json(omit_empty: true) person_ids: Option<Vec<str>>
+    @std.Json(omit_empty: true) show_when_idle: Option<bool>
     @std.Json(omit_empty: true) request_id: Option<str>
 }
 
-pub struct Diary { pub read: panel.mail.Feed<dates.Listing> = .Nothing, pub form: panel.mail.Form<DateDraft> = .Closed }
+pub struct Diary {
+    pub read: panel.mail.Feed<dates.Listing> = .Nothing
+    pub form: panel.mail.Form<DateDraft> = .Closed
+    priv day: Option<calendar.Day> = .None
+    priv cover: Option<panel.rest.Cover> = .None
+}
+
+pub fn Diary.keep_day(mut diary: Diary, today: calendar.Day, cover: Option<panel.rest.Cover>, mut mail: panel.mail.Mail) {
+    let refresh = diary.day != .Some(today) || (cover.is_some() && diary.cover != cover)
+    diary.cover = cover
+    if !refresh { return }
+    diary.day = .Some(today)
+    diary.read = .Nothing
+    mail.renew(.Study(.Dates))
+    let _ = mail.send(.Study(.Dates))
+}
+
+pub fn Diary.at_rest(diary: Diary) -> Vec<dates.ImportantDate> {
+    if diary.read is .Fresh { .. } { diary.sorted().filter({ date => date.show_when_idle }) } else { [] }
+}
 
 fn save(tab: Tab, method: str, path: str, move body: Option<str>, mut mail: panel.mail.Mail) {
     let _ = mail.send(.Study(.Save { tab, letter: panel.mail.Letter { path: path.clone(), method: method.clone(), body: move body } }))
@@ -51,26 +69,34 @@ pub fn Diary.sorted(diary: Diary) -> Vec<dates.ImportantDate> {
 }
 
 priv fn draft_of(date: dates.ImportantDate) -> DateDraft {
-    DateDraft { id: date.id.clone(), title: date.title.clone(), day: date.date.text(), kind: date.kind, person_ids: date.person_ids.clone(), is_idle: date.show_when_idle }
+    DateDraft { original: .Some(date.clone()), title: date.title.clone(), day: date.date.text(), kind: date.kind, person_ids: date.person_ids.clone(), is_idle: date.show_when_idle }
 }
 
 priv fn DateDraft.send(draft: DateDraft, mut mail: panel.mail.Mail) {
     let body = DateBody {
-        title: draft.title.clone()
-        date: draft.day.clone()
-        kind: draft.kind
-        person_ids: draft.person_ids.clone()
-        show_when_idle: draft.is_idle
+        title: .Some(draft.title.clone())
+        date: .Some(draft.day.clone())
+        kind: .Some(draft.kind)
+        person_ids: .Some(draft.person_ids.clone())
+        show_when_idle: .Some(draft.is_idle)
         request_id: .None
     }
-    if draft.id == "" { body.request_id = .Some(panel.mail.identity(draft.stamp, std.json.encode(body))) }
-    let (method, path) = if draft.id == "" { ("POST", "/api/important-dates") } else { ("PATCH", "/api/important-dates/${draft.id}") }
-    save(.Dates, method, path, .Some(std.json.encode(body)), mut mail)
+    if draft.original is .Some(before) {
+        if draft.title == before.title { body.title = .None }
+        if draft.day == before.date.text() { body.date = .None }
+        if draft.kind == before.kind { body.kind = .None }
+        if draft.person_ids.len() == before.person_ids.len() && draft.person_ids.all({ id => before.person_ids.contains(id) }) { body.person_ids = .None }
+        if draft.is_idle == before.show_when_idle { body.show_when_idle = .None }
+        save(.Dates, "PATCH", "/api/important-dates/${before.id}", .Some(std.json.encode(body)), mut mail)
+    } else {
+        body.request_id = .Some(panel.mail.identity(draft.stamp, std.json.encode(body)))
+        save(.Dates, "POST", "/api/important-dates", .Some(std.json.encode(body)), mut mail)
+    }
 }
 
-pub fn Diary.on(mut diary: Diary, msg: DatesMsg, stamp: str, mut mail: panel.mail.Mail) {
+pub fn Diary.on(mut diary: Diary, msg: DatesMsg, chosen: str, stamp: str, mut mail: panel.mail.Mail) {
     match msg {
-        .Add => diary.form.open(DateDraft { stamp: stamp.clone() })
+        .Add => diary.form.open(DateDraft { person_ids: if chosen == "" { [] } else { [chosen.clone()] }, stamp: stamp.clone() })
         .Edit(id) => if diary.sorted().find({ date => date.id == id }) is .Some(date) { diary.form.open(draft_of(date)) }
         .Drop => diary.form.close()
         .Title(text) => diary.form.edit({ mut draft => draft.title = text.clone() })
@@ -83,14 +109,14 @@ pub fn Diary.on(mut diary: Diary, msg: DatesMsg, stamp: str, mut mail: panel.mai
             draft.send(mut mail)
             diary.form.save()
         }
-        .Delete => if diary.form is .Open { draft, .. } {
-            save(.Dates, "DELETE", "/api/important-dates/${draft.id}", .None, mut mail)
+        .Delete => if diary.form is .Open { draft, .. } && draft.original is .Some(before) {
+            save(.Dates, "DELETE", "/api/important-dates/${before.id}", .None, mut mail)
             diary.form.save()
         }
     }
 }
 
-pub fn Diary.next(diary: Diary) -> Option<dates.ImportantDate> { diary.sorted().find({ date => date.show_when_idle }) }
+pub fn Diary.next(diary: Diary) -> Option<dates.ImportantDate> { diary.at_rest().get_cloned(0) }
 
 pub fn words_of(date: dates.ImportantDate) -> str { if date.milestone is .Some(milestone) { milestone_words(milestone) } else { panel.kit.capital(dashboard.dates.countdown(date.next.days_until)) } }
 
