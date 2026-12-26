@@ -1,0 +1,16 @@
+namespace panel.study
+
+test "page through a large library and go back to the start when filtering" {
+    let screen = open(.Reading)?
+    let entries = [reading.Entry { id: "v$n", ..book("ada", "Volume $n") } for n in 1..46u64]
+    entries.push(reading.Entry { status: .Complete, ..book("ada", "Epilogue") })
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries, lists: [] }))?
+    assert !screen.shows("Volume 40")
+    for _ in 0..4u64 { screen.press("Next page")? }
+    screen.press("One further in Volume 45")?
+    assert screen.count("PATCH", "$ADA_BOOKS/entries/v45") == 1
+    screen.press("Finished")?
+    assert screen.shows("Epilogue") && !screen.shows("Volume 45")
+    screen.press("In progress")?
+    assert screen.shows("Volume 1") && !screen.shows("Epilogue")
+}

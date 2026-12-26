@@ -1,0 +1,53 @@
+namespace panel.study
+
+priv const ADA_BOOKS: str = "/api/household-users/ada/reading"
+priv const BO_BOOKS: str = "/api/household-users/bo/reading"
+
+priv fn book(owner: str, title: str) -> reading.Entry {
+    reading.Entry { id: title.clone(), owner_id: owner.clone(), title: title.clone(), format: "book", unit: "page", year: .None, issue: .None, status: .Reading, progress: 5, total: .Some(200), source: .None, external_id: .None, revision: 1, metadata: "{}", overrides: "{}", catalog_applied: false }
+}
+
+priv fn books(owner: str, title: str) -> str {
+    std.json.encode(reading.Library { entries: [book(owner, title)], lists: [] })
+}
+
+test "returning to Ada restores her books and moves only her bookmark" {
+    let screen = open(.Reading)?
+    screen.answer("GET", ADA_BOOKS, 200, books("ada", "Coast"))?
+    screen.press("Bo")?
+    screen.answer("GET", BO_BOOKS, 200, books("bo", "Forest"))?
+    screen.press("Ada")?
+    assert screen.shows("Coast") && !screen.shows("Forest")
+    screen.press("One further in Coast")?
+    assert screen.count("PATCH", "$ADA_BOOKS/entries/Coast") == 1
+}
+
+test "a late library cannot replace the reader on screen" {
+    let screen = open(.Reading)?
+    screen.press("Bo")?
+    screen.answer("GET", BO_BOOKS, 200, books("bo", "Forest"))?
+    screen.answer("GET", ADA_BOOKS, 200, books("ada", "Coast"))?
+    assert screen.shows("Forest") && !screen.shows("Coast")
+}
+
+test "the reader buttons have room for a finger" {
+    let screen = open(.Reading)?
+    let ada = screen.names().find_index({ label => label == "Ada" }).get()?
+    assert screen.places()[ada].h >= 44.0
+}
+
+test "a rejected bookmark stays with its reader while another reader is editing" {
+    let screen = open(.Reading)?
+    screen.answer("GET", ADA_BOOKS, 200, books("ada", "Coast"))?
+    screen.press("One further in Coast")?
+    screen.press("Bo")?
+    screen.answer("GET", BO_BOOKS, 200, books("bo", "Forest"))?
+    screen.press("Update progress for Forest")?
+    screen.tell(.Study(.Reading(.Text("91"))))
+    screen.answer("PATCH", "$ADA_BOOKS/entries/Coast", 409, r#"{"error":"Changed elsewhere"}"#)?
+    assert !screen.shows("Changed elsewhere")
+    screen.press("Save progress")?
+    assert screen.open_errand("PATCH", "$BO_BOOKS/entries/Forest").get()?.body.get()?.contains(r#""progress":91"#)
+    screen.press("Ada")?
+    assert screen.shows("Changed elsewhere")
+}

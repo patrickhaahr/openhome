@@ -7,11 +7,13 @@ pub enum Tab { Dates, Watch, Wishes, Reading }
 pub enum Ask {
     Dates
     Watch
+    Tracking { owner: str }
     Search { kind: watchlist.Kind, text: str }
     Lists
     Wishes { list: str }
     Preview(str)
     Reading { owner: str }
+    Services { owner: str }
     Save { tab: Tab, letter: panel.mail.Letter }
 }
 
@@ -37,10 +39,12 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
     match ask {
         .Dates => panel.mail.Letter { path: "/api/important-dates" }
         .Watch => panel.mail.Letter { path: "/api/watchlist/entries" }
+        .Tracking { owner } => panel.mail.Letter { path: "/api/household-users/$owner/watchlist/tracking" }
         .Search { kind, text } => panel.mail.Letter { path: "/api/watchlist/search?kind=${if kind == .Movie { "movie" } else { "series" }}&query=${panel.mail.encoded(text)}" }
         .Lists => panel.mail.Letter { path: "/api/wishlists" }
         .Wishes { list } => panel.mail.Letter { path: "/api/wishlists/$list/items" }
         .Preview(link) => preview_letter(link)
+        .Services { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading/connections" }
         .Reading { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading" }
         .Save { letter, .. } => letter.clone()
     }
@@ -51,22 +55,29 @@ pub fn Study.needs(study: Study, is_near: bool, people: panel.People) -> Vec<pan
     if !is_near { return needs }
     match study.tab {
         .Dates => ()
-        .Watch => needs.push(panel.mail.Need { ask: .Study(.Watch), every_s: 3600 })
+        .Watch => needs.append_move(study.watch.needs())
         .Wishes => {
             needs.push(panel.mail.Need { ask: .Study(.Lists), every_s: 3600 })
             for list in study.wishes.lists() { needs.push(panel.mail.Need { ask: .Study(.Wishes { list: list.id.clone() }), every_s: 3600 }) }
         }
-        .Reading => if people.one() != "" { needs.push(panel.mail.Need { ask: .Study(.Reading { owner: people.one() }), every_s: 3600 }) }
+        .Reading => {
+            let owner = people.one()
+            if owner != "" && !study.reading.readers.any({ reader => reader.owner == owner && (reader.form.is_open() || reader.deed.is_doing()) }) {
+                let every_s: i64 = if study.reading.syncing(owner) { 15 } else { 3600 }
+                needs.push(panel.mail.Need { ask: .Study(.Reading { owner: owner.clone() }), every_s })
+                needs.push(panel.mail.Need { ask: .Study(.Services { owner }), every_s })
+            }
+        }
     }
     needs
 }
 
-pub fn Study.is_writing(study: Study) -> bool {
+pub fn Study.is_writing(study: Study, people: panel.People) -> bool {
     match study.tab {
         .Dates => study.dates.form.is_open()
         .Watch => study.watch.form.is_open()
         .Wishes => study.wishes.form.is_open()
-        .Reading => false
+        .Reading => study.reading.readers.any({ reader => reader.owner == people.one() && reader.form.is_open() })
     }
 }
 
@@ -82,22 +93,21 @@ pub fn Study.hear(mut study: Study, ask: Ask, answer: panel.mail.Answer, now_ms:
     match ask {
         .Dates => study.dates.read.hear(answer, now_ms)
         .Watch => study.watch.read.hear(answer, now_ms)
-        .Search { .. } => study.watch.finds.hear(answer, now_ms)
+        .Tracking { owner } => study.watch.tracking.hear(owner, answer, now_ms)
+        .Search { kind, text } => if study.watch.form is .Open { draft, .. } && draft.kind == kind && draft.title == text { study.watch.finds.hear(answer, now_ms) }
         .Lists => study.wishes.read.hear(answer, now_ms)
         .Wishes { list } => study.wishes.hear(list, answer, now_ms)
         .Preview(_) => study.wishes.previewed(answer, now_ms)
+        .Services { owner } => study.reading.services.hear(owner, answer, now_ms)
         .Reading { owner } => study.reading.hear(owner, answer, now_ms)
-        .Save { tab, .. } => match tab {
+        .Save { tab, letter } => match tab {
             .Dates => {
                 study.dates.form.settle(answer)
                 mail.renew(.Study(.Dates))
             }
-            .Watch => {
-                study.watch.form.settle(answer)
-                mail.renew(.Study(.Watch))
-            }
+            .Watch => study.watch.settle(answer, mut mail)
             .Wishes => study.wishes.settle(answer, mut mail)
-            .Reading => study.reading.settle(answer, now_ms, mut mail)
+            .Reading => study.reading.settle(letter, answer, mut mail)
         }
     }
 }
@@ -105,11 +115,11 @@ pub fn Study.hear(mut study: Study, ask: Ask, answer: panel.mail.Answer, now_ms:
 pub fn Study.on(mut study: Study, msg: Msg, people: panel.People, stamp: str, mut mail: panel.mail.Mail) {
     match msg {
         .Open(tab) => study.tab = tab
-        .Check => for ask in [Ask.Dates, .Watch, .Lists, .Reading { owner: people.one() }] { mail.renew(.Study(ask.clone())) }
+        .Check => for ask in [Ask.Dates, .Watch, .Lists, .Reading { owner: people.one() }, .Services { owner: people.one() }] { mail.renew(.Study(ask.clone())) }
         .Dates(msg) => study.dates.on(msg, stamp, mut mail)
         .Watch(msg) => study.watch.on(msg, people, stamp, mut mail)
         .Wishes(msg) => study.wishes.on(msg, people, stamp, mut mail)
-        .Reading(msg) => study.reading.on(msg, mut mail)
+        .Reading(msg) => study.reading.on(msg, people.one(), stamp, mut mail)
     }
 }
 

@@ -11,20 +11,27 @@ priv fn draw_spine(mut pen: panel.pen.Pen, entry: reading.Entry, w: f32, h: f32)
     pen.box(16.0, 21.0, w - 38.0, 3.0, panel.pen.rgb(0xffffff, 0.5), panel.pen.Look { radius: 1.5 })
 }
 
-priv fn draw_book(mut v: ui.View<panel.Msg>, index: u64, library: Library, entry: reading.Entry, theme: panel.kit.Theme, width: f32) {
+priv fn draw_book(mut v: ui.View<panel.Msg>, index: u64, reader: Reader, entry: reading.Entry, theme: panel.kit.Theme, width: f32) {
     let room = width - 32.0
-    let ability: panel.kit.Ability = if library.deed.is_doing() { .Busy } else { .Ready }
+    let title = book_title(entry)
+    let ability: panel.kit.Ability = if reader.deed.is_doing() { .Busy } else { .Ready }
     v.col_ix(index, ui.Box { w: .Fixed { pt: width }, gap: 10.0, style: panel.kit.card_style(mut v, theme, 16.0) }) { mut v =>
         v.row("book", ui.Box { gap: 14.0, align: .Center }) { mut v =>
             panel.kit.sketch(mut v, "spine", 52.0, 70.0, { mut pen => draw_spine(mut pen, entry, 52.0, 70.0) })
-            let words = room - 66.0 - if entry.status == .Complete { 0.0 } else { 112.0 }
+            let words = room - 66.0
             v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 3.0 }) { mut v =>
-                panel.kit.paragraph(mut v, "title", entry.title, panel.kit.STRONG, theme.ink, words, 2)
-                panel.kit.say(mut v, "place", place_words(entry), panel.kit.NOTE, theme.soft, words)
+                panel.kit.paragraph(mut v, "title", title, panel.kit.STRONG, theme.ink, words)
+                panel.kit.paragraph(mut v, "place", place_words(entry), panel.kit.NOTE, theme.soft, words)
             }
+        }
+        v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let state = match entry.status { .Reading => "In progress", .Planning => "To read", .Complete => "Finished" }
+            panel.kit.say(mut v, "state", state, panel.kit.LABEL, theme.soft)
+            v.space()
+            panel.kit.icon_button(mut v, "edit", "Update progress for $title", .Pencil, theme, .Study(.Reading(.Edit(entry.id.clone()))), ability)
             if entry.status != .Complete {
-                panel.kit.icon_button(mut v, "less", "One back in ${entry.title}", .Minus, theme, .Study(.Reading(.Turn { id: entry.id.clone(), by: -1 })), if entry.progress > 0 { ability } else { .Off })
-                panel.kit.icon_button(mut v, "more", "One further in ${entry.title}", .Plus, theme, .Study(.Reading(.Turn { id: entry.id.clone(), by: 1 })), ability, .Strong)
+                panel.kit.icon_button(mut v, "less", "One back in $title", .Minus, theme, .Study(.Reading(.Turn { id: entry.id.clone(), by: -1 })), if entry.progress > 0 { ability } else { .Off })
+                panel.kit.icon_button(mut v, "more", "One further in $title", .Plus, theme, .Study(.Reading(.Turn { id: entry.id.clone(), by: 1 })), ability, .Strong)
             }
         }
         if entry.total is .Some(total) && total > 0 && entry.status != .Planning {
@@ -39,15 +46,87 @@ priv fn draw_book(mut v: ui.View<panel.Msg>, index: u64, library: Library, entry
 
 fn draw_library(mut v: ui.View<panel.Msg>, library: Library, people: panel.People, theme: panel.kit.Theme, width: f32) {
     people.draw(mut v, theme, width, false)
-    panel.kit.draw_waiting(mut v, library.read, "Reading the shelf…", theme, width, .Study(.Check))
-    if library.deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "The bookmark was not moved. ${failure.words()}", panel.kit.NOTE, theme.alarm, width) }
-    if library.read.value() is .Some(read) && read.entries.is_empty() { panel.kit.paragraph(mut v, "none", "${people.name(people.one())} has no books here yet. Books arrive from AniList, Goodreads or Metron.", panel.kit.BODY, theme.soft, width) }
-    for (status, title) in [(reading.Status.Reading, "Reading now"), (.Planning, "To read"), (.Complete, "Read")] {
-        let entries = library.entries(status)
-        if entries.is_empty() { continue }
-        v.col(title, ui.Box { gap: 10.0 }) { mut v =>
-            panel.kit.heading(mut v, "head", title, theme, width)
-            for index in 0..std.num.min(entries.len(), 40) { draw_book(mut v, index, library, entries[index], theme, width) }
+    let owner = people.one()
+    let .Some(feed) = library.read.feed(owner) else {
+        panel.kit.say(mut v, "asking", if owner == "" { "No readers yet." } else { "Reading the shelf…" }, panel.kit.BODY, theme.soft, width)
+        return
+    }
+    panel.kit.draw_waiting(mut v, feed, "Reading the shelf…", theme, width, .Study(.Check))
+    let read = feed.value() ?? return
+    let reader = library.readers.find({ reader => reader.owner == owner }) ?? return
+    if reader.deed is .Failed { failure, .. } { panel.kit.paragraph(mut v, "failed", "The bookmark was not moved. ${failure.words()}", panel.kit.NOTE, theme.alarm, width) }
+    if reader.form.draft() is .Some(draft) {
+        draw_reading_edit(mut v, reader, draft, read, theme, width)
+        return
+    }
+    let list = read.lists.find({ list => list.owner_id == owner && list.id == reader.list })
+    let ability: panel.kit.Ability = if reader.deed.is_doing() { .Busy } else { .Ready }
+    let lists: Vec<panel.kit.Key<panel.Msg>> = []
+    if !read.lists.is_empty() {
+        lists.push(panel.kit.key("Library", if list.is_none() { .Strong } else { .Soft }, .Study(.Reading(.Select("")))))
+        for item in read.lists.view_of() {
+            if item.owner_id != owner { continue }
+            let name = panel.type.fitted(item.name, panel.kit.STRONG.face, panel.kit.STRONG.size, width - 46.0)
+            lists.push(panel.kit.key(name, if item.id == reader.list { .Strong } else { .Soft }, .Study(.Reading(.Select(item.id.clone())))))
         }
     }
+    lists.push(panel.kit.key("New list", .Soft, .Study(.Reading(.New))))
+    panel.kit.keys(mut v, "lists", lists, theme, width, ability)
+    if list is .Some(selected) {
+        panel.kit.card(mut v, "selected", theme, width, { mut v, room =>
+            panel.kit.paragraph(mut v, "name", selected.name, panel.kit.HEADING, theme.ink, room)
+            if selected.next_id is .Some(id) && read.entries.find({ entry => entry.owner_id == owner && entry.id == id }) is .Some(entry) {
+                panel.kit.paragraph(mut v, "next", "Next up · ${book_title(entry)}", panel.kit.BODY, theme.ink, room)
+                panel.kit.button(mut v, "progress", "Update progress", .Strong, theme, .Study(.Reading(.Edit(id.clone()))), ability)
+            } else {
+                panel.kit.say(mut v, "done", if selected.entry_ids.is_empty() { "Choose books in Edit order." } else { "All read" }, panel.kit.NOTE, theme.soft, room)
+            }
+            panel.kit.button(mut v, "order", "Edit order", .Soft, theme, .Study(.Reading(.Order)), ability)
+        })
+    }
+    if read.entries.is_empty() { panel.kit.paragraph(mut v, "none", "${people.name(people.one())} has no books here yet. Books arrive from AniList, Goodreads or Metron.", panel.kit.BODY, theme.soft, width) }
+    let choices: Vec<panel.kit.Choice<panel.Msg>> = []
+    let stages: [(Option<reading.Status>, str); 4] = [(.None, "All"), (.Some(.Reading), "In progress"), (.Some(.Planning), "To read"), (.Some(.Complete), "Finished")]
+    for (stage, label) in stages { choices.push(panel.kit.choice(label, reader.filter == stage, .Study(.Reading(.Filter(stage))))) }
+    panel.kit.segments(mut v, "filter", choices, theme, width)
+    let shown: Vec<u64> = []
+    if list is .Some(selected) {
+        shown = ordered_indices(read, owner, selected.entry_ids)
+        shown.retain({ i => reader.filter.is_none() || reader.filter == .Some(read.entries[i].status) })
+    } else { for status in [reading.Status.Reading, .Planning, .Complete] {
+        if reader.filter.is_some() && reader.filter != .Some(status) { continue }
+        for i in 0..read.entries.len() { if read.entries[i].owner_id == owner && read.entries[i].status == status { shown.push(i) } }
+    } }
+    if shown.is_empty() && !read.entries.is_empty() { panel.kit.say(mut v, "empty", "No books here yet.", panel.kit.BODY, theme.soft) }
+    let page = book_page(reader.page, shown.len())
+    draw_pages(mut v, "above", page, shown.len(), theme, width)
+    v.col("books", ui.Box { gap: 10.0 }) { mut v =>
+        for i in page.from..page.to { draw_book(mut v, i, reader, read.entries[shown[i]], theme, width) }
+    }
+    draw_pages(mut v, "below", page, shown.len(), theme, width)
+}
+
+priv const PAGE_SIZE: u64 = 10
+
+fn book_page(number: u64, count: u64) -> panel.kit.Span {
+    let last = (std.num.max(count, 1) - 1) / PAGE_SIZE
+    let from = std.num.min(number, last) * PAGE_SIZE
+    panel.kit.Span { from, to: std.num.min(from + PAGE_SIZE, count) }
+}
+
+fn draw_pages(mut v: ui.View<panel.Msg>, key: str, page: panel.kit.Span, count: u64, theme: panel.kit.Theme, width: f32) {
+    if count <= PAGE_SIZE { return }
+    let number = page.from / PAGE_SIZE
+    v.row(key, ui.Box { w: .Fixed { pt: width }, gap: 8.0, align: .Center }) { mut v =>
+        panel.kit.icon_button(mut v, "back", "Previous page", .Back, theme, .Study(.Reading(.Page(std.num.max(number, 1) - 1))), if number == 0 { .Off } else { .Ready })
+        v.space()
+        panel.kit.say(mut v, "range", "${page.from + 1}–${page.to} of $count", panel.kit.NOTE, theme.soft)
+        v.space()
+        panel.kit.icon_button(mut v, "next", "Next page", .Forward, theme, .Study(.Reading(.Page(number + 1))), if page.to == count { .Off } else { .Ready })
+    }
+}
+
+fn book_title(entry: reading.Entry) -> str {
+    let name = entry.detail("title") ?? entry.title.clone()
+    if entry.year is .Some(year) && entry.issue is .Some(issue) { "$name ($year) #$issue" } else { name }
 }

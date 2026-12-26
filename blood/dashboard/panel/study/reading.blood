@@ -1,54 +1,176 @@
 namespace panel.study
 
 @derive(Eq, Show)
-pub enum ReadingMsg { Turn { id: str, by: i64 }, Mark { id: str, status: reading.Status } }
+pub enum ReadingMsg {
+    Turn { id: str, by: i64 }
+    Filter(Option<reading.Status>)
+    Page(u64)
+    Select(str)
+    New
+    Edit(str)
+    Order
+    Adding(bool)
+    Include(str)
+    Remove(str)
+    Shift { id: str, up: bool }
+    Text(str)
+    Cancel
+    Save
+    Finish
+    Restart
+}
+
+pub enum ReadingEdit { Progress(reading.Entry), Create(str), Order(reading.List) }
+
+pub struct ReadingDraft {
+    pub edit: ReadingEdit
+    pub text: str = ""
+    pub ids: Vec<str> = []
+    pub adding: bool = false
+    pub page: u64 = 0
+}
+
+pub struct Reader {
+    pub owner: str
+    pub list: str = ""
+    pub filter: Option<reading.Status> = .None
+    pub page: u64 = 0
+    pub deed: panel.mail.Deed<str> = .Rest
+    pub form: panel.mail.Form<ReadingDraft> = .Closed
+}
+
+pub struct Library {
+    pub read: panel.mail.Pages<str, reading.Library> = panel.mail.Pages.new<str, reading.Library>()
+    pub services: panel.mail.Pages<str, Vec<reading_sync.Connection>> = panel.mail.Pages.new<str, Vec<reading_sync.Connection>>()
+    pub readers: Vec<Reader> = []
+}
+
+pub fn Library.hear(mut library: Library, owner: str, answer: panel.mail.Answer, now_ms: i64) {
+    if library.read.feed(owner).is_none() { library.readers.push(Reader { owner: owner.clone() }) }
+    library.read.hear(owner, answer, now_ms)
+}
+
+priv fn Reader.select(mut reader: Reader, id: str) {
+    reader.list = id.clone()
+    reader.page = 0
+    reader.filter = .None
+}
+
+pub fn Library.settle(mut library: Library, letter: panel.mail.Letter, answer: panel.mail.Answer, mut mail: panel.mail.Mail) {
+    let index = library.readers.find_index({ reader => letter.path.starts_with("/api/household-users/${reader.owner}/reading/") }) ?? return
+    let owner = library.readers[index].owner.clone()
+    if library.readers[index].deed is .Doing(id) {
+        library.readers[index].deed = panel.mail.Deed.after(id, answer.outcome())
+    } else {
+        library.readers[index].form.settle(answer)
+        if letter.method == "POST" && (try answer.read<reading.ListAddition>()) is .Ok(created) && created.list.owner_id == owner {
+            library.readers[index].select(created.list.id)
+        }
+    }
+    mail.renew(.Study(.Reading { owner }))
+}
+
+fn position(entry: reading.Entry, text: str) -> Option<i64> {
+    let n = std.num.parse_i64(std.text.trim(text)) ?? return .None
+    if n < 0 || (entry.total is .Some(total) && n > total) { .None } else { .Some(n) }
+}
 
 @derive(std.Json)
 priv struct Bookmark { revision: i64, status: reading.Status, progress: i64 }
 
-pub struct Library {
-    pub owner: str = ""
-    pub read: panel.mail.Feed<reading.Library> = .Nothing
-    pub deed: panel.mail.Deed<str> = .Rest
+priv fn bookmark(path: str, entry: reading.Entry, progress: i64, mut mail: panel.mail.Mail, finish: bool = false) {
+    let status: reading.Status = if finish || entry.total == .Some(progress) { .Complete } else { .Reading }
+    let edit = Bookmark { revision: entry.revision, status, progress }
+    save(.Reading, "PATCH", "$path/entries/${entry.id}", .Some(std.json.encode(edit)), mut mail)
 }
 
-pub fn Library.hear(mut library: Library, owner: str, answer: panel.mail.Answer, now_ms: i64) {
-    if library.owner != owner {
-        library.owner = owner.clone()
-        library.read = .Nothing
-    }
-    library.read.hear(answer, now_ms)
+priv fn ReadingDraft.shift(mut draft: ReadingDraft, id: str, up: bool) {
+    let i = draft.ids.find_index({ item => item == id }) ?? return
+    if (up && i == 0) || (!up && i + 1 >= draft.ids.len()) { return }
+    let j = if up { i - 1 } else { i + 1 }
+    draft.ids[i] = draft.ids[j].clone()
+    draft.ids[j] = id.clone()
+    draft.page = j / PAGE_SIZE
 }
 
-pub fn Library.entries(library: Library, status: reading.Status) -> Vec<reading.Entry> {
-    let read = library.read.value() ?? return []
-    read.entries.filter({ entry => entry.status == status })
-}
-
-pub fn Library.settle(mut library: Library, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
-    if library.deed is .Doing(id) { library.deed = panel.mail.Deed.after(id, answer.outcome()) }
-    mail.renew(.Study(.Reading { owner: library.owner.clone() }))
-}
-
-priv fn Library.write(mut library: Library, id: str, change: |reading.Entry| -> Bookmark, mut mail: panel.mail.Mail) {
-    if library.deed.is_doing() { return }
-    let read = library.read.value() ?? return
-    let entry = read.entries.find({ entry => entry.id == id }) ?? return
-    save(.Reading, "PATCH", "/api/household-users/${library.owner}/reading/entries/$id", .Some(std.json.encode(change(entry))), mut mail)
-    library.deed = .Doing(id.clone())
-}
-
-pub fn Library.on(mut library: Library, msg: ReadingMsg, mut mail: panel.mail.Mail) {
+priv fn Reader.on(mut reader: Reader, msg: ReadingMsg, read: reading.Library, stamp: str, mut mail: panel.mail.Mail) {
+    let path = "/api/household-users/${reader.owner}/reading"
+    if reader.form.is_saving() { return }
     match msg {
-        .Turn { id, by } => library.write(id, { entry =>
-            let progress = std.num.clamp(entry.progress + by, 0, entry.total ?? 99_999)
-            Bookmark { revision: entry.revision, status: if entry.total == .Some(progress) { .Complete } else { .Reading }, progress }
-        }, mut mail)
-        .Mark { id, status } => library.write(id, { entry => Bookmark { revision: entry.revision, status, progress: if status == .Complete { entry.total ?? entry.progress } else { entry.progress } } }, mut mail)
+        .Page(page) => if reader.form.is_open() { reader.form.edit({ mut draft => draft.page = page }) } else { reader.page = page }
+        .Filter(status) => {
+            reader.filter = status
+            reader.page = 0
+        }
+        .Select(id) => reader.select(id)
+        .Turn { id, .. } | .Edit(id) => {
+            if reader.deed.is_doing() { return }
+            let entry = read.entries.find({ entry => entry.id == id && entry.owner_id == reader.owner }) ?? return
+            if msg is .Turn { by, .. } {
+                let progress = entry.progress.checked_add(by) ?? return
+                if progress < 0 || (entry.total is .Some(total) && progress > total) { return }
+                bookmark(path, entry, progress, mut mail)
+                reader.deed = .Doing(id.clone())
+            } else {
+                reader.form.open(ReadingDraft { edit: .Progress(entry.clone()), text: "${entry.progress}" })
+            }
+        }
+        .New => if !reader.deed.is_doing() { reader.form.open(ReadingDraft { edit: .Create(stamp.clone()) }) }
+        .Order => if !reader.deed.is_doing() {
+            let list = read.lists.find({ list => list.owner_id == reader.owner && list.id == reader.list }) ?? return
+            reader.form.open(ReadingDraft { edit: .Order(list.clone()), ids: list.entry_ids.clone() })
+        }
+        .Adding(adding) => reader.form.edit({ mut draft =>
+            draft.adding = adding
+            draft.page = 0
+        })
+        .Include(id) => if read.entries.any({ entry => entry.owner_id == reader.owner && entry.id == id }) {
+            reader.form.edit({ mut draft => if !draft.ids.contains(id) { draft.ids.push(id.clone()) } })
+        }
+        .Remove(id) => reader.form.edit({ mut draft => draft.ids.retain({ item => item != id }) })
+        .Shift { id, up } => reader.form.edit({ mut draft => draft.shift(id, up) })
+        .Text(text) => reader.form.edit({ mut draft =>
+            draft.text = text.clone()
+            draft.page = 0
+        })
+        .Cancel => reader.form.close()
+        .Save | .Finish | .Restart => if reader.form is .Open { draft, .. } {
+            match draft.edit {
+                .Create(stamp) => {
+                    let name = std.text.trim(draft.text)
+                    if name == "" || name.char_count() > 500 { return }
+                    let list = reading.AddList { name: name.clone(), request_id: panel.mail.identity(stamp, name) }
+                    save(.Reading, "POST", "$path/lists", .Some(std.json.encode(list)), mut mail)
+                }
+                .Progress(entry) => {
+                    let n = if msg is .Restart { 0 } else { position(entry, draft.text) ?? return }
+                    bookmark(path, entry, if msg is .Finish { entry.total ?? n } else { n }, mut mail, msg is .Finish)
+                }
+                .Order(list) => {
+                    let order = reading.Order { expected_entry_ids: list.entry_ids.clone(), entry_ids: draft.ids.clone() }
+                    save(.Reading, "PUT", "$path/lists/${list.id}", .Some(std.json.encode(order)), mut mail)
+                }
+            }
+            reader.form.save()
+        }
     }
+}
+
+pub fn Library.on(mut library: Library, msg: ReadingMsg, owner: str, stamp: str, mut mail: panel.mail.Mail) {
+    let read = library.read.at(owner) ?? return
+    let index = library.readers.find_index({ reader => reader.owner == owner }) ?? return
+    library.readers[index].on(msg, read, stamp, mut mail)
 }
 
 pub fn place_words(entry: reading.Entry) -> str {
     let unit = panel.kit.capital(entry.unit)
     if entry.total is .Some(total) { "$unit ${entry.progress} of $total" } else { if entry.progress == 0 { "Not started" } else { "$unit ${entry.progress}" } }
+}
+
+pub fn Library.syncing(library: Library, owner: str) -> bool {
+    let services = library.services.at(owner) ?? return false
+    if services.any({ service => service.state is "connected" | "retrying" | "conflict" | "syncing" }) { return true }
+    if !services.any({ service => service.state == "available" }) { return false }
+    let books = library.read.at(owner) ?? return false
+    books.entries.any({ book => book.metadata == "null" })
 }

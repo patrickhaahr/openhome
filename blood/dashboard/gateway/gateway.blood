@@ -2,7 +2,7 @@ namespace dashboard.gateway
 
 priv const PATIENCE_MS: u64 = 40_000
 
-pub const ROUTES: [(http.Method, str); 81] = [
+pub const ROUTES: [(http.Method, str); 85] = [
     (.Get, "/api/health")
     (.Get, "/api/weather")
     (.Get, "/api/departures")
@@ -39,6 +39,8 @@ pub const ROUTES: [(http.Method, str); 81] = [
     (.Post, "/api/watchlist/entries")
     (.Get, "/api/watchlist/search")
     (.Get, "/api/household-users/{owner}/watchlist/tracking")
+    (.Post, "/api/household-users/{owner}/watchlist/entries/{id}/metadata")
+    (.Post, "/api/household-users/{owner}/watchlist/entries/{id}/episodes")
     (.Patch, "/api/household-users/{owner}/watchlist/entries/{id}")
     (.Delete, "/api/household-users/{owner}/watchlist/entries/{id}")
     (.Get, "/api/wishlists")
@@ -52,6 +54,8 @@ pub const ROUTES: [(http.Method, str); 81] = [
     (.Delete, "/api/household-users/{owner}/wishlists/{list}/items/{id}")
     (.Get, "/api/household-users/{owner}/reading")
     (.Get, "/api/household-users/{owner}/reading/connections")
+    (.Post, "/api/household-users/{owner}/reading/lists")
+    (.Put, "/api/household-users/{owner}/reading/lists/{id}")
     (.Patch, "/api/household-users/{owner}/reading/entries/{id}")
     (.Get, "/api/photos/albums")
     (.Get, "/api/photos/albums/{album}")

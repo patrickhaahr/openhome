@@ -1,0 +1,11 @@
+namespace dashboard.gateway
+
+test "watchlist matches and episodes reach the chosen members entry" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        app.Upstream.mount(app.Mock { body: "{}" })
+        let path = "/api/household-users/bo/watchlist/entries/orbit"
+        assert app.send(pressed("$path/metadata", "https://$HOUSE").body_json(r#"{"tmdb_id":42}"#)).status == 200
+        assert app.send(pressed("$path/episodes", "https://$HOUSE").body_json(r#"{"season":1,"episode":5}"#)).status == 200
+        assert dashboard.tests.sent() == ["POST $path/metadata", "POST $path/episodes"]
+    }
+}

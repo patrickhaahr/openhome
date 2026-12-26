@@ -1,0 +1,50 @@
+namespace panel.study
+
+test "type a chapter, finish by hand and start again" {
+    let screen = open(.Reading)?
+    let entry = reading.Entry { unit: "chapter", total: .None, ..book("ada", "River") }
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries: [entry.clone()], lists: [] }))?
+    screen.press("Update progress for River")?
+    screen.tell(.Study(.Reading(.Text("-1"))))
+    assert screen.button("Save progress")?.is_disabled
+    screen.tell(.Study(.Reading(.Text("301"))))
+    screen.press("Save progress")?
+    let path = "$ADA_BOOKS/entries/River"
+    assert screen.open_errand("PATCH", path).get()?.body == .Some(r#"{"revision":1,"status":"reading","progress":301}"#)
+    screen.answer("PATCH", path, 200, "{}")?
+    entry.progress = 301
+    entry.revision = 2
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries: [entry.clone()], lists: [] }))?
+    screen.press("Update progress for River")?
+    screen.press("Finish book")?
+    assert screen.open_errand("PATCH", path).get()?.body == .Some(r#"{"revision":2,"status":"complete","progress":301}"#)
+    screen.answer("PATCH", path, 200, "{}")?
+    entry.status = .Complete
+    entry.revision = 3
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries: [entry], lists: [] }))?
+    screen.press("Update progress for River")?
+    screen.press("Start again")?
+    assert screen.open_errand("PATCH", path).get()?.body == .Some(r#"{"revision":3,"status":"reading","progress":0}"#)
+}
+
+test "create an ordered list and change its members against the original order" {
+    let screen = open(.Reading)?
+    let entries: Vec<reading.Entry> = [book("ada", "River"), book("ada", "Beach"), book("ada", "Tides")]
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries: entries.clone(), lists: [] }))?
+    screen.press("New list")?
+    screen.tell(.Study(.Reading(.Text("Summer"))))
+    screen.press("Create list")?
+    let path = "$ADA_BOOKS/lists"
+    assert screen.open_errand("POST", path).get()?.body.get()?.contains("Summer")
+    let list = reading.List { id: "summer", owner_id: "ada", name: "Summer", entry_ids: ["Beach", "River"], next_id: .Some("Beach") }
+    screen.answer("POST", path, 201, std.json.encode(reading.ListAddition { list: list.clone(), replayed: false }))?
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries, lists: [list] }))?
+    assert screen.shows("Next up") && screen.shows("Beach") && !screen.shows("Tides")
+    screen.press("Edit order")?
+    screen.press("Move River up")?
+    screen.press("Remove Beach from list")?
+    screen.press("Add books")?
+    screen.press("Add Tides to list")?
+    screen.press("Save order")?
+    assert screen.open_errand("PUT", "$path/summer").get()?.body == .Some(r#"{"expected_entry_ids":["Beach","River"],"entry_ids":["River","Tides"]}"#)
+}

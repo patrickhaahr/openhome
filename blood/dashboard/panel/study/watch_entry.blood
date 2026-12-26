@@ -1,0 +1,81 @@
+namespace panel.study
+
+fn draw_entry(mut v: ui.View<panel.Msg>, programme: Programme, draft: WatchDraft, entry: watchlist.Entry, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if programme.form.is_saving() { .Busy } else { .Ready }
+    panel.kit.card(mut v, "entry", theme, width, { mut v, room =>
+        let cover: f32 = if draft.view == .Details { 88.0 } else { 0.0 }
+        v.row("about", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            if cover > 0.0 {
+                panel.kit.picture(mut v, "cover", if entry.poster_path.is_some() { frames.at(poster_url(entry.poster_path)) } else { .None }, cover, cover * 1.5, 10.0, { mut pen => draw_blank_cover(mut pen, entry.title, cover, cover * 1.5, 10.0) })
+            }
+            let words = if cover > 0.0 { room - cover - 14.0 } else { room }
+            v.col("words", ui.Box { gap: 6.0 }) { mut v =>
+                panel.kit.paragraph(mut v, "title", entry.title, panel.kit.HEADING, theme.ink, words)
+                let year = if entry.release_date is .Some(date) && date.len() >= 4 { "${date[0..4]} · " } else { "" }
+                panel.kit.paragraph(mut v, "facts", "$year${if entry.kind == .Movie { "Film" } else { "Series" }} · ${people.name(entry.owner_id)}", panel.kit.NOTE, theme.soft, words)
+                if entry.completion_date is .Some(day) { panel.kit.say(mut v, "seen", "Seen ${panel.kit.short_date(day)} ${day.year()}", panel.kit.NOTE, theme.soft, words) }
+            }
+        }
+        if programme.form.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        match draft.view {
+            .Details => {
+                let moves: Vec<panel.kit.Key<panel.Msg>> = []
+                for (status, label) in [(watchlist.Status.Planned, "Plan it"), (.Watching, "Watching now"), (.Completed, "Seen it")] {
+                    if entry.status != status { moves.push(panel.kit.key(label, if status == .Completed { .Strong } else { .Soft }, .Study(.Watch(.Move(status))))) }
+                }
+                if entry.kind == .Series { moves.push(panel.kit.key("Episodes", .Soft, .Study(.Watch(.View(.Episodes))))) }
+                moves.push(panel.kit.key("Change dates", .Soft, .Study(.Watch(.View(.Dates)))))
+                if entry.tmdb_id.is_none() { moves.push(panel.kit.key("Find a match", .Soft, .Study(.Watch(.View(.Link))))) }
+                panel.kit.keys(mut v, "moves", moves, theme, room, ability)
+                v.row("ways", ui.Box { gap: 10.0 }) { mut v =>
+                    panel.kit.button(mut v, "back", "Back to the shelf", .Soft, theme, .Study(.Watch(.Drop)), ability)
+                    v.space()
+                    panel.kit.icon_button(mut v, "doubt", "Remove this title", .Bin, theme, .Study(.Watch(.View(.Remove))), ability, .Alarm)
+                }
+                if programme.record(entry) is .Some(record) {
+                    if entry.kind == .Series { panel.kit.say(mut v, "count", "Episodes watched · ${record.episodes.len()}", panel.kit.NOTE, theme.soft) }
+                    if record.conflict.is_some() { panel.kit.paragraph(mut v, "conflict", "Trakt shows a different history. Review it in Integrations.", panel.kit.NOTE, theme.alarm, room) }
+                } else {
+                    if programme.tracking.feed(entry.owner_id) is .Some(feed) && feed.failure().is_some() { panel.kit.paragraph(mut v, "missing", "Watch history is unavailable.", panel.kit.NOTE, theme.alarm, room) }
+                }
+                if entry.overview is .Some(overview) { panel.kit.paragraph(mut v, "overview", overview, panel.kit.NOTE, theme.ink, room) }
+            }
+            .Remove => panel.kit.draw_doubt(mut v, "Remove “${entry.title}” for good?", "Remove for good", theme, room, ability, panel.Msg.Study(.Watch(.View(.Details))), panel.Msg.Study(.Watch(.Delete)))
+            .Dates => {
+                panel.kit.field(mut v, "added", "Added (YYYY-MM-DD)", draft.added, theme, room, { move text => .Study(.Watch(.Added(move text))) })
+                if entry.status == .Completed {
+                    panel.kit.field(mut v, "completed", "Finished (YYYY-MM-DD)", draft.completed, theme, room, { move text => .Study(.Watch(.Completed(move text))) })
+                }
+                if !draft.valid_dates(entry) { panel.kit.paragraph(mut v, "hint", "Check the dates. The finish can’t come before the start.", panel.kit.NOTE, theme.alarm, room) }
+                panel.kit.button(mut v, "save", "Save dates", .Strong, theme, .Study(.Watch(.Save)), if draft.valid_dates(entry) { ability } else { .Off })
+                panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Study(.Watch(.View(.Details))), ability)
+            }
+            .Episodes | .Recording { .. } => draw_episodes(mut v, draft, programme.record(entry), theme, room)
+            .Link => ()
+        }
+    })
+}
+
+priv fn draw_episodes(mut v: ui.View<panel.Msg>, draft: WatchDraft, history: Option<trakt.EntryProgress>, theme: panel.kit.Theme, room: f32) {
+    if draft.view is .Recording { current, last } {
+        panel.kit.say(mut v, "logging", "Saving episode ${current.episode} of $last…", panel.kit.BODY, theme.ink, room)
+        if current.episode < last { panel.kit.button(mut v, "stop", "Stop after this one", .Soft, theme, .Study(.Watch(.Stop))) }
+    } else {
+        let half = (room - 10.0) * 0.5
+        v.row("numbers", ui.Box { gap: 10.0 }) { mut v =>
+            panel.kit.field(mut v, "season", "Season", draft.season, theme, half, { move text => .Study(.Watch(.Season(move text))) })
+            panel.kit.field(mut v, "episode", "Episode", draft.episode, theme, half, { move text => .Study(.Watch(.Episode(move text))) })
+        }
+        panel.kit.paragraph(mut v, "hint", "Up to here marks every episode from 1 to this one in this season. Use season 0 for specials.", panel.kit.NOTE, theme.soft, room)
+        panel.kit.button(mut v, "one", "Log episode", .Strong, theme, .Study(.Watch(.Log(false))), if next_episode(draft, history, false).is_some() { .Ready } else { .Off })
+        panel.kit.button(mut v, "all", "Up to here", .Soft, theme, .Study(.Watch(.Log(true))), if next_episode(draft, history, true).is_some() { .Ready } else { .Off })
+        panel.kit.button(mut v, "back", "Back to title", .Soft, theme, .Study(.Watch(.View(.Details))))
+    }
+    if history is .Some(record) {
+        panel.kit.heading(mut v, "count", "Watched · ${record.episodes.len()}", theme, room)
+        let seen = ["S${item.season} E${item.episode}" for item in record.episodes.view_of()]
+        panel.kit.paragraph(mut v, "history", std.text.join(seen, "  ·  "), panel.kit.NOTE, theme.ink, room)
+    } else {
+        panel.kit.paragraph(mut v, "missing", "Watch history is unavailable.", panel.kit.NOTE, theme.soft, room)
+    }
+}

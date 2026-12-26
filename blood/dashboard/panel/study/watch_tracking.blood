@@ -1,0 +1,76 @@
+namespace panel.study
+
+pub fn Programme.needs(programme: Programme) -> Vec<panel.mail.Need> {
+    let needs: Vec<panel.mail.Need> = []
+    if programme.form.draft() is .Some(draft) {
+        if draft.entry is .Some(entry) && programme.tracking.at(entry.owner_id).is_none() && draft.logged.is_none() {
+            needs.push(panel.mail.Need { ask: .Study(.Tracking { owner: entry.owner_id.clone() }), every_s: 30 })
+        }
+        return needs
+    }
+    needs.push(panel.mail.Need { ask: .Study(.Watch), every_s: 30 })
+    let entries = programme.read.value() ?? return needs
+    let owners: Set<str> = Set.new()
+    for entry in entries.view_of() {
+        if owners.insert(entry.owner_id.clone()) { needs.push(panel.mail.Need { ask: .Study(.Tracking { owner: entry.owner_id.clone() }), every_s: 30 }) }
+    }
+    needs
+}
+
+pub fn Programme.record(programme: Programme, entry: watchlist.Entry) -> Option<trakt.EntryProgress> {
+    if programme.form.draft() is .Some(draft) && draft.logged is .Some(record) && record.entry_id == entry.id { return .Some(record.clone()) }
+    let rows = programme.tracking.at(entry.owner_id)?
+    rows.find({ row => row.entry_id == entry.id })
+}
+
+fn next_episode(draft: WatchDraft, history: Option<trakt.EntryProgress>, through: bool) -> Option<trakt.Episode> {
+    let season = std.num.parse_i64(draft.season) ?? return .None
+    let last = std.num.parse_i64(draft.episode) ?? return .None
+    if season < 0 || season > 65535 || last < 1 || last > 65535 { return .None }
+    let episode = if through { 1 } else { last }
+    if history is .Some(record) {
+        for seen in record.episodes.view_of() { if seen.season == season && seen.episode == episode { episode += 1 } }
+    }
+    if episode > last { .None } else { .Some(trakt.Episode { season, episode }) }
+}
+
+priv fn Programme.send_episode(mut programme: Programme, move draft: WatchDraft, entry: watchlist.Entry, current: trakt.Episode, last: i64, mut mail: panel.mail.Mail) {
+    draft.view = .Recording { current, last }
+    mail.renew(.Study(.Tracking { owner: entry.owner_id.clone() }))
+    save(.Watch, "POST", "${entry_path(entry)}/episodes", .Some(std.json.encode(current)), mut mail)
+    programme.form = .Saving(move draft)
+}
+
+pub fn Programme.log(mut programme: Programme, through: bool, mut mail: panel.mail.Mail) {
+    let .Open { draft, .. } = programme.form else { return }
+    let entry = draft.entry.clone() ?? return
+    if entry.kind != .Series || draft.view != .Episodes { return }
+    let current = next_episode(draft, programme.record(entry), through) ?? return
+    let last = std.num.parse_i64(draft.episode) ?? return
+    let sending = draft.clone()
+    programme.send_episode(move sending, entry, current, last, mut mail)
+}
+
+pub fn Programme.settle(mut programme: Programme, answer: panel.mail.Answer, mut mail: panel.mail.Mail) {
+    let .Saving(draft) = programme.form else { return }
+    mail.renew(.Study(.Watch))
+    if draft.entry is .Some(entry) { mail.renew(.Study(.Tracking { owner: entry.owner_id.clone() })) }
+    if draft.view is .Recording { current, last } && draft.entry is .Some(entry) {
+        let saved = draft.clone()
+        saved.view = .Episodes
+        if (try answer.read<trakt.EntryProgress>()) is .Ok(record) && record.entry_id == entry.id && record.episodes.contains(current) {
+            saved.logged = .Some(record.clone())
+            if current.episode < last && next_episode(saved, saved.logged, true) is .Some(next) && next.episode > current.episode {
+                let target = entry.clone()
+                programme.send_episode(move saved, target, next, last, mut mail)
+                return
+            }
+            saved.episode = ""
+            programme.form = .Open { draft: move saved, failure: .None }
+        } else {
+            programme.form = .Open { draft: move saved, failure: .Some(if answer.is_ok() { .Unconfirmed } else { answer.failure() }) }
+        }
+        return
+    }
+    programme.form.settle(answer)
+}

@@ -1,0 +1,20 @@
+namespace panel.study
+
+test "only the syncing reader refreshes after fifteen seconds and only outside edits" {
+    let screen = open(.Reading)?
+    screen.answer("GET", ADA_BOOKS, 200, books("ada", "Coast"))?
+    screen.answer("GET", "$ADA_BOOKS/connections", 200, r#"[{"provider":"anilist","state":"connected","conflicts":[]}]"#)?
+    screen.press("Bo")?
+    screen.answer("GET", BO_BOOKS, 200, books("bo", "Forest"))?
+    screen.answer("GET", "$BO_BOOKS/connections", 200, "[]")?
+    screen.pass(16)
+    assert screen.count("GET", BO_BOOKS) == 0 && screen.count("GET", ADA_BOOKS) == 0
+    screen.press("Ada")?
+    assert screen.count("GET", ADA_BOOKS) == 1
+    screen.answer("GET", ADA_BOOKS, 200, books("ada", "Coast"))?
+    screen.press("Update progress for Coast")?
+    screen.pass(16)
+    assert screen.count("GET", ADA_BOOKS) == 0
+    screen.press("Cancel")?
+    assert screen.count("GET", ADA_BOOKS) == 1
+}

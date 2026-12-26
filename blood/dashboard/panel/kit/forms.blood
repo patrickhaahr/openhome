@@ -2,7 +2,7 @@ namespace panel.kit
 
 priv const PAPER_SLIP: u32 = 0xfffdf8
 priv const EVENING_SLIP: u32 = 0xe9e2d2
-priv const CHIP: f32 = 42.0
+priv const CHIP: f32 = 44.0
 
 pub fn chip_width(label: str) -> f32 { LABEL.sized(LABEL.size + 1.0).width(label).ceil() + 34.0 }
 

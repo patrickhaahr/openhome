@@ -1,0 +1,94 @@
+namespace panel.study
+
+priv const TRACKING: str = "/api/household-users/bo/watchlist/tracking"
+priv const EPISODES: str = "/api/household-users/bo/watchlist/entries/Moon/episodes"
+
+priv fn history(id: str, episodes: Vec<trakt.Episode>) -> trakt.EntryProgress {
+    trakt.EntryProgress { entry_id: id.clone(), episodes: episodes.clone(), conflict: .None, conflict_id: .None }
+}
+
+priv fn series() -> panel.tests.Screen fails { NotFound } {
+    let screen = open(.Watch)?
+    let show = watchlist.Entry { kind: .Series, owner_id: "bo", status: .Watching, ..watched("Moon", "")? }
+    screen.answer("GET", FILMS, 200, written([show, watched("Star", "2026-07-01")?]))?
+    screen.answer("GET", TRACKING, 200, written([history("Moon", [trakt.Episode { season: 2, episode: 2 }])]))?
+    screen.answer("GET", "/api/household-users/ada/watchlist/tracking", 200, "[]")?
+    screen.press("Now 1")?
+    screen.press("Moon")?
+    screen.press("Episodes")?
+    assert screen.shows("S2 E2")
+    screen.tell(.Study(.Watch(.Season("2"))))
+    screen.tell(.Study(.Watch(.Episode("3"))))
+    screen
+}
+
+test "up to here fills only gaps in this season and waits for each answer" {
+    let screen = series()?
+    screen.press("Up to here")?
+    assert screen.open_errand("POST", EPISODES).get()?.body == .Some(r#"{"season":2,"episode":1}"#)
+    let episodes: Vec<trakt.Episode> = [trakt.Episode { season: 2, episode: 1 }, trakt.Episode { season: 2, episode: 2 }]
+    screen.answer("POST", EPISODES, 200, std.json.encode(history("Moon", episodes)))?
+    assert screen.open_errand("POST", EPISODES).get()?.body == .Some(r#"{"season":2,"episode":3}"#)
+    screen.answer("POST", EPISODES, 503, r#"{"error":"Try later"}"#)?
+    assert screen.shows("Try later") && screen.shows("S2 E1")
+    screen.press("Log episode")?
+    episodes.push(trakt.Episode { season: 2, episode: 3 })
+    screen.answer("POST", EPISODES, 200, std.json.encode(history("Moon", episodes)))?
+    assert screen.shows("S2 E3")
+    screen.tell(.Study(.Watch(.Episode("3"))))
+    assert screen.button("Log episode")?.is_disabled
+}
+
+test "a mismatched episode receipt stops the batch" {
+    let screen = series()?
+    screen.press("Up to here")?
+    screen.answer("POST", EPISODES, 200, std.json.encode(history("Star", [])))?
+    assert screen.count("POST", EPISODES) == 0
+    assert screen.shows("did not confirm")
+}
+
+test "correct a finish date and link a saved film to its match" {
+    let screen = open(.Watch)?
+    let films = written([watched("Moon", "2026-07-01")?])
+    screen.answer("GET", FILMS, 200, films)?
+    screen.press("Seen 1")?
+    screen.press("Moon")?
+    screen.press("Change dates")?
+    screen.tell(.Study(.Watch(.Completed("2026-05-01"))))
+    assert screen.button("Save dates")?.is_disabled
+    screen.tell(.Study(.Watch(.Completed("2026-07-03"))))
+    screen.press("Save dates")?
+    let path = "/api/household-users/ada/watchlist/entries/Moon"
+    assert screen.open_errand("PATCH", path).get()?.body.get()?.contains(r#""completion_date":"2026-07-03""#)
+    screen.answer("PATCH", path, 200, "{}")?
+    screen.answer("GET", FILMS, 200, films)?
+    screen.press("Moon")?
+    screen.press("Find a match")?
+    screen.press("Look it up")?
+    screen.answer("GET", "/api/watchlist/search?kind=movie&query=Moon", 200, moon())?
+    screen.press("Lunar 2020")?
+    screen.press("Link title")?
+    assert screen.open_errand("POST", "$path/metadata").get()?.body == .Some(r#"{"tmdb_id":7}"#)
+}
+
+test "the shelf names the member and their own episode count for each copy" {
+    let screen = open(.Watch)?
+    let show = watchlist.Entry { kind: .Series, status: .Watching, ..watched("Moon", "")? }
+    let second = watchlist.Entry { id: "another", owner_id: "bo", ..show.clone() }
+    screen.answer("GET", FILMS, 200, written([show, second]))?
+    screen.answer("GET", TRACKING, 200, written([history("another", [trakt.Episode { season: 1, episode: 2 }])]))?
+    screen.answer("GET", "/api/household-users/ada/watchlist/tracking", 200, written([history("Moon", [])]))?
+    screen.press("Now 2")?
+    screen.press("Bo")?
+    assert screen.button("Moon")?.progress.contains("Bo") && screen.button("Moon")?.progress.contains("1 episode")
+    screen.press("Ada")?
+    assert !screen.button("Moon")?.progress.contains("1 episode")
+}
+
+test "stopping an episode run saves only the request already on its way" {
+    let screen = series()?
+    screen.press("Up to here")?
+    screen.press("Stop after this one")?
+    screen.answer("POST", EPISODES, 200, std.json.encode(history("Moon", [trakt.Episode { season: 2, episode: 1 }])))?
+    assert screen.count("POST", EPISODES) == 0 && screen.shows("S2 E1")
+}

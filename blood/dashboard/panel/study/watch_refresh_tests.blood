@@ -1,0 +1,15 @@
+namespace panel.study
+
+test "watchlist and member history refresh together and pause during edits" {
+    let screen = open(.Watch)?
+    screen.answer("GET", FILMS, 200, written([watched("Moon", "2026-07-01")?]))?
+    let path = "/api/household-users/ada/watchlist/tracking"
+    screen.answer("GET", path, 200, "[]")?
+    screen.pass(28)
+    assert screen.count("GET", FILMS) == 0
+    screen.press("Add a title")?
+    screen.pass(4)
+    assert screen.count("GET", FILMS) == 0 && screen.count("GET", path) == 0
+    screen.press("Cancel")?
+    assert screen.count("GET", FILMS) == 1 && screen.count("GET", path) == 1
+}

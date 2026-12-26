@@ -160,7 +160,7 @@ priv fn Home.beat(mut home: Home, mut cmds: ui.Cmds<Msg>) {
 priv fn Home.is_occupied(home: Home) -> bool {
     if home.mail.is_changing() { return true }
     match home.place {
-        .Inside(.Lists) => home.study.is_writing()
+        .Inside(.Lists) => home.study.is_writing(home.people)
         .Inside(.Photos) => home.loft.viewer.is_open
         .Inside(.Binder) => home.cabinet.form.is_open() || home.cabinet.lifted.is_up
         .Inside(.Gym) => home.gym.is_writing()

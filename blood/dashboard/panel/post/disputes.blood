@@ -25,7 +25,7 @@ priv fn film_disputes(counter: Counter, entries: [watchlist.Entry]) -> Option<Ve
 pub fn Counter.disputes(counter: Counter, provider: integrations.Provider, study: panel.study.Study) -> Option<Vec<Dispute>> {
     if provider == .Trakt { return film_disputes(counter, study.watch.read.value()?.view_of()) }
     let connections = counter.connections.value()?
-    let library = study.reading.read.value()?
+    let library = study.reading.read.at(counter.owner)?
     let connection = connections.find({ connection => connection.provider == provider })?
     let found: Vec<Dispute> = []
     for conflict in connection.conflicts.view_of() {

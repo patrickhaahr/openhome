@@ -1,0 +1,39 @@
+namespace panel.study
+
+priv fn lookup() -> panel.tests.Screen fails { NotFound } {
+    let screen = open(.Watch)?
+    screen.answer("GET", FILMS, 200, "[]")?
+    screen.press("Add a title")?
+    screen.tell(.Study(.Watch(.Title("Moon"))))
+    screen.press("Look it up")?
+    screen
+}
+
+priv fn moon() -> str {
+    written([tmdb.Metadata { kind: .Movie, tmdb_id: 7, title: "Lunar", overview: .None, poster_path: .None, release_date: .Some("2020") }])
+}
+
+test "late film finds cannot be added as series" {
+    let screen = lookup()?
+    screen.press("Series")?
+    screen.answer("GET", "/api/watchlist/search?kind=movie&query=Moon", 200, moon())?
+    assert !screen.shows("Lunar")
+}
+
+test "a new title clears old finds even if their answer is late" {
+    let screen = lookup()?
+    screen.tell(.Study(.Watch(.Title("Sun"))))
+    screen.answer("GET", "/api/watchlist/search?kind=movie&query=Moon", 200, moon())?
+    assert !screen.shows("Lunar")
+}
+
+priv fn watched(id: str, date: str) -> watchlist.Entry fails { NotFound } {
+    watchlist.Entry { id: id.clone(), owner_id: "ada", kind: .Movie, title: id.clone(), status: .Completed, date_added: calendar.Day.parse("2026-06-01").get()?, completion_date: calendar.Day.parse(date), tmdb_id: .None, overview: .None, poster_path: .None, release_date: .None }
+}
+
+test "seen shelf starts with the latest finish and ends with undated films" {
+    let screen = open(.Watch)?
+    screen.answer("GET", FILMS, 200, written([watched("unknown", "")?, watched("early", "2026-06-10")?, watched("late", "2026-06-20")?]))?
+    screen.press("Seen 3")?
+    assert [entry.id.clone() for entry in screen.home.study.watch.on_shelf(screen.home.people)] == ["late", "early", "unknown"]
+}

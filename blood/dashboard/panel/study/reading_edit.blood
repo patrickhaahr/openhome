@@ -1,0 +1,85 @@
+namespace panel.study
+
+fn ordered_indices(read: reading.Library, owner: str, ids: [str]) -> Vec<u64> {
+    let positions: Map<str, u64> = Map.new()
+    for i in 0..read.entries.len() { if read.entries[i].owner_id == owner { positions.insert(read.entries[i].id.clone(), i) } }
+    let ordered: Vec<u64> = []
+    for id in ids { if positions.lookup(id) is .Some(index) { ordered.push(index) } }
+    ordered
+}
+
+fn draw_reading_edit(mut v: ui.View<panel.Msg>, reader: Reader, draft: ReadingDraft, read: reading.Library, theme: panel.kit.Theme, width: f32) {
+    let ability: panel.kit.Ability = if reader.form.is_saving() { .Busy } else { .Ready }
+    panel.kit.card(mut v, "edit", theme, width, { mut v, room =>
+        if reader.form.failure() is .Some(failure) { panel.kit.paragraph(mut v, "failure", "Not saved. ${failure.words()}", panel.kit.NOTE, theme.alarm, room) }
+        match draft.edit {
+            .Progress(entry) => {
+                panel.kit.paragraph(mut v, "title", book_title(entry), panel.kit.HEADING, theme.ink, room)
+                panel.kit.paragraph(mut v, "place", place_words(entry), panel.kit.NOTE, theme.soft, room)
+                panel.kit.field(mut v, "number", panel.kit.capital(entry.unit), draft.text, theme, room, { move text => .Study(.Reading(.Text(move text))) })
+                let valid = position(entry, draft.text).is_some()
+                if !valid { panel.kit.paragraph(mut v, "limit", if entry.total is .Some(total) { "Enter a whole number from 0 to $total." } else { "Enter a whole number from 0 up." }, panel.kit.NOTE, theme.alarm, room) }
+                panel.kit.button(mut v, "save", "Save progress", .Strong, theme, .Study(.Reading(.Save)), if valid { ability } else { .Off })
+                if entry.status == .Complete {
+                    panel.kit.button(mut v, "restart", "Start again", .Soft, theme, .Study(.Reading(.Restart)), ability)
+                } else {
+                    panel.kit.button(mut v, "finish", "Finish book", .Soft, theme, .Study(.Reading(.Finish)), if valid { ability } else { .Off })
+                }
+            }
+            .Create(_) => {
+                panel.kit.heading(mut v, "title", "New reading list", theme, room)
+                panel.kit.field(mut v, "name", "List name", draft.text, theme, room, { move text => .Study(.Reading(.Text(move text))) })
+                let name = std.text.trim(draft.text)
+                panel.kit.button(mut v, "save", "Create list", .Strong, theme, .Study(.Reading(.Save)), if name == "" || name.char_count() > 500 { .Off } else { ability })
+            }
+            .Order(list) => {
+                panel.kit.paragraph(mut v, "title", list.name, panel.kit.HEADING, theme.ink, room)
+                panel.kit.button(mut v, "save", "Save order", .Strong, theme, .Study(.Reading(.Save)), ability)
+            }
+        }
+        panel.kit.button(mut v, "cancel", "Cancel", .Soft, theme, .Study(.Reading(.Cancel)), ability)
+    })
+    if draft.edit is .Order(_) { draw_order(mut v, reader.owner, draft, read, ability, theme, width) }
+}
+
+priv fn draw_order(mut v: ui.View<panel.Msg>, owner: str, draft: ReadingDraft, read: reading.Library, ability: panel.kit.Ability, theme: panel.kit.Theme, width: f32) {
+    let modes: [panel.kit.Choice<panel.Msg>; 2] = [
+        panel.kit.choice("Reading order", !draft.adding, .Study(.Reading(.Adding(false))))
+        panel.kit.choice("Add books", draft.adding, .Study(.Reading(.Adding(true))))
+    ]
+    panel.kit.segments(mut v, "modes", modes, theme, width)
+    let shown: Vec<u64> = []
+    if draft.adding {
+        panel.kit.field(mut v, "search", "Find a book", draft.text, theme, width, { move text => .Study(.Reading(.Text(move text))) })
+        let query = std.text.trim(draft.text).lower()
+        let members: Set<str> = Set.new()
+        for id in draft.ids.view_of() { let _ = members.insert(id.clone()) }
+        for i in 0..read.entries.len() {
+            if read.entries[i].owner_id != owner || members.contains(read.entries[i].id) { continue }
+            if query == "" || book_title(read.entries[i]).lower().contains(query) { shown.push(i) }
+        }
+        if shown.is_empty() { panel.kit.say(mut v, "empty", "No more matching books.", panel.kit.NOTE, theme.soft) }
+    } else {
+        shown = ordered_indices(read, owner, draft.ids)
+        panel.kit.paragraph(mut v, "hint", if shown.is_empty() { "Choose Add books to start." } else { "Removing a book here keeps it in your library." }, panel.kit.NOTE, theme.soft, width)
+    }
+    let page = book_page(draft.page, shown.len())
+    draw_pages(mut v, "pages", page, shown.len(), theme, width)
+    v.col("order", ui.Box { gap: 8.0 }) { mut v =>
+        for i in page.from..page.to {
+            let item = read.entries[shown[i]]
+            let title = book_title(item)
+            v.row_ix(i, ui.Box { gap: 8.0, align: .Center, w: .Fixed { pt: width } }) { mut v =>
+                if draft.adding {
+                    panel.kit.paragraph(mut v, "title", title, panel.kit.BODY, theme.ink, width - 54.0)
+                    panel.kit.icon_button(mut v, "add", "Add $title to list", .Plus, theme, .Study(.Reading(.Include(item.id.clone()))), ability, .Strong)
+                } else {
+                    panel.kit.paragraph(mut v, "title", "${i + 1}. $title", panel.kit.BODY, theme.ink, width - 162.0)
+                    panel.kit.icon_button(mut v, "up", "Move $title up", .Up, theme, .Study(.Reading(.Shift { id: item.id.clone(), up: true })), if i == 0 { .Off } else { ability })
+                    panel.kit.icon_button(mut v, "down", "Move $title down", .Down, theme, .Study(.Reading(.Shift { id: item.id.clone(), up: false })), if i + 1 == shown.len() { .Off } else { ability })
+                    panel.kit.icon_button(mut v, "remove", "Remove $title from list", .Minus, theme, .Study(.Reading(.Remove(item.id.clone()))), ability)
+                }
+            }
+        }
+    }
+}

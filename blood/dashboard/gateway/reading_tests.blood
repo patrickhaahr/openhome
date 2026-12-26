@@ -1,0 +1,11 @@
+namespace dashboard.gateway
+
+test "reading lists can be created and reordered for their owner" {
+    provide { dashboard.tests.Upstreamed, dashboard.OpenHome.Live(dashboard.tests.openhome()), Routes } {
+        app.Upstream.mount(app.Mock { body: "{}" })
+        let path = "/api/household-users/ada/reading/lists"
+        assert app.send(pressed(path, "https://$HOUSE").body_json(r#"{"name":"Summer"}"#)).status == 200
+        assert app.send(http.TestReq.put("$path/summer").host(HOUSE).header("origin", "https://$HOUSE").body_json(r#"{"entry_ids":[]}"#)).status == 200
+        assert dashboard.tests.sent() == ["POST $path", "PUT $path/summer"]
+    }
+}
