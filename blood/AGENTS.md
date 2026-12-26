@@ -1,11 +1,12 @@
 # Blood port guidance
 
-A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.23. The Rust and TypeScript sources stay the behaviour reference; nothing here is deployed. [The comparison](COMPARISON.md) holds the measurements and the parts that are not ported, [the known differences](DIFFERENCES.md) where the port behaves otherwise.
+A side-by-side port of OpenHome to [Blood](https://github.com/anomalyco/blood) 0.0.23. The Rust, TypeScript and Kotlin sources stay the behaviour reference; nothing here is deployed. [The comparison](COMPARISON.md) holds the measurements and the parts that are not ported, [the known differences](DIFFERENCES.md) where the port behaves otherwise.
 
 - `just blood-test [PATH|-k TEXT]` runs tests, `just blood-check` is the gate, `just blood-parity [PATH]` lists source tests without a Blood counterpart.
 - `just blood-api` builds the API server for a release into `build`: it records which functions a run on an empty database uses and links them side by side, which saves memory. `blood build api` is enough for everything else.
 - `just blood-dashboard` builds the Dashboard server and what its panel needs into `build/dashboard`. Start `openhome-dashboard` there with `OPENHOME_API_URL` and `API_KEY`; `DASHBOARD_BIND_ADDR` moves it from `0.0.0.0:3000`, `IDLE_TIMEOUT_SECONDS` (300, or 0 for never) brings the slideshow, and with `IDLE_PREVIEW=true` a link ending in `?idle=now` shows it at once. `just blood-dashboard-synthetic` runs it on invented data at `http://127.0.0.1:3002/`.
 - `cannot read safe package tree` means that Blood's cache in `~/.cache/blood` was pruned: `blood pkg fetch` fills it again. Without a network, `BLOOD_PKG_OFFICIAL_REPO` names a clone of Blood at the pinned tag to take the packages from.
+- Every checkout has a build cache of its own in `~/.cache/blood/v1/ws`; this one grew to 29 GB in two days. `blood cache prune --max-gb 5`, run in `blood/`, shrinks it.
 - Look up APIs instead of guessing: `blood map --sig 'std.text.*'`, `blood show --docs NAME`, `blood guide TOPIC`.
 - Refresh embedded files with `just blood-embed` after changing `api/*migrations/` or the Dashboard's demo snapshot.
 
