@@ -86,6 +86,7 @@ test "a timeout of zero never enters by day, and a link starts it only where pre
 
 test "a declared block holds the slideshow off; releasing it starts a full countdown" {
     let screen = open(.Mailbox, .Some(10_000))?
+    screen.tell(.Post(.Show(.Household)))
     screen.tell(.Post(.Names(.Open { what: .NewPerson, name: "" })))
     screen.pass(30)
     assert screen.home.rest.cover() == .None
@@ -130,6 +131,39 @@ test "a held touch keeps swallowing until its release, and a lost release still 
     screen.pass(3)
     assert !screen.feel(.Press)
     assert screen.home.rest.phase is .Awake { .. }
+}
+
+test "a release that never comes does not keep the house awake for ever" {
+    let screen = open(.Living, .Some(10_000))?
+    screen.pass(10)
+    assert screen.feel(.Press)
+    screen.pass(4)
+    assert screen.home.rest.cover().is_none()
+    screen.pass(27)
+    assert screen.home.rest.phase is .Awake { .. }
+    screen.pass(10)
+    assert screen.home.rest.cover() == .Some(.Slides)
+}
+
+test "a clock that is set back starts every wait again" {
+    let screen = open(.Living, .Some(300_000))?
+    screen.answer("GET", "/api/health", 200, r#"{"status":"ok"}"#)?
+    screen.set_clock("2026-06-01T09:00:00Z")?
+    assert screen.open_errand("GET", "/api/health").is_some()
+    screen.pass(301)
+    assert screen.home.rest.cover() == .Some(.Slides)
+}
+
+test "a draft that nobody sees does not keep the house awake" {
+    let screen = open(.Mailbox, .Some(10_000))?
+    screen.press("Household")?
+    screen.answer("GET", "/api/household-users", 200, "[]")?
+    screen.press("Add a person")?
+    screen.pass(12)
+    assert screen.home.rest.cover().is_none()
+    screen.tell(.Leave)
+    screen.pass(12)
+    assert screen.home.rest.cover() == .Some(.Slides)
 }
 
 test "crossfades between two pictures, preloading only the next photo, and drops yesterday's" {
@@ -182,6 +216,25 @@ test "a run of broken photos rests instead of showing an error" {
         assert screen.home.rest.show.step is .Pausing { .. } == (tries == 4)
     }
     assert screen.names() == [SLIDESHOW] && screen.shows("Monday 1 June")
+}
+
+test "after a run of broken photos the show goes on with the next one" {
+    let screen = rested(NOTHING_TODAY, 5)?
+    screen.answer("GET", PAGE, 200, page(5)?)?
+    let lost: Vec<str> = []
+    for _ in 0..4 {
+        screen.pass(1)
+        let next = waiting(screen)
+        assert next.len() == 1
+        lost.push(next[0].clone())
+        screen.hang(next[0], .None)?
+        screen.pass(1)
+    }
+    screen.pass(62)
+    screen.answer("GET", PAGE, 200, page(5)?)?
+    screen.pass(1)
+    let next = waiting(screen)
+    assert next.len() == 1 && !lost.contains(next[0])
 }
 
 test "favours on-this-day photos first, labels only the shown photo, then keeps the normal rotation" {
@@ -306,6 +359,20 @@ test "the plate fills a column, starts the next beside it and leaves out what do
     assert heights(columns_of(blocks, ui.Rect.new(0.0, 0.0, 90.0, 400.0))) == [12]
     let squeezed = columns_of([block(1, "7 years · 10 months · 12 days")], ui.Rect.new(0.0, 0.0, 120.0, 100.0))
     assert squeezed[0].width < 120.5 && squeezed[0].lines[0].letters.size < 20.0
+}
+
+test "the clock and the date have a place on every screen" {
+    let now = panel.tests.moment(panel.tests.NOON)?
+    let current = weather.CurrentConditions { observed_at: now, temperature_c: .Some(12.4), feels_like_c: .Some(11.0), weather_code: .Some(2), wind_ms: .Some(4.0) }
+    let forecast = weather.Forecast { fetched_at: now, valid_until: now.plus(900), timezone: "Europe/Copenhagen", current: .Some(current), hourly: [], days: [] }
+    let outlook = panel.weather.Outlook { read: .Fresh { value: weather.WeatherRead.Fresh { forecast }, at_ms: now.unix_ms() } }
+    let slide = Slide { item: dashboard.photos.WallItem { album: id(ALBUM)?, asset: id(asset(1))?, year: .Some(2025) }, since_ms: 0 }
+    for (width, height) in [(1024.0f32, 768.0f32), (1024.0, 700.0), (768.0, 1024.0), (844.0, 390.0), (667.0, 375.0), (390.0, 844.0), (320.0, 568.0)] {
+        let stage = panel.Stage.fitting(width, height)
+        let columns = plate_columns(outlook, [], slide, now, stage, foot_plate(stage))
+        assert columns[0].lines.len() >= 2
+        assert columns[0].lines[0].text == "12:00" && columns[0].lines[1].text == "Monday 1 June"
+    }
 }
 
 test "shows elapsed figures and total days with a lead first, and one yearly date at a time" {

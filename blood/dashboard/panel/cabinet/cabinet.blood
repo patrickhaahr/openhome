@@ -116,8 +116,6 @@ pub fn Cabinet.needs(cabinet: Cabinet, is_near: bool) -> Vec<panel.mail.Need> {
     needs
 }
 
-pub fn Cabinet.is_handled(cabinet: Cabinet) -> bool { cabinet.form.is_open() || cabinet.lifted.is_up }
-
 pub fn Cabinet.wants(cabinet: Cabinet, owner: str) -> Vec<str> {
     let read = cabinet.read.value() ?? return []
     let owned = cabinet.owned(owner)
@@ -196,9 +194,9 @@ pub fn Cabinet.on(mut cabinet: Cabinet, msg: Msg, owner: str, stamp: str, mut ma
         .Remove => cabinet.change("DELETE", .None, mut mail)
         .Add => {
             cabinet.finds = .Nothing
-            cabinet.form = panel.mail.Form.open(CardDraft { stamp: stamp.clone() })
+            cabinet.form.open(CardDraft { stamp: stamp.clone() })
         }
-        .Drop => if !cabinet.form.is_saving() { cabinet.form = .Closed }
+        .Drop => cabinet.form.close()
         .Code(text) => cabinet.form.edit({ mut draft =>
             draft.code = text.clone()
             draft.card = ""

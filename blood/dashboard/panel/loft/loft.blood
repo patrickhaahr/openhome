@@ -67,7 +67,6 @@ pub fn Loft.keep_day(mut loft: Loft, today: calendar.Day, mut mail: panel.mail.M
     if loft.day.is_some() {
         let ask: panel.Ask = .Photos(.Page { view: .OnThisDay, page: 0 })
         loft.memories = Roll { view: .OnThisDay }
-        mail.forget(ask)
         mail.renew(ask)
     }
     loft.day = .Some(today)

@@ -17,10 +17,15 @@ priv struct Cut { connection: dashboard.ConnectionFailure }
 @derive(std.Json)
 priv struct Refusal { error: str }
 
-pub fn Answer.is_ok(answer: Answer) -> bool { answer.status >= 200 && answer.status < 300 }
+priv fn Answer.is_accepted(answer: Answer) -> bool { answer.status >= 200 && answer.status < 300 }
+
+priv fn Answer.is_legible(answer: Answer) -> bool { answer.body.is_empty() || (try std.json.Cursor.new(answer.body).kind()) is .Ok(_) }
+
+pub fn Answer.is_ok(answer: Answer) -> bool { answer.is_accepted() && answer.is_legible() }
 
 pub fn Answer.failure(answer: Answer) -> Failure {
     if answer.status == 0 { return .Offline }
+    if answer.is_accepted() { return .Garbled }
     if answer.status is 401 | 403 { return .Connection(.RejectedCredential) }
     if (try std.json.decode_bytes<Cut>(answer.body)) is .Ok(cut) { return .Connection(cut.connection) }
     let refusal = std.json.decode_bytes<Refusal>(answer.body) ?? Refusal { error: "" }

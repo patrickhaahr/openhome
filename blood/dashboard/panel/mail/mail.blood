@@ -3,7 +3,7 @@ namespace panel.mail
 priv const RETRY_MS: i64 = 8_000
 
 @derive(Eq, Show)
-pub struct Letter { pub path: str, pub method: str = "GET", pub body: Option<str> = .None }
+pub struct Letter { pub path: str, pub method: str = "GET", pub body: Option<str> = .None, pub is_quiet: bool = false }
 
 @derive(Eq, Show, std.Json)
 pub struct Errand { pub request: u32, pub method: str, pub path: str, pub body: Option<str> }
@@ -27,6 +27,8 @@ pub struct Mail {
 
 pub fn Mail.new() -> Mail { Mail {} }
 
+priv fn Letter.is_change(letter: Letter) -> bool { letter.method != "GET" && !letter.is_quiet }
+
 pub fn encoded(text: str) -> str {
     let form = ""
     std.url.encode_form(mut form, text)
@@ -44,13 +46,19 @@ pub fn Mail.send(mut mail: Mail, ask: panel.Ask) -> bool {
     let letter = ask.letter()
     mail.last += 1
     mail.outbox.push(Errand { request: mail.last, method: letter.method.clone(), path: letter.path.clone(), body: letter.body.clone() })
-    mail.open.push(Ticket { request: mail.last, ask: ask.clone(), is_change: letter.method != "GET" })
+    mail.open.push(Ticket { request: mail.last, ask: ask.clone(), is_change: letter.is_change() })
     true
 }
 
-pub fn Mail.renew(mut mail: Mail, ask: panel.Ask) { mail.settled.retain({ settled => settled.ask != ask }) }
+pub fn Mail.renew(mut mail: Mail, ask: panel.Ask) {
+    mail.settled.retain({ settled => settled.ask != ask })
+    mail.open.retain({ ticket => ticket.is_change || ticket.ask != ask })
+}
 
-pub fn Mail.renew_all(mut mail: Mail) { mail.settled.clear() }
+pub fn Mail.renew_all(mut mail: Mail) {
+    mail.settled.clear()
+    mail.open.retain({ ticket => ticket.is_change })
+}
 
 pub fn Mail.forget(mut mail: Mail, ask: panel.Ask) { mail.open.retain({ ticket => ticket.ask != ask }) }
 
@@ -66,8 +74,8 @@ pub fn Mail.follow(mut mail: Mail, needs: [Need], now_ms: i64) {
 
 pub fn Mail.settle(mut mail: Mail, request: u32, is_ok: bool, now_ms: i64) -> Option<panel.Ask> {
     let index = mail.open.find_index({ ticket => ticket.request == request }) ?? return .None
-    let ask = (mail.open.remove(index) ?? return .None).ask
-    mail.renew(ask)
-    mail.settled.push(Settled { ask: ask.clone(), at_ms: now_ms, is_ok })
-    .Some(move ask)
+    let ticket = mail.open.remove(index) ?? return .None
+    mail.renew(ticket.ask)
+    if !ticket.is_change { mail.settled.push(Settled { ask: ticket.ask.clone(), at_ms: now_ms, is_ok }) }
+    .Some(move ticket.ask)
 }

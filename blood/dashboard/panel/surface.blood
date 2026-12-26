@@ -68,14 +68,19 @@ pub fn feel_surface(handle: u64, now_ns: u64, touch: u32) -> bool {
 @export("grips_surface")
 pub fn grips_surface(handle: u64) -> u32 { on_state(handle, 0, { mut state => if !state.surface.win.is_dragging() { 0 } else if state.home.is_grasping() { 2 } else { 1 } }) }
 
+priv fn fits(text: str, mut out: [u8]) -> bool {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return false }
+    for index in 0..bytes.len() { out[index] = bytes[index] }
+    true
+}
+
 @export("read_surface_outbox")
 pub fn read_surface_outbox(handle: u64, mut out: [u8]) -> u32 {
     on_state(handle, 0, { mut state =>
         let outbox = state.home.outbox() ?? return 0
-        let letter = std.bytes.of_str(std.json.encode(outbox))
-        if letter.len() > out.len() { return 0 }
-        for index in 0..letter.len() { out[index] = letter[index] }
-        state.home.posted()
+        let letter = std.json.encode(outbox)
+        if fits(letter, mut out) { state.home.posted() }
         letter.len().to_u32()
     })
 }
@@ -83,11 +88,28 @@ pub fn read_surface_outbox(handle: u64, mut out: [u8]) -> u32 {
 @export("read_surface_story")
 pub fn read_surface_story(handle: u64, mut out: [u8]) -> u32 {
     on_state(handle, 0, { mut state =>
-        let lines = std.bytes.of_str(std.json.encode(story(state.surface.win.a11y)))
-        if lines.len() > out.len() { return 0 }
-        for index in 0..lines.len() { out[index] = lines[index] }
+        let lines = std.json.encode(story(state.surface.win.a11y))
+        let _ = fits(lines, mut out)
         lines.len().to_u32()
     })
+}
+
+test "an outbox larger than the letterbox tells its size and waits for a larger one" {
+    let handle = open_surface(1024.0, 768.0, false)
+    defer { let _ = close_surface(handle) }
+    let _ = on_state(handle, false, { mut state =>
+        state.hear(.Post(.Names(.Open { what: .NewPerson, name: "" })))
+        state.hear(.Post(.Names(.Write(std.text.repeat("A", 66_000)))))
+        state.hear(.Post(.Names(.Save)))
+        true
+    })
+    let small = std.bytes.of_str(std.text.repeat(" ", 65_536))
+    let length = read_surface_outbox(handle, mut small)
+    assert length > 66_000
+    let large = std.bytes.of_str(std.text.repeat(" ", length.to_u64()))
+    assert read_surface_outbox(handle, mut large) == length
+    assert (std.text.from_utf8_slice(large) ?? "").contains("AAAA")
+    assert read_surface_outbox(handle, mut large) == 0
 }
 
 @export("read_surface_text")

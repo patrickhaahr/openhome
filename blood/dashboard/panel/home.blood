@@ -2,6 +2,7 @@ namespace panel
 
 priv const FRAME_MS: i64 = 50
 priv const BEAT_MS: i64 = 1000
+priv const CLOCK_SLACK_MS: i64 = 1000
 
 @derive(Eq, Show, std.Json)
 pub enum PageWord { Settings { idle: dashboard.idle.IdleSettings }, Arrived { path: str, query: str, cookies: str }, Clock { unix_ms: i64, at_ms: i64 }, Shown, Hidden, Hung { slot: u32, url: str, aspect: Option<f32> }, Kept { text: str } }
@@ -88,9 +89,10 @@ priv fn Home.is_near(home: Home, room: Room) -> bool { home.is_in(room) && home.
 priv fn Home.map(home: Home) -> ui.Size { panel.travel.map_size(panel.kit.content_of(Stand.of(.Travel, Stage.fitting(home.canvas.w, home.canvas.h)).sheet).w) }
 
 priv fn Home.needs(home: Home) -> Vec<panel.mail.Need> {
-    if home.rest.cover() == .Some(.Night) { return [] }
+    let needs = home.post.counter.duties()
+    if home.rest.cover() == .Some(.Night) { return needs }
     let now_ms = home.now_ms()
-    let needs = home.outlook.needs()
+    needs.append_move(home.outlook.needs())
     needs.append_move(home.travel.needs(home.is_near(.Travel)))
     needs.append_move(home.rack.needs(home.is_near(.Server), now_ms))
     needs.append_move(home.den.needs(home.is_near(.Living)))
@@ -122,7 +124,7 @@ priv fn Home.follow(mut home: Home) {
     home.loft.keep_day(home.now().day(), mut home.mail)
     home.post.attend(if home.is_near(.Mailbox) { home.people.one() } else { "" }, mut home.mail)
     home.mail.follow(home.needs(), home.now_ms())
-    home.frames.follow(home.wants())
+    home.frames.follow(home.wants(), home.now_ms())
 }
 
 priv fn Home.hear(mut home: Home, request: u32, answer: panel.mail.Answer) {
@@ -155,8 +157,18 @@ priv fn Home.beat(mut home: Home, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn Home.is_occupied(home: Home) -> bool {
-    home.mail.is_changing() || home.loft.viewer.is_open || home.study.is_writing() || home.cabinet.is_handled() || home.gym.body.is_writing()
-        || home.post.is_writing() || home.rack.is_ordering() || home.den.strip.is_handled() || home.travel.planner.is_busy()
+    if home.mail.is_changing() { return true }
+    match home.place {
+        .Inside(.Lists) => home.study.is_writing()
+        .Inside(.Photos) => home.loft.viewer.is_open
+        .Inside(.Binder) => home.cabinet.form.is_open() || home.cabinet.lifted.is_up
+        .Inside(.Gym) => home.gym.is_writing()
+        .Inside(.Mailbox) => home.post.is_writing()
+        .Inside(.Server) => home.rack.is_ordering()
+        .Inside(.Living) => home.den.strip.is_handled()
+        .Inside(.Travel) => home.travel.planner.is_busy()
+        _ => false
+    }
 }
 
 pub fn Home.is_grasping(home: Home) -> bool {
@@ -184,11 +196,20 @@ priv fn Home.arrive(mut home: Home, path: str, query: str, cookies: str) {
     home.rest.arrive(query, home.now())
 }
 
+priv fn Home.set_clock(mut home: Home, clock: Clock) {
+    let is_set_back = clock.unix_ms_at(home.now_ns) + CLOCK_SLACK_MS < home.now_ms()
+    home.clock = clock
+    if !is_set_back { return }
+    home.mail.renew_all()
+    home.frames.retry()
+    home.rest.phase = .Awake { stirred_ms: home.now_ms() }
+}
+
 priv fn Home.heed(mut home: Home, word: PageWord, mut cmds: ui.Cmds<Msg>) {
     match word {
         .Settings { idle } => home.rest.settings = idle
         .Arrived { path, query, cookies } => home.arrive(path, query, cookies)
-        .Clock { unix_ms, at_ms } => home.clock = Clock { unix_ms, at_ms }
+        .Clock { unix_ms, at_ms } => home.set_clock(Clock { unix_ms, at_ms })
         .Shown => if !home.is_shown {
             home.is_shown = true
             home.mail.renew_all()
@@ -196,7 +217,7 @@ priv fn Home.heed(mut home: Home, word: PageWord, mut cmds: ui.Cmds<Msg>) {
             home.beat(mut cmds)
         }
         .Hidden => home.is_shown = false
-        .Hung { slot, url, aspect } => home.frames.hear(slot, url, aspect)
+        .Hung { slot, url, aspect } => home.frames.hear(slot, url, aspect, home.now_ms())
         .Kept { text } => home.recall(text)
     }
 }

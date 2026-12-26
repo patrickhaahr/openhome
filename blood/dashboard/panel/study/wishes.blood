@@ -141,13 +141,13 @@ pub fn Wishes.on(mut wishes: Wishes, msg: WishesMsg, people: panel.People, stamp
         .Add => {
             wishes.preview = .Nothing
             let own = wishes.lists().filter({ list => people.is_shown(list.owner_id) })
-            wishes.form = panel.mail.Form.open(WishDraft { list: if own.is_empty() { "" } else { own[0].id.clone() }, stamp: stamp.clone() })
+            wishes.form.open(WishDraft { list: if own.is_empty() { "" } else { own[0].id.clone() }, stamp: stamp.clone() })
         }
         .Open { list, item } => {
             let found = wishes.lists().find({ other => other.id == list }) ?? return
             let wish = wishes.items(list).find({ other => other.id == item }) ?? return
             wishes.preview = .Nothing
-            wishes.form = panel.mail.Form.open(WishDraft {
+            wishes.form.open(WishDraft {
                 id: item.clone()
                 owner: found.owner_id.clone()
                 list: list.clone()
@@ -159,7 +159,7 @@ pub fn Wishes.on(mut wishes: Wishes, msg: WishesMsg, people: panel.People, stamp
                 rank: rank_of(wish.priority)
             })
         }
-        .Drop => if !wishes.form.is_saving() { wishes.form = .Closed }
+        .Drop => wishes.form.close()
         .Title(text) => wishes.form.edit({ mut draft => draft.title = text.clone() })
         .Link(text) => wishes.form.edit({ mut draft => draft.link = text.clone() })
         .Price(text) => wishes.form.edit({ mut draft => draft.price = text.clone() })

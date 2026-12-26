@@ -70,15 +70,18 @@ priv fn Slideshow.choose(mut show: Slideshow, loft: panel.loft.Loft, today: cale
     }
 }
 
+priv fn Slideshow.mark(mut show: Slideshow, today: calendar.Day) { if show.deck is .Some(deck) { show.seen = .Some(Seen { day: today, position: deck.position() }) } }
+
 priv fn Slideshow.turn(mut show: Slideshow, item: dashboard.photos.WallItem, today: calendar.Day, now_ms: i64) {
     show.misses = 0
-    if show.deck is .Some(deck) { show.seen = .Some(Seen { day: today, position: deck.position() }) }
+    show.mark(today)
     show.step = .Turning { behind: std.mem.replace(mut show.front, Option<Slide>.None) }
     show.front = .Some(Slide { item: item.clone(), since_ms: now_ms })
 }
 
-priv fn Slideshow.miss(mut show: Slideshow, now_ms: i64) {
+priv fn Slideshow.miss(mut show: Slideshow, today: calendar.Day, now_ms: i64) {
     show.misses += 1
+    show.mark(today)
     if show.misses < MISSES { show.step = .Choosing } else { show.pause(now_ms) }
 }
 
@@ -88,7 +91,7 @@ pub fn Slideshow.beat(mut show: Slideshow, loft: panel.loft.Loft, frames: panel.
         .Pausing { until_ms } => if now_ms >= until_ms { show.step = .Choosing }
         .Choosing => show.choose(loft, today, now_ms)
         .Loading(item) => {
-            if frames.is_lost(preview(item)) { return show.miss(now_ms) }
+            if frames.is_lost(preview(item)) { return show.miss(today, now_ms) }
             if frames.at(preview(item)).is_some() && front_ms >= DWELL_MS { show.turn(item, today, now_ms) }
         }
         .Turning { .. } => if front_ms >= FADE_MS { show.step = .Choosing }

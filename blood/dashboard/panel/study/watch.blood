@@ -67,15 +67,15 @@ pub fn Programme.on(mut programme: Programme, msg: WatchMsg, people: panel.Peopl
         .Shelf(status) => programme.shelf = status
         .Add => {
             programme.finds = .Nothing
-            programme.form = panel.mail.Form.open(WatchDraft { stamp: stamp.clone() })
+            programme.form.open(WatchDraft { stamp: stamp.clone() })
         }
         .Open(id) => {
             let entries = programme.read.value() ?? return
             let entry = entries.find({ entry => entry.id == id }) ?? return
             programme.finds = .Nothing
-            programme.form = panel.mail.Form.open(WatchDraft { entry: .Some(entry.clone()), title: entry.title.clone(), kind: entry.kind })
+            programme.form.open(WatchDraft { entry: .Some(entry.clone()), title: entry.title.clone(), kind: entry.kind })
         }
-        .Drop => if !programme.form.is_saving() { programme.form = .Closed }
+        .Drop => programme.form.close()
         .Title(text) => programme.form.edit({ mut draft =>
             draft.title = text.clone()
             draft.tmdb_id = .None

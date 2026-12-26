@@ -64,8 +64,6 @@ pub fn Reach.from(reach: Reach, today: calendar.Day) -> Option<calendar.Day> {
     match reach { .Month => .Some(today.plus(-30)), .Quarter => .Some(today.plus(-91)), .Year => .Some(today.plus(-365)), .All => .None }
 }
 
-pub fn Body.is_writing(body: Body) -> bool { body.weighing.is_open() || body.person.is_open() }
-
 pub fn Body.history(body: Body, today: calendar.Day) -> Vec<Weighing> {
     let weights = body.weights.at(body.reach.from(today)) ?? return []
     [weighing.clone() for weighing in weights.view_of()]
@@ -172,9 +170,9 @@ pub fn Body.weigh(mut body: Body, msg: WeighMsg, today: calendar.Day, stamp: str
         .Open => {
             let draft = WeightDraft { day: today, kg: "", stamp: stamp.clone() }
             draft.set(start)
-            body.weighing = panel.mail.Form.open(move draft)
+            body.weighing.open(move draft)
         }
-        .Drop => if !body.weighing.is_saving() { body.weighing = .Closed }
+        .Drop => body.weighing.close()
         .Go(day) => if day.until(today) >= 0 { body.weighing.edit({ mut draft => draft.day = day }) }
         .Text(text) => body.weighing.edit({ mut draft => draft.kg = text.clone() })
         .Nudge(kg) => body.weighing.edit({ mut draft => draft.set((draft.weight() ?? start) + kg) })
@@ -190,16 +188,16 @@ pub fn Body.configure(mut body: Body, msg: ProfileMsg, today: calendar.Day, mut 
     match msg {
         .Open => if body.profile.value() is .Some(profile) {
             let draft = ProfileDraft.of(profile)
-            body.person = panel.mail.Form.open(ProfileEdit { original: draft.clone(), draft })
+            body.person.open(ProfileEdit { original: draft.clone(), draft })
         }
-        .Drop => if !body.person.is_saving() { body.person = .Closed }
+        .Drop => body.person.close()
         .Height(text) => body.person.edit({ mut edit => edit.draft.height = text.clone() })
         .Sex(text) => body.person.edit({ mut edit => edit.draft.sex = text.clone() })
         .Heart(text) => body.person.edit({ mut edit => edit.draft.heart = text.clone() })
         .Born(text) => body.person.edit({ mut edit => edit.draft.born = text.clone() })
         .Save => if body.person is .Open { draft, .. } && draft.problem(today).is_none() {
             if draft.draft == draft.original {
-                body.person = .Closed
+                body.person.close()
                 return
             }
             let _ = mail.send(.Gym(.Configure(draft.body())))

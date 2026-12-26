@@ -1,6 +1,7 @@
 namespace panel.mail
 
 priv const MOST: u64 = 160
+priv const LOST_FOR_MS: i64 = 60_000
 
 @derive(Copy, Eq, Show)
 pub struct Hung { pub slot: u32, pub aspect: f32 }
@@ -8,7 +9,7 @@ pub struct Hung { pub slot: u32, pub aspect: f32 }
 @derive(Eq, Show, std.Json)
 pub struct Hanging { pub slot: u32, pub url: str }
 
-priv struct Frame { slot: u32, url: str, hung: Option<Hung> = .None, is_lost: bool = false }
+priv struct Frame { slot: u32, url: str, hung: Option<Hung> = .None, lost_ms: Option<i64> = .None }
 
 pub struct Frames { priv frames: Vec<Frame> = [], pub is_changed: bool = false }
 
@@ -20,7 +21,7 @@ priv fn Frames.free_slot(frames: Frames) -> u32 {
     slot
 }
 
-pub fn Frames.follow(mut frames: Frames, wanted: [str]) {
+pub fn Frames.follow(mut frames: Frames, wanted: [str], now_ms: i64) {
     let before = frames.frames.len()
     frames.frames.retain({ frame => wanted.any({ url => url == frame.url }) })
     if frames.frames.len() != before { frames.is_changed = true }
@@ -29,21 +30,23 @@ pub fn Frames.follow(mut frames: Frames, wanted: [str]) {
         frames.frames.push(Frame { slot: frames.free_slot(), url: url.clone() })
         frames.is_changed = true
     }
+    frames.retry(now_ms - LOST_FOR_MS)
 }
 
-pub fn Frames.hear(mut frames: Frames, slot: u32, url: str, aspect: Option<f32>) {
+pub fn Frames.hear(mut frames: Frames, slot: u32, url: str, aspect: Option<f32>, now_ms: i64) {
     let index = frames.frames.find_index({ frame => frame.slot == slot && frame.url == url }) ?? return
     frames.frames[index].hung = if aspect is .Some(aspect) { .Some(Hung { slot, aspect }) } else { .None }
-    frames.frames[index].is_lost = aspect.is_none()
+    frames.frames[index].lost_ms = if aspect.is_none() { .Some(now_ms) } else { .None }
 }
 
-pub fn Frames.is_lost(frames: Frames, url: str) -> bool { frames.frames.any({ frame => frame.is_lost && frame.url == url }) }
+pub fn Frames.is_lost(frames: Frames, url: str) -> bool { frames.frames.any({ frame => frame.lost_ms.is_some() && frame.url == url }) }
 
-pub fn Frames.retry(mut frames: Frames) {
+pub fn Frames.retry(mut frames: Frames, lost_until_ms: i64 = i64.MAX) {
     for index in 0..frames.frames.len() {
-        if !frames.frames[index].is_lost { continue }
+        let lost_ms = frames.frames[index].lost_ms ?? continue
+        if lost_ms > lost_until_ms { continue }
         frames.frames[index].slot = frames.free_slot()
-        frames.frames[index].is_lost = false
+        frames.frames[index].lost_ms = .None
         frames.is_changed = true
     }
 }

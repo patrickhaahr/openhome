@@ -91,7 +91,7 @@ priv fn title_of(what: Named, before: str, people: panel.People) -> str {
 
 priv fn warning(draft: PlateDraft, people: panel.People, wishes: panel.study.Wishes) -> str {
     match draft.what {
-        .Person(_) => "Remove ${draft.before} with all wishlists, wishes, watchlist titles and the binder? This cannot be undone."
+        .Person(_) => "Remove ${draft.before} with all wishlists, wishes, watchlist titles and books, the binder and the connected services? This cannot be undone."
         .List { owner, id } => {
             let is_counted = wishes.piles.any({ pile => pile.list == id && pile.read.value().is_some() })
             let count = wishes.items(id).len()
@@ -131,7 +131,7 @@ priv fn draw_form(mut v: ui.View<panel.Msg>, plates: Plates, draft: PlateDraft, 
 }
 
 fn draw_household(mut v: ui.View<panel.Msg>, plates: Plates, people: panel.People, wishes: panel.study.Wishes, theme: panel.kit.Theme, width: f32) {
-    panel.kit.draw_waiting(mut v, people.read, "Reading the household…", theme, width, .Post(.Services(.Retry)))
+    panel.kit.draw_waiting(mut v, people.read, "Reading the household…", theme, width, .Post(.Names(.Check)))
     let users = people.read.value() ?? return
     draw_front(mut v, users.view_of(), theme, width)
     if plates.form.draft() is .Some(draft) { draw_form(mut v, plates, draft, people, wishes, theme, width) } else {

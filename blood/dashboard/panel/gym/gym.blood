@@ -120,6 +120,8 @@ pub fn Gym.needs(gym: Gym, is_near: bool, today: calendar.Day) -> Vec<panel.mail
     needs
 }
 
+pub fn Gym.is_writing(gym: Gym) -> bool { gym.tab == .Body && (gym.body.weighing.is_open() || gym.body.person.is_open()) }
+
 pub fn Gym.hear(mut gym: Gym, ask: Ask, answer: panel.mail.Answer, now_ms: i64, mut mail: panel.mail.Mail) {
     match ask {
         .Logged(span) => gym.logged.hear(span, answer, now_ms)

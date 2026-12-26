@@ -9,6 +9,8 @@ priv fn service(provider: integrations.Provider, state: str) -> integrations.Sta
     integrations.Status { provider, state: state.clone(), last_success: .Some("2026-06-01T07:30:00Z"), linked: state != "disconnected", configured: true, server_credentials: false, oauth: provider is .Trakt | .Anilist, expires_at: .None, error: .None }
 }
 
+priv fn listed(services: Vec<integrations.Status>) -> str { "{\"ok\":true,\"data\":${std.json.encode(services)}}" }
+
 priv fn at_the_desk() -> panel.tests.Screen fails { NotFound } {
     let screen = panel.tests.Screen.open(.Mailbox)?
     screen.answer("GET", "/api/household-users", 200, HOUSEHOLD)?
@@ -24,7 +26,7 @@ priv fn verified(services: Vec<integrations.Status>) -> panel.tests.Screen fails
     assert last_order(screen) == r#"{"owner":"u1","action":"verify","code":"bo-code"}"#
     screen.answer("POST", DESK_PATH, 200, DONE)?
     assert last_order(screen) == r#"{"owner":"u1","action":"status"}"#
-    screen.answer("POST", DESK_PATH, 200, "{\"ok\":true,\"data\":${std.json.encode(services)}}")?
+    screen.answer("POST", DESK_PATH, 200, listed(services))?
     screen
 }
 
@@ -85,16 +87,70 @@ test "a member proves who they are, and their services close again when they lea
     open.press("Connection")?
     assert last_order(open) == r#"{"owner":"u1","action":"lock"}"#
     open.press("Services")?
-    assert !open.shows("AniList")
-    assert last_order(open) == r#"{"owner":"u1","action":"status"}"#
+    assert open.shows("Locking the services") && !open.shows("AniList")
+    open.answer("POST", DESK_PATH, 200, DONE)?
+    assert open.names().contains("Verify member") && !open.shows("AniList")
 }
 
 test "choosing another person locks the first one's services" {
     let screen = verified([service(.Anilist, "connected")])?
     screen.press("Robin")?
-    let orders: Vec<str> = []
-    for errand in screen.asked.view_of() { if errand.path == DESK_PATH && errand.body is .Some(order) { orders.push(order.clone()) } }
-    assert orders == [r#"{"owner":"u1","action":"lock"}"#, r#"{"owner":"u2","action":"status"}"#]
+    assert last_order(screen) == r#"{"owner":"u1","action":"lock"}"#
+    screen.answer("POST", DESK_PATH, 200, DONE)?
+    assert last_order(screen) == r#"{"owner":"u2","action":"status"}"#
+}
+
+test "a lock that gets lost is sent again until it is confirmed, and an older status cannot open the desk" {
+    let screen = verified([service(.Anilist, "connected")])?
+    screen.pass(15)
+    let late = screen.open_errand("POST", DESK_PATH).get()?
+    assert late.body == .Some(r#"{"owner":"u1","action":"status"}"#)
+    screen.press("Lock the services")?
+    assert last_order(screen) == r#"{"owner":"u1","action":"lock"}"#
+    screen.reply(late.request, 200, listed([service(.Anilist, "connected")]))
+    assert !screen.shows("AniList")
+
+    screen.answer("POST", DESK_PATH, 0, "")?
+    assert screen.shows("not confirmed")
+    assert !screen.names().contains("Verify member")
+    screen.pass(8)
+    assert last_order(screen) == r#"{"owner":"u1","action":"lock"}"#
+    screen.answer("POST", DESK_PATH, 200, DONE)?
+    assert !screen.shows("not confirmed")
+    assert screen.names().contains("Verify member")
+}
+
+test "leaving while the code is checked locks the desk again" {
+    let screen = at_the_desk()?
+    screen.answer("POST", DESK_PATH, 200, REFUSED)?
+    screen.tell(.Post(.Services(.Secret("bo-code"))))
+    screen.press("Verify member")?
+    screen.press("Connection")?
+    let code = screen.asked.find({ errand => errand.body == .Some(r#"{"owner":"u1","action":"verify","code":"bo-code"}"#) }).get()?
+    screen.reply(code.request, 200, DONE)
+    assert last_order(screen) == r#"{"owner":"u1","action":"lock"}"#
+    screen.answer("POST", DESK_PATH, 200, DONE)?
+    screen.press("Services")?
+    assert last_order(screen) == r#"{"owner":"u1","action":"status"}"#
+}
+
+test "looking after services does not keep the house awake, and falling asleep locks them" {
+    let screen = verified([service(.Hardcover, "disconnected")])?
+    screen.press("Connect Hardcover")?
+    screen.tell(.Post(.Services(.Secret("synthetic-token"))))
+    screen.tell(.Page(.Settings { idle: dashboard.idle.IdleSettings { timeout_ms: .Some(60_000), preview: false } }))
+    for _ in 0..4 {
+        screen.pass(15)
+        if screen.home.rest.cover().is_some() { break }
+        assert last_order(screen) == r#"{"owner":"u1","action":"status"}"#
+        screen.pass(1)
+        screen.answer("POST", DESK_PATH, 200, listed([service(.Hardcover, "disconnected")]))?
+    }
+    assert screen.home.rest.cover() == .Some(.Slides)
+    assert last_order(screen) == r#"{"owner":"u1","action":"lock"}"#
+    assert screen.home.post.counter.secret == ""
+    screen.pass(1)
+    assert screen.home.rest.cover() == .Some(.Slides)
 }
 
 test "a pasted token connects a service and is forgotten at once" {
@@ -158,6 +214,21 @@ test "demo data is chosen for this screen, and the page starts again with it" {
     assert screen.shows("Nothing can be saved there until you switch back.")
     screen.press("Live data")?
     assert screen.visit == .Some(.Here { url: "/settings/integrations?demo=off" })
+}
+
+test "a plate that is being saved keeps its place, and the household can be read again" {
+    let screen = panel.tests.Screen.open(.Mailbox)?
+    screen.press("Household")?
+    screen.answer("GET", "/api/household-users", 500, "{}")?
+    screen.press("Try again")?
+    screen.answer("GET", "/api/household-users", 200, HOUSEHOLD)?
+    screen.press("Change Alex")?
+    screen.tell(.Post(.Names(.Write("Alexandra"))))
+    screen.press("Save")?
+    screen.tell(.Post(.Names(.Open { what: .Person("u2"), name: "Robin" })))
+    screen.answer("PATCH", "/api/household-users/u1", 409, r#"{"error":"This name is taken"}"#)?
+    assert screen.shows("Not saved. This name is taken")
+    assert screen.shows("Alexandra")
 }
 
 test "a name plate renames a person and looks after their wishlists" {

@@ -171,7 +171,7 @@ priv fn draw_locked(mut v: ui.View<panel.Msg>, counter: Counter, name: str, word
 fn draw_services(mut v: ui.View<panel.Msg>, post: Post, people: panel.People, study: panel.study.Study, theme: panel.kit.Theme, width: f32) {
     let counter = post.counter
     if people.one() == "" {
-        panel.kit.draw_waiting(mut v, people.read, "Reading the household…", theme, width, .Post(.Services(.Retry)))
+        panel.kit.draw_waiting(mut v, people.read, "Reading the household…", theme, width, .Post(.Names(.Check)))
         if people.read.value().is_some() { panel.kit.paragraph(mut v, "nobody", "Add a person to the household first.", panel.kit.BODY, theme.ink, width) }
         return
     }
@@ -183,6 +183,7 @@ fn draw_services(mut v: ui.View<panel.Msg>, post: Post, people: panel.People, st
             panel.kit.notice(mut v, "silent", .Warning, "The services could not be read. Check the connection to the server.", theme, width)
             panel.kit.button(mut v, "again", "Try again", .Strong, theme, .Post(.Services(.Retry)))
         }
+        .Locking { is_late } => if is_late { panel.kit.notice(mut v, "late", .Warning, LATE_LOCK, theme, width) } else { panel.kit.say(mut v, "locking", "Locking the services…", panel.kit.BODY, theme.soft, width) }
         .Locked { words } => draw_locked(mut v, counter, people.name(people.one()), words, theme, width)
         .Open(services) => {
             for index in 0..services.len() { draw_service(mut v, index, counter, services[index], study, theme, width) }

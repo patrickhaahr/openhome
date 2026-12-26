@@ -61,7 +61,14 @@ pub fn Study.needs(study: Study, is_near: bool, people: panel.People) -> Vec<pan
     needs
 }
 
-pub fn Study.is_writing(study: Study) -> bool { study.dates.form.is_open() || study.watch.form.is_open() || study.wishes.form.is_open() }
+pub fn Study.is_writing(study: Study) -> bool {
+    match study.tab {
+        .Dates => study.dates.form.is_open()
+        .Watch => study.watch.form.is_open()
+        .Wishes => study.wishes.form.is_open()
+        .Reading => false
+    }
+}
 
 pub fn Study.wants(study: Study, people: panel.People) -> Vec<str> {
     match study.tab {

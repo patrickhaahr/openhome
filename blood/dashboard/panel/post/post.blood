@@ -40,7 +40,7 @@ priv fn order(owner: str, command: dashboard.integrations.Command) -> str {
 pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
     match ask {
         .Health => panel.mail.Letter { path: "/api/health" }
-        .Manage { owner, command } => panel.mail.Letter { path: "$DESK/manage", method: "POST", body: .Some(order(owner, command)) }
+        .Manage { owner, command } => panel.mail.Letter { path: "$DESK/manage", method: "POST", body: .Some(order(owner, command)), is_quiet: command is .Status | .Lock }
         .Tracking { owner } => panel.mail.Letter { path: "/api/household-users/$owner/watchlist/tracking" }
         .Connections { owner } => panel.mail.Letter { path: "/api/household-users/$owner/reading/connections" }
         .Name(letter) => letter.clone()
@@ -93,7 +93,7 @@ pub fn Post.on(mut post: Post, msg: Msg, mut mail: panel.mail.Mail) {
     }
 }
 
-pub fn Post.is_writing(post: Post) -> bool { post.plates.form.is_open() || post.counter.desk != .Clear }
+pub fn Post.is_writing(post: Post) -> bool { post.tab == .Household && post.plates.form.is_open() }
 
 pub fn Post.note(post: Post) -> str {
     if post.tab != .Line { return "" }

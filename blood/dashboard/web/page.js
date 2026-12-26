@@ -6,6 +6,7 @@ const LETTERBOX_BYTES = 65536
 const PATIENCE_MS = 45_000
 const CLOCK_MS = 60_000
 const READING_MS = 1000
+const REOPEN_MS = 5000
 const KEPT = "openhome"
 const OUTSIDE = { clientX: -1, clientY: -1, pointerId: 0 }
 const SECRET = /(code|token)$/
@@ -54,7 +55,7 @@ WebAssembly.instantiate = async (bytes, imports) => {
     ...wasm,
     open_surface(...size) {
       const handle = wasm.open_surface(...size)
-      house = { wasm, handle, letterbox: wasm.blood_alloc(LETTERBOX_BYTES, 16) }
+      house = { wasm, handle, letterbox: letterboxOf(wasm, LETTERBOX_BYTES) }
 
       return handle
     },
@@ -66,6 +67,24 @@ WebAssembly.instantiate = async (bytes, imports) => {
   }
 
   return { module, instance: { exports } }
+}
+
+function letterboxOf(wasm, size) {
+  return { at: wasm.blood_alloc(size, 16), size }
+}
+
+function readLetter(read) {
+  const { wasm, handle, letterbox } = house
+  const length = read(handle, letterbox.at, letterbox.size)
+  if (length === 0) return null
+  if (length <= letterbox.size)
+    return JSON.parse(
+      decoder.decode(new Uint8Array(wasm.memory.buffer, letterbox.at, length))
+    )
+  wasm.blood_free(letterbox.at, letterbox.size)
+  house.letterbox = letterboxOf(wasm, length)
+
+  return readLetter(read)
 }
 
 function wake() {
@@ -105,12 +124,9 @@ function tell(message) {
 }
 
 function deliver() {
-  const { wasm, handle, letterbox } = house
-  const length = wasm.read_surface_outbox(handle, letterbox, LETTERBOX_BYTES)
-  if (length === 0) return
-  const { errands, pictures, announcement, kept, address, visit } = JSON.parse(
-    decoder.decode(new Uint8Array(wasm.memory.buffer, letterbox, length))
-  )
+  const letter = readLetter(house.wasm.read_surface_outbox)
+  if (letter === null) return
+  const { errands, pictures, announcement, kept, address, visit } = letter
 
   for (const errand of errands) void run(errand)
   if (pictures !== null) showPictures(pictures)
@@ -123,12 +139,8 @@ function deliver() {
 }
 
 function readAloud() {
-  const { wasm, handle, letterbox } = house
-  const length = wasm.read_surface_story(handle, letterbox, LETTERBOX_BYTES)
-  if (length === 0) return
-  const lines = JSON.parse(
-    decoder.decode(new Uint8Array(wasm.memory.buffer, letterbox, length))
-  )
+  const lines = readLetter(house.wasm.read_surface_story)
+  if (lines === null) return
   for (const [index, { text, is_heading }] of lines.entries()) {
     const old = story.children[index]
     const tag = is_heading ? "H2" : "P"
@@ -160,20 +172,26 @@ function hideSecrets() {
     if (SECRET.test(input.ariaLabel)) input.type = "password"
 }
 
-async function run({ request, method, path, body }) {
-  const { status, bytes } = await fetch(path, {
+async function fetched({ method, path, body }) {
+  const response = await fetch(path, {
     method,
     body,
     cache: "no-store",
     headers: body === null ? {} : { "Content-Type": "application/json" },
     signal: AbortSignal.timeout(PATIENCE_MS),
-  }).then(
-    async (response) => ({
-      status: response.status,
-      bytes: new Uint8Array(await response.arrayBuffer()),
-    }),
-    () => ({ status: 0, bytes: new Uint8Array() })
-  )
+  })
+
+  return {
+    status: response.status,
+    bytes: new Uint8Array(await response.arrayBuffer()),
+  }
+}
+
+async function run({ request, ...letter }) {
+  const { status, bytes } = await fetched(letter).catch(() => ({
+    status: 0,
+    bytes: new Uint8Array(),
+  }))
   const { wasm, handle } = house
   withBytes(bytes, (at, length) =>
     wasm.answer_surface(handle, request, status, at, length)
@@ -204,6 +222,14 @@ surface.addEventListener("pointerleave", () => {
   pointer = OUTSIDE
 })
 
+async function reopen() {
+  const answer = await fetch(location.pathname, { cache: "no-store" }).catch(
+    () => null
+  )
+  if (answer?.ok) location.reload()
+  else setTimeout(reopen, REOPEN_MS)
+}
+
 function giveUp() {
   error.textContent = "The house could not open. Reload the page to try again."
   error.hidden = false
@@ -215,7 +241,7 @@ start({ captureScroll: true }).then((host) => {
   whenShown((slot, url, aspect) => tell({ Hung: { slot, url, aspect } }))
   document
     .querySelector("#back")
-    .addEventListener("webglcontextlost", () => location.reload())
+    .addEventListener("webglcontextlost", reopen)
   new MutationObserver(hideSecrets).observe(access, {
     attributeFilter: ["aria-label"],
     childList: true,

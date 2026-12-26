@@ -70,9 +70,9 @@ priv fn DateDraft.send(draft: DateDraft, mut mail: panel.mail.Mail) {
 
 pub fn Diary.on(mut diary: Diary, msg: DatesMsg, stamp: str, mut mail: panel.mail.Mail) {
     match msg {
-        .Add => diary.form = panel.mail.Form.open(DateDraft { stamp: stamp.clone() })
-        .Edit(id) => if diary.sorted().find({ date => date.id == id }) is .Some(date) { diary.form = panel.mail.Form.open(draft_of(date)) }
-        .Drop => if !diary.form.is_saving() { diary.form = .Closed }
+        .Add => diary.form.open(DateDraft { stamp: stamp.clone() })
+        .Edit(id) => if diary.sorted().find({ date => date.id == id }) is .Some(date) { diary.form.open(draft_of(date)) }
+        .Drop => diary.form.close()
         .Title(text) => diary.form.edit({ mut draft => draft.title = text.clone() })
         .Day(text) => diary.form.edit({ mut draft => draft.day = text.clone() })
         .Kind(kind) => diary.form.edit({ mut draft => draft.kind = kind })

@@ -15,7 +15,9 @@ pub fn Form.is_saving<T>(form: Form<T>) -> bool { form is .Saving(_) }
 
 pub fn Form.failure<T>(form: Form<T>) -> Option<Failure> { if form is .Open { failure, .. } { failure.clone() } else { .None } }
 
-pub fn Form.open<T>(move draft: T) -> Form<T> { .Open { draft: move draft, failure: .None } }
+pub fn Form.open<T: std.Storable>(mut form: Form<T>, move draft: T) { if !form.is_saving() { form = .Open { draft: move draft, failure: .None } } }
+
+pub fn Form.close<T: std.Storable>(mut form: Form<T>) { if !form.is_saving() { form = .Closed } }
 
 pub fn Form.edit<T: std.Storable>(mut form: Form<T>, act: |mut T| -> ()) {
     let before = std.mem.replace(mut form, Form<T>.Closed)

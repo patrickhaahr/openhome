@@ -1,5 +1,7 @@
 namespace panel.post
 
+const LATE_LOCK: str = "The lock is not confirmed yet. This screen keeps trying."
+
 @derive(Copy, Eq, Show)
 pub enum Desk { Clear, Token(integrations.Provider), Parting(integrations.Provider) }
 
@@ -13,7 +15,7 @@ pub enum ServicesMsg {
     Run(dashboard.integrations.Command)
 }
 
-pub enum Access { Checking, Locked { words: str }, Silent, Open(Vec<integrations.Status>) }
+pub enum Access { Checking, Locked { words: str }, Locking { is_late: bool }, Silent, Open(Vec<integrations.Status>) }
 
 @derive(Eq)
 pub enum Task { Rest, Doing(dashboard.integrations.Command), Told { provider: integrations.Provider, words: str, is_fine: bool } }
@@ -88,6 +90,8 @@ pub fn Counter.services(counter: Counter) -> Vec<integrations.Status> { if count
 
 priv fn is_disputed(status: integrations.Status) -> bool { status.state == "conflict" || status.state == "retrying" }
 
+pub fn Counter.duties(counter: Counter) -> Vec<panel.mail.Need> { if counter.access is .Locking { .. } { [panel.mail.Need { ask: counter.ask(.Lock), every_s: 8 }] } else { [] } }
+
 pub fn Counter.needs(counter: Counter) -> Vec<panel.mail.Need> {
     let needs: Vec<panel.mail.Need> = []
     if counter.owner == "" || !(counter.access is .Checking | .Open(_)) { return needs }
@@ -105,10 +109,16 @@ pub fn Counter.needs(counter: Counter) -> Vec<panel.mail.Need> {
 }
 
 pub fn Counter.serve(mut counter: Counter, owner: str, mut mail: panel.mail.Mail) {
-    if counter.owner == owner { return }
-    if counter.is_proven { let _ = mail.send(counter.ask(.Lock)) }
+    if counter.owner == owner || counter.access is .Locking { .. } { return }
+    if counter.is_proven { return counter.lock(mut mail) }
     counter = Counter { owner: owner.clone() }
     mail.renew(counter.ask(.Status))
+}
+
+priv fn Counter.lock(mut counter: Counter, mut mail: panel.mail.Mail) {
+    counter = Counter { owner: counter.owner.clone(), access: .Locking { is_late: false } }
+    mail.forget(counter.ask(.Status))
+    mail.renew(counter.ask(.Lock))
 }
 
 priv fn Counter.close(mut counter: Counter, words: str) { counter = Counter { owner: counter.owner.clone(), access: .Locked { words: words.clone() } } }
@@ -118,7 +128,12 @@ priv fn Counter.look_again(mut counter: Counter, mut mail: panel.mail.Mail) {
 }
 
 pub fn Counter.hear(mut counter: Counter, owner: str, command: dashboard.integrations.Command, answer: panel.mail.Answer, mut mail: panel.mail.Mail) {
-    if counter.owner != owner { return }
+    let is_away = counter.owner != owner || counter.access is .Locking { .. }
+    if is_away && command is .Verify { .. } && answer.is_ok() && (try verdict<Done>(answer)) is .Ok(_) {
+        counter = Counter { owner: owner.clone() }
+        return counter.lock(mut mail)
+    }
+    if counter.owner != owner || (is_away && command != .Lock) { return }
     match command {
         .Status => match try verdict<Vec<integrations.Status>>(answer) {
             .Ok(services) => {
@@ -128,7 +143,10 @@ pub fn Counter.hear(mut counter: Counter, owner: str, command: dashboard.integra
             .Err(.Verification) => counter.close("")
             .Err(_) => counter.access = .Silent
         }
-        .Lock => counter.close("")
+        .Lock => match try verdict<Done>(answer) {
+            .Ok(_) | .Err(.Verification) => counter.close("")
+            .Err(_) => counter.access = .Locking { is_late: true }
+        }
         .Verify { .. } => match try verdict<Done>(answer) {
             .Ok(_) => {
                 counter = Counter { owner: owner.clone(), is_proven: true }
@@ -172,6 +190,7 @@ pub fn Counter.on(mut counter: Counter, msg: ServicesMsg, mut mail: panel.mail.M
             counter.task = .Rest
         }
         .SendToken => if counter.desk is .Token(provider) && secret != "" { counter.run(.Connect { provider, token: secret }, mut mail) }
+        .Run(.Lock) => counter.lock(mut mail)
         .Run(command) => counter.run(command, mut mail)
     }
 }
@@ -180,6 +199,10 @@ pub fn Counter.news(counter: Counter) -> str {
     match counter.task {
         .Doing(_) => "Working…"
         .Told { words, .. } => words.clone()
-        .Rest => if counter.access is .Locked { words } { words.clone() } else { "" }
+        .Rest => match counter.access {
+            .Locked { words } => words.clone()
+            .Locking { is_late: true } => LATE_LOCK
+            _ => ""
+        }
     }
 }

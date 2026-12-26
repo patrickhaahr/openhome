@@ -126,7 +126,7 @@ test "the day shows its Calorie Target, eaten and remaining with macro progress,
     assert screen.shows("The goal was not saved. Choose a slower rate")
     screen.press("Keep the weight")?
     screen.answer("PUT", GOAL, 200, "{}")?
-    assert screen.count("GET", TODAY) == 1 && !screen.home.kitchen.is_aiming
+    assert screen.count("GET", TODAY) == 2 && !screen.home.kitchen.is_aiming
 }
 
 test "the day shows vitamins and minerals against their Recommended Intakes, adequate intakes, the supplement split, a caution and a red cut down" {

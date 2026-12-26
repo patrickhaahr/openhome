@@ -3,6 +3,9 @@ namespace panel.rest
 priv const WIDEST: f32 = 470.0
 priv const NARROWEST: f32 = 290.0
 priv const BETWEEN: f32 = 36.0
+priv const SMALLEST_CLOCK: f32 = 40.0
+priv const LARGEST_CLOCK: f32 = 128.0
+priv const NUMERAL_HEIGHT: f32 = 1.12
 
 @derive(Copy)
 priv struct Mark { sky: panel.kit.Sky, is_night: bool }
@@ -24,7 +27,7 @@ fn foot_plate(stage: panel.Stage) -> ui.Rect {
     ui.Rect.new(edge, stage.h - edge - height, stage.w - 2.0 * edge, height)
 }
 
-priv fn Line.height(line: Line) -> f32 { line.above + if line.letters.face == panel.type.NUMERAL { line.letters.size * 1.12 } else { line.letters.height() } }
+priv fn Line.height(line: Line) -> f32 { line.above + if line.letters.face == panel.type.NUMERAL { line.letters.size * NUMERAL_HEIGHT } else { line.letters.height() } }
 
 priv fn Line.width(line: Line) -> f32 {
     let mark = if line.mark.is_some() { 42.0f32 } else { 0.0 }
@@ -124,14 +127,20 @@ priv fn date_blocks(found: [dates.ImportantDate], turn: u64) -> Vec<Vec<Line>> {
 
 priv fn today_block(outlook: panel.weather.Outlook, front: Slide, now: calendar.Moment, stage: panel.Stage, area: ui.Rect) -> Vec<Line> {
     let today = now.day()
-    let clock = std.num.clamp(std.num.min(std.num.min(stage.w / 6.6, stage.h / 5.4), area.h / 2.6), 56.0, 128.0)
-    let lines: Vec<Line> = [
-        Line { text: panel.kit.clock(now), letters: panel.kit.FIGURE.sized(clock) }
-        Line { text: panel.kit.long_date(today), letters: panel.kit.HEADING.sized(27.0) }
-    ]
-    if weather_line(outlook, now) is .Some(line) { lines.push(line) }
-    if front.item.year.is_some() { lines.push(Line { text: "${panel.loft.age_words(front.item, today)} today", letters: panel.kit.BODY.sized(18.0), alpha: 0.86, above: 4.0 }) }
+    let under: Vec<Line> = [Line { text: panel.kit.long_date(today), letters: panel.kit.HEADING.sized(27.0) }]
+    if weather_line(outlook, now) is .Some(line) { under.push(line) }
+    if front.item.year.is_some() { under.push(Line { text: "${panel.loft.age_words(front.item, today)} today", letters: panel.kit.BODY.sized(18.0), alpha: 0.86, above: 4.0 }) }
+    while under.len() > 1 && room_over(under, area) < SMALLEST_CLOCK { let _ = under.pop() ?? break }
+    let clock = std.num.clamp(std.num.min(std.num.min(stage.w / 6.6, stage.h / 5.4), room_over(under, area)), SMALLEST_CLOCK, LARGEST_CLOCK)
+    let lines: Vec<Line> = [Line { text: panel.kit.clock(now), letters: panel.kit.FIGURE.sized(clock) }]
+    lines.append_move(move under)
     lines
+}
+
+priv fn room_over(lines: [Line], area: ui.Rect) -> f32 {
+    let left = area.h
+    for line in lines { left -= line.height() }
+    left / NUMERAL_HEIGHT
 }
 
 fn draw_cloud(mut pen: panel.pen.Pen, spot: ui.Rect) {

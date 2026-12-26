@@ -2,6 +2,7 @@ namespace panel.rest
 
 priv const GRACE_MS: i64 = 450
 priv const LONGEST_HOLD_MS: i64 = 3_000
+priv const LOST_HOLD_MS: i64 = 30_000
 priv const NIGHT_PATIENCE_MS: i64 = 300_000
 priv const NIGHT_STARTS: u32 = 23 * 60
 priv const NIGHT_ENDS: u32 = 8 * 60 + 30
@@ -47,7 +48,7 @@ priv fn Hand.felt(hand: Hand, touch: Touch, now_ms: i64) -> Hand {
 
 priv fn Hand.is_done(hand: Hand, now_ms: i64) -> bool { if hand is .Lifted { at_ms } { now_ms - at_ms >= GRACE_MS } else { false } }
 
-priv fn Hand.is_overdue(hand: Hand, now_ms: i64) -> bool { if hand is .Down { since_ms, .. } { now_ms - since_ms >= LONGEST_HOLD_MS } else { false } }
+priv fn Hand.is_held(hand: Hand, for_ms: i64, now_ms: i64) -> bool { if hand is .Down { since_ms, .. } { now_ms - since_ms >= for_ms } else { false } }
 
 pub fn Phase.is_covering(phase: Phase) -> bool { phase is .Covered { .. } }
 
@@ -85,9 +86,9 @@ priv fn Phase.passed(phase: Phase, patience_ms: Option<i64>, is_night: bool, is_
         }
         .Waking { hand, .. } => {
             if hand.is_done(now_ms) { return .Awake { stirred_ms: now_ms } }
-            if is_occupied || hand.is_overdue(now_ms) { .Released { hand } } else { phase }
+            if is_occupied || hand.is_held(LONGEST_HOLD_MS, now_ms) { .Released { hand } } else { phase }
         }
-        .Released { hand } => if hand.is_done(now_ms) { .Awake { stirred_ms: now_ms } } else { phase }
+        .Released { hand } => if hand.is_done(now_ms) || hand.is_held(LOST_HOLD_MS, now_ms) { .Awake { stirred_ms: now_ms } } else { phase }
     }
 }
 

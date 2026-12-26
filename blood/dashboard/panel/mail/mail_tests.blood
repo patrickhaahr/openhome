@@ -32,6 +32,56 @@ test "a forgotten request is asked again and its late answer is ignored" {
     assert mail.settle(2, true, 0) == .Some(SKY)
 }
 
+test "a renewed read is asked again even while an older one is still under way" {
+    let mail = Mail.new()
+    assert mail.send(SKY)
+    mail.renew(SKY)
+    mail.follow(need(), 100)
+    assert mail.settle(1, true, 200) == .None
+    assert mail.settle(2, true, 300) == .Some(SKY)
+
+    assert mail.send(SKY)
+    mail.renew_all()
+    mail.follow(need(), 400)
+    assert mail.settle(3, true, 500) == .None
+    assert mail.settle(4, true, 600) == .Some(SKY)
+}
+
+test "a change outlives a renewal, and nothing of it is kept once it is settled" {
+    let change: panel.Ask = .Post(.Manage { owner: "u1", command: .Verify { code: "synthetic-code" } })
+    let mail = Mail.new()
+    assert mail.send(change)
+    mail.renew(change)
+    mail.renew_all()
+    assert mail.is_changing()
+    assert mail.settle(1, true, 0) == .Some(change)
+    assert !mail.is_changing()
+    assert mail.settled.is_empty()
+}
+
+test "a page that is not from the dashboard server does not count as an answer" {
+    let portal = Answer { status: 200, body: std.bytes.of_str("<!doctype html><title>Sign in to this network</title>") }
+    assert !portal.is_ok()
+    assert portal.failure() == .Garbled
+    assert (Answer { status: 204, body: [] }).is_ok()
+    assert (Answer { status: 201, body: std.bytes.of_str(" {}") }).is_ok()
+}
+
+test "a form that is being saved stays until its answer" {
+    let form: Form<str> = .Closed
+    form.open("first")
+    form.save()
+    form.open("second")
+    form.close()
+    assert form is .Saving("first")
+    form.settle(Answer { status: 409, body: [] })
+    assert form.failure() == .Some(.Refused { status: 409, note: "" })
+    form.open("second")
+    assert form is .Open { draft: "second", failure: .None }
+    form.close()
+    assert !form.is_open()
+}
+
 test "a failed read keeps the last value as stale, and a first failure has none" {
     let feed: Feed<u32> = .Nothing
     feed.hear(Answer { status: 0, body: [] }, 5)
@@ -47,13 +97,30 @@ test "a failed read keeps the last value as stale, and a first failure has none"
 
 test "a picture keeps its slot while it is wanted, and a freed slot serves the next one" {
     let frames = Frames.new()
-    frames.follow(["a", "b"])
-    frames.hear(1, "b", .Some(1.5))
+    frames.follow(["a", "b"], 0)
+    frames.hear(1, "b", .Some(1.5), 0)
     assert frames.is_changed && frames.at("b") == .Some(Hung { slot: 1, aspect: 1.5 }) && frames.at("a") == .None
 
-    frames.follow(["b", "c"])
+    frames.follow(["b", "c"], 0)
     assert frames.at("b") == .Some(Hung { slot: 1, aspect: 1.5 })
     assert frames.hangings() == [Hanging { slot: 1, url: "b" }, Hanging { slot: 0, url: "c" }]
-    frames.hear(0, "a", .Some(1.0))
+    frames.hear(0, "a", .Some(1.0), 0)
     assert frames.at("c") == .None
+}
+
+test "a lost picture is fetched again after a minute, or at once when somebody asks" {
+    let frames = Frames.new()
+    frames.follow(["a"], 0)
+    frames.hear(0, "a", .None, 1_000)
+    frames.is_changed = false
+    frames.follow(["a"], 60_999)
+    assert frames.is_lost("a") && !frames.is_changed
+    frames.follow(["a"], 61_000)
+    assert !frames.is_lost("a") && frames.is_changed
+    let slot = frames.hangings()[0].slot
+    assert slot != 0
+
+    frames.hear(slot, "a", .None, 62_000)
+    frames.retry()
+    assert !frames.is_lost("a") && frames.hangings()[0].slot != slot
 }
