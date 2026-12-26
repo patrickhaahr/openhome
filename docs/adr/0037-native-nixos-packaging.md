@@ -31,6 +31,14 @@ module that runs them as systemd units (#362). Lili now uses this module for pro
   from the crates' vendored C.
   The API builds libaom with yasm because nasm 3 fails libaom 3.11's assembler
   probe.
+- **The API's SQLite is nixpkgs' SQLite, compiled with
+  `SQLITE_DEFAULT_MEMSTATUS=0`.** SQLite counts its memory behind one lock for
+  the whole process, so parallel reads wait for each other.
+  [SQLite recommends](https://www.sqlite.org/compile.html#recommended_compile_time_options)
+  this option to a program that does not read those numbers. The API does not.
+  With eight clients it answered 3 to 6 times as many reads. The cost is that
+  no binary cache has this build: the host that builds the API also compiles
+  SQLite and runs its tests.
 - **One environment file feeds all three services.** `API_KEY` has to reach
   the API, the MCP adapter and the Dashboard, and a single sops-nix secret is
   the least to manage. The cost is that the MCP adapter and the Dashboard also
