@@ -3,6 +3,7 @@ const NAMES_ITS_VISITORS = "https://tile.openstreetmap.org/"
 const slots = new Map()
 let paper = null
 let onShown = () => {}
+let lastTurn = Promise.resolve()
 
 export const pictureAt = (slot) => {
   const held = slots.get(slot)
@@ -53,6 +54,12 @@ function upload(image) {
   return texture
 }
 
+function ownFrame() {
+  lastTurn = lastTurn.then(() => new Promise(requestAnimationFrame))
+
+  return lastTurn
+}
+
 async function hang(slot, url) {
   const held = { url, texture: null, aspect: 1 }
   slots.set(slot, held)
@@ -66,6 +73,7 @@ async function hang(slot, url) {
     () => true,
     () => false
   )
+  if (slots.get(slot) === held) await ownFrame()
   if (slots.get(slot) !== held) return
   if (isDecoded) {
     held.aspect = image.naturalWidth / image.naturalHeight
