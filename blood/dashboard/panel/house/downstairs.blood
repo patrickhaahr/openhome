@@ -104,7 +104,7 @@ pub fn draw_kitchen(mut pen: panel.pen.Pen, mood: Mood, meals: Meals, note: str)
     pen.blob([202.0, -38.0, 202.0, -47.0, 214.0, -47.0, 226.0, -47.0, 226.0, -38.0], ink(0x4d8fc4), fading(0x2f6796))
     for (x, y, hue) in [(207.0f32, -48.0f32, 0xe0533du32), (214.0, -50.0, 0xf0a030), (221.0, -48.0, 0x8fbf4f)] { pen.disc(x, y, 4.6, 4.6, ink(hue)) }
     draw_pendant(mut pen, mood, 214.0, CEILING, 44.0, (0xd8573c, 0xa23a2c), 0.82)
-    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, 170.0 - 24.0, "Kitchen", note, 0x3d230c)
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, 170.0 - 24.0, "Kitchen", note, COCOA)
 }
 
 priv fn draw_television(mut pen: panel.pen.Pen, mood: Mood, screen: Screen) {
@@ -146,7 +146,7 @@ priv fn draw_floor_lamp(mut pen: panel.pen.Pen, mood: Mood, x: f32) {
     pen.box(x - 9.0, -9.0, 18.0, 3.0, ink(0x3a3440), panel.pen.Look { radius: 1.5 })
     pen.line(x, -8.0, x, -96.0, 1.9, ink(0x3a3440))
     if mood.lamps > 0.02 {
-        pen.glow(x, -104.0, 88.0, ink(0xffb457, 0.42 * mood.lamps))
+        pen.glow(x, -80.0, 80.0, ink(0xffb457, 0.42 * mood.lamps))
         pen.polygon([x - 13.0, -94.0, x + 13.0, -94.0, x + 38.0, -8.0, x - 38.0, -8.0], ink(0xffc873, 0.15 * mood.lamps), panel.pen.Look { end: .Some(ink(0xffc873, 0.0)), finish: .Light })
     }
     pen.polygon([x - 14.0, -94.0, x + 14.0, -94.0, x + 9.0, -116.0, x - 9.0, -116.0], panel.pen.mixed(ink(0xe8d9b8), ink(0xffeab8), mood.lamps), panel.pen.Look { end: .Some(panel.pen.mixed(ink(0xcbb48a), ink(0xffce7a), mood.lamps)) })
@@ -194,5 +194,5 @@ pub fn draw_living_room(mut pen: panel.pen.Pen, mood: Mood, screen: Screen, note
     pen.disc(280.5, -21.0, 5.4 + pulse, 5.4 + pulse, ink(0x5c5666))
     pen.disc(280.5, -21.0, 2.2, 2.2, ink(0x1a1720))
     pen.disc(280.5, -11.0, 3.2, 3.2, ink(0x5c5666))
-    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Living room", note, 0xffffff)
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Living room", note, CHALK)
 }

@@ -1,5 +1,6 @@
 namespace panel.heaven
 
+const BEND: f32 = 0.56
 priv const STARS: u32 = 110
 priv const MOONLIGHT: u32 = 0xf4efdc
 priv const MOON_SHADE: u32 = 0x3a4570
@@ -7,7 +8,7 @@ priv const SUN_HIGH: u32 = 0xfff6d8
 priv const SUN_LOW: u32 = 0xff9a56
 
 @derive(Copy)
-pub struct Outlook { pub w: f32, pub h: f32, pub horizon: f32, pub drift: f32, pub path: SunPath, pub words: ui.Rect, pub hush: f32 }
+pub struct Outlook { pub w: f32, pub h: f32, pub horizon: f32, pub drift: f32, pub path: SunPath, pub words: Option<Words> }
 
 @derive(Copy)
 pub struct SunPath { pub left: f32, pub right: f32, pub ground: f32, pub zenith: ui.canvas.Pt }
@@ -18,11 +19,12 @@ pub fn SunPath.at(path: SunPath, body: Body) -> ui.canvas.Pt {
     ui.canvas.Pt { x: between(between(path.left, path.right, day), path.zenith.x, eased(0.3, 0.9, height)), y: between(path.ground, path.zenith.y, height) }
 }
 
-priv fn Outlook.clearness(view: Outlook, at: ui.canvas.Pt) -> f32 {
-    let words = view.words
-    let beside = std.num.max(std.num.max(words.x - at.x, at.x - words.x - words.w), 0.0)
-    let below = std.num.max(std.num.max(words.y - at.y, at.y - words.y - words.h), 0.0)
-    1.0 - view.hush * (1.0 - eased(0.0, 60.0, std.f32.hypot(beside, below))) * 0.86
+priv fn Outlook.nearness(view: Outlook, at: ui.canvas.Pt, reach: f32) -> f32 {
+    let words = view.words ?? return 0.0
+    let place = words.place
+    let beside = std.num.max(std.num.max(place.x - at.x, at.x - place.x - place.w), 0.0)
+    let below = std.num.max(std.num.max(place.y - at.y, at.y - place.y - place.h), 0.0)
+    words.hush * (1.0 - eased(0.0, 60.0, std.f32.hypot(beside, below) - reach)) * 0.86
 }
 
 priv fn draw_stars(mut pen: panel.pen.Pen, view: Outlook, light: Light, seconds: f32) {
@@ -65,7 +67,7 @@ priv fn draw_bodies(mut pen: panel.pen.Pen, view: Outlook, light: Light) {
     let shown = 1.0 - light.cover * light.cover * 0.8
     if light.moon.altitude > -4.0 {
         let at = view.path.at(light.moon)
-        pen.faded(shown * (1.0 - light.daylight * 0.6) * view.clearness(at)) { mut pen =>
+        pen.faded(shown * (1.0 - light.daylight * 0.6) * (1.0 - view.nearness(at, 0.0))) { mut pen =>
             pen.glow(at.x, at.y, 170.0, panel.pen.rgb(0x8fa6ff, 0.2 * (1.0 - light.daylight)))
             pen.glow(at.x, at.y, 64.0, panel.pen.rgb(0xdfe6ff, 0.24 * (1.0 - light.daylight)))
             draw_moon_face(mut pen, at.x, at.y, 25.0, light.phase, panel.pen.rgb(MOONLIGHT), panel.pen.rgb(MOON_SHADE, 0.9 * (1.0 - light.daylight)))
@@ -105,19 +107,23 @@ priv fn draw_clouds(mut pen: panel.pen.Pen, view: Outlook, light: Light, air: Ai
         let x = std.f32.rem_euclid(dice(index * 17 + 2) * span + seconds * (1.0 + air.wind * 0.4) * depth, span) - 240.0
         let height = 0.1 + 0.66 * dice(index * 13 + 9)
         let behind = panel.pen.mixed(light.top, light.low, height)
-        let crest = panel.pen.mixed(behind, bright, 0.35 + 0.55 * depth)
-        let belly = panel.pen.mixed(behind, light.middle, 0.5)
-        pen.within(pen.frame.moved(x + view.drift * 0.25 * depth, view.horizon * height), { mut pen => draw_cloud(mut pen, index * 41 + 7, 58.0 + 84.0 * depth, crest, belly) })
+        let (at, size) = (ui.canvas.Pt { x: x + view.drift * 0.25 * depth, y: view.horizon * height }, 58.0 + 84.0 * depth)
+        let melted = if view.words is .Some(words) { words.dusk * view.nearness(at, size) } else { 0.0 }
+        let sky = view.sky_at(light, at.y)
+        let crest = panel.pen.mixed(panel.pen.mixed(behind, bright, 0.35 + 0.55 * depth), sky, melted)
+        let belly = panel.pen.mixed(panel.pen.mixed(behind, light.middle, 0.5), sky, melted)
+        pen.within(pen.frame.moved(at.x, at.y), { mut pen => draw_cloud(mut pen, index * 41 + 7, size, crest, belly) })
     }
 }
 
 pub fn draw_sky(mut pen: panel.pen.Pen, view: Outlook, light: Light, air: Air, seconds: f32) {
-    let bend = view.horizon * 0.56
+    let bend = view.horizon * BEND
     pen.box(-2.0, -2.0, view.w + 4.0, bend + 3.0, light.top, panel.pen.Look { end: .Some(light.middle) })
     pen.box(-2.0, bend, view.w + 4.0, view.h - bend + 2.0, light.middle, panel.pen.Look { end: .Some(light.low) })
     draw_stars(mut pen, view, light, seconds)
     draw_bodies(mut pen, view, light)
     draw_clouds(mut pen, view, light, air, seconds)
+    draw_veil(mut pen, view, light)
 }
 
 pub fn draw_weather(mut pen: panel.pen.Pen, view: Outlook, light: Light, air: Air, seconds: f32) {

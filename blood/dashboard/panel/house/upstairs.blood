@@ -54,7 +54,7 @@ pub fn draw_bedroom(mut pen: panel.pen.Pen, mood: Mood, sleep: Sleep, note: str)
     pen.line(15.0, -34.0, 15.0, -46.0, 2.0, ink(0x4a3b38))
     pen.polygon([8.0, -46.0, 22.0, -46.0, 19.0, -59.0, 11.0, -59.0], panel.pen.mixed(ink(0xd9c8a8), ink(0xffe3a3), mood.lamps))
     if mood.lamps > 0.02 { pen.glow(15.0, -50.0, 58.0, ink(0xffb457, 0.4 * mood.lamps)) }
-    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Recovery", note, 0xffffff)
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Recovery", note, CHALK)
 }
 
 priv fn draw_bookcase(mut pen: panel.pen.Pen, shelf: Shelf) {
@@ -116,7 +116,7 @@ pub fn draw_study(mut pen: panel.pen.Pen, mood: Mood, shelf: Shelf, note: str) {
         pen.polygon([113.0, -64.0, 127.0, -62.0, 136.0, -43.0, 92.0, -43.0], ink(0xffd58a, 0.22 * mood.lamps), panel.pen.Look { finish: .Light })
     }
     draw_gifts(mut pen, shelf.gifts)
-    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Lists", note, 0xffffff)
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Lists", note, CHALK)
 }
 
 priv fn draw_card(mut pen: panel.pen.Pen, x: f32, y: f32, w: f32, seed: u32) {
@@ -158,5 +158,5 @@ pub fn draw_cabinet(mut pen: panel.pen.Pen, mood: Mood, note: str) {
         if shine < 34.0 && shine > -36.0 { pen.polygon([shine, 1.0, shine + 6.0, -45.0, shine + 12.0, -45.0, shine + 6.0, 1.0], ink(0xffffff, 0.22), panel.pen.Look { finish: .Light }) }
     }
     draw_plant(mut pen, mood, 142.0, 0.82, (0xd9a441, 0xa8742c))
-    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Binder", note, 0xffffff)
+    write_sign(mut pen, mood, 13.0, -CEILING + 18.0, w - 24.0, "Binder", note, CHALK)
 }

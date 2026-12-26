@@ -14,7 +14,7 @@ pub fn taken_words(item: dashboard.photos.WallItem) -> str {
 priv fn draw_falling(mut pen: panel.pen.Pen, glass: Glass) {
     let (stage, air) = (glass.stage, glass.air)
     if glass.seconds == 0.0 || air.rain + air.snow < 0.05 { return }
-    let view = panel.heaven.Outlook { w: stage.w, h: stage.h, horizon: stage.h, drift: 0.0, path: stage.sun_path(), words: ui.Rect.new(0.0, 0.0, 0.0, 0.0), hush: 0.0 }
+    let view = panel.heaven.Outlook { w: stage.w, h: stage.h, horizon: stage.h, drift: 0.0, path: stage.sun_path(), words: .None }
     pen.faded(0.6) { mut pen => panel.heaven.draw_weather(mut pen, view, glass.light, panel.heaven.Air { fog: 0.0, ..air }, glass.seconds) }
 }
 

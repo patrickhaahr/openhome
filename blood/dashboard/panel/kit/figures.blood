@@ -6,7 +6,7 @@ priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", 
 pub fn decimal(value: f64, places: u32) -> str {
     let unit: f64 = if places == 0 { 1.0 } else { if places == 1 { 10.0 } else { 100.0 } }
     let whole = (value * unit).round() / unit
-    if whole == whole.round() { grouped(whole.to_i64()) } else { "$whole" }
+    if whole == whole.round() { grouped(whole.to_i64()) } else if whole < 0.0 { "−${-whole}" } else { "$whole" }
 }
 
 pub fn grouped(value: i64) -> str {

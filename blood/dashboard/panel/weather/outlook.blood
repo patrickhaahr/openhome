@@ -86,4 +86,4 @@ pub fn condition(code: u8) -> str {
     }
 }
 
-pub fn degrees(celsius: f64) -> str { "${celsius.round().to_i64()}°" }
+pub fn degrees(celsius: f64) -> str { "${panel.kit.decimal(celsius, 0)}°" }

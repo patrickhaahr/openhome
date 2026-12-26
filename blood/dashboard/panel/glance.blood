@@ -5,6 +5,8 @@ priv const ROW: f32 = 50.0
 priv const ROW_GAP: f32 = 6.0
 priv const WIDEST_ROW: f32 = 380.0
 priv const NARROWEST_ROW: f32 = 190.0
+priv const MOST_ROWS: f32 = 3.0
+priv const DATE: panel.kit.Letters = panel.kit.Letters { size: 26.0, face: panel.type.HEADING }
 
 priv enum Mark { Trouble, Sky(u8), Bus(str), Date }
 
@@ -53,26 +55,33 @@ priv fn draw_glimpse(mut v: ui.View<Msg>, index: u64, glimpse: Glimpse, look: Lo
     if look.is_open { v.on_click(.Enter(glimpse.room)) }
 }
 
-pub fn glance_place(stage: Stage) -> ui.Rect { ui.Rect.new(0.0, 0.0, if stage.is_tall { stage.w } else { stage.x - 34.0 }, 330.0) }
+@derive(Copy)
+priv struct Layout { edge: f32, room: f32, clock: panel.kit.Letters, top: f32, gap: f32 }
+
+priv fn Layout.of(stage: Stage) -> Layout {
+    let edge = if stage.w < 560.0 { 20.0 } else { EDGE }
+    let room = if stage.is_tall { stage.w - edge * 2.0 } else { stage.x - edge - 34.0 }
+    let clock = std.num.min(std.num.min(132.0, room / 2.5), stage.h * if stage.is_tall { 0.125f32 } else { 0.2 })
+    Layout { edge, room, clock: panel.kit.FIGURE.sized(clock), top: 30.0 * stage.scale, gap: 20.0 * stage.scale }
+}
+
+priv fn Layout.rows(layout: Layout) -> f32 { layout.top + layout.clock.height() + DATE.height() + layout.gap }
+
+pub fn glance_place(stage: Stage) -> ui.Rect { ui.Rect.new(0.0, 0.0, if stage.is_tall { stage.w } else { stage.x - 34.0 }, Layout.of(stage).rows() + MOST_ROWS * (ROW + ROW_GAP)) }
 
 pub fn Home.draw_glance(home: Home, mut v: ui.View<Msg>, stage: Stage, dusk: f32, focus: f32, is_open: bool) {
     if focus > 0.98 { return }
-    let edge = if stage.w < 560.0 { 20.0 } else { EDGE }
-    let room = if stage.is_tall { stage.w - edge * 2.0 } else { stage.x - edge - 34.0 }
-    let clock = panel.kit.FIGURE.sized(std.num.min(std.num.min(132.0, room / 2.5), stage.h * if stage.is_tall { 0.125f32 } else { 0.2 }))
-    let date = panel.kit.HEADING.sized(26.0)
+    let layout = Layout.of(stage)
     let ink = panel.heaven.ink_over_sky(dusk)
-    let look = Look { ink, soft: ink.with_alpha(0.82), theme: panel.kit.Theme.of(.Weather, dusk), is_night: panel.weather.is_night(home.now()), is_open }
-    let (top, gap) = (30.0 * stage.scale, 20.0 * stage.scale)
-    let rise = 24.0 * focus
-    v.col("glance", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: edge, top: top - rise, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: 1.0 - focus }) }) { mut v =>
-        panel.kit.say(mut v, "time", std.time.format_civil(home.now().local(), "%H:%M"), clock, ink)
-        panel.kit.say(mut v, "date", panel.kit.long_date(home.now().day()), date, ink, room)
-        v.col("rows", ui.Box { gap: ROW_GAP, pad: ui.Insets { left: 0.0, top: gap, right: 0.0, bottom: 0.0 } }) { mut v =>
-            let bottom = top + clock.height() + date.height() + gap + ROW
+    let look = Look { ink, soft: ink.with_alpha(0.92), theme: panel.kit.Theme.of(.Weather, dusk), is_night: panel.weather.is_night(home.now()), is_open }
+    v.col("glance", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: layout.edge, top: layout.top - 24.0 * focus, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: 1.0 - focus }) }) { mut v =>
+        panel.kit.say(mut v, "time", std.time.format_civil(home.now().local(), "%H:%M"), layout.clock, ink)
+        panel.kit.say(mut v, "date", panel.kit.long_date(home.now().day()), DATE, ink, layout.room)
+        v.col("rows", ui.Box { gap: ROW_GAP, pad: ui.Insets { left: 0.0, top: layout.gap, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let bottom = layout.rows() + ROW
             let glimpses = home.glimpses()
             for index in 0..glimpses.len() {
-                let width = std.num.min(stage.sky_until(bottom) - 16.0 - edge, WIDEST_ROW)
+                let width = std.num.min(stage.sky_until(bottom) - 16.0 - layout.edge, WIDEST_ROW)
                 if width < NARROWEST_ROW { break }
                 draw_glimpse(mut v, index, glimpses[index], look, width)
                 bottom += ROW + ROW_GAP

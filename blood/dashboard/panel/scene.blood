@@ -32,7 +32,7 @@ pub struct Scene {
     pub seconds: f32
     pub spotlight: Room
     pub focus: f32
-    pub words: ui.Rect
+    pub words: panel.heaven.Words
 }
 
 priv const BEDTIME: [Room; 8] = [.Gym, .Kitchen, .Binder, .Living, .Lists, .Server, .Weather, .Recovery]
@@ -44,7 +44,7 @@ priv fn Facts.wakefulness(facts: Facts, room: Room) -> f32 {
 
 priv fn Facts.light_up(facts: Facts, mut pen: panel.pen.Pen, room: Room, mood: panel.house.Mood, draw: |mut panel.pen.Pen, panel.house.Mood| -> ()) {
     let awake = facts.wakefulness(room)
-    pen.lit(panel.pen.mixed(mood.light.outside, mood.light.inside, awake)) { mut pen => draw(mut pen, panel.house.Mood { lamps: mood.lamps * awake, ..mood }) }
+    pen.lit(panel.pen.mixed(mood.light.outside, mood.light.inside, awake)) { mut pen => draw(mut pen, panel.house.Mood { lamps: mood.lamps * awake, signs: mood.signs * awake, ..mood }) }
 }
 
 priv fn Facts.draw_room(facts: Facts, mut pen: panel.pen.Pen, room: Room, mood: panel.house.Mood, draw: |mut panel.pen.Pen, panel.house.Mood| -> ()) {
@@ -96,7 +96,7 @@ pub fn Scene.draw(scene: Scene, mut pen: panel.pen.Pen) {
     let around = panel.garden.Surroundings { light, air, season: panel.garden.Season.of(scene.day), snow, seconds }
     let mood = panel.house.Mood { light, around, seconds, lamps: light.lamps, lettering: std.num.clamp(0.87 / camera.scale, 1.0, 1.5), signs: if scene.spotlight.is_outdoors() { 1.0 - scene.focus } else { 1.0 } }
     let drift = (camera.x - stage.x) * 0.12
-    let view = panel.heaven.Outlook { w: stage.w, h: stage.h, horizon: std.num.clamp(camera.ground, stage.h * 0.2, stage.h * 1.6), drift, path: stage.sun_path(), words: scene.words, hush: 1.0 - scene.focus }
+    let view = panel.heaven.Outlook { w: stage.w, h: stage.h, horizon: std.num.clamp(camera.ground, stage.h * 0.2, stage.h * 1.6), drift, path: stage.sun_path(), words: .Some(scene.words) }
     let reach = panel.garden.Reach { left: -camera.x / camera.scale, right: (stage.w - camera.x) / camera.scale, bottom: (stage.h - camera.ground) / camera.scale }
     let world = pen.frame.moved(camera.x, camera.ground).scaled(camera.scale)
     panel.heaven.draw_sky(mut pen, view, light, air, seconds)

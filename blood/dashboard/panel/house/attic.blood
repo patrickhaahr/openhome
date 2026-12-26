@@ -148,6 +148,6 @@ pub fn draw_attic(mut pen: panel.pen.Pen, mood: Mood, photos: [Photo], weather: 
     draw_observatory(mut pen, mood)
     draw_loft(mut pen, mood, photos)
     pen.box(277.0, -531.0, 6.0, 187.0, ink(0xf3e9d9), fading(0xd8c8b2))
-    write_sign(mut pen, mood, 265.0, -490.0, 130.0, "Weather", weather, 0xffffff, .Right)
-    write_sign(mut pen, mood, 295.0, -500.0, 130.0, "Photos", album, 0x3d230c)
+    write_sign(mut pen, mood, 265.0, -490.0, 130.0, "Weather", weather, CHALK, .Right)
+    write_sign(mut pen, mood, 295.0, -500.0, 130.0, "Photos", album, COCOA)
 }

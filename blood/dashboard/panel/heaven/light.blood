@@ -14,7 +14,7 @@ priv const HOURS: [Hour; 8] = [
 ]
 priv const OVERCAST: u32 = 0xc3ccd6
 priv const OVERCAST_NIGHT: u32 = 0x141a2c
-priv const DARK_INK_ABOVE: f32 = 5.0
+priv const DARK_INK_ABOVE: f32 = 3.0
 priv const DARK_INK: u32 = 0x122544
 priv const LIGHT_INK: u32 = 0xffffff
 

@@ -108,7 +108,7 @@ pub fn draw_gym(mut pen: panel.pen.Pen, mood: Mood, training: Training, note: st
             pen.haze(tube + 35.0, -CELLAR_CEILING + 8.0, 74.0, 46.0, ink(0xd5ecff, 0.12), .Light)
         }
     }
-    write_sign(mut pen, mood, 13.0, -CELLAR_CEILING + 18.0, 150.0 - 24.0, "Workouts", note, 0xffffff)
+    write_sign(mut pen, mood, 13.0, -CELLAR_CEILING + 18.0, 150.0 - 24.0, "Workouts", note, CHALK)
 }
 
 pub fn draw_shield(mut pen: panel.pen.Pen, seconds: f32, x: f32, y: f32, lamp: Lamp, shine: f32 = 1.0) {
@@ -156,5 +156,5 @@ pub fn draw_server_room(mut pen: panel.pen.Pen, mood: Mood, rack: Rack, note: st
     pen.box(26.0, -34.0, 30.0, 6.0, ink(0xe9edf4), fading(0xb5bdca, 2.0))
     for antenna in [30.0f32, 51.0] { pen.line(antenna, -34.0, antenna + (antenna - 40.0) * 0.2, -47.0, 1.6, ink(0xe9edf4)) }
     pen.disc(33.0, -31.0, 1.0, 1.0, ink(0x6fe3a1))
-    write_sign(mut pen, mood, 13.0, -CELLAR_CEILING + 18.0, 98.0 - 24.0, "Server", note, 0xffffff)
+    write_sign(mut pen, mood, 13.0, -CELLAR_CEILING + 18.0, 98.0 - 24.0, "Server", note, CHALK)
 }

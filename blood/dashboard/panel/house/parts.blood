@@ -2,6 +2,8 @@ namespace panel.house
 
 pub const CEILING: f32 = 162.0
 pub const CELLAR_CEILING: f32 = 140.0
+const CHALK: u32 = 0xffffff
+const COCOA: u32 = 0x3d230c
 
 @derive(Copy)
 pub struct Mood {
@@ -146,9 +148,15 @@ fn draw_steam(mut pen: panel.pen.Pen, mood: Mood, x: f32, y: f32, strength: f32)
 }
 
 fn write_sign(mut pen: panel.pen.Pen, mood: Mood, x: f32, y: f32, room: f32, name: str, note: str, hue: u32, align: ui.TextAlign = .Left) {
-    let (title, small) = (15.0 * mood.lettering, 11.5 * mood.lettering)
+    let (title, small) = (panel.kit.HEADING.sized(15.0 * mood.lettering), panel.kit.LABEL.sized(11.5 * mood.lettering))
+    let fact = panel.type.fitted(note, small.face, small.size, room)
+    let wide = std.num.max(title.width(name), small.width(fact))
+    let left = if align == .Right { x - wide } else { x }
     pen.faded(mood.signs) { mut pen =>
-        pen.write(name.clone(), x, y, title, panel.type.HEADING, ink(hue), align)
-        pen.write(panel.type.fitted(note, panel.type.STRONG_FACE, small, room), x, y + 16.0 * mood.lettering, small, panel.type.STRONG_FACE, ink(hue, 0.88), align)
+        pen.lit(ink(0xffffff)) { mut pen =>
+            if hue == CHALK { pen.box(left - 16.0, y - title.size, wide + 32.0, 3.0 * title.size, ink(0x0b1020, 0.36), panel.pen.Look { radius: title.size, blur: 24.0 }) }
+            pen.write(name.clone(), x, y, title.size, title.face, ink(hue), align)
+            pen.write(move fact, x, y + 16.0 * mood.lettering, small.size, small.face, ink(hue), align)
+        }
     }
 }
