@@ -8,6 +8,13 @@
   aws-lc,
   sqlite,
 }:
+let
+  sqliteWithoutMemoryStatistics = sqlite.overrideAttrs (old: {
+    env = old.env // {
+      NIX_CFLAGS_COMPILE = "${old.env.NIX_CFLAGS_COMPILE} -DSQLITE_DEFAULT_MEMSTATUS=0";
+    };
+  });
+in
 rustPlatform.buildRustPackage {
   pname = "openhome-api";
   inherit ((lib.importTOML ../../api/Cargo.toml).package) version;
@@ -33,7 +40,7 @@ rustPlatform.buildRustPackage {
   ];
   buildInputs = [
     aws-lc
-    sqlite
+    sqliteWithoutMemoryStatistics
   ];
   dontUseCmakeConfigure = true;
   doCheck = false;
