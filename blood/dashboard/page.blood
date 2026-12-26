@@ -1,7 +1,7 @@
 namespace dashboard
 
-pub fn page(title: str, content: html.Html) -> http.Response {
-    http.Response.html(200, html"""
+pub fn page(title: str, content: html.Html, status: u16 = 200) -> http.Response {
+    http.Response.html(status, html"""
         <!doctype html>
         <html lang="en">
         <meta charset="utf-8">

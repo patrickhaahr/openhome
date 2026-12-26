@@ -38,6 +38,8 @@ priv fn arrival(req: http.Request, idle: dashboard.idle.IdleSettings) -> http.Re
     http.Response.empty(303).with_header("location", switched.location).with_header("set-cookie", switched.mode.cookie())
 }
 
+priv fn lost(req: http.Request) -> bool { req.match_status == 404 && (req.header("accept") ?? "").contains("text/html") }
+
 pub service Site {}
 
 pub layer Site.Routes(assets: std.path.OsPath, idle: dashboard.idle.IdleSettings): http.App needs { http.App, std.sys.Fs } {
@@ -51,6 +53,7 @@ pub layer Site.Routes(assets: std.path.OsPath, idle: dashboard.idle.IdleSettings
     fn handle(mut req: http.Request) -> http.Response {
         let pattern = req.route_pattern() ?? ""
         if PLACES.any({ place => place == pattern }) { return arrival(req, idle) }
+        if lost(req) { return page("Page not found", html"<h1>Page not found</h1><p>There is no room by that name in this home.</p>", 404) }
         match pattern {
             "/assets/*file" => http.serve_file(assets, req.param(0) ?? "", req, http.FileOptions { index: .None, cache_control: .Some("no-cache") })
             "/backlight" => http.Response.empty(303).with_header("location", "/controls?tab=light")
