@@ -1,0 +1,50 @@
+namespace panel
+
+@derive(Eq, Show, std.Json)
+pub struct Address { pub path: str, pub title: str }
+
+priv const LISTS: [(str, panel.study.Tab); 4] = [("dates", .Dates), ("watch", .Watch), ("wish", .Wishes), ("read", .Reading)]
+priv const CONTROLS: [(str, panel.living.Tab); 3] = [("light", .Light), ("tv", .Tv), ("speaker", .Speaker)]
+priv const WORKOUT: [(str, panel.gym.Tab); 3] = [("log", .Log), ("progress", .Progress), ("body", .Body)]
+priv const TRAVEL: [(str, panel.travel.Tab); 2] = [("departures", .Departures), ("loops", .Loops)]
+priv const SETTINGS: [(str, panel.post.Tab); 3] = [("connection", .Line), ("services", .Services), ("household", .Household)]
+priv const FOOD: [(str, bool); 2] = [("day", false), ("trends", true)]
+priv const RECOVERY: [(str, bool); 2] = [("night", false), ("trends", true)]
+
+priv fn word_of<T: std.Eq>(tabs: [(str, T)], open: T) -> str {
+    for (word, tab) in tabs { if tab == open { return word.clone() } }
+    ""
+}
+
+priv fn turn_to<T: std.Clone>(tabs: [(str, T)], wanted: str, mut open: T) { for (word, tab) in tabs { if word == wanted { open = tab.clone() } } }
+
+priv fn Home.tab(home: Home) -> str {
+    match home.place {
+        .Inside(.Lists) => word_of(LISTS, home.study.tab)
+        .Inside(.Living) => word_of(CONTROLS, home.den.tab)
+        .Inside(.Gym) => word_of(WORKOUT, home.gym.tab)
+        .Inside(.Travel) => word_of(TRAVEL, home.travel.tab)
+        .Inside(.Mailbox) => word_of(SETTINGS, home.post.tab)
+        .Inside(.Kitchen) => word_of(FOOD, home.kitchen.has_trends)
+        .Inside(.Recovery) => word_of(RECOVERY, home.bedroom.has_trends)
+        _ => ""
+    }
+}
+
+fn Home.open_tab(mut home: Home, word: str) {
+    match home.place {
+        .Inside(.Lists) => turn_to(LISTS, word, mut home.study.tab)
+        .Inside(.Living) => turn_to(CONTROLS, word, mut home.den.tab)
+        .Inside(.Gym) => turn_to(WORKOUT, word, mut home.gym.tab)
+        .Inside(.Travel) => turn_to(TRAVEL, word, mut home.travel.tab)
+        .Inside(.Mailbox) => turn_to(SETTINGS, word, mut home.post.tab)
+        .Inside(.Kitchen) => turn_to(FOOD, word, mut home.kitchen.has_trends)
+        .Inside(.Recovery) => turn_to(RECOVERY, word, mut home.bedroom.has_trends)
+        _ => ()
+    }
+}
+
+pub fn Home.address(home: Home) -> Address {
+    let tab = home.tab()
+    Address { path: if tab == "" { home.place.path() } else { "${home.place.path()}?tab=$tab" }, title: home.place.title() }
+}

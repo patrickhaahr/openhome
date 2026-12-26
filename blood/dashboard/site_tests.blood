@@ -36,5 +36,6 @@ test "a link chooses between live and demo data and leaves the rest of the addre
             assert (switched.status, switched.header("location"), switched.header("set-cookie")) == (303, .Some(location.clone()), .Some(mode.cookie()))
         }
         assert app.get("/workout?demo=maybe").status == 200
+        assert app.get("/backlight").raw.header("location") == .Some("/controls?tab=light")
     }
 }

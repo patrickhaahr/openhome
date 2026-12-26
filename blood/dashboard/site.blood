@@ -44,6 +44,7 @@ pub layer Site.Routes(assets: std.path.OsPath, idle: dashboard.idle.IdleSettings
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         web.add_routes(mut b, [(.Get, "/assets/*file")])?
+        web.add_routes(mut b, [(.Get, "/backlight")])?
         for place in PLACES { web.add_routes(mut b, [(.Get, place.clone())])? }
     }
 
@@ -52,6 +53,7 @@ pub layer Site.Routes(assets: std.path.OsPath, idle: dashboard.idle.IdleSettings
         if PLACES.any({ place => place == pattern }) { return arrival(req, idle) }
         match pattern {
             "/assets/*file" => http.serve_file(assets, req.param(0) ?? "", req, http.FileOptions { index: .None, cache_control: .Some("no-cache") })
+            "/backlight" => http.Response.empty(303).with_header("location", "/controls?tab=light")
             _ => http.App.handle(mut req)
         }
     }

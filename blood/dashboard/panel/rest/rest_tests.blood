@@ -109,7 +109,7 @@ test "the first touch only wakes, and returns to the page exactly as it was" {
     screen.pass(1)
     assert screen.home.rest.phase is .Awake { .. }
     assert screen.names() == before
-    assert screen.path == "/controls"
+    assert screen.path == "/controls?tab=tv"
     assert screen.asked.filter({ errand => errand.method == "POST" }).len() == sent
     assert !screen.feel(.Press) && !screen.feel(.Lift)
 }

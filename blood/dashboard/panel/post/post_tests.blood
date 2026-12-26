@@ -47,6 +47,18 @@ test "a link opens its room, and the address follows the way through the house" 
     assert panel.Place.at("/somewhere") == .Outside
 }
 
+test "a page within a room has its own address, and a link opens it" {
+    let screen = panel.tests.Screen.open(.Lists)?
+    screen.press("Reading")?
+    assert screen.path == "/lists?tab=read"
+    for (path, tab) in [("/lists", "wish"), ("/controls", "speaker"), ("/workout", "body"), ("/travel", "loops"), ("/food", "trends"), ("/recovery", "trends"), ("/settings/integrations", "household")] {
+        screen.tell(.Page(.Arrived { path: path.clone(), query: "tab=$tab", cookies: "" }))
+        assert screen.path == "$path?tab=$tab"
+    }
+    screen.tell(.Page(.Arrived { path: "/lists", query: "tab=attic", cookies: "" }))
+    assert screen.path == "/lists?tab=wish"
+}
+
 test "the picture breaks where the connection does, and says what to do about it" {
     for (status, body, halt, title) in [
         (0u16, "", Halt.Street, "This screen lost the Dashboard.")

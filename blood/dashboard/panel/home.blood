@@ -43,7 +43,7 @@ pub struct Home {
     pub pulse: u32 = 0
     pub rest: panel.rest.Rest = panel.rest.Rest {}
     pub place: Place = .Outside
-    pub shown_place: Option<Place> = .Some(.Outside)
+    pub shown: str = "/"
     pub last_room: Room = .Weather
     pub stroll: Stroll = Stroll {}
     pub told: str = ""
@@ -65,9 +65,6 @@ pub struct Home {
     pub chess: panel.chess.Chess = panel.chess.Chess {}
     pub post: panel.post.Post = panel.post.Post {}
 }
-
-@derive(Eq, Show, std.Json)
-pub struct Address { pub path: str, pub title: str }
 
 @derive(std.Json)
 pub struct Outbox {
@@ -191,10 +188,11 @@ priv fn Home.enter(mut home: Home, place: Place) {
 
 priv fn Home.arrive(mut home: Home, path: str, query: str, cookies: str) {
     home.enter(Place.at(path))
-    home.shown_place = .None
+    home.shown = ""
     let owner = std.url.query_param(query, "owner") ?? ""
     if owner != "" { home.people.chosen = owner }
     home.post.arrive(query, cookies)
+    home.open_tab(std.url.query_param(query, "tab") ?? "")
     home.rest.arrive(query, home.now())
 }
 
@@ -281,7 +279,8 @@ priv fn Home.news(home: Home) -> str {
 pub fn Home.outbox(home: Home) -> Option<Outbox> {
     let news = home.news()
     let announcement: Option<str> = if news != home.told { .Some(news) } else { .None }
-    let address: Option<Address> = if home.shown_place != .Some(home.place) { .Some(Address { path: home.place.path(), title: home.place.title() }) } else { .None }
+    let place = home.address()
+    let address: Option<Address> = if place.path != home.shown { .Some(place.clone()) } else { .None }
     let keepsake = home.keepsake()
     let kept: Option<str> = if keepsake != home.kept { .Some(std.json.encode(keepsake)) } else { .None }
     if home.mail.outbox.is_empty() && home.mail.visit.is_none() && !home.frames.is_changed && announcement.is_none() && address.is_none() && kept.is_none() { return .None }
@@ -294,6 +293,6 @@ pub fn Home.posted(mut home: Home) {
     home.mail.visit = .None
     home.frames.is_changed = false
     home.told = home.news()
-    home.shown_place = .Some(home.place)
+    home.shown = home.address().path
     home.kept = home.keepsake()
 }

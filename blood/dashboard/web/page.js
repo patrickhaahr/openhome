@@ -169,7 +169,8 @@ function readAloud() {
 
 function showAddress({ path, title }) {
   document.title = title
-  if (path !== location.pathname) history.pushState(null, "", path)
+  const isInRoom = path.split("?")[0] === location.pathname
+  history[isInRoom ? "replaceState" : "pushState"](null, "", path)
 }
 
 function arrive() {
