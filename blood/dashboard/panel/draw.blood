@@ -181,6 +181,7 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
     camera.x += stroll * (1.0 - focus)
     let air = home.air(mut v)
     let light = panel.heaven.light_at(home.sky_second(mut v), air.cover)
+    let _ = v.spring("developing", home.frames.count().to_f32(), ui.motion.SETTLE)
     let flag = v.spring("flag", if home.post.line.halt().is_some() { 1.0 } else { 0.0 }, ui.motion.MORPH)
     let seconds = if home.is_calm { 0.0f32 } else { (v.now_ns / 1_000_000 % ROUND_MS).to_f32() / 1000.0 }
     let dusk = std.num.clamp(v.spring("dusk", if light.is_bright { 0.0 } else { 1.0 }, ui.motion.DRIFT), 0.0, 1.0)
@@ -190,6 +191,7 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
             v.stack("house", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if !v.is_probe {
                     let pen = panel.pen.Pen.new(ui.Size { w: stage.w, h: stage.h }, SCENERY_MARKS)
+                    pen.now_ns = v.now_ns
                     Scene { stage, camera, facts: home.facts(air, flag, dark, seconds), light, day: home.now().day(), seconds, spotlight: room, focus, words: stage.words(dusk, overview) }.draw(mut pen)
                     pen.put("picture", mut v)
                 }

@@ -6,9 +6,6 @@ priv const GOLD_WALL: (u32, u32) = (0xe2ad4b, 0xc98f38)
 priv const BRASS: (u32, u32) = (0xf0c96b, 0xa8732c)
 priv const FLOOR: (u32, u32) = (0xb98256, 0x8f5d3e)
 
-@derive(Copy)
-pub struct Photo { pub slot: u32, pub aspect: f32 }
-
 priv fn draw_attic_walls(mut pen: panel.pen.Pen, outline: [f32], wall: (u32, u32), left: f32, w: f32) {
     pen.polygon(outline, ink(wall.0), fading(wall.1))
     pen.box(left, -EAVES - 10.0, w, 11.0, ink(FLOOR.0), fading(FLOOR.1))
@@ -106,7 +103,7 @@ priv fn draw_camera(mut pen: panel.pen.Pen, x: f32) {
     pen.disc(x + 10.0, -EAVES - 64.0, 1.5, 1.5, ink(0xe4503c))
 }
 
-priv fn draw_line_of_photos(mut pen: panel.pen.Pen, mood: Mood, photos: [Photo]) {
+priv fn draw_line_of_photos(mut pen: panel.pen.Pen, mood: Mood, photos: [panel.mail.Hung]) {
     let (left, right) = (LOFT + 6.0, 487.0f32)
     let sag: f32 = 13.0
     let high: f32 = -474.0
@@ -115,25 +112,24 @@ priv fn draw_line_of_photos(mut pen: panel.pen.Pen, mood: Mood, photos: [Photo])
     for index in 0..4u32 {
         let t = 0.13 + index.to_f32() * 0.235
         let (x, y) = (left + (right - left) * t, high + 4.0 * sag * t * (1.0 - t))
-        let aspect = if index.to_u64() < photos.len() { std.num.clamp(photos[index.to_u64()].aspect, 0.7, 1.4) } else { [1.2f32, 0.8, 1.0, 1.3, 0.8][index.to_u64()] }
+        let photo: Option<panel.mail.Hung> = if index.to_u64() < photos.len() { .Some(photos[index.to_u64()]) } else { .None }
+        let aspect = if photo is .Some(photo) { std.num.clamp(photo.aspect, 0.7, 1.4) } else { [1.2f32, 0.8, 1.0, 1.3, 0.8][index.to_u64()] }
         let (w, h) = (25.0 * std.f32.sqrt(aspect), 25.0 / std.f32.sqrt(aspect))
         pen.within(pen.frame.moved(x, y).turned(wave(mood.seconds, 0.8, index.to_f32() * 1.7) * 0.045)) { mut pen =>
             pen.box(-w * 0.5 - 2.5 + 1.0, 4.0, w + 5.0, h + 9.0, ink(0x3b2410, 0.35), panel.pen.Look { blur: 2.5 })
             pen.box(-w * 0.5 - 2.5, 2.0, w + 5.0, h + 9.0, ink(0xfffdf6), fading(0xeee6d6, 1.0))
-            if index.to_u64() < photos.len() {
-                pen.picture(photos[index.to_u64()].slot, -w * 0.5, 4.5, w, h, ink(0xffffff))
-            } else {
-                let blank = blanks[index.to_u64()]
+            let blank = blanks[index.to_u64()]
+            panel.kit.hang(mut pen, photo, ui.Rect.new(-w * 0.5, 4.5, w, h), 0.0, { mut pen =>
                 pen.box(-w * 0.5, 4.5, w, h, ink(blank.0), fading(blank.1))
                 pen.disc(w * 0.18, 4.5 + h * 0.32, 3.2, 3.2, ink(0xfff3cf, 0.9))
                 pen.polygon([-w * 0.5, 4.5 + h, -w * 0.5, 4.5 + h * 0.72, -w * 0.1, 4.5 + h * 0.5, w * 0.2, 4.5 + h * 0.74, w * 0.5, 4.5 + h * 0.62, w * 0.5, 4.5 + h], ink(blank.1))
-            }
+            })
             pen.box(-1.8, -3.0, 3.6, 8.0, ink(0xd98c4a), panel.pen.Look { radius: 1.0 })
         }
     }
 }
 
-priv fn draw_loft(mut pen: panel.pen.Pen, mood: Mood, photos: [Photo]) {
+priv fn draw_loft(mut pen: panel.pen.Pen, mood: Mood, photos: [panel.mail.Hung]) {
     draw_attic_walls(mut pen, [LOFT, -EAVES, LOFT, -531.0, 329.0, -531.0, 494.0, -459.0, 558.0, -EAVES], GOLD_WALL, LOFT, 275.0)
     for beam in [340.0f32, 420.0] { pen.box(beam, -531.0, 5.0, 178.0, ink(0x8a5a36, 0.35)) }
     draw_line_of_photos(mut pen, mood, photos)
@@ -144,7 +140,7 @@ priv fn draw_loft(mut pen: panel.pen.Pen, mood: Mood, photos: [Photo]) {
     pen.box(498.0, -EAVES - 27.0, 15.0, 9.0, ink(0xf7efe0), panel.pen.Look { radius: 1.0 })
 }
 
-pub fn draw_attic(mut pen: panel.pen.Pen, mood: Mood, photos: [Photo], weather: str, album: str) {
+pub fn draw_attic(mut pen: panel.pen.Pen, mood: Mood, photos: [panel.mail.Hung], weather: str, album: str) {
     draw_observatory(mut pen, mood)
     draw_loft(mut pen, mood, photos)
     pen.box(277.0, -531.0, 6.0, 187.0, ink(0xf3e9d9), fading(0xd8c8b2))

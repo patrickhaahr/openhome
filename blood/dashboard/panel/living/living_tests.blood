@@ -29,6 +29,7 @@ priv fn open(tab: Tab) -> panel.tests.Screen fails { NotFound } {
     screen.answer("GET", "/api/backlight", 200, status(.TvSync { brightness: .None }))?
     screen.answer("GET", "/api/ir", 200, REMOTES)?
     screen.tell(.Living(.Open(tab)))
+    screen.pass(1)
     screen
 }
 

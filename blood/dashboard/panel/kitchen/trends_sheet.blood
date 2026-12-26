@@ -165,6 +165,5 @@ pub fn draw(mut v: ui.View<panel.Msg>, kitchen: Kitchen, frames: panel.mail.Fram
         panel.kit.choice("Day", !kitchen.has_trends, .Kitchen(.Show { has_trends: false }))
         panel.kit.choice("Trends", kitchen.has_trends, .Kitchen(.Show { has_trends: true }))
     ]
-    panel.kit.segments(mut v, "view", views, theme, width)
-    if kitchen.has_trends { draw_trends(mut v, kitchen, today, theme, width) } else { draw_day(mut v, kitchen, frames, today, theme, width) }
+    panel.kit.pages(mut v, views, theme, width) { mut v => if kitchen.has_trends { draw_trends(mut v, kitchen, today, theme, width) } else { draw_day(mut v, kitchen, frames, today, theme, width) } }
 }

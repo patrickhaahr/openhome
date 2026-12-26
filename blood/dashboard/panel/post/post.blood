@@ -109,10 +109,11 @@ pub fn draw(mut v: ui.View<panel.Msg>, post: Post, people: panel.People, study: 
         panel.kit.choice("Services", post.tab == .Services, .Post(.Show(.Services)))
         panel.kit.choice("Household", post.tab == .Household, .Post(.Show(.Household)))
     ]
-    panel.kit.segments(mut v, "tabs", tabs, theme, width)
-    match post.tab {
-        .Line => draw_line(mut v, post.line, post.data, is_checking, daylight, theme, width)
-        .Services => draw_services(mut v, post, people, study, theme, width)
-        .Household => draw_household(mut v, post.plates, people, study.wishes, theme, width)
+    panel.kit.pages(mut v, tabs, theme, width) { mut v =>
+        match post.tab {
+            .Line => draw_line(mut v, post.line, post.data, is_checking, daylight, theme, width)
+            .Services => draw_services(mut v, post, people, study, theme, width)
+            .Household => draw_household(mut v, post.plates, people, study.wishes, theme, width)
+        }
     }
 }

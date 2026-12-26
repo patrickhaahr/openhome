@@ -69,9 +69,10 @@ pub fn Travel.note(travel: Travel) -> str {
 
 pub fn draw(mut v: ui.View<panel.Msg>, travel: Travel, frames: panel.mail.Frames, now: calendar.Moment, theme: panel.kit.Theme, room: ui.Size) {
     let tabs: [(str, Tab); 2] = [("Departures", .Departures), ("Walk or run", .Loops)]
-    panel.kit.segments(mut v, "view", [panel.kit.choice(label, travel.tab == tab, panel.Msg.Travel(.Show(tab))) for (label, tab) in tabs], theme, room.w)
-    match travel.tab {
-        .Departures => draw_departures(mut v, travel.board, now, theme, room.w)
-        .Loops => draw_loops(mut v, travel.planner, frames, theme, room.w)
+    panel.kit.pages(mut v, [panel.kit.choice(label, travel.tab == tab, panel.Msg.Travel(.Show(tab))) for (label, tab) in tabs], theme, room.w) { mut v =>
+        match travel.tab {
+            .Departures => draw_departures(mut v, travel.board, now, theme, room.w)
+            .Loops => draw_loops(mut v, travel.planner, frames, theme, room.w)
+        }
     }
 }

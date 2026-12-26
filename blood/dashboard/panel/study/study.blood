@@ -153,11 +153,12 @@ pub fn draw(mut v: ui.View<panel.Msg>, study: Study, people: panel.People, frame
         panel.kit.choice("Wishes", study.tab == .Wishes, .Study(.Open(.Wishes)))
         panel.kit.choice("Reading", study.tab == .Reading, .Study(.Open(.Reading)))
     ]
-    panel.kit.segments(mut v, "tabs", tabs, theme, width)
-    match study.tab {
-        .Dates => draw_dates(mut v, study.dates, people, theme, width)
-        .Watch => draw_programme(mut v, study.watch, people, frames, theme, width)
-        .Wishes => draw_wishes(mut v, study.wishes, people, frames, theme, width)
-        .Reading => draw_library(mut v, study.reading, people, frames, theme, width)
+    panel.kit.pages(mut v, tabs, theme, width) { mut v =>
+        match study.tab {
+            .Dates => draw_dates(mut v, study.dates, people, theme, width)
+            .Watch => draw_programme(mut v, study.watch, people, frames, theme, width)
+            .Wishes => draw_wishes(mut v, study.wishes, people, frames, theme, width)
+            .Reading => draw_library(mut v, study.reading, people, frames, theme, width)
+        }
     }
 }

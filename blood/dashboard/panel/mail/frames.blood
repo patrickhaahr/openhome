@@ -2,9 +2,12 @@ namespace panel.mail
 
 priv const MOST: u64 = 160
 priv const LOST_FOR_MS: i64 = 60_000
+priv const DEVELOPING_NS: f32 = 300_000_000.0
 
 @derive(Copy, Eq, Show)
-pub struct Hung { pub slot: u32, pub aspect: f32 }
+pub struct Hung { pub slot: u32, pub aspect: f32, pub since_ns: u64 = 0 }
+
+pub fn Hung.shown(hung: Hung, now_ns: u64) -> f32 { std.num.min(now_ns.saturating_sub(hung.since_ns).to_f32() / DEVELOPING_NS, 1.0) }
 
 @derive(Eq, Show, std.Json)
 pub struct Hanging { pub slot: u32, pub url: str }
@@ -33,9 +36,9 @@ pub fn Frames.follow(mut frames: Frames, wanted: [str], now_ms: i64) {
     frames.retry(now_ms - LOST_FOR_MS)
 }
 
-pub fn Frames.hear(mut frames: Frames, slot: u32, url: str, aspect: Option<f32>, now_ms: i64) {
+pub fn Frames.hear(mut frames: Frames, slot: u32, url: str, aspect: Option<f32>, now_ms: i64, since_ns: u64 = 0) {
     let index = frames.frames.find_index({ frame => frame.slot == slot && frame.url == url }) ?? return
-    frames.frames[index].hung = if aspect is .Some(aspect) { .Some(Hung { slot, aspect }) } else { .None }
+    frames.frames[index].hung = if aspect is .Some(aspect) { .Some(Hung { slot, aspect, since_ns }) } else { .None }
     frames.frames[index].lost_ms = if aspect.is_none() { .Some(now_ms) } else { .None }
 }
 
@@ -50,6 +53,8 @@ pub fn Frames.retry(mut frames: Frames, lost_until_ms: i64 = i64.MAX) {
         frames.is_changed = true
     }
 }
+
+pub fn Frames.count(frames: Frames) -> u64 { frames.frames.filter({ frame => frame.hung.is_some() }).len() }
 
 pub fn Frames.at(frames: Frames, url: str) -> Option<Hung> { (frames.frames.find({ frame => frame.url == url })?).hung }
 

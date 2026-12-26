@@ -2,10 +2,11 @@ namespace panel.gym
 
 pub fn draw(mut v: ui.View<panel.Msg>, gym: Gym, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
     let tabs: [(str, Tab); 3] = [("Log", .Log), ("Progress", .Progress), ("Body", .Body)]
-    panel.kit.segments(mut v, "view", [panel.kit.choice(label, gym.tab == tab, panel.Msg.Gym(.Show(tab))) for (label, tab) in tabs], theme, width)
-    match gym.tab {
-        .Log => draw_log(mut v, gym, today, theme, width)
-        .Progress => draw_progress(mut v, gym.wall, today, theme, width)
-        .Body => draw_body(mut v, gym.body, today, theme, width)
+    panel.kit.pages(mut v, [panel.kit.choice(label, gym.tab == tab, panel.Msg.Gym(.Show(tab))) for (label, tab) in tabs], theme, width) { mut v =>
+        match gym.tab {
+            .Log => draw_log(mut v, gym, today, theme, width)
+            .Progress => draw_progress(mut v, gym.wall, today, theme, width)
+            .Body => draw_body(mut v, gym.body, today, theme, width)
+        }
     }
 }

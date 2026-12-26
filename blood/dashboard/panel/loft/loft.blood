@@ -122,11 +122,11 @@ pub fn cover_url(album: photos.AlbumSummary) -> Option<str> {
     if album.missing { .None } else { .Some("/photo-media/${album.id.text()}/${cover.text()}/thumbnail") }
 }
 
-pub fn Loft.prints(loft: Loft, frames: panel.mail.Frames) -> Vec<panel.house.Photo> {
-    let prints: Vec<panel.house.Photo> = []
+pub fn Loft.prints(loft: Loft, frames: panel.mail.Frames) -> Vec<panel.mail.Hung> {
+    let prints: Vec<panel.mail.Hung> = []
     for index in 0..PRINTS {
         let item = loft.anniversaries.item(index) ?? continue
-        if frames.at(picture_url(item, "thumbnail")) is .Some(hung) { prints.push(panel.house.Photo { slot: hung.slot, aspect: hung.aspect }) }
+        if frames.at(picture_url(item, "thumbnail")) is .Some(hung) { prints.push(hung) }
     }
     prints
 }

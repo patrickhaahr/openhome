@@ -3,6 +3,8 @@ namespace panel.kit
 pub const SHEET_PAD: f32 = 26.0
 priv const HEAD: f32 = 84.0
 priv const SLIM: f32 = 400.0
+priv const GAP: f32 = 16.0
+priv const RISE: f32 = 10.0
 
 pub fn is_slim(width: f32) -> bool { width < SLIM }
 
@@ -28,10 +30,20 @@ pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, title: str, note: str, theme: 
                 icon_button(mut v, "close", "Back to the house", .Close, theme, move close)
             }
             v.stack("content", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.scroll("body", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets { left: SHEET_PAD, top: 10.0, right: SHEET_PAD, bottom: SHEET_PAD } }) { mut v => body(mut v, width) }
+                v.scroll("body", ui.Box { h: .Fill, gap: GAP, pad: ui.Insets { left: SHEET_PAD, top: 10.0, right: SHEET_PAD, bottom: SHEET_PAD } }) { mut v => body(mut v, width) }
                 sketch(mut v, "edge", spot.w, 12.0, { mut pen => pen.box(0.0, 0.0, spot.w, 12.0, theme.paper, panel.pen.Look { end: .Some(theme.paper.with_alpha(0.0)) }) })
             }
         }
         v.describe_dialog()
     }
+}
+
+pub fn page<Msg>(mut v: ui.View<Msg>, name: str, body: |mut ui.View<Msg>| -> ()) {
+    let rising = v.style(ui.Style { fade_enter: true, enter_dy: RISE })
+    v.col(name, ui.Box { gap: GAP, style: rising }) { mut v => body(mut v) }
+}
+
+pub fn pages<Msg: std.Clone>(mut v: ui.View<Msg>, choices: [Choice<Msg>], theme: Theme, width: f32, body: |mut ui.View<Msg>| -> ()) {
+    segments(mut v, "pages", choices, theme, width)
+    if choices.find_index({ choice => choice.is_chosen }) is .Some(open) { page(mut v, choices[open].label, body) }
 }

@@ -4,7 +4,7 @@ priv fn draw_print(mut pen: panel.pen.Pen, item: dashboard.photos.WallItem, fram
     pen.box(-w * 0.5 + 2.0, 5.0, w, h, panel.pen.rgb(0x3b2410, 0.28), panel.pen.Look { blur: 10.0, radius: 3.0 })
     pen.box(-w * 0.5, 0.0, w, h, panel.pen.rgb(0xfffdf6), panel.pen.Look { end: .Some(panel.pen.rgb(0xf3ecdd)), radius: 3.0 })
     let (photo_w, photo_h) = (w - 16.0, h - 40.0)
-    if frames.at(picture_url(item, "thumbnail")) is .Some(hung) { pen.picture(hung.slot, -photo_w * 0.5, 8.0, photo_w, photo_h, panel.pen.rgb(0xffffff)) } else { pen.box(-photo_w * 0.5, 8.0, photo_w, photo_h, panel.pen.rgb(0xe5dccb)) }
+    panel.kit.hang(mut pen, frames.at(picture_url(item, "thumbnail")), ui.Rect.new(-photo_w * 0.5, 8.0, photo_w, photo_h), 0.0, { mut pen => pen.box(-photo_w * 0.5, 8.0, photo_w, photo_h, panel.pen.rgb(0xe5dccb)) })
     if item.year is .Some(year) { pen.write("$year", 0.0, h - 16.0, 18.0, panel.type.HEADING, panel.pen.rgb(0x3b2f2a), .Center) }
     pen.box(-5.0, -9.0, 10.0, 20.0, panel.pen.rgb(0xd98c4a), panel.pen.Look { end: .Some(panel.pen.rgb(0xb86f33)), radius: 2.5 })
 }
@@ -51,7 +51,7 @@ priv fn draw_pile(mut pen: panel.pen.Pen, covers: [Option<panel.mail.Hung>], w: 
     let (each_w, each_h) = (room_w / across.to_f32(), room_h / across.to_f32())
     for index in 0..std.num.min(covers.len(), across * across) {
         let (x, y) = (left + (index % across).to_f32() * each_w, top + (index / across).to_f32() * each_h)
-        if covers[index] is .Some(hung) { pen.picture(hung.slot, x, y, each_w, each_h, panel.pen.rgb(0xffffff)) } else { pen.box(x, y, each_w, each_h, panel.pen.rgb(0xe2d6c0)) }
+        panel.kit.hang(mut pen, covers[index], ui.Rect.new(x, y, each_w, each_h), 0.0, { mut pen => pen.box(x, y, each_w, each_h, panel.pen.rgb(0xe2d6c0)) })
     }
 }
 
@@ -95,10 +95,12 @@ priv fn draw_albums(mut v: ui.View<panel.Msg>, loft: Loft, albums: [photos.Album
 
 pub fn draw(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, today: calendar.Day, theme: panel.kit.Theme, room: ui.Size) {
     if loft.is_on_wall {
-        draw_wall(mut v, loft, frames, theme, room)
+        panel.kit.page(mut v, "wall") { mut v => draw_wall(mut v, loft, frames, theme, room) }
         return
     }
-    if loft.anniversaries.total > 0 { draw_memories(mut v, loft, frames, today, theme, room.w) }
-    panel.kit.draw_waiting(mut v, loft.albums, "Opening the albums…", theme, room.w, .Photos(.Check))
-    if loft.albums.value() is .Some(shelf) { draw_albums(mut v, loft, shelf.albums, frames, theme, room.w) }
+    panel.kit.page(mut v, "albums") { mut v =>
+        if loft.anniversaries.total > 0 { draw_memories(mut v, loft, frames, today, theme, room.w) }
+        panel.kit.draw_waiting(mut v, loft.albums, "Opening the albums…", theme, room.w, .Photos(.Check))
+        if loft.albums.value() is .Some(shelf) { draw_albums(mut v, loft, shelf.albums, frames, theme, room.w) }
+    }
 }

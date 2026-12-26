@@ -1,9 +1,7 @@
 namespace panel.loft
 
 priv fn draw_tile(mut pen: panel.pen.Pen, item: dashboard.photos.WallItem, frames: panel.mail.Frames, spot: ui.Rect, theme: panel.kit.Theme) {
-    if frames.at(picture_url(item, "thumbnail")) is .Some(hung) {
-        pen.picture(hung.slot, spot.x, spot.y, spot.w, spot.h, panel.pen.rgb(0xffffff), panel.pen.Look { radius: 12.0 })
-    } else { pen.box(spot.x, spot.y, spot.w, spot.h, theme.pressed, panel.pen.Look { radius: 12.0 }) }
+    panel.kit.hang(mut pen, frames.at(picture_url(item, "thumbnail")), spot, 12.0, { mut pen => pen.box(spot.x, spot.y, spot.w, spot.h, theme.pressed, panel.pen.Look { radius: 12.0 }) })
 }
 
 priv fn draw_tiles(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, theme: panel.kit.Theme, room: ui.Size) {

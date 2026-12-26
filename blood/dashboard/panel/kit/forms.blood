@@ -36,10 +36,12 @@ pub fn draw_waiting<T, Msg>(mut v: ui.View<Msg>, read: panel.mail.Feed<T>, askin
     if read is .Nothing { say(mut v, "asking", asking, BODY, theme.soft, width) }
 }
 
+pub fn hang(mut pen: panel.pen.Pen, hung: Option<panel.mail.Hung>, spot: ui.Rect, radius: f32, blank: |mut panel.pen.Pen| -> ()) {
+    let shown = if hung is .Some(hung) { hung.shown(pen.now_ns) } else { 0.0 }
+    if shown < 1.0 { blank(mut pen) }
+    if hung is .Some(hung) { pen.faded(shown) { mut pen => pen.picture(hung.slot, spot.x, spot.y, spot.w, spot.h, panel.pen.rgb(0xffffff), panel.pen.Look { radius }) } }
+}
+
 pub fn picture<Msg>(mut v: ui.View<Msg>, key: str, hung: Option<panel.mail.Hung>, w: f32, h: f32, radius: f32, blank: |mut panel.pen.Pen| -> ()) {
-    let shown = v.spring("$key-shown", if hung.is_some() { 1.0 } else { 0.0 }, ui.motion.SETTLE)
-    sketch(mut v, key, w, h, { mut pen =>
-        if shown < 0.995 { blank(mut pen) }
-        if hung is .Some(hung) { pen.faded(std.num.clamp(shown, 0.0, 1.0)) { mut pen => pen.picture(hung.slot, 0.0, 0.0, w, h, panel.pen.rgb(0xffffff), panel.pen.Look { radius }) } }
-    })
+    sketch(mut v, key, w, h, { mut pen => hang(mut pen, hung, ui.Rect.new(0.0, 0.0, w, h), radius, blank) })
 }

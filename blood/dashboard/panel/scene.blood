@@ -5,7 +5,7 @@ priv const DARKENING: f32 = 0.62
 
 pub struct Facts {
     pub air: panel.heaven.Air = panel.heaven.Air {}
-    pub photos: Vec<panel.house.Photo> = []
+    pub photos: Vec<panel.mail.Hung> = []
     pub sleep: panel.house.Sleep = panel.house.Sleep { score: .None, share: .None }
     pub shelf: panel.house.Shelf = panel.house.Shelf { books: 30, gifts: 0, day: .None, is_soon: false }
     pub meals: panel.house.Meals = panel.house.Meals { energy: 0.0, protein: 0.0, carbs: 0.0, fat: 0.0, is_known: false }

@@ -25,6 +25,7 @@ priv fn open(albums: [photos.AlbumSummary]) -> panel.tests.Screen fails { NotFou
     let screen = panel.tests.Screen.open(.Photos)?
     screen.answer("GET", TODAY, 200, r#"{"state":"ready","photos":{"date":"06-01","photo_count":0,"items":[],"page":0,"next_page":null}}"#)?
     screen.answer("GET", "/api/photos/albums", 200, std.json.encode(Shelf { albums: [album.clone() for album in albums] }))?
+    screen.pass(1)
     screen
 }
 

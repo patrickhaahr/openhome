@@ -136,6 +136,5 @@ pub fn draw(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar.Day, th
         panel.kit.choice("Night", !bedroom.has_trends, .Recovery(.Show { has_trends: false }))
         panel.kit.choice("Trends", bedroom.has_trends, .Recovery(.Show { has_trends: true }))
     ]
-    panel.kit.segments(mut v, "view", views, theme, width)
-    if bedroom.has_trends { draw_trends(mut v, bedroom, today, theme, width) } else { draw_night(mut v, bedroom, today, theme, width) }
+    panel.kit.pages(mut v, views, theme, width) { mut v => if bedroom.has_trends { draw_trends(mut v, bedroom, today, theme, width) } else { draw_night(mut v, bedroom, today, theme, width) } }
 }

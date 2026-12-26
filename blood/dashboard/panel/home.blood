@@ -217,7 +217,7 @@ priv fn Home.heed(mut home: Home, word: PageWord, mut cmds: ui.Cmds<Msg>) {
             home.beat(mut cmds)
         }
         .Hidden => home.is_shown = false
-        .Hung { slot, url, aspect } => home.frames.hear(slot, url, aspect, home.now_ms())
+        .Hung { slot, url, aspect } => home.frames.hear(slot, url, aspect, home.now_ms(), if home.is_calm { 0 } else { home.now_ns })
         .Kept { text } => home.recall(text)
     }
 }

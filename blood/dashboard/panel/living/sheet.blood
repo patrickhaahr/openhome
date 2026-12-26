@@ -31,14 +31,15 @@ pub fn draw(mut v: ui.View<panel.Msg>, den: Den, now: calendar.Moment, theme: pa
         panel.kit.choice("TV", den.tab == .Tv, .Living(.Open(.Tv)))
         panel.kit.choice("Speaker", den.tab == .Speaker, .Living(.Open(.Speaker)))
     ]
-    panel.kit.segments(mut v, "tabs", tabs, theme, width)
-    match den.tab {
-        .Light => {
-            draw_lamps(mut v, den, theme, width)
-            draw_strip(mut v, den.strip, theme, width)
-            if den.strip.bedtime() is .Some(bedtime) { draw_bedtime(mut v, den.strip, bedtime, now, theme, width) }
+    panel.kit.pages(mut v, tabs, theme, width) { mut v =>
+        match den.tab {
+            .Light => {
+                draw_lamps(mut v, den, theme, width)
+                draw_strip(mut v, den.strip, theme, width)
+                if den.strip.bedtime() is .Some(bedtime) { draw_bedtime(mut v, den.strip, bedtime, now, theme, width) }
+            }
+            .Tv => draw_tv(mut v, den, theme, width)
+            .Speaker => draw_speaker(mut v, den, theme, width)
         }
-        .Tv => draw_tv(mut v, den, theme, width)
-        .Speaker => draw_speaker(mut v, den, theme, width)
     }
 }
