@@ -191,6 +191,18 @@ test "add a title accepts unknown length but rejects invalid manual values" {
     assert (try draft.command()) is .Err(.Issue)
 }
 
+test "an opened book tells who wrote it and what it is about" {
+    let screen = open(.Reading)?
+    let known = reading.Entry { metadata: std.json.encode(tide()), ..book("ada", "Tide") }
+    let noted = reading.Entry { metadata: r#"{"synopsis":"Notes from the shore."}"#, ..book("ada", "Shore") }
+    screen.answer("GET", ADA_BOOKS, 200, std.json.encode(reading.Library { entries: [known, noted], lists: [] }))?
+    screen.press("Update progress for Tide")?
+    assert screen.shows("Ada Vale") && screen.shows("A seaside story.") && screen.names().contains("Find another match")
+    screen.press("Cancel")?
+    screen.press("Update progress for Shore")?
+    assert screen.shows("Notes from the shore.") && !screen.shows("Ada Vale")
+}
+
 test "find its details uses only approved covers when the library comes back" {
     let screen = open(.Reading)?
     let coast = reading.Entry { metadata: std.json.encode(tide()), ..book("ada", "Coast") }

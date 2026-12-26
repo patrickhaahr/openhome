@@ -8,7 +8,7 @@ priv fn work_title(work: reading.Record) -> str {
     if work.issue is .Some(issue) && work.year is .Some(year) { "${work.title} ($year) #$issue" } else { work.title.clone() }
 }
 
-priv fn credits(work: reading.Record) -> str {
+fn credits(work: reading.Record) -> str {
     let parts: Vec<str> = []
     if !work.authors.is_empty() { parts.push(std.text.join(work.authors, ", ")) }
     if !work.artists.is_empty() { parts.push("Art by ${std.text.join(work.artists, ", ")}") }

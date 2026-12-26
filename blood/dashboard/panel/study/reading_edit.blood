@@ -18,6 +18,7 @@ fn draw_reading_edit(mut v: ui.View<panel.Msg>, reader: Reader, draft: ReadingDr
                     panel.kit.icon_button(mut v, "cancel", "Cancel", .Back, theme, .Study(.Reading(.Cancel)), ability)
                     panel.kit.paragraph(mut v, "title", book_title(entry), panel.kit.HEADING, theme.ink, room - 56.0)
                 }
+                if (try std.json.decode<reading.Record>(entry.metadata)) is .Ok(work) && credits(work) != "" { panel.kit.paragraph(mut v, "credits", credits(work), panel.kit.NOTE, theme.soft, room) }
                 panel.kit.paragraph(mut v, "place", "Bookmark · ${place_words(entry)}", panel.kit.STRONG, theme.ink, room)
                 let valid = position(entry, draft.text).is_some()
                 let saving = ability.when(valid)
@@ -27,6 +28,7 @@ fn draw_reading_edit(mut v: ui.View<panel.Msg>, reader: Reader, draft: ReadingDr
                 panel.kit.keys(mut v, "ends", [panel.kit.key("Save progress", .Strong, .Study(.Reading(.Save))), panel.kit.key(turn, .Soft, .Study(.Reading(turning)))], theme, room, saving)
                 draw_chapters(mut v, reader.chapters, ability, theme, room)
                 panel.kit.button(mut v, "find", if entry.metadata == "null" { "Find its details" } else { "Find another match" }, .Soft, theme, .Study(.Title(.Find(entry.id.clone()))), ability)
+                if entry.detail("synopsis") is .Some(text) { panel.kit.paragraph(mut v, "synopsis", text, panel.kit.BODY, theme.ink, room) }
             }
             .Create(_) => {
                 panel.kit.heading(mut v, "title", "New reading list", theme, room)
