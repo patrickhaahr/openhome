@@ -162,9 +162,6 @@ priv fn draw_steps(mut v: ui.View<panel.Msg>, moves: [str], step: u64, theme: pa
 priv fn draw_answers(mut v: ui.View<panel.Msg>, chess: Chess, game: Game, theme: panel.kit.Theme, width: f32) {
     let next: Source = if game.source == .Rated { .Rated } else { .Next }
     let ability: panel.kit.Ability = if chess.setup is .Loading(_) { .Busy } else { if game.is_open() || game.is_over() { .Ready } else { .Off } }
-    if game.phase is .Review { moves, step, .. } {
-        v.row("review", ui.Box { gap: 10.0 }) { mut v => draw_steps(mut v, moves, step, theme) }
-    }
     let keys: Vec<panel.kit.Key<panel.Msg>> = []
     if game.phase is .Failed { failure, .. } {
         if is_stale(failure) { keys.push(panel.kit.key("Load the puzzle again", .Strong, panel.Msg.Chess(.Retry(game.source)))) } else { keys.push(panel.kit.key("Try again", .Strong, panel.Msg.Chess(.Again))) }
@@ -177,7 +174,12 @@ priv fn draw_answers(mut v: ui.View<panel.Msg>, chess: Chess, game: Game, theme:
         keys.push(panel.kit.key(if chess.setup == .Loading(next) { "Loading…" } else { "Skip" }, .Soft, panel.Msg.Chess(.Load(next))))
     }
     if game.source == .Next { keys.push(panel.kit.key("Daily puzzle", .Soft, panel.Msg.Chess(.Load(.Daily)))) }
-    panel.kit.keys(mut v, "answers", keys, theme, width, ability)
+    if game.phase is .Review { moves, step, .. } {
+        v.row("review", ui.Box { gap: 10.0 }) { mut v =>
+            draw_steps(mut v, moves, step, theme)
+            panel.kit.keys(mut v, "answers", keys, theme, width - 2.0 * (panel.kit.TOUCH + 10.0), ability)
+        }
+    } else { panel.kit.keys(mut v, "answers", keys, theme, width, ability) }
 }
 
 priv fn draw_rated(mut v: ui.View<panel.Msg>, chess: Chess, game: Game, theme: panel.kit.Theme, width: f32) {
