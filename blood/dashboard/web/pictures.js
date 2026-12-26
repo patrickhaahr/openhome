@@ -1,9 +1,10 @@
 const NAMES_ITS_VISITORS = "https://tile.openstreetmap.org/"
-const SHOWN_SMALL = ["/cover-image", "/wish-image"]
-const SMALL = 512
+const FILLS_THE_SCREEN = /\/preview$/
+const MOST_SMALL_POINTS = 256
 
 const slots = new Map()
 let paper = null
+let edition = 0
 let onShown = () => {}
 let lastTurn = Promise.resolve()
 
@@ -13,6 +14,8 @@ export const pictureAt = (slot) => {
   return held?.texture ? held : null
 }
 
+export const pictureEdition = () => edition
+
 export function openPictures(gl) {
   paper = gl
   for (const held of slots.values()) held.texture = null
@@ -20,27 +23,33 @@ export function openPictures(gl) {
 
 function drop(slot) {
   const held = slots.get(slot)
-  if (held?.texture) paper.deleteTexture(held.texture)
+  if (held?.texture) {
+    paper.deleteTexture(held.texture)
+    edition++
+  }
   slots.delete(slot)
 }
 
-function upload(image) {
+const isPowerOfTwo = (size) => Number.isInteger(Math.log2(size))
+
+function upload(image, width, height) {
   const texture = paper.createTexture()
+  const hasMipmaps = isPowerOfTwo(width) && isPowerOfTwo(height)
   paper.bindTexture(paper.TEXTURE_2D, texture)
   paper.pixelStorei(paper.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
   paper.texImage2D(
     paper.TEXTURE_2D,
     0,
-    paper.RGBA,
-    paper.RGBA,
+    paper.RGB,
+    paper.RGB,
     paper.UNSIGNED_BYTE,
     image
   )
-  paper.generateMipmap(paper.TEXTURE_2D)
+  if (hasMipmaps) paper.generateMipmap(paper.TEXTURE_2D)
   paper.texParameteri(
     paper.TEXTURE_2D,
     paper.TEXTURE_MIN_FILTER,
-    paper.LINEAR_MIPMAP_LINEAR
+    hasMipmaps ? paper.LINEAR_MIPMAP_LINEAR : paper.LINEAR
   )
   paper.texParameteri(
     paper.TEXTURE_2D,
@@ -56,14 +65,28 @@ function upload(image) {
   return texture
 }
 
-async function shrunk(image, url) {
-  const share = SMALL / Math.max(image.naturalWidth, image.naturalHeight)
-  if (share >= 1 || !SHOWN_SMALL.some((place) => url.startsWith(place)))
-    return image
+function sizeFor(url, width, height) {
+  if (FILLS_THE_SCREEN.test(url)) {
+    const most = Math.max(paper.canvas.width, paper.canvas.height)
+    const share = Math.min(most / Math.max(width, height), 1)
+
+    return [Math.round(width * share), Math.round(height * share)]
+  }
+  const most = MOST_SMALL_POINTS * (devicePixelRatio > 1 ? 2 : 1)
+
+  return [width, height].map((side) =>
+    Math.min(2 ** Math.round(Math.log2(side)), most)
+  )
+}
+
+async function fitted(image, url) {
+  const { naturalWidth, naturalHeight } = image
+  const [width, height] = sizeFor(url, naturalWidth, naturalHeight)
+  if (width === naturalWidth && height === naturalHeight) return image
 
   return createImageBitmap(image, {
-    resizeWidth: Math.round(image.naturalWidth * share),
-    resizeHeight: Math.round(image.naturalHeight * share),
+    resizeWidth: width,
+    resizeHeight: height,
     resizeQuality: "high",
     premultiplyAlpha: "none",
   }).catch(() => image)
@@ -85,14 +108,15 @@ async function hang(slot, url) {
     : "no-referrer"
   image.src = url
   const picture = await image.decode().then(
-    () => shrunk(image, url),
+    () => fitted(image, url),
     () => null
   )
   if (slots.get(slot) === held) await ownFrame()
   if (slots.get(slot) !== held) return
   if (picture) {
     held.aspect = image.naturalWidth / image.naturalHeight
-    held.texture = upload(picture)
+    held.texture = upload(picture, picture.width, picture.height)
+    edition++
     picture.close?.()
   }
   onShown(slot, url, picture ? held.aspect : null)

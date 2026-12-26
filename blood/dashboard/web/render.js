@@ -1,52 +1,18 @@
-import { LETTER_FLOATS, loadFamilies, openLetters } from "./letters.js"
-import { openPictures, pictureAt } from "./pictures.js"
-import { LETTERS, MARKS, PICTURE_SLOT_SHIFT, MARK_PICTURE, QUADS, STROKES } from "./shaders.js"
+import { loadFamilies, openLetters } from "./letters.js"
+import { openMarks } from "./marks.js"
+import { NO_CLIP, openMesh, VERTEX_WORDS } from "./mesh.js"
+import { openPictures, pictureAt, pictureEdition } from "./pictures.js"
+import { openMemory, orderOf, planesOf } from "./planes.js"
+import { BRUSHES, FIELDS } from "./shaders.js"
 
-const OVERLAY = 4
-const NO_CLIP = 0xffffffff
-const CLIP_ROWS = 512
 const RUN_STRIDE = 64
 const RUN_OVERLAY = 128
 const RUN_CLIP_INDEX = 64
 const RUN_BANDED = 8
-const FLOAT = WebGL2RenderingContext.FLOAT
-const HALF = WebGL2RenderingContext.HALF_FLOAT
-const WHOLE = WebGL2RenderingContext.UNSIGNED_INT
+const DUST_SIZE = 128
+const SMALLEST_DUST = 0.6
+const VERTEX_BYTES = VERTEX_WORDS * 4
 const decoder = new TextDecoder()
-
-const PLANES = [
-  {
-    name: "quads",
-    shader: QUADS,
-    stride: 80,
-    corners: 6,
-    fields: [[4, FLOAT], [4, FLOAT], [2, WHOLE], [4, HALF], [4, HALF], [4, HALF], [4, HALF], [4, HALF]],
-    flags: 9,
-  },
-  {
-    name: "tris",
-    shader: MARKS,
-    stride: 64,
-    corners: 3,
-    fields: [[4, FLOAT], [2, FLOAT], [4, HALF], [4, HALF], [4, HALF], [4, WHOLE]],
-    flags: 13,
-  },
-  {
-    name: "strokes",
-    shader: STROKES,
-    stride: 64,
-    corners: 6,
-    fields: [[4, FLOAT], [4, FLOAT], [4, HALF], [4, HALF], [4, WHOLE]],
-    flags: 14,
-  },
-  {
-    name: "letters",
-    shader: LETTERS,
-    stride: LETTER_FLOATS * 4,
-    corners: 6,
-    fields: [[4, FLOAT], [4, FLOAT], [4, FLOAT], [4, FLOAT], [1, FLOAT]],
-  },
-]
 
 const AS_PRELOADED = { mode: "no-cors", credentials: "include" }
 
@@ -56,8 +22,6 @@ export async function load(path) {
 
   return response
 }
-
-const layerOf = (flags) => ((flags & OVERLAY) !== 0 ? 256 : 0) + ((flags >> 8) & 255)
 
 function spacingOf(style) {
   const magnitude = (style >> 8) & 511
@@ -76,7 +40,6 @@ export function readRuns(buffer, runsAt, count, textAt, _textBytes) {
     const whole = (offset) => data.getUint32(at + offset, true)
     const align = data.getUint8(at + 43)
     const isBanded = (align & (RUN_BANDED | RUN_CLIP_INDEX)) === (RUN_BANDED | RUN_CLIP_INDEX)
-    const slot = (align & RUN_CLIP_INDEX) !== 0 ? whole(16) : NO_CLIP
     const style = isBanded ? whole(20) : 0
     const alpha = data.getUint8(at + 47) / 255
 
@@ -89,7 +52,7 @@ export function readRuns(buffer, runsAt, count, textAt, _textBytes) {
       face: data.getUint8(at + 42),
       align: align & 3,
       layer: ((align & RUN_OVERLAY) !== 0 ? 256 : 0) + (style & 255),
-      slot: slot === NO_CLIP ? -1 : slot,
+      slot: (align & RUN_CLIP_INDEX) !== 0 ? whole(16) : NO_CLIP,
       ink: [44, 45, 46].map((offset) => (data.getUint8(at + offset) / 255) * alpha).concat(alpha),
       turn: number(60),
       spacing: spacingOf(style),
@@ -109,6 +72,7 @@ function compile(gl, { vertex, fragment }) {
     gl.compileShader(shader)
     gl.attachShader(program, shader)
   }
+  for (const [index, name] of FIELDS.entries()) gl.bindAttribLocation(program, index, name)
   gl.linkProgram(program)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
     const logs = gl.getAttachedShaders(program).map((shader) => gl.getShaderInfoLog(shader))
@@ -118,174 +82,112 @@ function compile(gl, { vertex, fragment }) {
   return program
 }
 
-function openPlane(gl, plane) {
-  const program = compile(gl, plane.shader)
-  const buffer = gl.createBuffer()
-  const array = gl.createVertexArray()
-  gl.bindVertexArray(array)
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-  plane.fields.forEach((_, index) => {
-    gl.enableVertexAttribArray(index)
-    gl.vertexAttribDivisor(index, 1)
-  })
-  const place = Object.fromEntries(
-    ["view", "dpr", "clips", "letters", "picture", "pictureAspect"].map((name) => [name, gl.getUniformLocation(program, name)])
-  )
-
-  return {
-    ...plane,
-    program,
-    place,
-    fill(bytes) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-      gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.DYNAMIC_DRAW)
-    },
-    draw(first, count) {
-      gl.bindVertexArray(array)
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-      let offset = first * plane.stride
-      plane.fields.forEach(([size, type], index) => {
-        if (type === WHOLE) gl.vertexAttribIPointer(index, size, type, plane.stride, offset)
-        else gl.vertexAttribPointer(index, size, type, false, plane.stride, offset)
-        offset += size * (type === HALF ? 2 : 4)
-      })
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, plane.corners, count)
-    },
-  }
-}
-
-function stretches(plane, count, keyAt) {
-  const found = []
-  for (let index = 0; index < count; index++) {
-    const { layer, slot } = keyAt(index)
-    const last = found.at(-1)
-    if (last !== undefined && last.layer === layer && last.slot === slot) last.count++
-    else found.push({ plane, layer, slot, first: index, count: 1 })
-  }
-
-  return found
-}
-
-function flaggedStretches(plane, bytes, count) {
-  if (count === 0) return []
-  const words = new Uint32Array(bytes.buffer, bytes.byteOffset, (count * plane.stride) / 4)
-
-  return stretches(plane, count, (index) => {
-    const flags = words[(index * plane.stride) / 4 + plane.flags]
-    const isPicture = plane.name === "tris" && (flags & MARK_PICTURE) !== 0
-
-    return { layer: layerOf(flags), slot: isPicture ? flags >>> PICTURE_SLOT_SHIFT : null }
-  })
-}
-
 function openPaper(back) {
-  const gl = back.getContext("webgl2", {
-    alpha: false,
-    antialias: true,
-    depth: false,
-    stencil: false,
-    powerPreference: "low-power",
-  })
-  if (gl === null) throw Error("This browser cannot draw the house: WebGL 2 is missing.")
+  const gl = back.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "low-power" })
+  if (gl === null) throw Error("This browser cannot draw the house: WebGL is missing.")
   gl.enable(gl.BLEND)
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
   return gl
 }
 
-function openClipTable(gl) {
-  const texture = gl.createTexture()
-  gl.bindTexture(gl.TEXTURE_2D, texture)
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 2, CLIP_ROWS)
-  for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST)
-
-  return {
-    texture,
-    fill(bytes, count) {
-      if (count === 0) return
-      const numbers = new Float32Array(bytes.buffer, bytes.byteOffset, count * 8)
-      gl.bindTexture(gl.TEXTURE_2D, texture)
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 2, count, gl.RGBA, gl.FLOAT, numbers)
-    },
-  }
+function openDust(gl) {
+  const dust = crypto.getRandomValues(new Uint8Array(DUST_SIZE * DUST_SIZE))
+  gl.activeTexture(gl.TEXTURE1)
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, DUST_SIZE, DUST_SIZE, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, dust)
+  for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.NEAREST)
+  gl.activeTexture(gl.TEXTURE0)
 }
 
-function openBlank(gl) {
-  const texture = gl.createTexture()
-  gl.bindTexture(gl.TEXTURE_2D, texture)
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]))
+function openPrograms(gl) {
+  return Object.fromEntries(
+    Object.entries(BRUSHES).map(([name, brush]) => {
+      const program = compile(gl, brush)
+      gl.useProgram(program)
+      gl.uniform1i(gl.getUniformLocation(program, "dust"), 1)
 
-  return { texture, aspect: 1 }
+      return [name, { program, unit: gl.getUniformLocation(program, "unit"), dustUnit: gl.getUniformLocation(program, "dustUnit") }]
+    })
+  )
 }
 
 export async function renderer(back, onLost) {
   await loadFamilies()
   const gl = openPaper(back)
-  const [quads, tris, strokes, letters] = PLANES.map((plane) => openPlane(gl, plane))
-  const clips = openClipTable(gl)
+  const programs = openPrograms(gl)
   const atlas = openLetters(gl)
-  const blank = openBlank(gl)
+  openDust(gl)
+  const [corners, turns] = [gl.createBuffer(), gl.createBuffer()]
+  const mesh = openMesh()
+  const marks = openMarks(mesh, pictureAt)
+  const countStill = openMemory()
   openPictures(gl)
+  gl.bindBuffer(gl.ARRAY_BUFFER, corners)
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, turns)
+  for (const index of FIELDS.keys()) gl.enableVertexAttribArray(index)
   const lose = (event) => {
     event.preventDefault()
     onLost(Error("The browser took the drawing surface away."))
   }
   back.addEventListener("webglcontextlost", lose)
 
-  function use(plane, width, height, scale) {
-    gl.useProgram(plane.program)
-    gl.uniform2f(plane.place.view, width, height)
-    gl.uniform1f(plane.place.dpr, scale)
-    gl.uniform1i(plane.place.clips, 0)
-    gl.uniform1i(plane.place.letters, 1)
-    gl.uniform1i(plane.place.picture, 2)
+  function sketch({ plane, from, to }) {
+    for (let at = from; at < to; at += plane.size) {
+      if (plane.name === "marks") marks.mark(plane.numbers, plane.words, at)
+      else if (plane.name === "quads") marks.quad(plane.numbers, plane.words, at)
+      else marks.letter(plane.numbers, at, mesh.clipAt(plane.slotAt(at)), atlas)
+    }
   }
 
-  function bind(unit, texture) {
-    gl.activeTexture(gl.TEXTURE0 + unit)
-    gl.bindTexture(gl.TEXTURE_2D, texture)
+  function lookFrom(corner) {
+    const start = corner * VERTEX_BYTES
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, VERTEX_BYTES, start)
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, VERTEX_BYTES, start + 8)
+    gl.vertexAttribPointer(2, 2, gl.UNSIGNED_SHORT, false, VERTEX_BYTES, start + 12)
+  }
+
+  function paint(batches, width, height, scale) {
+    let brush = null
+    let base = null
+    for (const batch of batches) {
+      if (batch.brush !== brush) {
+        const { program, unit, dustUnit } = programs[batch.brush]
+        gl.useProgram(program)
+        gl.uniform2f(unit, 2 / width, 2 / height)
+        gl.uniform1f(dustUnit, scale / Math.max(1, scale * SMALLEST_DUST) / DUST_SIZE)
+        brush = batch.brush
+      }
+      if (batch.base !== base) lookFrom(batch.base)
+      base = batch.base
+      if (batch.texture !== null) gl.bindTexture(gl.TEXTURE_2D, batch.texture)
+      gl.drawElements(gl.TRIANGLES, batch.count, gl.UNSIGNED_SHORT, batch.from * 2)
+    }
   }
 
   function draw(frame, width, height, scale) {
-    const isMoving = frame.wakeup.kind === "now"
-    gl.activeTexture(gl.TEXTURE3)
-    clips.fill(frame.clips, frame.clipCount)
-    const rows = atlas.rowsFor(frame.runs, scale, isMoving)
-    quads.fill(frame.quads)
-    tris.fill(frame.tris)
-    strokes.fill(frame.strokes)
-    letters.fill(rows)
-    bind(0, clips.texture)
-    bind(1, atlas.texture)
+    const rows = atlas.rowsFor(frame.runs, scale, frame.wakeup.kind === "now")
+    const order = orderOf(planesOf(frame, rows))
+    const { still, isAllStill } = countStill(order, frame.clips, [width, height, scale, atlas.edition(), pictureEdition()].join())
+    if (isAllStill) return false
+    mesh.begin(still, { width, height }, scale, new Float32Array(frame.clips.buffer, frame.clips.byteOffset, frame.clips.byteLength / 4))
+    marks.begin(scale)
+    for (const stretch of order.slice(still)) {
+      mesh.startStretch()
+      sketch(stretch)
+    }
+    const { batches, corners: points, turns: triangles } = mesh.drawn()
+    gl.bufferData(gl.ARRAY_BUFFER, points, gl.DYNAMIC_DRAW)
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.DYNAMIC_DRAW)
     gl.viewport(0, 0, back.width, back.height)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    const order = [
-      ...flaggedStretches(quads, frame.quads, frame.count),
-      ...flaggedStretches(tris, frame.tris, frame.triCount),
-      ...flaggedStretches(strokes, frame.strokes, frame.strokeCount),
-      ...stretches(letters, frame.runs.length, (index) => ({ layer: frame.runs[index].layer, slot: null })),
-    ].sort((a, b) => a.layer - b.layer)
-    let current = null
-    for (const { plane, slot, first, count } of order) {
-      if (plane !== current) use(plane, width, height, scale)
-      current = plane
-      if (slot !== null) {
-        const held = pictureAt(slot)
-        if (held === null) continue
-        bind(2, held.texture)
-        gl.uniform1f(plane.place.pictureAspect, held.aspect)
-      } else if (plane === tris) {
-        bind(2, blank.texture)
-      }
-      plane.draw(first, count)
-    }
+    paint(batches, width, height, scale)
 
     return false
   }
 
   return [
-    "WebGL2",
+    "WebGL",
     draw,
     () => {
       back.removeEventListener("webglcontextlost", lose)

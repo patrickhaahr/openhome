@@ -1,13 +1,19 @@
 namespace panel.pen
 
-priv const SHAPE: u32 = 0x1_0000
-priv const ROUND: u32 = 0x2_0000
+const PLANK: u32 = 0x1_0000
+priv const BOX: u32 = 0x2_0000
+priv const ROUND: u32 = 0x3_0000
 priv const SOFT: u32 = 0x4_0000
 priv const LIGHT: u32 = 0x8_0000
 priv const GRAIN: u32 = 0x10_0000
 priv const PICTURE: u32 = 0x20_0000
 priv const NEGATIVE: u32 = 0x40_0000
 priv const PICTURE_SLOT_SHIFT: u32 = 24
+const SOFT_LEFT: u32 = 0x100_0000
+const SOFT_RIGHT: u32 = 0x200_0000
+const SOFT_SIDES: u32 = 0x300_0000
+const SOFT_START: u32 = 0x400_0000
+const SOFT_END: u32 = 0x800_0000
 
 @derive(Copy, Eq, Show)
 pub enum Finish { Flat, Grain, Light, Negative }
@@ -109,7 +115,7 @@ fn Pen.shaded(pen: Pen, ink: ui.Color, finish: Finish) -> ui.Color {
     ui.Color { r: ink.r * pen.ambient.r, g: ink.g * pen.ambient.g, b: ink.b * pen.ambient.b, a: ink.a }
 }
 
-priv fn halves(low: f32, high: f32) -> u32 { std.f16.to_bits(low.to_f16()).to_u32() | (std.f16.to_bits(high.to_f16()).to_u32() << 16) }
+fn halves(low: f32, high: f32) -> u32 { std.f16.to_bits(low.to_f16()).to_u32() | (std.f16.to_bits(high.to_f16()).to_u32() << 16) }
 
 priv fn Pen.stamp(mut pen: Pen, center: ui.canvas.Pt, half_w: f32, half_h: f32, ink: ui.Color, look: Look, flags: u32) {
     let frame = pen.frame.turned(look.turn)
@@ -126,14 +132,14 @@ priv fn Pen.stamp(mut pen: Pen, center: ui.canvas.Pt, half_w: f32, half_h: f32, 
     let second = pen.shaded(look.end ?? ink, look.finish)
     let (left, top) = (middle.x - right_x - down_x, middle.y - right_y - down_y)
     let mark = ui.engine.tri_inst(left, top, left + 4.0 * right_x, top + 4.0 * right_y, left + 4.0 * down_x, top + 4.0 * down_y, first, second, second, pen.alpha, ui.engine.NO_CLIP, 0)
-    let inside = if (flags & ROUND) != 0 { look.hole } else { look.radius * across }
-    let info: [u32; 4] = [ui.engine.NO_CLIP, SHAPE | flags | look.finish.flags(), halves(extent_x, extent_y), halves(inside, blur)]
+    let inside = if (flags & ROUND) == ROUND { look.hole } else { look.radius * across }
+    let info: [u32; 4] = [ui.engine.NO_CLIP, flags | look.finish.flags(), halves(extent_x, extent_y), halves(inside, blur)]
     pen.marks.push(ui.engine.TriInst { meta: std.simd.u32x4.from_array(info), ..mark })
 }
 
 pub fn Pen.box(mut pen: Pen, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, look: Look = Look {}) {
     let radius = std.num.min(look.radius, std.num.min(w, h) * 0.5)
-    pen.stamp(ui.canvas.Pt { x: x + w * 0.5, y: y + h * 0.5 }, w * 0.5, h * 0.5, ink, Look { radius, ..look }, 0)
+    pen.stamp(ui.canvas.Pt { x: x + w * 0.5, y: y + h * 0.5 }, w * 0.5, h * 0.5, ink, Look { radius, ..look }, BOX)
 }
 
 pub fn Pen.disc(mut pen: Pen, x: f32, y: f32, radius_x: f32, radius_y: f32, ink: ui.Color, look: Look = Look {}) {
@@ -147,13 +153,13 @@ pub fn Pen.haze(mut pen: Pen, x: f32, y: f32, radius_x: f32, radius_y: f32, ink:
 pub fn Pen.glow(mut pen: Pen, x: f32, y: f32, radius: f32, ink: ui.Color) { pen.haze(x, y, radius, radius, ink, .Light) }
 
 pub fn Pen.picture(mut pen: Pen, slot: u32, x: f32, y: f32, w: f32, h: f32, tint: ui.Color, look: Look = Look {}) {
-    pen.stamp(ui.canvas.Pt { x: x + w * 0.5, y: y + h * 0.5 }, w * 0.5, h * 0.5, tint, look, PICTURE | (slot << PICTURE_SLOT_SHIFT))
+    pen.stamp(ui.canvas.Pt { x: x + w * 0.5, y: y + h * 0.5 }, w * 0.5, h * 0.5, tint, look, BOX | PICTURE | (slot << PICTURE_SLOT_SHIFT))
 }
 
 pub fn Pen.line(mut pen: Pen, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color, finish: Finish = .Flat) {
     let half = std.f32.hypot(x1 - x0, y1 - y0) * 0.5 + width * 0.5
     let look = Look { radius: width * 0.5, turn: std.f32.atan2(y1 - y0, x1 - x0), finish }
-    pen.stamp(ui.canvas.Pt { x: (x0 + x1) * 0.5, y: (y0 + y1) * 0.5 }, half, width * 0.5, ink, look, 0)
+    pen.stamp(ui.canvas.Pt { x: (x0 + x1) * 0.5, y: (y0 + y1) * 0.5 }, half, width * 0.5, ink, look, BOX)
 }
 
 pub fn Pen.write(mut pen: Pen, move text: str, x: f32, y: f32, size: f32, face: u8, ink: ui.Color, align: ui.TextAlign = .Left, turn: f32 = 0.0) {

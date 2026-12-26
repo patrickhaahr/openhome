@@ -122,7 +122,8 @@ priv fn draw_line_of_photos(mut pen: panel.pen.Pen, mood: Mood, photos: [panel.m
             panel.kit.hang(mut pen, photo, ui.Rect.new(-w * 0.5, 4.5, w, h), 0.0, { mut pen =>
                 pen.box(-w * 0.5, 4.5, w, h, ink(blank.0), fading(blank.1))
                 pen.disc(w * 0.18, 4.5 + h * 0.32, 3.2, 3.2, ink(0xfff3cf, 0.9))
-                pen.polygon([-w * 0.5, 4.5 + h, -w * 0.5, 4.5 + h * 0.72, -w * 0.1, 4.5 + h * 0.5, w * 0.2, 4.5 + h * 0.74, w * 0.5, 4.5 + h * 0.62, w * 0.5, 4.5 + h], ink(blank.1))
+                pen.polygon([-w * 0.5, 4.5 + h, -w * 0.5, 4.5 + h * 0.72, -w * 0.1, 4.5 + h * 0.5, w * 0.17, 4.5 + h * 0.717, w * 0.17, 4.5 + h], ink(blank.1))
+                pen.polygon([w * 0.13, 4.5 + h, w * 0.13, 4.5 + h * 0.717, w * 0.17, 4.5 + h * 0.717, w * 0.5, 4.5 + h * 0.62, w * 0.5, 4.5 + h], ink(blank.1))
             })
             pen.box(-1.8, -3.0, 3.6, 8.0, ink(0xd98c4a), panel.pen.Look { radius: 1.0 })
         }
