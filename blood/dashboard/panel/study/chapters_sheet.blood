@@ -2,17 +2,17 @@ namespace panel.study
 
 priv const PLATE_GAP: f32 = 8.0
 
-priv fn chapter_plate(mut v: ui.View<panel.Msg>, data: reading.Snapshot, number: i32, busy: bool, theme: panel.kit.Theme, width: f32) {
+priv fn chapter_plate(mut v: ui.View<panel.Msg>, data: reading.Snapshot, number: i32, saving: panel.kit.Ability, theme: panel.kit.Theme, width: f32) {
     let checked = is_checked(data, number)
     let next = data.next_chapter == .Some(number)
-    let disabled = busy || (!checked && number.to_i64() > chapter_limit(data))
+    let ability = saving.when(checked || number.to_i64() <= chapter_limit(data))
     let ink = if checked { theme.on_accent } else { theme.ink }
     let style = v.style(ui.Style {
         bg: .Some(if checked { theme.accent } else { if next { theme.pressed } else { theme.paper } })
         border_w: if next { 2.0 } else { 1.0 }
         border: .Some(if next { theme.accent } else { theme.line })
         radius: 13.0
-        opacity: if disabled { 0.55 } else { 1.0 }
+        opacity: ability.light(mut v, "plate-$number")
     })
     v.stack_ix(number.to_u64(), ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: panel.kit.TOUCH }, style }) { mut v =>
         let stamp = v.spring("stamp", if checked { 1.0 } else { 0.0 }, ui.motion.POP)
@@ -35,7 +35,7 @@ priv fn chapter_plate(mut v: ui.View<panel.Msg>, data: reading.Snapshot, number:
         v.decorative()
         panel.kit.glass(mut v, "tick", "Chapter $number", width, panel.kit.TOUCH, 13.0, ink, .Study(.Reading(.Chapters(.Tick(number)))))
         let flags = panel.kit.chosen_flags(checked)
-        v.describe(if disabled { flags | ui.DISABLED } else { flags }, if next { "Next unread chapter" } else { "" })
+        v.describe(if ability == .Ready { flags } else { flags | ui.DISABLED }, if next { "Next unread chapter" } else { "" })
     }
 }
 
@@ -49,7 +49,7 @@ priv fn chapter_page(mut v: ui.View<panel.Msg>, page: ChapterPage, ability: pane
             let from = page.first + row.to_i64() * columns
             v.row_ix(row, ui.Box { gap: PLATE_GAP }) { mut v =>
                 for n in from.to_u64()..std.num.min(from + columns, end + 1).to_u64() {
-                    chapter_plate(mut v, page.data, n.to_i32(), ability != .Ready, theme, each)
+                    chapter_plate(mut v, page.data, n.to_i32(), ability, theme, each)
                 }
             }
         }

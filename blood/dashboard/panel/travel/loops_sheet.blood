@@ -7,8 +7,8 @@ priv fn draw_origin_state(mut v: ui.View<panel.Msg>, planner: Planner, theme: pa
     if planner.origin.value().is_none() && planner.origin.failure() is .Some(failure) { panel.kit.notice(mut v, "origin", .Warning, "Map unavailable. ${failure.words()}", theme, width) }
 }
 
-priv fn draw_loop(mut v: ui.View<panel.Msg>, index: u64, route: route_loop.GeneratedLoop, plan: route_loop.LoopPlan, is_chosen: bool, is_busy: bool, theme: panel.kit.Theme, width: f32) {
-    let style = v.style(ui.Style { bg: .Some(if is_chosen { theme.pressed } else { theme.raised }), border_w: if is_chosen { 2.0 } else { 1.0 }, border: .Some(if is_chosen { trail_ink(index, theme) } else { theme.line }), radius: 18.0, opacity: if is_busy { 0.6 } else { 1.0 } })
+priv fn draw_loop(mut v: ui.View<panel.Msg>, index: u64, route: route_loop.GeneratedLoop, plan: route_loop.LoopPlan, is_chosen: bool, ability: panel.kit.Ability, theme: panel.kit.Theme, width: f32) {
+    let style = v.style(ui.Style { bg: .Some(if is_chosen { theme.pressed } else { theme.raised }), border_w: if is_chosen { 2.0 } else { 1.0 }, border: .Some(if is_chosen { trail_ink(index, theme) } else { theme.line }), radius: 18.0, opacity: ability.light(mut v, "loop-$index") })
     let height = 74.0f32
     let narrow = width < 130.0
     let pad = if narrow { 8.0f32 } else { 14.0 }
@@ -25,7 +25,7 @@ priv fn draw_loop(mut v: ui.View<panel.Msg>, index: u64, route: route_loop.Gener
         }
         v.decorative()
         panel.kit.glass(mut v, "look", "Loop ${letter(index)}, $distance, ${deviation_words(route, plan)}", width, height, 18.0, theme.ink, .Travel(.Loops(.Look(index))))
-        v.describe(panel.kit.chosen_flags(is_chosen) | (if is_busy { ui.DISABLED } else { 0 }), "")
+        v.describe(panel.kit.chosen_flags(is_chosen) | (if ability == .Ready { 0 } else { ui.DISABLED }), "")
     }
 }
 
@@ -40,7 +40,7 @@ priv fn draw_plan(mut v: ui.View<panel.Msg>, planner: Planner, plan: route_loop.
     let each = (width - 2.0 * GAP) / 3.0
     panel.kit.heading(mut v, "found", panel.kit.capital(plan_words(plan)), theme, width)
     v.row("loops", ui.Box { w: .Fixed { pt: width }, gap: GAP }) { mut v =>
-        for index in 0..plan.loops.len() { draw_loop(mut v, index, plan.loops[index], plan, planner.focus == .Loop(index), is_saving, theme, each) }
+        for index in 0..plan.loops.len() { draw_loop(mut v, index, plan.loops[index], plan, planner.focus == .Loop(index), if is_saving { .Busy } else { .Ready }, theme, each) }
     }
     v.col("about", ui.Box { gap: 4.0 }) { mut v =>
         if planner.looked_at() is .Some(route) {

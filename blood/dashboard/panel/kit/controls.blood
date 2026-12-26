@@ -3,6 +3,7 @@ namespace panel.kit
 pub const TOUCH: f32 = 46.0
 priv const BUTTON_PAD: f32 = 20.0
 priv const SLIDER_STEP: f32 = 0.1
+priv const DIMMING: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.25, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.5, bounce: 0.0 } }
 
 @derive(Copy, Eq, Show)
 pub enum Tone { Strong, Soft, Alarm }
@@ -13,6 +14,8 @@ pub enum Ability { Ready, Busy, Off }
 pub fn Ability.when(ability: Ability, is_whole: bool) -> Ability { if is_whole { ability } else { .Off } }
 
 pub fn Ability.lets<Msg>(ability: Ability, move msg: Msg) -> Option<Msg> { if ability == .Ready { .Some(msg) } else { .None } }
+
+pub fn Ability.light<Msg>(ability: Ability, mut v: ui.View<Msg>, key: str) -> f32 { v.spring("$key-light", if ability == .Ready { 1.0 } else { 0.5 }, DIMMING) }
 
 pub fn sketch<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, draw: |mut panel.pen.Pen| -> ()) {
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
@@ -56,7 +59,7 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, theme:
         border_w: if tone == .Strong { 0.0 } else { 1.0 }
         border: .Some(theme.line)
         radius: TOUCH * 0.5
-        opacity: if ability == .Ready { 1.0 } else { 0.5 }
+        opacity: ability.light(mut v, key)
     })
     v.button_box(key, label, .Fixed { pt: if w > 0.0 { w } else { button_width(label) } }, .Fixed { pt: TOUCH }, style, move msg)
     match ability {
@@ -73,7 +76,7 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, icon: Icon, t
         border_w: if tone == .Strong { 0.0 } else { 1.0 }
         border: .Some(theme.line)
         corners: .Circle
-        opacity: if ability == .Ready { 1.0 } else { 0.5 }
+        opacity: ability.light(mut v, key)
     })
     v.stack(key, ui.Box { w: .Fixed { pt: TOUCH }, h: .Fixed { pt: TOUCH }, style }) { mut v =>
         v.stack("middle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all((TOUCH - 24.0) * 0.5) }) { mut v => symbol(mut v, "icon", icon, 24.0, ink) }
@@ -196,7 +199,7 @@ pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, is_on: bool, theme
     let slide = v.spring("$key-slide", if is_on { 1.0 } else { 0.0 }, ui.motion.SNAP)
     let track = v.style(ui.Style { bg: .Some(theme.pressed.mix_srgb(theme.accent, std.num.clamp(slide, 0.0, 1.0))), border_w: 1.0, border: .Some(theme.line), radius: 17.0 })
     let knob = v.style(ui.Style { bg: .Some(if is_on { theme.on_accent } else { theme.ink }), corners: .Circle })
-    v.stack(key, ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: TOUCH }, style: v.style(ui.Style { opacity: if ability == .Ready { 1.0 } else { 0.5 } }) }) { mut v =>
+    v.stack(key, ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: TOUCH }, style: v.style(ui.Style { opacity: ability.light(mut v, key) }) }) { mut v =>
         v.stack("track-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => v.rect("track", ui.Box { w: .Fill, h: .Fill, style: track }) }
         v.stack("knob-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0 + 26.0 * slide, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("knob", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, style: knob }) }
         glass(mut v, "press", label, 60.0, TOUCH, 17.0, ui.Color.clear(), move msg)
