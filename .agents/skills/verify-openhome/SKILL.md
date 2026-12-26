@@ -55,7 +55,7 @@ It prints the JSON-RPC response and exits 2 when the tool result has `isError: t
 2. `preview_wait_for` with the `text` you expect before reading.
 3. `preview_snapshot` gives the accessibility tree. Act with `preview_act` using `locator: "aria-ref=<ref>"` from the latest snapshot. Refs die on navigation or a new snapshot.
 4. Prefer accessible names: navigation `Main navigation` links (`Lists`, `Food`, ...), the `Lists` tab links `Wish` / `Watch` / `Dates`, the `Whose list` group of owner buttons, and buttons such as `Add a title`.
-5. For the household iPad layout, use `preview_resize` with `mode: "preset", preset: "ipad-air"` and an `orientation`.
+5. For the household touch layout, use `preview_resize` with `mode: "freeform", width: 1180, height: 820`, or the two sizes swapped for portrait.
 6. `t3_preview_close` your tab when done.
 
 The feature map in `features/` holds the per-feature recipes. Read `features/README.md` first.

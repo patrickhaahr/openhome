@@ -162,7 +162,7 @@ changed ownership and make no fixed-defect claim.
 The automated Dashboard checks use synthetic data and a simulated DOM. These need a person
 with the real device, and none has been run:
 
-- **iPad and Safari**: touch, held-touch wake, keyboard, orientation, reduced motion and
+- **Safari**: touch, held-touch wake, keyboard, orientation, reduced motion and
   older-device performance.
 - **Real WebGL and tile providers**: MapLibre rendering, graphics loss, OpenStreetMap
   tiles and touch gestures.
