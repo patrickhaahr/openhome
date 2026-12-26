@@ -36,6 +36,8 @@ The port keeps the behaviour of the current programs where a test or a compariso
 
 The house leaves out these parts of the current pages: the CSV imports from Goodreads and IMDb, correcting a title's details by hand, the choice between a flat map and 3D buildings, and photo places outside the slideshow. A draft does not survive a reload of the page. A link opens a room and its tab, but not one day, album or exercise. The themes of a chess puzzle are a hint. It needs WebGL and WebAssembly SIMD. Where the browser lacks WebGL 2, as on the digital photo frame, the picture stands still.
 
+**Phone app.** It installs beside the Kotlin app under its own name and downloads the history again. It runs on 64-bit ARM only. When Android ends the app, an open correction, a half-filled form and the open page are lost; the active Workout stays. A Backlight effect that it does not know makes the whole status unreadable. A screen reader does not announce a new notice by itself. The sets of a finished Workout are numbered by their place.
+
 The port also keeps some bugs of the original on purpose, so that both can be compared:
 
 - An empty `og:image` suggests the page's own address, and an invalid `og:title` or `og:image` hides a valid `twitter:` one.
