@@ -56,7 +56,7 @@ priv fn draw_floating(mut pen: panel.pen.Pen, entry: binder.BinderEntry, frames:
     pen.within(middle) { mut pen => pen.box(-w * 0.46 - lean.x * 22.0, -h * 0.46 + 26.0 - lean.y * 14.0, w * 0.92, h * 0.94, panel.pen.rgb(0x000000, 0.5 * openness), panel.pen.Look { blur: 34.0, radius: w * 0.05 }) }
     let tipped = panel.pen.Frame { right_x: 1.0 - 0.07 * std.f32.abs(lean.x), right_y: 0.05 * lean.x * lean.y + 0.018 * lean.x, down_x: -0.02 * lean.y, down_y: 1.0 - 0.05 * std.f32.abs(lean.y), x: middle.x, y: middle.y }
     pen.within(tipped) { mut pen =>
-        draw_card(mut pen, entry.card, frames, -w * 0.5, -h * 0.5, w, h)
+        panel.kit.hang(mut pen, frames.at(close_up_url(entry.card)), ui.Rect.new(-w * 0.5, -h * 0.5, w, h), w * CORNER, { mut pen => draw_card(mut pen, entry.card, frames, -w * 0.5, -h * 0.5, w, h) })
         if openness > 0.5 { through_card(mut pen, w, h, { mut pen => draw_shine(mut pen, w, h, lean.x * 0.6 + lean.y * 0.25, seconds, is_shiny(entry)) }) }
     }
 }

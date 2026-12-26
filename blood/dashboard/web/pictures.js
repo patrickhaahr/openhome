@@ -1,5 +1,5 @@
 const NAMES_ITS_VISITORS = "https://tile.openstreetmap.org/"
-const FILLS_THE_SCREEN = /\/preview$/
+const FILLS_THE_SCREEN = /(\/preview|#close-up)$/
 const MOST_SMALL_POINTS = 256
 
 const slots = new Map()

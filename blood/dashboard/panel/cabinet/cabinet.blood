@@ -98,6 +98,8 @@ pub fn Ask.letter(ask: Ask) -> panel.mail.Letter {
 
 pub fn picture_url(card: cards.Card) -> str { "/binder-image/${card.printing.id}" }
 
+pub fn close_up_url(card: cards.Card) -> str { "${picture_url(card)}#close-up" }
+
 pub fn Cabinet.owned(cabinet: Cabinet, owner: str) -> Vec<u64> {
     let read = cabinet.read.value() ?? return []
     [index for index in 0..read.entries.len() if read.entries[index].owner_id == owner]
@@ -132,6 +134,7 @@ pub fn Cabinet.wants(cabinet: Cabinet, owner: str) -> Vec<str> {
     let first = spread.saturating_sub(1) * 2 * POCKETS
     let wanted = [picture_url(read.entries[owned[place]].card) for place in std.num.min(first, owned.len())..std.num.min((spread + 2) * 2 * POCKETS, owned.len())]
     if cabinet.finds.value() is .Some(finds) { for card in finds.cards { wanted.push(picture_url(card)) } }
+    if cabinet.lifted.is_up && cabinet.entry(cabinet.lifted.entry) is .Some(entry) { wanted.push(close_up_url(entry.card)) }
     wanted
 }
 
