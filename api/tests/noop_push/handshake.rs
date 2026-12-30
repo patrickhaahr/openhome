@@ -306,9 +306,13 @@ async fn baseline_retry_converges_after_restart_and_database_backup() {
         daily_recoveries(&db).await,
         recovery_rows(&[(1, 50.0), (2, 60.0)]),
     );
+    sqlx::query("VACUUM INTO ?")
+        .bind(backup.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
     db.close().await;
 
-    std::fs::copy(&path, &backup).unwrap();
     let backup_db = noop_push::connect(&format!("sqlite:{}", backup.display()))
         .await
         .unwrap();
