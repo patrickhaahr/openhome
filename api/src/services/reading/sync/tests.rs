@@ -240,7 +240,7 @@ async fn explicit_completion_syncs_both_ways_and_disconnect_preserves_local_hist
     h.tick().await;
     assert_eq!(h.account.lock().unwrap().progress, 3);
     assert_eq!(h.library("a").await.as_array().unwrap().len(), 1);
-    assert!(h.library("b").await.as_array().unwrap().is_empty());
+    assert_eq!(h.library("b").await, serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -337,7 +337,7 @@ async fn throttle_survives_reconnect_and_a_second_owner_cannot_share_the_account
     h.connect("b").await;
     worker::poll(&h.db, &h.providers, "anilist").await.unwrap();
     assert_eq!(h.phase("b").await["state"], "reauthorize");
-    assert!(h.library("b").await.as_array().unwrap().is_empty());
+    assert_eq!(h.library("b").await, serde_json::json!([]));
 }
 
 #[tokio::test]

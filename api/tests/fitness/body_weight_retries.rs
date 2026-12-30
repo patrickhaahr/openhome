@@ -113,7 +113,7 @@ async fn an_unusable_request_id_is_refused_without_recording() {
     let (status, body) = post(&app, record("  ", DATE, 75.5)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().unwrap().contains("request_id"));
-    assert!(stored(&app).await.is_empty());
+    assert_eq!(stored(&app).await, [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test]
@@ -149,7 +149,7 @@ async fn changed_arguments_are_refused_before_a_removed_records_target() {
             .contains("The retried Body Weight was removed"),
         "{body}"
     );
-    assert!(stored(&app).await.is_empty());
+    assert_eq!(stored(&app).await, [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test]
@@ -188,7 +188,7 @@ async fn a_retry_of_a_removed_record_does_not_recreate_it() {
 
     let (status, _) = post(&app, record("phone-weight-1", DATE, 75.5)).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(stored(&app).await.is_empty());
+    assert_eq!(stored(&app).await, [] as [serde_json::Value; 0]);
 
     let (status, _) = post(&app, record("phone-weight-2", DATE, 75.5)).await;
     assert_eq!(status, StatusCode::CREATED);

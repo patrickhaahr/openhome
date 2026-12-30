@@ -54,7 +54,7 @@ fn non_numeric_stop_is_rejected_before_any_request() {
 
     server.assert_no_request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
 }
 
 #[test]

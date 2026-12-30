@@ -200,7 +200,10 @@ async fn removing_a_household_user_removes_their_entries_and_keeps_the_cards() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(list(&app, &format!("?owner_id={ada}")).await.is_empty());
+    assert_eq!(
+        list(&app, &format!("?owner_id={ada}")).await,
+        [] as [serde_json::Value; 0]
+    );
     assert_eq!(list(&app, "").await, vec![bos]);
 
     let (status, _) = send(&app, Method::GET, "/api/binder/cards/OP01-001/image", None).await;

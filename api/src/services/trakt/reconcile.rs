@@ -82,7 +82,7 @@ pub(super) fn decide(
     use WatchStatus::{Completed, Planned, Watching};
     let mut result = Decision {
         status,
-        ignored: previous.map(|p| p.ignored.0.clone()).unwrap_or_default(),
+        ignored: previous.map_or_default(|p| p.ignored.0.clone()),
         actions: vec![],
         conflict: None,
     };

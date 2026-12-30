@@ -294,7 +294,7 @@ async fn test_create_workout_rolls_back_on_bad_exercise_reference() {
 
     let (status, list) = request(&app, Method::GET, "/api/workouts", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(list.as_array().unwrap().is_empty());
+    assert_eq!(list, serde_json::json!([]));
 }
 
 #[tokio::test]

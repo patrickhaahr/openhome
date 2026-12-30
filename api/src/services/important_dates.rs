@@ -73,8 +73,7 @@ impl Row {
             kind: self.kind,
             person_ids: self
                 .person_ids
-                .map(|ids| ids.split(',').map(str::to_owned).collect())
-                .unwrap_or_default(),
+                .map_or_default(|ids| ids.split(',').map(str::to_owned).collect()),
             show_when_idle: self.show_when_idle,
         })
     }

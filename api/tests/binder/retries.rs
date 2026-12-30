@@ -85,10 +85,10 @@ async fn receipts_outlive_the_entry_and_its_owner_so_old_retries_never_recreate_
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(list(&app, "").await.is_empty());
+    assert_eq!(list(&app, "").await, [] as [serde_json::Value; 0]);
     let (status, body) = add(&app, for_bo).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(list(&app, "").await.is_empty());
+    assert_eq!(list(&app, "").await, [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test]

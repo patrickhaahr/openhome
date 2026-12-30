@@ -84,7 +84,7 @@ async fn a_missing_owner_asks_which_household_user_and_writes_nothing() {
         ["Ada", "Bo"]
     );
     assert_eq!(choices[0]["id"], json!(ada));
-    assert!(list(&app, "").await.is_empty());
+    assert_eq!(list(&app, "").await, [] as [serde_json::Value; 0]);
     assert_eq!(catalogue_requests(&server).await, 0);
     let receipts = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM binder_addition_receipts")
         .fetch_one(&state.db)
@@ -98,7 +98,7 @@ async fn a_missing_owner_asks_which_household_user_and_writes_nothing() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
-    assert!(list(&app, "").await.is_empty());
+    assert_eq!(list(&app, "").await, [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test]
@@ -186,7 +186,7 @@ async fn a_card_the_catalogue_does_not_list_is_rejected_and_writes_nothing() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{card_id}: {body}");
         assert_eq!(body["code"], "card_not_listed");
     }
-    assert!(list(&app, "").await.is_empty());
+    assert_eq!(list(&app, "").await, [] as [serde_json::Value; 0]);
     let rows = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM binder_addition_receipts")
         .fetch_one(&state.db)
         .await
@@ -231,7 +231,7 @@ async fn a_catalogue_outage_is_the_existing_503_and_writes_nothing() {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{card_id}: {body}");
         assert_eq!(body["code"], "card_data_unavailable");
     }
-    assert!(list(&app, "").await.is_empty());
+    assert_eq!(list(&app, "").await, [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test]
@@ -338,7 +338,7 @@ async fn invalid_additions_are_rejected_before_anything_is_written() {
         let (status, body) = add(&app, request).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{changed}: {body}");
     }
-    assert!(list(&app, "").await.is_empty());
+    assert_eq!(list(&app, "").await, [] as [serde_json::Value; 0]);
     assert_eq!(catalogue_requests(&server).await, 0);
 }
 

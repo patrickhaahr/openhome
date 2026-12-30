@@ -128,7 +128,7 @@ fn empty_ir_command_is_left_for_the_api_to_reject() {
 
     let request = server.request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
     assert!(request.ends_with("{\"command\":\"\"}"));
     assert!(stderr(&output).contains("400 Bad Request"));
 }
@@ -145,8 +145,8 @@ fn missing_ir_command_is_rejected_before_any_request() {
 
     server.assert_no_request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
-    assert!(!stderr(&output).is_empty());
+    assert_eq!(stdout(&output), "");
+    assert_ne!(stderr(&output), "");
 }
 
 #[test]
@@ -161,8 +161,8 @@ fn missing_lights_state_is_rejected_before_any_request() {
 
     server.assert_no_request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
-    assert!(!stderr(&output).is_empty());
+    assert_eq!(stdout(&output), "");
+    assert_ne!(stderr(&output), "");
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn ir_api_error_writes_diagnostics_and_fails() {
 
     server.request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
     assert!(stderr(&output).contains("502 Bad Gateway"));
 }
 

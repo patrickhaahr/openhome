@@ -166,7 +166,7 @@ fn missing_key_fails_before_request() {
 
     server.assert_no_request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
     assert!(stderr(&output).contains("API Key"));
 }
 
@@ -218,7 +218,7 @@ fn api_failure_writes_diagnostics_and_fails() {
 
     server.request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
     assert!(stderr(&output).contains("401 Unauthorized"));
     assert!(!stderr(&output).contains(&api_key));
 }
@@ -253,7 +253,7 @@ fn malformed_success_response_writes_diagnostics_and_fails() {
 
     server.request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
     assert!(stderr(&output).contains("malformed JSON"));
 }
 
@@ -270,6 +270,6 @@ fn transport_failure_writes_diagnostics_and_fails() {
         .expect("run openhome");
 
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
     assert!(stderr(&output).contains("request failed"));
 }

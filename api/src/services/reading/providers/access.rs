@@ -49,8 +49,7 @@ impl Providers {
                 c.expires_at
                     .is_none_or(|expiry| expiry > chrono::Utc::now().timestamp())
             })
-            .map(|c| c.token.clone())
-            .unwrap_or_default();
+            .map_or_default(|c| c.token.clone());
         Arc::make_mut(&mut self.tokens)
             .entry(owner.into())
             .or_default()

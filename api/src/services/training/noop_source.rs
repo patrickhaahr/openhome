@@ -216,9 +216,8 @@ impl SyncRange {
                 (Some(day.start()), Freshness::Partial),
                 (None, Freshness::Unconfirmed),
             ] {
-                let cutoff = since
-                    .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true))
-                    .unwrap_or_default();
+                let cutoff =
+                    since.map_or_default(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true));
                 if self.streams.iter().all(|s| s.covers(day, &cutoff)) {
                     return DaySync {
                         freshness,

@@ -97,8 +97,7 @@ pub(super) fn identified_and_limited(request: &Request) -> bool {
         .url
         .query_pairs()
         .find(|(name, _)| name == "fields")
-        .map(|(_, value)| value.into_owned())
-        .unwrap_or_default();
+        .map_or_default(|(_, value)| value.into_owned());
     agent.starts_with("OpenHome/")
         && agent.ends_with(" (+https://github.com/patrickhaahr/openhome)")
         && !request.url.as_str().contains('@')

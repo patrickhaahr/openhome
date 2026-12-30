@@ -16,7 +16,7 @@ async fn the_current_week_freezes_on_first_read_and_future_weeks_stay_provisiona
     assert_eq!(future["bmr_kcal"], 1780.0);
     assert_eq!(future["estimated_expenditure_kcal"], 2670.0);
     assert_eq!(future["calorie_target_kcal"], 2120.0);
-    assert!(api.frozen_weeks().await.is_empty());
+    assert_eq!(api.frozen_weeks().await, [] as [String; 0]);
 
     let frozen = api.targets(&sunday).await;
     assert_eq!(frozen["week_fixed"], true);
@@ -52,7 +52,7 @@ async fn the_first_weigh_in_bound_is_the_latest_requested_day_not_the_whole_week
     let monday = api.targets("2026-04-06").await;
     assert_eq!(monday["state"], "unavailable");
     assert_eq!(monday["missing"], json!(["body_weight"]));
-    assert!(api.frozen_weeks().await.is_empty());
+    assert_eq!(api.frozen_weeks().await, [] as [String; 0]);
 
     let summary = api.summary("2026-04-06", "2026-04-12").await;
     let targets: Vec<Value> = summary["periods"]

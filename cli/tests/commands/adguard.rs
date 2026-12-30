@@ -88,7 +88,7 @@ fn adguard_pause_zero_minutes_is_left_for_the_api_to_reject() {
 
     let request = server.request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
     assert!(request.ends_with("{\"minutes\":0}"));
     assert!(stderr(&output).contains("400 Bad Request"));
 }
@@ -105,8 +105,8 @@ fn missing_pause_minutes_is_rejected_before_any_request() {
 
     server.assert_no_request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
-    assert!(!stderr(&output).is_empty());
+    assert_eq!(stdout(&output), "");
+    assert_ne!(stderr(&output), "");
 }
 
 #[test]
@@ -121,8 +121,8 @@ fn invalid_pause_minutes_is_rejected_before_any_request() {
 
     server.assert_no_request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
-    assert!(!stderr(&output).is_empty());
+    assert_eq!(stdout(&output), "");
+    assert_ne!(stderr(&output), "");
 }
 
 #[test]
@@ -140,6 +140,6 @@ fn adguard_api_error_writes_diagnostics_and_fails() {
 
     server.request();
     assert!(!output.status.success());
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
     assert!(stderr(&output).contains("503 Service Unavailable"));
 }

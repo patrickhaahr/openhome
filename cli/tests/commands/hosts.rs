@@ -95,7 +95,7 @@ fn wait_only_succeeds_for_the_dispatched_action() {
                 reply
             );
         } else {
-            assert!(stdout(&output).is_empty());
+            assert_eq!(stdout(&output), "");
         }
         let requests = server.requests::<2>();
         assert!(requests[0].starts_with("POST /api/hosts/nika/wake "));
@@ -115,7 +115,7 @@ fn wait_stops_at_the_local_deadline() {
     let output = invoke(&server, &["nika", "wake", "--wait", "1"]);
     assert!(!output.status.success());
     assert!(stderr(&output).contains("timed out"), "{}", stderr(&output));
-    assert!(stdout(&output).is_empty());
+    assert_eq!(stdout(&output), "");
     let [_, poll] = server.requests();
     assert!(poll.starts_with("GET /api/hosts/nika/status "));
 }
@@ -138,7 +138,7 @@ fn unexpected_dispatch_status_or_mismatched_response_fails() {
         let server = StubServer::start(status, body.to_string());
         let output = invoke(&server, &["nika", "wake"]);
         assert!(!output.status.success());
-        assert!(stdout(&output).is_empty());
+        assert_eq!(stdout(&output), "");
         server.request();
     }
 }

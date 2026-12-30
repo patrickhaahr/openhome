@@ -85,7 +85,7 @@ pub async fn noop_workout_detail(
     include_route: bool,
 ) -> Result<NoopWorkoutDetail> {
     let not_found = || {
-        let sport = sport.map(|sport| format!("{sport} ")).unwrap_or_default();
+        let sport = sport.map_or_default(|sport| format!("{sport} "));
         AppError::NotFound(format!(
             "No {sport}NOOP Workout from '{source}' starts at {}",
             calendar::iso(start)

@@ -122,7 +122,7 @@ async fn a_rejected_request_consumes_no_request_id_and_writes_nothing() {
     unknown_exercise["exercises"][0]["exercise_id"] = json!(424_242);
     let (status, _) = post(&app, unknown_exercise).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(list(&app).await.is_empty());
+    assert_eq!(list(&app).await, [] as [serde_json::Value; 0]);
 
     let (status, _) = post(&app, workout(KEY)).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -207,7 +207,7 @@ async fn request_id_is_validated_and_requires_authentication() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(list(&app).await.is_empty());
+    assert_eq!(list(&app).await, [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test]

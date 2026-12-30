@@ -118,7 +118,7 @@ async fn backup_includes_skipped_samples_and_rolls_back_with_failed_import() {
         .execute(&db).await.unwrap();
     assert!(import(&db, &readings, RANGE, now()).await.is_err());
     let backups = || sqlx::query_scalar::<_, Vec<u8>>("SELECT payload FROM bf700_transfers");
-    assert!(backups().fetch_all(&db).await.unwrap().is_empty());
+    assert_eq!(backups().fetch_all(&db).await.unwrap(), [] as [Vec<u8>; 0]);
     sqlx::query("DROP TRIGGER reject_sample")
         .execute(&db)
         .await

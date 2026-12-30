@@ -227,7 +227,7 @@ async fn test_progress_empty_for_never_performed_exercise() {
     .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert!(response["data"].as_array().unwrap().is_empty());
+    assert_eq!(response["data"], serde_json::json!([]));
 }
 
 #[tokio::test]

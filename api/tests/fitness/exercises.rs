@@ -125,7 +125,7 @@ async fn test_list_exercises_filter_by_category() {
 
     assert_eq!(status, StatusCode::OK);
     let exercises = response.as_array().unwrap();
-    assert!(!exercises.is_empty());
+    assert_ne!(exercises.as_slice(), [] as [serde_json::Value; 0]);
     for e in exercises {
         assert_eq!(e["category"], "gym");
         assert_ne!(e["name"], "Pull-up");
@@ -141,7 +141,7 @@ async fn test_list_exercises_filter_by_muscle_group() {
 
     assert_eq!(status, StatusCode::OK);
     let exercises = response.as_array().unwrap();
-    assert!(!exercises.is_empty());
+    assert_ne!(exercises.as_slice(), [] as [serde_json::Value; 0]);
     for e in exercises {
         assert_eq!(e["muscle_group"], "back");
     }

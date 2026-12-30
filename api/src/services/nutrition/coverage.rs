@@ -159,6 +159,6 @@ impl Tally {
 
 impl NutrientTally {
     fn mean(self) -> Option<f64> {
-        (self.averaged_days > 0).then(|| self.percent_sum / self.averaged_days as f64)
+        (self.averaged_days > 0).then_some(self.percent_sum / self.averaged_days as f64)
     }
 }

@@ -144,8 +144,7 @@ pub(super) fn amounts(requests: &[AmountRequest]) -> Result<Vec<Amount>> {
             let form = amount
                 .form
                 .as_ref()
-                .map(|form| format!(" as {form}"))
-                .unwrap_or_default();
+                .map_or_default(|form| format!(" as {form}"));
             return Err(validation(format!(
                 "amounts list {}{form} twice; give each parameter once per dose",
                 amount.key

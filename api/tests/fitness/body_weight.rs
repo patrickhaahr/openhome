@@ -54,7 +54,7 @@ async fn test_body_weight_ships_empty_and_conflicts_on_duplicate_date() {
 
     let (status, list) = request(&app, Method::GET, "/api/body_weight", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(list.as_array().unwrap().is_empty());
+    assert_eq!(list, serde_json::json!([]));
 
     let (status, _) = request(
         &app,
