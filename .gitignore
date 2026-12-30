@@ -27,3 +27,4 @@ local.properties
 
 # Visual parity harness output (just dashboard-parity)
 dashboard/.parity/
+/.claude/worktrees/
