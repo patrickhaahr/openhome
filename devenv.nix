@@ -30,6 +30,7 @@ in
 
   tasks."devenv:git-hooks:run".exec = lib.mkForce ":";
   env.BLOOD_CC = lib.getExe (pkgs.callPackage ./compiler.nix { });
+  env.BLOOD_WASM_CC = "${pkgs.clang.cc}/bin/clang";
   env.BLOOD_BROWSER_HOST = pkgs.callPackage ./browser-host.nix { inherit blood; };
 
   enterShell = ''

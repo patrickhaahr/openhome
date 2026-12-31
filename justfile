@@ -39,7 +39,7 @@ blood-api:
 blood-dashboard:
     mkdir -p build/dashboard/assets
     blood build dashboard -o build/dashboard/hjem-dashboard
-    blood build panel.open_surface -o build/dashboard/assets/surface.wasm --target wasm32-unknown-unknown --emit cdylib --opt s
+    BLOOD_CC="$BLOOD_WASM_CC" blood build panel.open_surface -o build/dashboard/assets/surface.wasm --target wasm32-unknown-unknown --emit cdylib --opt s
     cp --no-preserve=mode "$BLOOD_BROWSER_HOST"/* build/dashboard/assets/
     cp --no-preserve=mode dashboard/web/* build/dashboard/assets/
 
