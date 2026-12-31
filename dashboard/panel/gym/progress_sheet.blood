@@ -128,7 +128,7 @@ fn draw_period(mut v: ui.View<panel.Msg>, wall: Wall, today: calendar.Day, theme
         return
     }
     let traced = wall.trace(climbs)
-    let focus = v.spring("focus", if wall.traced.is_some() && traced.is_some() { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+    let focus = v.spring("focus", if wall.traced.is_some() && traced.is_some() { 1.0 } else { 0.0 }, motion.SETTLE)
     if !climbs.is_empty() {
         panel.kit.card(mut v, "wall", theme, width, { mut v, room =>
             if traced is .Some(index) {

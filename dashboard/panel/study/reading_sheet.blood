@@ -37,7 +37,7 @@ priv fn draw_book(mut v: ui.View<panel.Msg>, index: u64, reader: Reader, entry: 
             }
         }
         if entry.total is .Some(total) && total > 0 && entry.status != .Planning {
-            let share = v.spring("share", std.num.clamp(entry.progress.to_f32() / total.to_f32(), 0.0, 1.0), ui.motion.SETTLE)
+            let share = v.spring("share", std.num.clamp(entry.progress.to_f32() / total.to_f32(), 0.0, 1.0), motion.SETTLE)
             panel.kit.sketch(mut v, "progress", room, 8.0, { mut pen =>
                 pen.box(0.0, 0.0, room, 8.0, theme.pressed, panel.pen.Look { radius: 4.0 })
                 if share > 0.01 { pen.box(0.0, 0.0, room * share, 8.0, theme.accent, panel.pen.Look { radius: 4.0 }) }

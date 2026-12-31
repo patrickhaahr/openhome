@@ -14,7 +14,7 @@ priv const PRESETS: [(str, backlight.Rgb); 8] = [
 ]
 
 priv fn gliding(mut v: ui.View<panel.Msg>, key: str, ink: ui.Color) -> ui.Color {
-    ui.Color { r: v.spring("$key-r", ink.r, ui.motion.SETTLE), g: v.spring("$key-g", ink.g, ui.motion.SETTLE), b: v.spring("$key-b", ink.b, ui.motion.SETTLE), a: 1.0 }
+    ui.Color { r: v.spring("$key-r", ink.r, motion.SETTLE), g: v.spring("$key-g", ink.g, motion.SETTLE), b: v.spring("$key-b", ink.b, motion.SETTLE), a: 1.0 }
 }
 
 priv fn draw_wall(mut pen: panel.pen.Pen, glow: panel.house.Glow, seconds: f32, w: f32) {
@@ -42,7 +42,7 @@ priv fn draw_wall(mut pen: panel.pen.Pen, glow: panel.house.Glow, seconds: f32, 
 
 priv fn draw_preview(mut v: ui.View<panel.Msg>, strip: Strip, theme: panel.kit.Theme, width: f32) {
     let glow = glow_of(strip.selection() ?? .Off, theme.seconds) ?? panel.house.Glow { left: panel.pen.rgb(0x20243a), right: panel.pen.rgb(0x20243a), strength: 0.0 }
-    let shown = panel.house.Glow { left: gliding(mut v, "left", glow.left), right: gliding(mut v, "right", glow.right), strength: v.spring("strength", glow.strength, ui.motion.SETTLE) }
+    let shown = panel.house.Glow { left: gliding(mut v, "left", glow.left), right: gliding(mut v, "right", glow.right), strength: v.spring("strength", glow.strength, motion.SETTLE) }
     let frame = v.style(ui.Style { radius: 22.0, clip_children: true })
     v.stack("wall", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: WALL_HEIGHT }, style: frame }) { mut v => panel.kit.sketch(mut v, "wall", width, WALL_HEIGHT, { mut pen => draw_wall(mut pen, shown, theme.seconds, width) }) }
 }

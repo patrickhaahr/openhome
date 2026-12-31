@@ -21,7 +21,7 @@ priv fn authorize(session: str) -> str needs { sql.Db, std.sys.Random } fails { 
     ""
 }
 
-priv fn consumes(session: str, state: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+priv fn consumes(session: str, state: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let outcome: Option<()> = try { provide { sql.sqlite.Open(app.MAIN, trusted: true) } { consume(trakt_flow()?, "a", session, state)? } }
     outcome.is_some()
 }

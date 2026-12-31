@@ -75,7 +75,9 @@ priv fn listing_remote(listing: Listing) -> Remote fails { integrations.Failure 
 }
 
 priv fn list_page(account: Account, variables: str) -> Page needs { Internet } fails { integrations.Failure } {
-    std.json.decode<Page>(member_of(ask(account, READING_LIST, variables)?, "Page").encode()) ?? fail .Invalid
+    let page = std.json.decode<Page>(member_of(ask(account, READING_LIST, variables)?, "Page").encode()) ?? fail .Invalid
+    if page.media_list.view_of().any({ listing => listing.progress.is_unchanged() || listing.progress_volumes.is_unchanged() }) { fail .Invalid }
+    page
 }
 
 priv fn pull_list(account: Account) -> Library needs { Internet } fails { integrations.Failure } {

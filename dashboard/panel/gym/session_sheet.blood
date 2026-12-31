@@ -147,7 +147,7 @@ priv fn draw_logged(mut v: ui.View<panel.Msg>, workout: fitness.Workout, theme: 
 fn draw_session(mut v: ui.View<panel.Msg>, gym: Gym, place: u64, session: Session, workouts: [fitness.Workout], straps: [workout_detail.NoopLogEntry], theme: panel.kit.Theme, width: f32) {
     let kind = kind_of(straps, session)
     let effort = strain(straps, session)
-    let share = v.spring("effort", dashboard.recovery.ring_share(effort, 100.0).to_f32(), ui.motion.DRIFT)
+    let share = v.spring("effort", dashboard.recovery.ring_share(effort, 100.0).to_f32(), motion.DRIFT)
     let hue = if theme.is_dark { ink(kind.hue()).mix_srgb(ink(0xffffff), 0.42) } else { ink(kind.hue()) }
     panel.kit.card(mut v, "card", theme, width, { mut v, room =>
         v.row("head", ui.Box { gap: 14.0, align: .Center }) { mut v =>

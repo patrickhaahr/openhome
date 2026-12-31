@@ -1,8 +1,13 @@
 Package {
     name: "hjem-dashboard"
     version: "0.2.15"
-    entry: "dashboard.main"
     deps: [
         Dep { name: "hjem-api", source: .Workspace, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "html", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    test_deps: [
+        Dep { name: "photo", source: .Workspace, allow_ffi: true }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }

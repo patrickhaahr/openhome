@@ -32,9 +32,9 @@ priv fn draw_board(mut v: ui.View<panel.Msg>, gym: Gym, sessions: [Session], wor
     let shown = gym.shown(sessions, today)
     let each = width / 7.0
     let place = std.num.max(board.from.until(shown), 0)
-    let (thumb_x, thumb_y) = (v.spring("peg-x", (place % 7).to_f32() * each, ui.motion.MORPH), v.spring("peg-y", (place / 7).to_f32() * PEG, ui.motion.MORPH))
+    let (thumb_x, thumb_y) = (v.spring("peg-x", (place % 7).to_f32() * each, motion.MORPH), v.spring("peg-y", (place / 7).to_f32() * PEG, motion.MORPH))
     let pull = v.spring("pull", gym.swipe.dx, gym.swipe.hand())
-    let roll = v.spring("roll", gym.back.to_f32() * -std.f32.TAU, ui.motion.DRIFT) + pull * 0.03
+    let roll = v.spring("roll", gym.back.to_f32() * -std.f32.TAU, motion.DRIFT) + pull * 0.03
     v.stack("board", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: BOARD }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
         panel.kit.sketch(mut v, "wall", width, BOARD, { mut pen =>
             draw_pegs(mut pen, width, theme)

@@ -43,5 +43,5 @@ pub fn hjem() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(HOME_NETWORK) } { hjem() }
+    provide { std.sys.Host, tls.Unaudited, http.DnsLookup, http.ClientFetch(HOME_NETWORK) } { hjem() }
 }

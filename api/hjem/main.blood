@@ -15,7 +15,7 @@ pub enum StartFailure {
     Serving(web.ServeFailure)
 }
 
-pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, http.Client, http.HostLookup }
+pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls, http.Client, http.HostLookup }
 
 pub bundle Shared = { sockets.Lan, sockets.Local, photo.Encoder, cards.Turns, integrations.Secrets, integrations.Traffic, weather.Forecasts, departures.Boards, foods.Catalog, wishlist.Shops, photos.Library, route_loop.Planner, backlight.Device }
 pub bundle Backend = { Machine, Shared, memory.Native, sql.Db, db.Noop, db.Food, hosts.Hosts, puzzles.Puzzles, backlight.Backlight }
@@ -126,7 +126,7 @@ priv fn with_databases(settings: Settings) needs { Machine, Shared, memory.Nativ
 }
 
 pub fn main() fails { StartFailure, sql.Error, std.os.Errno } {
-    provide { std.sys.Host, std.tasks.PoolTasks, memory.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, memory.Native } {
         memory.share_heaps_without_huge_pages()
         provide {
             DotEnv

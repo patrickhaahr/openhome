@@ -1,6 +1,6 @@
 namespace panel.post
 
-priv const LANDING: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.45, bounce: 0.35 }, exit: ui.motion.Spring { duration: 0.3, bounce: 0.0 } }
+priv const LANDING: motion.Token = motion.Token { enter: motion.Spring { duration: 0.45, bounce: 0.35 }, exit: motion.Spring { duration: 0.3, bounce: 0.0 } }
 
 fn service_name(provider: integrations.Provider) -> str {
     match provider {

@@ -61,10 +61,10 @@ priv fn draw_retry(mut v: ui.View<panel.Msg>, stage: panel.Stage, words: str, ac
 
 pub fn draw_viewer(mut v: ui.View<panel.Msg>, loft: Loft, frames: panel.mail.Frames, today: calendar.Day, stage: panel.Stage, content: ui.Rect) {
     let viewer = loft.viewer
-    let openness = std.num.clamp(v.spring("look", if viewer.is_open { 1.0 } else { 0.0 }, ui.motion.GLIDE), 0.0, 1.0)
+    let openness = std.num.clamp(v.spring("look", if viewer.is_open { 1.0 } else { 0.0 }, motion.GLIDE), 0.0, 1.0)
     let hand = viewer.swipe.hand()
     let step = stage.w + REEL_GAP
-    let reel = v.spring("reel", viewer.index.to_f32() - viewer.swipe.dx / step, if openness < 0.02 { ui.motion.INSTANT } else { hand })
+    let reel = v.spring("reel", viewer.index.to_f32() - viewer.swipe.dx / step, if openness < 0.02 { motion.INSTANT } else { hand })
     let drop = v.spring("drop", viewer.drop, hand)
     if openness < 0.004 { return }
     let roll = loft.shown()

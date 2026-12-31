@@ -32,7 +32,7 @@ priv fn color(red: u8, green: u8, blue: u8, brightness: u8) -> str {
     app.json("{\"mode\":\"color\",\"rgb\":{\"red\":$red,\"green\":$green,\"blue\":$blue},\"brightness\":$brightness}")
 }
 
-priv fn elsewhere(method: http.Method, path: str, body: str) -> Option<app.Reply> needs { backlight.Backlight, backlight.Device, std.sys.Clock, std.sys.Fs, std.Log } {
+priv fn elsewhere(method: http.Method, path: str, body: str) -> Option<app.Reply> needs { backlight.Backlight, backlight.Device, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log } {
     provide { sql.sqlite.Open(app.MAIN, trusted: true), web.Unrouted, backlight.Backlight.Routes(.None), web.RequireKey(app.KEY) } {
         .Some(app.request(method, path, body))
     } catch { _ => .None }

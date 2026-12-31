@@ -3,9 +3,9 @@ namespace panel.bedroom
 priv fn draw_orrery(mut v: ui.View<panel.Msg>, bedroom: Bedroom, today: calendar.Day, theme: panel.kit.Theme, width: f32) {
     let shown = bedroom.shown(today)
     let orbits = orbits_of(bedroom.days.at(shown))
-    let shares: [f32; 3] = [v.spring("charge", orbits[0].share, ui.motion.DRIFT), v.spring("rest", orbits[1].share, ui.motion.DRIFT), v.spring("effort", orbits[2].share, ui.motion.DRIFT)]
+    let shares: [f32; 3] = [v.spring("charge", orbits[0].share, motion.DRIFT), v.spring("rest", orbits[1].share, motion.DRIFT), v.spring("effort", orbits[2].share, motion.DRIFT)]
     let pull = v.spring("pull", bedroom.swipe.dx, bedroom.swipe.hand())
-    let turn = v.spring("turn", shown.until(today).to_f32() * 70.0, ui.motion.DRIFT)
+    let turn = v.spring("turn", shown.until(today).to_f32() * 70.0, motion.DRIFT)
     let height = sky_height(width)
     v.stack("sky", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
         panel.kit.sketch(mut v, "orrery", width, height, { mut pen => draw_sky(mut pen, width, orbits, shares, turn + pull, pull, theme.seconds) })
@@ -24,7 +24,7 @@ priv fn night_words(night: Night, sleep: recovery.Sleep) -> str {
 
 priv fn draw_dive(mut v: ui.View<panel.Msg>, bedroom: Bedroom, night: Night, sleep: recovery.Sleep, theme: panel.kit.Theme, width: f32) {
     let is_held = bedroom.dive.is_some()
-    let share = v.spring("dream", bedroom.dive ?? std.f32.rem_euclid(theme.seconds / 60.0, 1.0), if is_held { ui.motion.INSTANT } else { ui.motion.GLIDE })
+    let share = v.spring("dream", bedroom.dive ?? std.f32.rem_euclid(theme.seconds / 60.0, 1.0), if is_held { motion.INSTANT } else { motion.GLIDE })
     v.stack("dive", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: SEA }, style: v.style(ui.Style { radius: 24.0, clip_children: true }) }) { mut v =>
         panel.kit.sketch(mut v, "sea", width, SEA, { mut pen => draw_sea(mut pen, width, night, sleep, share, is_held, theme.seconds) })
         panel.kit.drag_area(mut v)

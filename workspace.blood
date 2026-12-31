@@ -1,10 +1,9 @@
 Workspace {
-    members: ["api", "cli", "dashboard", "dashboard/panel", "gates", "mcp", "memory", "mobile/.blood-native/native", "mobile/src", "photo", "sockets"]
-    toolchain: "0.0.23"
+    members: ["api", "api/hjem", "cli", "dashboard", "dashboard/panel", "dashboard/server", "gates", "mcp", "memory", "mobile/.blood-native/native", "mobile/src", "photo", "sockets"]
+    toolchain: "0.0.28"
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }

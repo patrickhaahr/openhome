@@ -5,7 +5,7 @@ priv const ROUND_MS: u64 = 14_400_000
 priv const MINUTE_MS: i64 = 60_000
 priv const SUN_REACH: f32 = 40.0
 priv const SIGNPOST: f32 = 450.0
-priv const LAPSE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 1.8, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.8, bounce: 0.0 } }
+priv const LAPSE: motion.Token = motion.Token { enter: motion.Spring { duration: 1.8, bounce: 0.0 }, exit: motion.Spring { duration: 1.8, bounce: 0.0 } }
 
 @derive(Copy, Eq)
 priv enum Front { Photo, Card }
@@ -120,22 +120,22 @@ priv fn Home.air(home: Home, mut v: ui.View<Msg>) -> panel.heaven.Air {
     let now = home.outlook.air()
     let air = if home.outlook.preview() is .Some(hour) { panel.weather.air_in(hour, now) } else { now }
     panel.heaven.Air {
-        cover: std.num.clamp(v.spring("cover", air.cover, ui.motion.DRIFT), 0.0, 1.0)
-        rain: std.num.clamp(v.spring("rain", air.rain, ui.motion.DRIFT), 0.0, 1.0)
-        snow: std.num.clamp(v.spring("snow", air.snow, ui.motion.DRIFT), 0.0, 1.0)
+        cover: std.num.clamp(v.spring("cover", air.cover, motion.DRIFT), 0.0, 1.0)
+        rain: std.num.clamp(v.spring("rain", air.rain, motion.DRIFT), 0.0, 1.0)
+        snow: std.num.clamp(v.spring("snow", air.snow, motion.DRIFT), 0.0, 1.0)
         ..air
     }
 }
 
 priv fn Home.sky_second(home: Home, mut v: ui.View<Msg>) -> f64 {
     let now = (if home.is_calm { home.now_ms() - home.now_ms() % MINUTE_MS } else { home.now_ms() }).to_f64() / 1000.0
-    let (ahead, pace) = if home.outlook.preview() is .Some(hour) { (((hour.starts_at.unix().to_f64() - now) / 3600.0).to_f32(), ui.motion.DRIFT) } else { (home.daylight.hours_ahead(home.now()), LAPSE) }
+    let (ahead, pace) = if home.outlook.preview() is .Some(hour) { (((hour.starts_at.unix().to_f64() - now) / 3600.0).to_f32(), motion.DRIFT) } else { (home.daylight.hours_ahead(home.now()), LAPSE) }
     let way = v.spring("way-ahead", panel.heaven.way_to(now, ahead), pace)
     now + panel.heaven.hours_along(now, way).to_f64() * 3600.0
 }
 
 priv fn Camera.gliding(mut v: ui.View<Msg>, to: Camera) -> Camera {
-    Camera { x: v.spring("camera-x", to.x, ui.motion.CAMERA), ground: v.spring("camera-ground", to.ground, ui.motion.CAMERA), scale: v.spring("camera-scale", to.scale, ui.motion.CAMERA) }
+    Camera { x: v.spring("camera-x", to.x, motion.CAMERA), ground: v.spring("camera-ground", to.ground, motion.CAMERA), scale: v.spring("camera-scale", to.scale, motion.CAMERA) }
 }
 
 priv fn Home.draw_keys(home: Home, mut v: ui.View<Msg>) {
@@ -169,12 +169,12 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
     let stage = Stage.fitting(v.width(), v.height())
     let now_ms = home.now_ms()
     let cover = home.rest.cover()
-    let slides = std.num.clamp(v.spring("slides", if cover == .Some(.Slides) { 1.0 } else { 0.0 }, ui.motion.GLIDE), 0.0, 1.0)
-    let dark = std.num.clamp(v.spring("dark", home.rest.darkness(now_ms, home.is_calm), ui.motion.GLIDE), 0.0, 1.0)
+    let slides = std.num.clamp(v.spring("slides", if cover == .Some(.Slides) { 1.0 } else { 0.0 }, motion.GLIDE), 0.0, 1.0)
+    let dark = std.num.clamp(v.spring("dark", home.rest.darkness(now_ms, home.is_calm), motion.GLIDE), 0.0, 1.0)
     let is_covered = dark > 0.998 || (slides > 0.998 && home.rest.is_photo_up(now_ms))
     let is_inside = home.place != .Outside && (is_covered || cover != .Some(.Slides))
     let room = home.last_room
-    let focus = std.num.clamp(v.spring("focus", if is_inside { 1.0 } else { 0.0 }, ui.motion.DRIFT), 0.0, 1.0)
+    let focus = std.num.clamp(v.spring("focus", if is_inside { 1.0 } else { 0.0 }, motion.DRIFT), 0.0, 1.0)
     let depth = stage.garden_depth()
     let stroll = v.spring("stroll", home.stroll.way(depth), home.stroll.swipe.hand())
     let camera = Camera.gliding(mut v, if is_inside { Camera.facing(room, stage) } else { stage.camera() })
@@ -182,10 +182,10 @@ pub fn draw(home: Home, mut v: ui.View<Msg>) {
     camera.x += stroll * (1.0 - focus)
     let air = home.air(mut v)
     let light = panel.heaven.light_at(home.sky_second(mut v), air.cover)
-    let _ = v.spring("developing", home.frames.count().to_f32(), ui.motion.SETTLE)
-    let flag = v.spring("flag", if home.post.line.halt().is_some() { 1.0 } else { 0.0 }, ui.motion.MORPH)
+    let _ = v.spring("developing", home.frames.count().to_f32(), motion.SETTLE)
+    let flag = v.spring("flag", if home.post.line.halt().is_some() { 1.0 } else { 0.0 }, motion.MORPH)
     let seconds = if home.is_calm { 0.0f32 } else { (v.now_ns / 1_000_000 % ROUND_MS).to_f32() / 1000.0 }
-    let dusk = std.num.clamp(v.spring("dusk", if light.is_bright { 0.0 } else { 1.0 }, ui.motion.DRIFT), 0.0, 1.0)
+    let dusk = std.num.clamp(v.spring("dusk", if light.is_bright { 0.0 } else { 1.0 }, motion.DRIFT), 0.0, 1.0)
     v.stack("home", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if !is_covered {
             let theme = panel.kit.Theme.of(room, dusk, seconds)

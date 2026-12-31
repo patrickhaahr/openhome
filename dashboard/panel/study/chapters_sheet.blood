@@ -15,7 +15,7 @@ priv fn chapter_plate(mut v: ui.View<panel.Msg>, data: reading.Snapshot, number:
         opacity: ability.light(mut v, "plate-$number")
     })
     v.stack_ix(number.to_u64(), ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: panel.kit.TOUCH }, style }) { mut v =>
-        let stamp = v.spring("stamp", if checked { 1.0 } else { 0.0 }, ui.motion.POP)
+        let stamp = v.spring("stamp", if checked { 1.0 } else { 0.0 }, motion.POP)
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
             panel.kit.sketch(mut v, "mark", 20.0, 20.0, { mut pen =>
                 if checked {

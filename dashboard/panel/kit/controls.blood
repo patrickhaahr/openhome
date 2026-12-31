@@ -3,7 +3,7 @@ namespace panel.kit
 pub const TOUCH: f32 = 46.0
 priv const BUTTON_PAD: f32 = 20.0
 priv const SLIDER_STEP: f32 = 0.1
-priv const DIMMING: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.25, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.5, bounce: 0.0 } }
+priv const DIMMING: motion.Token = motion.Token { enter: motion.Spring { duration: 0.25, bounce: 0.0 }, exit: motion.Spring { duration: 1.5, bounce: 0.0 } }
 
 @derive(Copy, Eq, Show)
 pub enum Tone { Strong, Soft, Alarm }
@@ -112,7 +112,7 @@ pub fn segments<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, choices: [Choice<
     for choice in choices { letters = letters.fitting(choice.label, each - 10.0) }
     let track = v.style(ui.Style { bg: .Some(theme.pressed), radius: 23.0 })
     v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: TOUCH }, style: track }) { mut v =>
-        let left = if chosen is .Some(index) { v.spring("thumb", 4.0 + each * index.to_f32(), ui.motion.MORPH) } else { -each }
+        let left = if chosen is .Some(index) { v.spring("thumb", 4.0 + each * index.to_f32(), motion.MORPH) } else { -each }
         if chosen.is_some() {
             let thumb = v.style(ui.Style { bg: .Some(theme.accent), radius: 19.0 })
             v.stack("thumb", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
@@ -198,7 +198,7 @@ pub fn slider<Msg>(mut v: ui.View<Msg>, key: str, label: str, share: f32, ink: u
 }
 
 pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, is_on: bool, theme: Theme, move msg: Msg, ability: Ability = .Ready) {
-    let slide = v.spring("$key-slide", if is_on { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    let slide = v.spring("$key-slide", if is_on { 1.0 } else { 0.0 }, motion.SNAP)
     let track = v.style(ui.Style { bg: .Some(theme.pressed.mix_srgb(theme.accent, std.num.clamp(slide, 0.0, 1.0))), border_w: 1.0, border: .Some(theme.line), radius: 17.0 })
     let knob = v.style(ui.Style { bg: .Some(if is_on { theme.on_accent } else { theme.ink }), corners: .Circle })
     v.stack(key, ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: TOUCH }, style: v.style(ui.Style { opacity: ability.light(mut v, key) }) }) { mut v =>

@@ -167,8 +167,8 @@ priv fn Cabinet.pocket_of(cabinet: Cabinet, owner: str, id: str, content: ui.Rec
 
 pub fn draw_lifted(mut v: ui.View<panel.Msg>, cabinet: Cabinet, people: panel.People, frames: panel.mail.Frames, theme: panel.kit.Theme, stage: panel.Stage, content: ui.Rect) {
     let lifted = cabinet.lifted
-    let openness = std.num.clamp(v.spring("lift", if lifted.is_up { 1.0 } else { 0.0 }, ui.motion.GLIDE), 0.0, 1.0)
-    let hand = if lifted.is_held { ui.motion.INSTANT } else { ui.motion.POP }
+    let openness = std.num.clamp(v.spring("lift", if lifted.is_up { 1.0 } else { 0.0 }, motion.GLIDE), 0.0, 1.0)
+    let hand = if lifted.is_held { motion.INSTANT } else { motion.POP }
     let lean = ui.canvas.Pt { x: v.spring("lean-x", lifted.tilt.x, hand), y: v.spring("lean-y", lifted.tilt.y, hand) }
     if openness < 0.004 { return }
     let entry = cabinet.entry(lifted.entry) ?? return

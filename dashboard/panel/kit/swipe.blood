@@ -23,7 +23,7 @@ pub fn Swipe.follow(mut swipe: Swipe, stroke: Stroke) -> i64 {
     0
 }
 
-pub fn Swipe.hand(swipe: Swipe) -> ui.motion.Token { if swipe.is_held { ui.motion.INSTANT } else { ui.motion.GLIDE } }
+pub fn Swipe.hand(swipe: Swipe) -> motion.Token { if swipe.is_held { motion.INSTANT } else { motion.GLIDE } }
 
 pub fn swipe_glass<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32, radius: f32, tint: ui.Color, move msg: Msg, swipe: |Stroke| -> Msg) {
     let tapped = msg.clone()

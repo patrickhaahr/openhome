@@ -30,15 +30,15 @@ blood-test *args:
 [group('blood')]
 blood-api:
     mkdir -p build
-    blood build api -o build/hjem-api --symbols
+    blood build api/hjem -o build/hjem-api --symbols
     python3 tools/code_order.py build/hjem-api build/code-order.txt
-    BLOOD_CODE_ORDER="$PWD/build/code-order.txt" blood build api -o build/hjem-api
+    BLOOD_CODE_ORDER="$PWD/build/code-order.txt" blood build api/hjem -o build/hjem-api
 
 # Build the Dashboard server into build/dashboard, with everything its panel needs in the browser
 [group('blood')]
 blood-dashboard:
     mkdir -p build/dashboard/assets
-    blood build dashboard -o build/dashboard/hjem-dashboard
+    blood build dashboard/server -o build/dashboard/hjem-dashboard
     BLOOD_CC="$BLOOD_WASM_CC" blood build panel.open_surface -o build/dashboard/assets/surface.wasm --target wasm32-unknown-unknown --emit cdylib --opt s
     cp --no-preserve=mode "$BLOOD_BROWSER_HOST"/* build/dashboard/assets/
     cp --no-preserve=mode dashboard/web/* build/dashboard/assets/

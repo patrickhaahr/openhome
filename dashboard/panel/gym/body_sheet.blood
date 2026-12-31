@@ -32,7 +32,7 @@ priv fn draw_dial(mut pen: panel.pen.Pen, w: f32, kg: f32, is_known: bool, theme
 }
 
 priv fn draw_scale(mut v: ui.View<panel.Msg>, kg: Option<f64>, label: str, note: str, is_held: bool, theme: panel.kit.Theme, width: f32) {
-    let shown = v.spring("kg", (kg ?? 75.0).to_f32(), if is_held { ui.motion.INSTANT } else { ui.motion.GLIDE })
+    let shown = v.spring("kg", (kg ?? 75.0).to_f32(), if is_held { motion.INSTANT } else { motion.GLIDE })
     let figure = if kg is .Some(kg) { "${panel.kit.decimal(kg, 1)} kg" } else { "–" }
     v.stack("scale", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: DIAL }, style: v.style(ui.Style { radius: 28.0, clip_children: true }) }) { mut v =>
         panel.kit.sketch(mut v, "dial", width, DIAL, { mut pen =>
@@ -161,7 +161,7 @@ priv fn draw_composition(mut v: ui.View<panel.Msg>, body: Body, readings: [Weigh
                 let size = std.num.min(each - 6.0, VIAL)
                 let mass = if kg is .Some(kg) { "about ${panel.kit.decimal(kg, 1)} kg" } else { "not measured" }
                 v.col_ix(place, ui.Box { w: .Fixed { pt: each }, gap: 4.0, align: .Center }) { mut v =>
-                    let filled = v.spring("filled", ((share ?? 0.0) / 100.0).to_f32(), ui.motion.DRIFT)
+                    let filled = v.spring("filled", ((share ?? 0.0) / 100.0).to_f32(), motion.DRIFT)
                     panel.kit.sketch(mut v, "vial", size, size, { mut pen => pen.within(pen.frame.scaled(size / VIAL)) { mut pen => draw_vial(mut pen, filled, ink(hue, 0.75), theme.seconds + place.to_f32(), if share is .Some(share) { "${panel.kit.decimal(share, 1)} %" } else { "–" }, theme) } })
                     panel.kit.say(mut v, "name", name, panel.kit.LABEL, theme.ink, each, .Center)
                     panel.kit.say(mut v, "kg", mass, panel.kit.NOTE.sized(14.0).fitting(mass, each), theme.soft, each, .Center)

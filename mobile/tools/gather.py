@@ -12,7 +12,7 @@ SHARED = [
     "calendar/moment.blood",
     "fitness/contract.blood",
 ]
-WORKSPACE = b'''Workspace { members: [".app", ".blood-native/native"], toolchain: "0.0.23" }
+WORKSPACE = b'''Workspace { members: [".app", ".blood-native/native"], toolchain: "0.0.28" }
 '''
 PACKAGE = b"""Package {
     name: "phone"

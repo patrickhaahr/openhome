@@ -1,7 +1,7 @@
 namespace db
 
 test "a migrated database is left alone the second time" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
         migrate(MAIN)?
         migrate(MAIN)?
         assert sql"SELECT count(*) FROM _sqlx_migrations WHERE success".scalar<i64>()? == MAIN.len().to_i64()
@@ -9,6 +9,6 @@ test "a migrated database is left alone the second time" {
 }
 
 test "noop and food databases migrate" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory } { migrate(NOOP)? }
-    provide { std.sys.Clock.Test, sql.sqlite.Memory } { migrate(FOOD)? }
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } { migrate(NOOP)? }
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } { migrate(FOOD)? }
 }

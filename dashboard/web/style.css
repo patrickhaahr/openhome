@@ -56,6 +56,10 @@ body {
   touch-action: none;
 }
 
+#surface input::placeholder {
+  color: transparent;
+}
+
 :is(#access, #access-overlay):not(.pointer-focus)
   :is(button, input):focus-visible {
   border-radius: 12px;

@@ -35,7 +35,7 @@ pub fn day_bar<Msg>(mut v: ui.View<Msg>, day: calendar.Day, today: calendar.Day,
 pub fn week_strip<Msg>(mut v: ui.View<Msg>, chosen: calendar.Day, today: calendar.Day, beads: [Bead], theme: Theme, width: f32, go: |calendar.Day| -> Msg) {
     let monday = chosen.monday()
     let each = width / 7.0
-    let thumb = v.spring("week-thumb", monday.until(chosen).to_f32() * each, ui.motion.MORPH)
+    let thumb = v.spring("week-thumb", monday.until(chosen).to_f32() * each, motion.MORPH)
     v.stack("week", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: STRIP } }) { mut v =>
         sketch(mut v, "beads", width, STRIP, { mut pen =>
             pen.box(thumb + 4.0, 0.0, each - 8.0, STRIP, theme.pressed, panel.pen.Look { radius: 20.0 })

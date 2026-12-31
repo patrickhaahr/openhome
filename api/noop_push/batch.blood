@@ -97,7 +97,8 @@ priv fn parse_header(line: [u8]) -> (Header, Stream, Delivery) fails { Rejection
     let version = (probe.protocol_version ?? .Null).as_str() ?? ""
     if version != CURRENT_VERSION { fail .Unprocessable("unsupported_protocol_version") }
     let header = decoded<Header>(line, "invalid_header")?
-    if header.kind != "batch" { fail .Unprocessable("invalid_header") }
+    let has_cursors = !header.start_cursor.is_unchanged() && !header.end_cursor.is_unchanged()
+    if header.kind != "batch" || !has_cursors { fail .Unprocessable("invalid_header") }
     let stream = stream(header.stream) ?? fail .Unprocessable("unsupported_stream")
     let expected = if stream.selector is .None { "append" } else { "replace_window" }
     if header.delivery != expected || (stream.selector is .None && !(header.window is .Unchanged)) { fail .Unprocessable("invalid_header") }

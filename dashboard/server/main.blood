@@ -1,4 +1,4 @@
-namespace dashboard
+namespace dashboard.server
 
 priv const WORKERS: u64 = 16
 priv const HOME_NETWORK: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
@@ -10,14 +10,14 @@ pub enum StartFailure {
     Serving(web.ServeFailure)
 }
 
-pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client }
+pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, tls.Tls, http.Client }
 
 priv fn lane(role: web.Role, settings: Settings, listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Machine, web.Desk } fails { web.ServeFailure } {
     provide {
         http.Call.FromClient
-        Hjem.Live(settings.connection.clone())
+        dashboard.Hjem.Live(settings.connection.clone())
         web.Unrouted
-        Site.Routes(settings.assets.clone(), settings.idle)
+        dashboard.Site.Routes(settings.assets.clone(), settings.idle)
         web.Gzip.Large
         dashboard.gateway.Routes
         dashboard.connection.Routes
@@ -47,7 +47,7 @@ priv fn serve(settings: Settings) needs { Machine, std.sys.Signals } fails { Sta
 }
 
 pub fn main() fails { StartFailure } {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
         provide { std.Log.Null, log.Stderr(log.Stderr.Config { min_level: .Trace }), log.Filter.By(log.Filter.Spec.from_env("RUST_LOG")), http.DnsLookup } {
             let settings = Settings.read()?
             provide { http.ClientFetch(HOME_NETWORK) } { serve(settings)? }

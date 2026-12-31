@@ -13,7 +13,7 @@ let
       "pkg/ui/linux"
       "pkg/ui/web/js"
     ];
-    hash = "sha256-NqYYII839egotH59iHftv6FbZj85wlU+bKMP5PvA/dQ=";
+    hash = "sha256-FkE8pb7ASMjtALmZH4Eazza+KFwG+4Pi7P6JJg5NlMM=";
   };
 in
 runCommand "blood-browser-host-${blood.version}" { } ''

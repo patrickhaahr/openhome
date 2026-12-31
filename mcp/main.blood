@@ -59,7 +59,7 @@ priv fn serve(config: Config, listener: std.os.Fd, signals: std.sys.SignalWatche
 }
 
 pub fn main() fails { StartFailure } {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
         provide { std.Log.Null, log.Stderr(log.Stderr.Config { min_level: .Trace }), log.Filter.By(log.Filter.Spec.from_env("RUST_LOG")), http.DnsLookup } {
             let settings = Settings.read() catch { Unusable { message } => fail .Settings(message) }
             let signals = std.sys.Signals.open([.Int, .Term]) catch { error => fail .Socket(error.kind) }

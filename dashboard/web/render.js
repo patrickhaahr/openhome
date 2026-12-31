@@ -48,7 +48,7 @@ export function readRuns(buffer, runsAt, count, textAt, _textBytes) {
       y: number(4) + number(52),
       w: number(8),
       h: number(12),
-      size: (data.getUint16(at + 40, true) / 16) * (isBanded ? number(24) || 1 : 1),
+      size: (data.getUint16(at + 40, true) / 64) * (isBanded ? number(24) || 1 : 1),
       face: data.getUint8(at + 42),
       align: align & 3,
       layer: ((align & RUN_OVERLAY) !== 0 ? 256 : 0) + (style & 255),

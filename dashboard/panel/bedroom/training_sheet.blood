@@ -21,7 +21,7 @@ priv fn draw_recording(mut v: ui.View<panel.Msg>, bedroom: Bedroom, summary: tra
     let kind = panel.gym.Kind.of(summary.sport)
     let average = if selected && bedroom.recordings.at(track) is .Some(detail) { detail.hr.avg_bpm } else { summary.avg_hr_bpm }
     let effort = summary.strain_score
-    let share = v.spring("effort", dashboard.recovery.ring_share(effort, 100.0).to_f32(), ui.motion.DRIFT)
+    let share = v.spring("effort", dashboard.recovery.ring_share(effort, 100.0).to_f32(), motion.DRIFT)
     v.row("session", ui.Box { gap: 12.0, align: .Center }) { mut v =>
         panel.kit.sketch(mut v, "kind", 44.0, 44.0, { mut pen => panel.gym.draw_kind(mut pen, kind, theme.seconds, theme.accent) })
         let w = room - 126.0

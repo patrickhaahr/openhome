@@ -14,9 +14,9 @@
       compiler = pkgs.callPackage ./arm.nix { inherit arm; };
       upstream = pkgs.fetchgit {
         url = "https://github.com/anomalyco/blood.git";
-        rev = "f3fc22cb0beab5bef698feaf274a7d472deb61af";
+        rev = "c3b7430d145ebedb7248e0b92a86780d14c8c211";
         leaveDotGit = true;
-        hash = "sha256-eNxZ25ZoEA/nlnlFVqb4+7qZLi2FkdHhwKRFcJazRBU=";
+        hash = "sha256-su3futFDOsMcpq9ebk5cbZITkdctO7e2z6JLjcyYDbQ=";
       };
     in
     {
@@ -45,9 +45,12 @@
           python3 mobile/tools/gather.py
           blood pkg fetch
           mkdir -p $out/bin $out/share/hjem/assets
-          for service in api dashboard mcp; do
-            BLOOD_CC=${pkgs.lib.getExe compiler} blood build "$service" --target aarch64-unknown-linux-gnu -o "$out/bin/hjem-$service"
-          done
+          build_server() {
+            BLOOD_CC=${pkgs.lib.getExe compiler} blood build "$1" --target aarch64-unknown-linux-gnu -o "$out/bin/$2"
+          }
+          build_server api/hjem hjem-api
+          build_server dashboard/server hjem-dashboard
+          build_server mcp hjem-mcp
           BLOOD_CC=${pkgs.clang.cc}/bin/clang blood build panel.open_surface -o $out/share/hjem/assets/surface.wasm --target wasm32-unknown-unknown --emit cdylib --opt s
         '';
         installPhase = ''

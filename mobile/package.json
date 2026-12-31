@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "main": "index.js",
-  "blood-native": { "app": ".app", "engine": "native" },
+  "blood-native": { "app": ".app", "engine": "native", "blood": "0.0.28" },
   "dependencies": {
     "blood-native": "file:vendor/blood-native-0.2.1.tgz",
     "expo": "~58.1.0",

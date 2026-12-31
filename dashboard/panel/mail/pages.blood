@@ -13,7 +13,7 @@ pub fn Pages.at<K: std.Eq, T>(pages: Pages<K, T>, key: K) -> Option<view T> {
     feed.value()
 }
 
-pub fn Pages.hear<K: std.Eq + std.Clone, T: std.Json + std.Storable>(mut pages: Pages<K, T>, key: K, answer: Answer, now_ms: i64) {
+pub fn Pages.hear<K: std.Eq + std.Clone + std.Storable, T: std.Json + std.Storable>(mut pages: Pages<K, T>, key: K, answer: Answer, now_ms: i64) {
     if pages.feed(key).is_none() { pages.pages.push(Page { key: key.clone(), read: .Nothing }) }
     let index = pages.pages.find_index({ page => page.key == key }) ?? return
     pages.pages[index].read.hear(answer, now_ms)
