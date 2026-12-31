@@ -1,9 +1,10 @@
 # Hjem
 
-Hjem runs on [Blood](https://github.com/anomalyco/blood) 0.0.23. Run commands with `devenv shell --`. Run `just check` and `just nix-check` before release. See [the original comparison](COMPARISON.md) and [known differences](DIFFERENCES.md).
+Hjem runs on [Blood](https://github.com/anomalyco/blood) 0.0.28. Run commands with `devenv shell --`. Run `just check` and `just nix-check` before release. See [the original comparison](COMPARISON.md) and [known differences](DIFFERENCES.md).
 
+- To prove a change on running programs, use the [verify-hjem](.agents/skills/verify-hjem/SKILL.md) skill.
 - `just blood-test [PATH|-k TEXT]` runs tests, `just blood-check` is the gate.
-- `just blood-api` builds the API server for a release into `build`: it records which functions a run on an empty database uses and links them side by side, which saves memory. `blood build api` is enough for everything else.
+- `just blood-api` builds the API server for a release into `build`: it records which functions a run on an empty database uses and links them side by side, which saves memory. `blood build api/hjem` is enough for everything else.
 - `just blood-dashboard` builds the Dashboard server and what its panel needs into `build/dashboard`. Start `hjem-dashboard` there with `HJEM_API_URL` and `API_KEY`; `DASHBOARD_BIND_ADDR` moves it from `0.0.0.0:3000`, `IDLE_TIMEOUT_SECONDS` (300, or 0 for never) brings the slideshow, and with `IDLE_PREVIEW=true` a link ending in `?idle=now` shows it at once.
 - `cannot read safe package tree` means that Blood's cache in `~/.cache/blood` was pruned: `blood pkg fetch` fills it again. Without a network, `BLOOD_PKG_OFFICIAL_REPO` names a clone of Blood at the pinned tag to take the packages from.
 - Every checkout has a build cache of its own in `~/.cache/blood/v1/ws`; this one grew to 29 GB in two days. `blood cache prune --max-gb 5` shrinks it.
@@ -24,10 +25,11 @@ Hjem runs on [Blood](https://github.com/anomalyco/blood) 0.0.23. Run commands wi
 | `sockets` (its own package) | `Lan` (UDP to a broadcast address) and `Local` (Unix sockets), which `std.sys.Net` cannot open; native symbols `connect`, `setsockopt`, `socket` |
 | `bluez` | Bluetooth LE through the BlueZ D-Bus service: `Bus`, `Peripheral`, `Channel`; tests play a device with `bluez.Radio.Fake` |
 | `markup` | `tokens`, `visible_text` and `collapsed` for pages and synopses that upstreams send; Blood's own `html` package decodes entities and writes pages |
-| `hjem` | the API server: `Settings`, `DotEnv`, its layers and at most 32 workers, `Jobs` |
+| `hjem` (its own package, in `api/hjem`) | the API server: `Settings`, `DotEnv`, its layers and at most 32 workers, `Jobs` |
 | `cli` (its own package) | the `hjem` command: `Command` parses, `request` maps it to one API call, `main` prints |
 | `mcp` (its own package) | the MCP adapter: one `Tool` table per area, `Tool.call` turns a tool into one API request, `check` refuses arguments in the Rust adapter's words, `Session` and `Refusal` hold the protocol; `Adapter` keeps connections and streams on the reactor, `Answers` calls the API on workers. Ported tests need the API, so they live in `api/adapter` |
-| `dashboard` (its own package) | what the Dashboard works out and asks the API for, one `dashboard.<area>` namespace each, on the API's own types (`backlight.Selection`, `calendar.Day`). Its server has two pages, `site` (the house at each of its `PLACES`) and `connection`; `gateway` passes on the API routes that the house may use, or answers them from `demo` when the browser asks for demo data; `pictures` and `integrations` relay the rest |
+| `dashboard.server` (its own package) | the Dashboard's settings, its layers and `main` |
+| `dashboard` (its own package) | what the Dashboard works out and asks the API for, one `dashboard.<area>` namespace each, on the API's own types (`backlight.Selection`, `calendar.Day`). It has two pages, `site` (the house at each of its `PLACES`) and `connection`; `gateway` passes on the API routes that the house may use, or answers them from `demo` when the browser asks for demo data; `pictures` and `integrations` relay the rest |
 | `panel` (its own package, in `dashboard/`) | the Dashboard itself, one house drawn and run in the browser as `surface.wasm`; read [its guide](dashboard/panel/AGENTS.md) before you change it |
 | `phone` (its own package, in `mobile/`) | the phone app, compiled for arm64 and drawn with Android's own views, with a native half in Kotlin; read [its guide](mobile/AGENTS.md) before you change it |
 | `gates` (its own package) | the repository checks `comments`, `doc-links` and `file-size`; `host` holds the checkout's files and `git` |
@@ -60,6 +62,8 @@ test "removed dates are gone" {
 
 ## Code
 
+- Only a package that no other one lists in its `deps` may provide `std.sys.Host`. So `main` lives apart from the library: `api/hjem` beside `api`, `dashboard/server` beside `dashboard`.
+- `main` provides `tls.Unaudited` once, for the whole program. In an inner `provide` it compiles, and every TLS connection fails when it runs.
 - An area is plain functions with `needs`, plus one `X.Routes(config)` layer over `http.App`: `routes` forwards then calls `web.add_routes`, or `web.add_route` for a route with its own policy; `handle` calls `respond`, which matches `(req.method(), req.route_pattern())` and returns `.None` for other areas.
 - Configuration for an optional integration is `Option<Config>`; a missing one answers 503 with the source's message.
 - Expected failures are `web.Failure` values. `failure.or_taken("..")` turns a unique violation into a 409; `web.coded(status, code, message)` adds a machine-readable code; anything unexpected is `.Internal(detail)`, logged and hidden.
@@ -74,7 +78,9 @@ test "removed dates are gone" {
 - The server opens its own databases with `trusted: true`. Without it bsqlite reads each file in full at every start, 1.5 s for 570 MB.
 - Time, randomness, files, processes and sockets come only from `std.sys.*` services, so tests can replace them.
 
-## Traps in Blood 0.0.23
+## Traps in Blood
+
+Most were found with 0.0.23 or earlier. Try one again before you build a detour around it.
 
 - Arithmetic, indexing and narrowing trap, and a trap ends the server: bound request data first, use `get_view` and checked operations.
 - `"""` needs a line break after the opening quotes; `r#".."#` does not interpolate; `$` is `$$`, also in `sql".."`; `"${1.0}"` prints `1.0`.
@@ -98,12 +104,11 @@ test "removed dates are gone" {
 - A layer operation or a layer's `defer` cannot call a generic function (`layer_step`); wrap it in a non-generic one.
 - `Option.map` closures need `{ move x => .. }`. `??` needs a plain value on its right, not another `Option`.
 - Bind `"$error"` and other interpolated strings to a local before passing them to `std.Log`.
-- `INSERT .. VALUES ((SELECT ..), ..)` fails at run time: write `INSERT .. SELECT`. bsqlite never uses an index for `IN (..)`: on a large table join `WITH k (key) AS MATERIALIZED (SELECT value FROM json_each($list))` instead, and write `CROSS JOIN` to keep the join order (`meal_logs.load` is the example).
-- A missing `std.FieldPatch` member fails to decode unless the field has `= .Unchanged`.
+- bsqlite never uses an index for `IN (..)`: on a large table join `WITH k (key) AS MATERIALIZED (SELECT value FROM json_each($list))` instead, and write `CROSS JOIN` to keep the join order (`meal_logs.load` is the example).
+- A missing `std.FieldPatch` member decodes as `.Unchanged`, also without a default. For a member that must be there but may be null, check `is_unchanged()` after decoding (`noop_push.parse_header`).
 - `match` has no range patterns, `std.Uuid` no `std.Json`, `str` no `.bytes()` (`std.bytes.of_str`), and `std.url.push_query` adds no `&`.
 - `namespace` is a keyword; string constants cannot be match patterns (use guards); `"""` strings process escapes.
 - A slice (`[T]`) has `any`, `all` and `find_index` but no `map`; take `Vec<T>` when you need `map`.
-- Tuples compare with `==` but have no `.cmp`; chain `a.x.cmp(b.x).then(a.y.cmp(b.y))`.
 - bsqlite has no `WITH RECURSIVE`, `json_group_array`, `json_group_object` or `ORDER BY` inside an aggregate; build those lists in code.
 - `Val` does not turn an integer column into `f64`; use `CAST(x AS REAL)` where SQLite may hold an integer.
 - `DROP COLUMN` fails while a trigger names the table; `ON CONFLICT DO UPDATE SET rowid = (SELECT ..)` fails at run time.
@@ -119,4 +124,6 @@ test "removed dates are gone" {
 - A run with refused code or a failed assertion in a forked task can hang: start it with `timeout`.
 - `None` encodes as `null`; `@std.Json(omit_empty: true)` leaves it out. Missing `Option` fields decode as `.None`.
 - `std.cli` also owns the namespace `cli`, so a free function there named like one of its own (`run`) is ambiguous. `default_missing` accepts only `--wait=N`, not `--wait N`.
+- `sql.sqlite.Open` and `Memory` need `std.sys.Random`. A helper that lacks it is refused with `cannot provide layer`, which names other services.
+- Every package lists what it names, also what comes along through another dependency (`undeclared_dep`).
 - `Fs.stat` does not follow links: call `Fs.resolve` first.
